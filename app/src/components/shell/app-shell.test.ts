@@ -49,10 +49,12 @@ describe("AppShell: who gets the app frame", () => {
   });
 
   // R20 new-customer L1: an app route keeps its frame once this tab's session
-  // named someone (app-shell.live.test.ts). R21 security L1: a tab whose first
-  // session already names nobody (a visitor on a missing /logo.png, which the
-  // proxy does not redirect) keeps the old rule: bare after loading, no line.
-  it("a session naming nobody from the start on an app route: bare, no line", () => {
+  // named someone (app-shell.live.test.ts). R70 new-customer L1: a tab whose
+  // first session already names nobody keeps the frame too, until the server
+  // itself says nobody (a failed first read is not a stranger); the visitor on
+  // a missing /logo.png ends bare then, in app-shell.live.test.ts. Never a line
+  // before that answer.
+  it("a session naming nobody from the start on an app route: the frame, no line, until the server answers", () => {
     for (const session of [
       ENDED,
       { status: "authenticated", data: { user: {}, expires: "2099-01-01T00:00:00Z" } },
@@ -60,7 +62,8 @@ describe("AppShell: who gets the app frame", () => {
     ]) {
       for (const pathname of ["/queue", "/logo.png"]) {
         const html = render(pathname, session);
-        expect(html).toMatch(BARE);
+        expect(html).toContain("SIDEBAR");
+        expect(html).toContain("<p>PAGE</p>");
         expect(html).not.toContain("You were signed out");
       }
     }

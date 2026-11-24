@@ -43,19 +43,29 @@ export function AppShell({ children, pricingPublic }: { children: ReactNode; pri
   // later. Swapping the tree remounted the page and lost unsent work (a caption,
   // a file); once the server confirms nobody, one signed-out line shows instead.
   //
-  // R21 security L1: only for a tab whose session has named someone. The proxy
-  // does not redirect image-looking addresses, so a visitor who never signed in
-  // can reach an app route's 404 (a missing /logo.png); that tab keeps the old
-  // rule (frame only while loading) and is never told "You were signed out".
-  // State, not a ref, so it can be read while rendering; set once, never unset.
+  // R21 security L1: the line shows only for a tab whose session has named
+  // someone. The proxy does not redirect image-looking addresses, so a visitor
+  // who never signed in can reach an app route's 404 (a missing /logo.png);
+  // that tab ends bare once the server confirms nobody, and is never told
+  // "You were signed out". State, not a ref, so it can be read while
+  // rendering; set once, never unset.
+  //
+  // R70 new-customer L1: a tab that never named anyone is not assumed to be a
+  // stranger. next-auth also stores null when the very first session read
+  // fails, for someone who is signed in, and never re-reads a null session. So
+  // the server is asked for every app route whose session names nobody, and the
+  // frame stays until it says "signedOut". "signedIn" re-reads the session here
+  // (the hook), so the menu returns with no remount. Dropping the frame and
+  // bringing it back would remount the page and lose what was typed.
   const [namedSomeone, setNamedSomeone] = useState(false);
   if (signedIn && !namedSomeone) setNamedSomeone(true);
   const isPublic = isPublicRoute(pathname, { pricingPublic });
   const isAppRoute = !isPublic && pathname !== "/";
-  const showShell = isAppRoute ? status === "loading" || signedIn || namedSomeone : signedIn && !isPublic;
-  // FF1 review: the line waits for the server's own "signed out"; a failed
-  // session fetch also reads as nobody here.
-  const signedOut = useServerSaysSignedOut(isAppRoute && namedSomeone && status !== "loading" && !signedIn);
+  // FF1 review: the server's own "signed out"; a failed session fetch also
+  // reads as nobody here.
+  const serverSaysNobody = useServerSaysSignedOut(isAppRoute && status !== "loading" && !signedIn);
+  const showShell = isAppRoute ? status === "loading" || signedIn || namedSomeone || !serverSaysNobody : signedIn && !isPublic;
+  const signedOut = namedSomeone && serverSaysNobody;
 
   // R28 NN1: the root layout wraps every route in AppShell (the frame, the
   // public pages and the bare /c, /u and /v client pages), so the page-wide

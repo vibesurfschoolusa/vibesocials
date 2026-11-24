@@ -442,25 +442,113 @@ describe("AppShell: the session turns to nobody on an open app page", () => {
 // (the proxy skips image-looking addresses, so no sign-in redirect). The 404
 // is not public, but nobody was ever signed in here: bare page, no line.
 describe("AppShell: a tab whose session never named anyone", () => {
-  it("a missing /logo.png for a visitor who never signed in: frame only while loading, then bare, no line, no read", async () => {
+  // R70 new-customer L1: the frame stays until the server itself says nobody,
+  // so a failed first session read never leaves a signed-in person without it.
+  it("a missing /logo.png for a visitor who never signed in: frame while loading, then the server says nobody, then bare, no line, one read", async () => {
     at("/logo.png", "");
     await show({ status: "loading", data: undefined });
     expect(html(container)).toContain("SIDEBAR");
+    expect(sessionFetch).not.toHaveBeenCalled();
     await show(UNAUTHENTICATED);
     const markup = html(container);
     expect(markup).not.toContain("SIDEBAR");
     expect(markup).not.toContain("TOPBAR");
     expect(markup).not.toContain("You were signed out");
     expect(markup).toContain("<textarea");
-    expect(sessionFetch).not.toHaveBeenCalled();
+    expect(sessionFetch).toHaveBeenCalledTimes(1);
+    // Known: later online or visible events ask nothing.
+    await comeOnline();
+    await becomeVisible("visible");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(sessionFetch).toHaveBeenCalledTimes(1);
+    expect(selfEvents).toEqual([]);
+    expect(html(container)).not.toContain("You were signed out");
   });
 
-  it("an ended session from the very first read: bare, no line", async () => {
+  it("an ended session from the very first read on /logo.png: after the server says nobody, bare, no line", async () => {
     at("/logo.png", "");
     await show(ENDED);
     const markup = html(container);
+    expect(sessionFetch).toHaveBeenCalledTimes(1);
     expect(markup).not.toContain("SIDEBAR");
     expect(markup).not.toContain("You were signed out");
+  });
+
+  it("the first session read fails and the server names the person: the frame never drops, the page is kept, one re-read, the menu comes back, no line", async () => {
+    serverReply = { status: 200, body: { user: OWNER } };
+    at("/queue", "");
+    await act(async () => {
+      root.render(
+        createElement(SessionContext.Provider as never, { value: UNAUTHENTICATED } as never, createElement(AppShell, null, createElement(Composer))),
+      );
+    });
+    // The frame is there before the server has answered.
+    expect(html(container)).toContain("SIDEBAR");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => setCaption("typed after a failed read"));
+    let markup = html(container);
+    expect(markup).toContain("SIDEBAR");
+    expect(markup).toContain("TOPBAR");
+    expect(markup).not.toContain("You were signed out");
+    expect(markup).not.toContain("data-account-menu");
+    expect(selfEvents).toHaveLength(1);
+    expect(selfEvents[0]).toMatchObject({ type: "storage", key: "nextauth.message" });
+
+    // next-auth's receiver re-reads the session, which names the person.
+    await show(SIGNED_IN);
+    markup = html(container);
+    expect(mounts).toBe(1);
+    expect(markup).toContain('data-caption="typed after a failed read"');
+    expect(markup).toContain('<span data-account-menu="">Owner</span>');
+    expect(markup).not.toContain("You were signed out");
+    expect(selfEvents).toHaveLength(1);
+    expect(sessionFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("the first session read fails and the server answers unknown: frame kept, no line; online asks again, the menu comes back, no remount", async () => {
+    serverReply = "offline";
+    at("/queue", "");
+    await show(UNAUTHENTICATED);
+    await act(async () => setCaption("typed offline"));
+    let markup = html(container);
+    expect(sessionFetch).toHaveBeenCalledTimes(1);
+    expect(markup).toContain("SIDEBAR");
+    expect(markup).not.toContain("You were signed out");
+    expect(markup).not.toMatch(/role="alert"/);
+    expect(selfEvents).toEqual([]);
+
+    serverReply = { status: 200, body: { user: OWNER } };
+    await comeOnline();
+    expect(sessionFetch).toHaveBeenCalledTimes(2);
+    expect(selfEvents).toHaveLength(1);
+    await show(SIGNED_IN);
+    markup = html(container);
+    expect(mounts).toBe(1);
+    expect(markup).toContain('data-caption="typed offline"');
+    expect(markup).toContain('<span data-account-menu="">Owner</span>');
+    expect(markup).not.toContain("You were signed out");
+  });
+
+  it("a public route never asks the server and stays bare", async () => {
+    at("/login", "");
+    await show(UNAUTHENTICATED);
+    const markup = html(container);
+    expect(markup).not.toContain("SIDEBAR");
+    expect(markup).toContain("<textarea");
+    expect(sessionFetch).not.toHaveBeenCalled();
+  });
+
+  it('"/" is bare for a null session and AppShell asks nothing there (the dashboard asks for itself)', async () => {
+    at("/", "");
+    await show(UNAUTHENTICATED);
+    const markup = html(container);
+    expect(markup).not.toContain("SIDEBAR");
+    expect(markup).toContain("<textarea");
+    expect(sessionFetch).not.toHaveBeenCalled();
   });
 
   it("once the tab named someone, the frame and the line stay for it", async () => {
