@@ -136,8 +136,15 @@ function personalWorkspaceName(user: Pick<User, "name" | "email">): string {
   // R70 second reader: a local part can be 64 characters and a Google name has
   // no cap, but every rename refuses a name over 60 (WORKSPACE_NAME_MAX_LENGTH),
   // so the base is cut, at a word and never inside a character, to fit with the suffix.
-  return `${truncateUtf16AtWord(base, WORKSPACE_NAME_CAP - PERSONAL_SUFFIX.length)}${PERSONAL_SUFFIX}`;
+  // Review low: one character cluster longer than the room (stacked combining
+  // marks) leaves no whole grapheme to keep; the address's own name is used
+  // then, and a plain name when that is unusable too, so it is never empty.
+  const room = WORKSPACE_NAME_CAP - PERSONAL_SUFFIX.length;
+  const kept = truncateUtf16AtWord(base, room) || truncateUtf16AtWord(user.email.split("@")[0], room);
+  return kept !== "" ? `${kept}${PERSONAL_SUFFIX}` : FALLBACK_WORKSPACE_NAME;
 }
+
+const FALLBACK_WORKSPACE_NAME = "My workspace";
 
 /** The workspace name cap every create and rename route keeps (api/workspaces, api/workspaces/active). */
 const WORKSPACE_NAME_CAP = 60;

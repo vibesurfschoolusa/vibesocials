@@ -337,6 +337,17 @@ describe("provisionPersonalWorkspace", () => {
       expect(name).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
     });
 
+    it("one character cluster longer than the room: the email's own name is used instead", async () => {
+      const name = await nameFor({ name: `e${"́".repeat(60)}`, email: "ann@example.com" });
+      expect(name).toBe("ann's workspace");
+    });
+
+    it("no usable name or address part: a plain name, never an empty one", async () => {
+      const cluster = `e${"́".repeat(60)}`;
+      const name = await nameFor({ name: cluster, email: `${cluster}@example.com` });
+      expect(name).toBe("My workspace");
+    });
+
     it("a name that already fits is kept as it is", async () => {
       const fits = "b".repeat(48);
       expect(await nameFor({ name: fits, email: "x@example.com" })).toBe(`${fits}'s workspace`);
