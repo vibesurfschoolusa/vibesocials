@@ -328,3 +328,29 @@ describe("PlatformPreviewList heading", () => {
     expect(html).not.toContain("connected platform");
   });
 });
+
+// R70 publishing-flow L1: a platform without a limit shows its bare count, which
+// reads "1 character", never "1 characters".
+describe("PlatformPreviewList bare character count", () => {
+  const countLine = (caption: string) =>
+    (
+      renderToStaticMarkup(
+        createElement(PlatformPreviewList, {
+          platforms: ["facebook_page"],
+          caption,
+          user: null,
+          mediaUrl: null,
+          mediaMimeType: null,
+        }),
+      ).match(/<p class="text-xs text-muted-foreground">[^<]*<\/p>/g) ?? []
+    ).slice(1);
+
+  it.each([
+    ["", "0 characters"],
+    ["a", "1 character"],
+    ["ab", "2 characters"],
+    ["a".repeat(1234), "1,234 characters"],
+  ])("%j reads %s", (caption, text) => {
+    expect(countLine(caption)).toEqual([`<p class="text-xs text-muted-foreground">${text}</p>`]);
+  });
+});

@@ -1,6 +1,7 @@
 import type { Platform } from "@prisma/client";
 
 import { platformLabel } from "@/lib/platforms";
+import { countWord } from "@/lib/plural";
 
 /**
  * Feed or Story for Instagram and Facebook (2026-11-10). One pure file for the
@@ -99,7 +100,7 @@ export function storyVideoLengthRefusal(platform: StoryPlatform, durationSec: nu
   if (durationSec < STORY_VIDEO_MIN_SEC) {
     // Rounded down to a tenth, so a video just under the minimum never reads as equal to it.
     const length = Math.floor(durationSec * 10) / 10;
-    return `${label} Stories need a video of at least ${STORY_VIDEO_MIN_SEC} seconds. This one is ${length} seconds.`;
+    return `${label} Stories need a video of at least ${STORY_VIDEO_MIN_SEC} seconds. This one is ${length} ${countWord(length, "second", "seconds")}.`;
   }
   const limit = STORY_VIDEO_LIMIT_SEC[platform];
   if (durationSec <= limit) return null;

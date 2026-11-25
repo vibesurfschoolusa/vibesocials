@@ -9,6 +9,7 @@ import { Card } from "@/components/ui/card";
 import { MediaCountBadge, mediaCountBadge } from "@/components/media-thumb";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
 import { cn } from "@/lib/cn";
+import { countWord } from "@/lib/plural";
 import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
 import { platformCaptionCounter } from "@/lib/platformOverrides";
 import { buildPlatformPreview } from "@/lib/platformPreview";
@@ -272,7 +273,7 @@ function PlatformPreviewCard({
                 ("1,234 / 2,200 incl. footer"), so the two can't differ. */}
             {preview.limit !== null || preview.byteLimit !== undefined
               ? platformCaptionCounter(override ? override : caption, platform, user).label
-              : `${preview.charCount.toLocaleString("en-US")} characters`}
+              : `${preview.charCount.toLocaleString("en-US")} ${countWord(preview.charCount, "character", "characters")}`}
           </p>
           {/* YouTube's and Pinterest's counts run ahead of the letters: the counter's own hint, on its own line. */}
           {preview.countHint ? <p className="text-xs text-muted-foreground">{preview.countHint}</p> : null}

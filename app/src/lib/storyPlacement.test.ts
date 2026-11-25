@@ -90,6 +90,22 @@ describe("storyVideoLengthRefusal", () => {
     );
   });
 
+  // R70 sweep: "This one is 1 seconds." read wrong for a one-second video.
+  it("says '1 second' for a one-second video, and keeps the plural for the others", () => {
+    expect(storyVideoLengthRefusal("instagram", 1)).toBe(
+      "Instagram Stories need a video of at least 3 seconds. This one is 1 second.",
+    );
+    expect(storyVideoLengthRefusal("instagram", 1.04)).toBe(
+      "Instagram Stories need a video of at least 3 seconds. This one is 1 second.",
+    );
+    expect(storyVideoLengthRefusal("instagram", 0.5)).toBe(
+      "Instagram Stories need a video of at least 3 seconds. This one is 0.5 seconds.",
+    );
+    expect(storyVideoLengthRefusal("instagram", 1.5)).toBe(
+      "Instagram Stories need a video of at least 3 seconds. This one is 1.5 seconds.",
+    );
+  });
+
   it("refuses a known length under 3 seconds (both pages: 3 seconds minimum)", () => {
     expect(STORY_VIDEO_MIN_SEC).toBe(3);
     expect(storyVideoLengthRefusal("instagram", 2)).toBe(
