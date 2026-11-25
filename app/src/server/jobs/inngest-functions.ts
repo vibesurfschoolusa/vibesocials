@@ -2085,9 +2085,11 @@ export const scheduledPostScanner = inngest.createFunction(
  *  - Duplicates: the send is the LAST action of the single memoized
  *    `deliver-notification` step, so no later step can re-run it. A retry re-runs
  *    the step only when the send threw (nothing was sent) or its ack was lost, and
- *    Resend's `Idempotency-Key` (`post-outcome/<runId>`, kept 24 h, V18) makes the
- *    lost-ack case a no-op. The run id is stable across retries of one run, and a
- *    later run of the same job (a retry of failed platforms) is a new outcome.
+ *    Resend's `Idempotency-Key` (kept 24 h, V18) makes the lost-ack case a no-op.
+ *    The key names the post and its attempt (`post-outcome/<postJobId>/<attempt>`,
+ *    or `post-outcome-pair/...` for a Feed and Story pair's one email; see
+ *    postOutcomeEmail.ts), so it is the same on every retry of one attempt, and a
+ *    Retry of failed platforms is a new attempt with a new outcome email.
  */
 export const sendNotification = inngest.createFunction(
   {
