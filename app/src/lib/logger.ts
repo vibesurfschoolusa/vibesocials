@@ -1,5 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
 
+import { cutBlobUrls } from "./blobKey";
+
 // Health track H1 — structured logger for server code.
 //
 // Four levels (debug/info/warn/error), each taking a message plus an
@@ -11,7 +13,9 @@ import * as Sentry from "@sentry/nextjs";
 //    key that CONTAINS (case-insensitive) one of the denylisted substrings
 //    has its value replaced with "[redacted]" — however deeply nested. A
 //    logged object that happens to carry a token must never leak it. This is
-//    key-based (structural) redaction, not a scan of string *contents* — see
+//    key-based (structural) redaction, with one exception on string contents:
+//    R70, a Vercel Blob URL in any string is cut to its host and the key's lead
+//    (`cutBlobUrls`), because the key ends in the customer's file name. See
 //    logger.test.ts for the exact contract.
 //
 // 2. Sentry is entirely additive. `@sentry/nextjs` is a normal dependency of
@@ -61,6 +65,11 @@ function isSecretKey(key: string): boolean {
   return SECRET_KEY_DENYLIST.some((needle) => lower.includes(needle));
 }
 
+/** cutBlobUrls for a value that should be a string (an Error's message or stack, a caller's message). */
+function cutText<T>(text: T): T {
+  return (typeof text === "string" ? cutBlobUrls(text) : text) as T;
+}
+
 // Bounds recursion for pathological input (very deep nesting, or a cycle — a
 // cycle's depth grows by 1 every time the same object is revisited, so it
 // always hits this cap rather than recursing forever).
@@ -69,6 +78,10 @@ const MAX_REDACT_DEPTH = 8;
 function redactAny(value: unknown, depth: number): unknown {
   if (depth > MAX_REDACT_DEPTH) {
     return "[max-depth]";
+  }
+
+  if (typeof value === "string") {
+    return cutBlobUrls(value);
   }
 
   if (Array.isArray(value)) {
@@ -85,7 +98,8 @@ function redactAny(value: unknown, depth: number): unknown {
     // via `rest`, so an accidentally-secret field on an Error is still safe.
     const { message, stack, name, ...rest } = value as Error & Record<string, unknown>;
     const redactedRest = redactAny(rest, depth + 1) as Record<string, unknown>;
-    return { name, message, stack, ...redactedRest };
+    // R70: a message or a stack can quote a stored file's address.
+    return { name, message: cutText(message), stack: cutText(stack), ...redactedRest };
   }
 
   if (value instanceof Date) {
@@ -221,9 +235,9 @@ function extractError(context: LogContext | undefined): Error | undefined {
  *  else a call site might have attached) so nothing beyond the redacted
  *  `extra` context ever reaches Sentry from an error object. */
 function cloneErrorForSentry(error: Error): Error {
-  const clone = new Error(error.message);
+  const clone = new Error(cutText(error.message));
   clone.name = error.name;
-  clone.stack = error.stack;
+  clone.stack = cutText(error.stack);
   return clone;
 }
 
@@ -270,16 +284,18 @@ function log(level: LogLevel, message: string, context?: LogContext): void {
   try {
     const originalError = extractError(context);
     const redacted = redactContext(context);
+    // R70: the message can quote a stored file's address too.
+    const safeMessage = cutText(message);
 
-    writeToConsole(level, message, redacted);
+    writeToConsole(level, safeMessage, redacted);
 
     if ((level === "warn" || level === "error") && isSentryEnabled()) {
-      forwardToSentry(level, message, redacted, originalError);
+      forwardToSentry(level, safeMessage, redacted, originalError);
     }
   } catch {
     // Last resort — never propagate a logging failure to the caller's catch.
     try {
-      console.error(message);
+      console.error(cutText(message));
     } catch {
       /* nothing more we can safely do */
     }
@@ -293,7 +309,8 @@ function log(level: LogLevel, message: string, context?: LogContext): void {
  * Redaction (SEC-1) and Sentry forwarding are both handled internally — call
  * sites never need to sanitize context themselves before logging, though
  * they still must never pass a raw secret as the top-level `message` string
- * (redaction only inspects `context` keys, not string contents).
+ * (redaction of secrets only inspects `context` keys; only a stored file's
+ * address is cut from string contents, wherever it stands).
  */
 export const logger = {
   debug(message: string, context?: LogContext): void {

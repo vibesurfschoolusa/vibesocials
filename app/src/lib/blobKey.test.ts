@@ -105,6 +105,13 @@ describe("blobKeyLead", () => {
     expect(blobKeyLead("covers/ws_1/1730000000000-ab12cd34-Maria.jpg")).toBe("covers/ws_1/1730000000000-ab12cd34");
   });
 
+  it("a key that is only a lead has that lead, so a cut address is stable", () => {
+    expect(blobKeyLead("1730000000000-ab12cd34")).toBe("1730000000000-ab12cd34");
+    expect(blobKeyLead("ul/link_A-1/0123456789abcdef")).toBe("ul/link_A-1/0123456789abcdef");
+    expect(blobKeyLead("covers/ws_1/1730000000000-ab12cd34")).toBe("covers/ws_1/1730000000000-ab12cd34");
+    expect(blobKeyLead("1730000000000-abcdefghijkl")).toBeNull();
+  });
+
   it("is null for a key with no lead", () => {
     expect(blobKeyLead("logos/0123456789abcdef0123456789abcdef.png")).toBeNull();
     expect(blobKeyLead("Maria.png")).toBeNull();
@@ -180,6 +187,23 @@ describe("cutBlobUrls", () => {
     );
   });
 
+  // The logger cuts a message and Sentry cuts it again, so a cut address must cut to itself.
+  it("a cut address cuts to itself, every shape, with a closing full stop too", () => {
+    for (const key of [
+      "1730000000000-ab12cd34-Maria.jpg",
+      "1730000000000-ab-Maria.jpg",
+      "ul/link_A-1/0123456789abcdef-Maria.jpg",
+      "covers/ws_1/1730000000000-ab12cd34-Maria.jpg",
+      "logos/0123456789abcdef0123456789abcdef.png",
+      "Maria.png",
+      "",
+    ]) {
+      const once = cutBlobUrls(`see https://${HOST}/${key}?x=1.`);
+      expect(cutBlobUrls(once), key).toBe(once);
+      expect(once).not.toContain("Maria");
+    }
+  });
+
   it("leaves every text with no blob URL exactly as it is", () => {
     for (const text of [
       "",
@@ -193,3 +217,4 @@ describe("cutBlobUrls", () => {
       expect(cutBlobUrls(text), text).toBe(text);
     }
   });
+});

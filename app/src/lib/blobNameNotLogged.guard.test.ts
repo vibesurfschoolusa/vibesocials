@@ -173,7 +173,10 @@ function fill(unit: string, size: number): string {
 
 const BLOB = ".blob.vercel-storage.com";
 const STORE = `abc123.public${BLOB}`;
-const CRAFTED: Record<string, (size: number) => string> = {
+// One real blob URL leads every input, so the cut's quick look for the blob host
+// finds it and the pattern really runs over the crafted text after it.
+const LEAD_URL = `https://${STORE}/1730000000000-ab12cd34-${NAME}.jpg `;
+const CRAFTED_RUNS: Record<string, (size: number) => string> = {
   "many https:// each with a long host run": (size) => fill(`https://${"a".repeat(300)}`, size),
   "many https:// with a host run and no slash": (size) => fill(`https://${"a-".repeat(150)}`, size),
   "one https:// and a long run of the blob host": (size) => `https://${fill(BLOB, size)}`,
@@ -189,7 +192,11 @@ const CRAFTED: Record<string, (size: number) => string> = {
   "many urls with names": (size) => fill(`https://${STORE}/1730000000000-ab12cd34-${NAME}.jpg `, size),
 };
 
-const growthMessage = (name: string, sizes: readonly number[], ms: number[]) =>
+const CRAFTED: Record<string, (size: number) => string> = Object.fromEntries(
+  Object.entries(CRAFTED_RUNS).map(([name, at]) => [name, (size: number) => `${LEAD_URL}${at(size)}`]),
+);
+
+const growthMessage =(name: string, sizes: readonly number[], ms: number[]) =>
   `${name}: ${ms.map((value) => `${value.toFixed(1)} ms`).join(" -> ")} at ${sizes.join(", ")}`;
 
 /** Where `helper` grew over 3x at two size steps and cost over `materialMs` at the largest one. */

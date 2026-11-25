@@ -13,6 +13,13 @@
 // So nothing about an outgoing URL beyond scheme, host and path reaches Sentry, and an
 // upload URL loses its path as well. These helpers are pure and edge-safe (only `URL`),
 // and are wired into `Sentry.init` in `instrumentation.ts`.
+//
+// R70: a stored file's address (<id>.public.blob.vercel-storage.com/<ms>-<random>-<name>)
+// ends in the customer's file name, and every publish downloads one, so a blob URL
+// keeps only its host and the key's lead (see blobKey.ts), in the URL helpers here
+// and, through redactString, in every string the one hook walks.
+
+import { blobKeyLead, cutBlobUrls, isBlobHost } from "./blobKey";
 
 /** What `redactOutgoingUrl` returns for something that is not an absolute URL. */
 export const UNPARSEABLE_URL = "[unparseable-url]";
@@ -35,10 +42,17 @@ function isUploadUrl(url: URL): boolean {
   return UPLOAD_HOST.test(url.hostname) || isUploadPath(url.pathname);
 }
 
+/** A stored file's path cut to its lead ({@link blobKeyLead}), or {@link REDACTED_PATH} when it has none. `path` starts with "/". */
+function blobPath(path: string): string {
+  const lead = blobKeyLead(path.slice(1));
+  return lead ? `/${lead}` : REDACTED_PATH;
+}
+
 /**
  * `url` without credentials, query or fragment: `scheme://host[:port]/path`. The path
- * of an upload URL (see {@link isUploadUrl}) is replaced by {@link REDACTED_PATH}. A
- * string that is not an absolute URL gives {@link UNPARSEABLE_URL}.
+ * of an upload URL (see {@link isUploadUrl}) is replaced by {@link REDACTED_PATH}, and
+ * a stored file's path is cut to the key's lead (R70: the rest is the customer's file
+ * name). A string that is not an absolute URL gives {@link UNPARSEABLE_URL}.
  */
 export function redactOutgoingUrl(url: string): string {
   let parsed: URL;
@@ -48,6 +62,7 @@ export function redactOutgoingUrl(url: string): string {
     return UNPARSEABLE_URL;
   }
   if (!parsed.host) return UNPARSEABLE_URL;
+  if (isBlobHost(parsed.hostname)) return `${parsed.protocol}//${parsed.host}${blobPath(parsed.pathname)}`;
   return `${parsed.protocol}//${parsed.host}${isUploadUrl(parsed) ? REDACTED_PATH : parsed.pathname}`;
 }
 
@@ -58,10 +73,11 @@ function redactUrlsIn(text: string): string {
   return text.replace(URL_IN_TEXT, (match) => redactOutgoingUrl(match));
 }
 
-/** `http.target` / `url.path`: a path with a query. The query goes; an upload path is redacted. */
-function redactTarget(target: string, hostIsUpload: boolean): string {
+/** `http.target` / `url.path`: a path with a query. The query goes; an upload path is redacted; a stored file's path is cut to its lead. */
+function redactTarget(target: string, hostIsUpload: boolean, hostIsBlob: boolean): string {
   const end = target.search(/[?#]/);
   const path = end === -1 ? target : target.slice(0, end);
+  if (hostIsBlob) return blobPath(path);
   return hostIsUpload || isUploadPath(path) ? REDACTED_PATH : path;
 }
 
@@ -127,10 +143,13 @@ export function redactOutgoingSpan<T extends SpanLike>(span: T): T {
   const data = { ...span.data };
   const absolute = SPAN_URL_KEYS.map((key) => data[key]).find((value): value is string => typeof value === "string");
   let hostIsUpload = false;
+  // The server address names the host when the span has no absolute URL (R70).
+  let hostIsBlob = ["server.address", "url.domain"].some((key) => typeof data[key] === "string" && isBlobHost(data[key]));
   if (absolute !== undefined) {
     try {
       const parsed = new URL(absolute);
       hostIsUpload = UPLOAD_HOST.test(parsed.hostname);
+      hostIsBlob = hostIsBlob || isBlobHost(parsed.hostname);
     } catch {
       // Unreadable: redactOutgoingUrl marks it below.
     }
@@ -140,7 +159,7 @@ export function redactOutgoingSpan<T extends SpanLike>(span: T): T {
     if (typeof data[key] === "string") data[key] = redactOutgoingUrl(data[key]);
   }
   for (const key of SPAN_TARGET_KEYS) {
-    if (typeof data[key] === "string") data[key] = redactTarget(data[key], hostIsUpload);
+    if (typeof data[key] === "string") data[key] = redactTarget(data[key], hostIsUpload, hostIsBlob);
   }
   for (const key of SPAN_QUERY_KEYS) delete data[key];
 
@@ -336,9 +355,18 @@ function decodeStructure(text: string): string {
   return text.replace(STRUCTURE_ESCAPE, (_escape, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
+/**
+ * R70: every blob URL in `text` cut to its host and lead (blobKey.ts). A cut
+ * mark that ends the text stays out of the URL's path, so it survives.
+ */
+function cutBlobUrlsBeforeMark(text: string): string {
+  if (!text.endsWith(CUT_MARK)) return cutBlobUrls(text);
+  return `${cutBlobUrls(text.slice(0, -CUT_MARK.length))}${CUT_MARK}`;
+}
+
 /** `text` through redactLinkTokens, and decoded first when only the decoded form shows a token. */
 function redactString(input: string): string {
-  const text = cutLong(input);
+  const text = cutBlobUrlsBeforeMark(cutLong(input));
   // A bare query string (an event's request.query_string) has no "?" for QUERY_VALUE to start at.
   if (BARE_QUERY.test(text)) return redactQueryValues(`?${text}`).slice(1);
   const redacted = redactLinkTokens(text);
