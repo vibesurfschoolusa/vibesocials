@@ -30,7 +30,7 @@ export function isBlobHost(host: string): boolean {
 }
 
 /** The host of a Vercel Blob URL, as a pattern: "[A-Za-z0-9.-]*" cannot cross a "/", so each "https://" scans its own run. */
-const BLOB_HOST = String.raw`(?:[A-Za-z0-9.-]*\.)?blob\.vercel-storage\.com(?:\.(?=\/))?(?::\d{1,5})?`;
+const BLOB_HOST = String.raw`(?:[A-Za-z0-9.-]*\.)?blob\.vercel-storage\.com(?:\.(?=\\?\/))?(?::\d{1,5})?`;
 
 /**
  * A Vercel Blob URL in a text: scheme, host, then the path up to whitespace, a
@@ -38,9 +38,13 @@ const BLOB_HOST = String.raw`(?:[A-Za-z0-9.-]*\.)?blob\.vercel-storage\.com(?:\.
  * holds none of them), then a query or fragment if there is one. The scheme is
  * required (without it every letter of a long word would be a start). Each match
  * ends where the next scan starts, so a text of any length is one pass.
+ *
+ * Every slash may be written "\/", as a Graph-style API writes JSON (PHP style).
+ * A path segment holds no "/" or "\", and each one starts with its own separator,
+ * so the segments cannot be split in two ways.
  */
 const BLOB_URL = new RegExp(
-  String.raw`(https?:\/\/)(${BLOB_HOST})(?![A-Za-z0-9.-])(\/\[redacted\]|\/[^\s?#"'<>\\()\[\]{},;]*)?([?#][^\s"'<>\\]*)?`,
+  String.raw`(https?:\\?\/\\?\/)(${BLOB_HOST})(?![A-Za-z0-9.-])((?:\\?\/(?:\[redacted\]|[^\s?#"'<>\\()\[\]{},;\/]*))+)?([?#](?:[^\s"'<>\\]|\\\/)*)?`,
   "gi",
 );
 const BLOB_HOST_IN_TEXT = /blob\.vercel-storage\.com/i;
@@ -52,20 +56,26 @@ const BLOB_HOST_IN_TEXT = /blob\.vercel-storage\.com/i;
  * customer's file name, so any text that quotes a stored file's address (a
  * provider's reply that echoes the image URL it could not fetch, a fetch URL) is
  * cut here once, at the logger and at Sentry, instead of at each call site. A
- * full stop or colon that ended the URL in a sentence is kept. A cut URL cuts to
+ * full stop or colon that ended the URL in a sentence is kept. A URL written with
+ * escaped slashes ("https:\/\/host\/key", a Graph-style JSON body) is cut the
+ * same way and stays escaped. A cut URL cuts to
  * itself, so the logger and Sentry may both run it. Text with no blob
  * URL comes back as it was. Pure, edge-safe and linear.
  */
 export function cutBlobUrls(text: string): string {
   if (!BLOB_HOST_IN_TEXT.test(text)) return text;
   return text.replace(BLOB_URL, (_match, scheme: string, host: string, path: string | undefined, rest: string | undefined) => {
-    const whole = path ?? "";
+    const raw = path ?? "";
+    // The escape style of the URL is kept: its slashes are written "\/" if any of them were.
+    const slash = scheme.includes("\\") || raw.includes("\\") ? "\\/" : "/";
+    const whole = raw.replace(/\\\//g, "/");
     // Walked from the end, not matched with /[.:!]+$/, which restarts at every dot of a run.
     let end = whole.length;
     while (rest === undefined && end > 0 && ".:!".includes(whole[end - 1])) end -= 1;
     const key = whole.slice(1, Math.max(end, 1));
     const tail = rest === undefined ? whole.slice(end) : "";
-    return `${scheme}${host}/${blobKeyLead(key) ?? "[redacted]"}${tail}`;
+    const lead = (blobKeyLead(key) ?? "[redacted]").replaceAll("/", slash);
+    return `${scheme}${host}${slash}${lead}${tail}`;
   });
 }
 
