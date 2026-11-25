@@ -942,3 +942,126 @@ describe("link paths anywhere in the text", () => {
     }
   });
 });
+
+// R70 BF2 (the cure): a stored file's address ends in the customer's file name,
+// so a blob-store URL keeps only its host and the key's lead, in every place the
+// one hook reaches.
+describe("a stored file's name never reaches Sentry", () => {
+  const HOST = "abc123.public.blob.vercel-storage.com";
+  const URL_WITH_NAME = `https://${HOST}/1730000000000-ab12cd34-Maria_passport.jpg`;
+
+  describe("redactOutgoingUrl", () => {
+    it("cuts a blob URL to the host and the key's lead, query gone", () => {
+      expect(redactOutgoingUrl(`${URL_WITH_NAME}?download=1`)).toBe(`https://${HOST}/1730000000000-ab12cd34`);
+    });
+
+    it("cuts a short random part the same way", () => {
+      expect(redactOutgoingUrl(`https://${HOST}/1730000000000-ab-Maria_passport.jpg`)).toBe(`https://${HOST}/1730000000000-ab`);
+    });
+
+    it("keeps ul/<link>/<16 hex> and covers/<ws>/<ms>-<random>", () => {
+      expect(redactOutgoingUrl(`https://${HOST}/ul/link_A-1/0123456789abcdef-name.jpg`)).toBe(
+        `https://${HOST}/ul/link_A-1/0123456789abcdef`,
+      );
+      expect(redactOutgoingUrl(`https://${HOST}/covers/ws_1/1730000000000-ab12cd34-name.jpg`)).toBe(
+        `https://${HOST}/covers/ws_1/1730000000000-ab12cd34`,
+      );
+    });
+
+    it("a logo has no lead: host and /[redacted]", () => {
+      expect(redactOutgoingUrl(`https://${HOST}/logos/0123456789abcdef0123456789abcdef.png`)).toBe(`https://${HOST}/[redacted]`);
+    });
+
+    it("a private store host is cut the same way", () => {
+      expect(redactOutgoingUrl("https://abc123.private.blob.vercel-storage.com/1730000000000-ab12cd34-Maria_passport.jpg")).toBe(
+        "https://abc123.private.blob.vercel-storage.com/1730000000000-ab12cd34",
+      );
+    });
+
+    it("a non-blob URL keeps scheme, host and path, and an upload URL is still /[redacted]", () => {
+      expect(redactOutgoingUrl("https://blob.example.com/1730000000000-ab12cd34-name.jpg?x=1")).toBe(
+        "https://blob.example.com/1730000000000-ab12cd34-name.jpg",
+      );
+      expect(redactOutgoingUrl("https://open-upload.tiktokapis.com/video/?upload_id=1")).toBe("https://open-upload.tiktokapis.com/[redacted]");
+    });
+  });
+
+  describe("an http.client span", () => {
+    it("holds the name in no field", () => {
+      const span = redactOutgoingSpan({
+        op: "http.client",
+        description: `GET ${URL_WITH_NAME}`,
+        data: {
+          url: `${URL_WITH_NAME}?x=1`,
+          "url.full": URL_WITH_NAME,
+          "http.url": URL_WITH_NAME,
+          "http.target": "/1730000000000-ab12cd34-Maria_passport.jpg?x=1",
+          "url.path": "/1730000000000-ab12cd34-Maria_passport.jpg",
+          "http.method": "GET",
+        },
+      });
+      expect(JSON.stringify(span)).not.toContain("Maria_passport");
+      expect(span.description).toBe(`GET https://${HOST}/1730000000000-ab12cd34`);
+      expect(span.data["http.target"]).toBe("/1730000000000-ab12cd34");
+      expect(span.data["url.path"]).toBe("/1730000000000-ab12cd34");
+      expect(span.data.url).toBe(`https://${HOST}/1730000000000-ab12cd34`);
+    });
+
+    it("a target with no lead is /[redacted]; a non-blob target keeps its path", () => {
+      const noLead = redactOutgoingSpan({
+        op: "http.client",
+        data: { url: `https://${HOST}/logos/0123456789abcdef0123456789abcdef.png`, "http.target": "/logos/0123456789abcdef0123456789abcdef.png" },
+      });
+      expect(noLead.data["http.target"]).toBe("/[redacted]");
+      const other = redactOutgoingSpan({
+        op: "http.client",
+        data: { url: "https://api.example.com/v1/items", "http.target": "/v1/items?x=1" },
+      });
+      expect(other.data["http.target"]).toBe("/v1/items");
+    });
+  });
+
+  describe("redactForSentry", () => {
+    it("a fetch breadcrumb (data.url and message) loses the name", () => {
+      const out = redactForSentry({
+        category: "fetch",
+        message: `GET ${URL_WITH_NAME}`,
+        data: { url: `${URL_WITH_NAME}?x=1`, method: "GET", status_code: 200 },
+      });
+      expect(JSON.stringify(out)).not.toContain("Maria_passport");
+      expect(out.data.url).toBe(`https://${HOST}/1730000000000-ab12cd34`);
+    });
+
+    it("a console breadcrumb that quotes the blob URL loses the name", () => {
+      const out = redactForSentry({
+        category: "console",
+        level: "error",
+        message: `Instagram could not fetch "${URL_WITH_NAME}" (code 9004)`,
+        data: { arguments: [`could not fetch ${URL_WITH_NAME}.`, { body: `{"url":"${URL_WITH_NAME}"}` }] },
+      });
+      expect(JSON.stringify(out)).not.toContain("Maria_passport");
+      expect(out.message).toBe(`Instagram could not fetch "https://${HOST}/1730000000000-ab12cd34" (code 9004)`);
+    });
+
+    it("an exception value, a message and a transaction name lose the name", () => {
+      const out = redactForSentry({
+        message: `failed ${URL_WITH_NAME}`,
+        transaction: `GET ${URL_WITH_NAME}`,
+        exception: { values: [{ type: "Error", value: `fetch ${URL_WITH_NAME} failed` }] },
+        request: { url: `${URL_WITH_NAME}?x=1` },
+      });
+      expect(JSON.stringify(out)).not.toContain("Maria_passport");
+    });
+
+    it("keeps the cut mark of a long text and still cuts the name before it", () => {
+      const out = redactForSentry(`${"x ".repeat(2040)}${URL_WITH_NAME}`);
+      expect(out).not.toContain("Maria_passport");
+      const long = redactForSentry(`https://${HOST}/1730000000000-ab12cd34-${"M".repeat(MAX_REDACTED_LENGTH)}`);
+      expect(long).toBe(`https://${HOST}/1730000000000-ab12cd34${CUT_MARK}`);
+    });
+
+    it("leaves text with no blob URL as it was", () => {
+      expect(redactForSentry("GET https://api.example.com/v1/Maria_passport.jpg")).toBe("GET https://api.example.com/v1/Maria_passport.jpg");
+    });
+  });
+});

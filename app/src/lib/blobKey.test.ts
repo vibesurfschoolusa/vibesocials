@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { blobLogRef, generateBlobKey, isSignedInUploadKey, uploadSizePayload } from "./blobKey";
+import { blobKeyLead, blobLogRef, cutBlobUrls, generateBlobKey, isBlobHost, isSignedInUploadKey, uploadSizePayload } from "./blobKey";
 
 function file(name: string): File {
   return new File(["x"], name, { type: "image/jpeg" });
@@ -94,3 +94,102 @@ describe("uploadSizePayload", () => {
     expect(JSON.parse(uploadSizePayload(new File(["abc"], "a.jpg")))).toEqual({ size: 3 });
   });
 });
+
+// R70 BF2 (the cure): the key ends in the customer's file name, so any text that
+// quotes a stored file's address is cut to the host and the key's lead.
+describe("blobKeyLead", () => {
+  it("is the same lead blobLogRef keeps, for the three key shapes", () => {
+    expect(blobKeyLead("1730000000000-ab12cd34-Maria_passport.jpg")).toBe("1730000000000-ab12cd34");
+    expect(blobKeyLead("1730000000000-k3j-Maria.jpg")).toBe("1730000000000-k3j");
+    expect(blobKeyLead("ul/link_A-1/0123456789abcdef-Maria.mp4")).toBe("ul/link_A-1/0123456789abcdef");
+    expect(blobKeyLead("covers/ws_1/1730000000000-ab12cd34-Maria.jpg")).toBe("covers/ws_1/1730000000000-ab12cd34");
+  });
+
+  it("is null for a key with no lead", () => {
+    expect(blobKeyLead("logos/0123456789abcdef0123456789abcdef.png")).toBeNull();
+    expect(blobKeyLead("Maria.png")).toBeNull();
+    expect(blobKeyLead("")).toBeNull();
+  });
+});
+
+describe("isBlobHost", () => {
+  it("accepts the store hosts and the bare blob host, and nothing that only looks like it", () => {
+    for (const host of [
+      "abc123.public.blob.vercel-storage.com",
+      "abc123.private.blob.vercel-storage.com",
+      "abc123.blob.vercel-storage.com",
+      "blob.vercel-storage.com",
+      "ABC123.PUBLIC.BLOB.VERCEL-STORAGE.COM",
+    ]) {
+      expect(isBlobHost(host), host).toBe(true);
+    }
+    for (const host of ["blob.example.com", "xblob.vercel-storage.com", "blob.vercel-storage.com.evil.test", "vercel-storage.com", ""]) {
+      expect(isBlobHost(host), host).toBe(false);
+    }
+  });
+});
+
+describe("cutBlobUrls", () => {
+  const HOST = "abc123.public.blob.vercel-storage.com";
+
+  it("cuts a blob URL to scheme, host and lead, and the query and fragment go", () => {
+    expect(cutBlobUrls(`https://${HOST}/1730000000000-ab12cd34-Maria_passport.jpg?download=1#x`)).toBe(
+      `https://${HOST}/1730000000000-ab12cd34`,
+    );
+  });
+
+  it("cuts a short random part the same way", () => {
+    expect(cutBlobUrls(`https://${HOST}/1730000000000-ab-Maria_passport.jpg`)).toBe(`https://${HOST}/1730000000000-ab`);
+    expect(cutBlobUrls(`https://${HOST}/1730000000000--Maria_passport.jpg`)).toBe(`https://${HOST}/1730000000000-`);
+  });
+
+  it("keeps the folder of an upload-link file and of a cover", () => {
+    expect(cutBlobUrls(`https://${HOST}/ul/link_A-1/0123456789abcdef-Maria.jpg`)).toBe(`https://${HOST}/ul/link_A-1/0123456789abcdef`);
+    expect(cutBlobUrls(`http://${HOST}/covers/ws_1/1730000000000-ab12cd34-Maria.jpg`)).toBe(
+      `http://${HOST}/covers/ws_1/1730000000000-ab12cd34`,
+    );
+  });
+
+  it("a path with no lead becomes /[redacted], and so does a bare host", () => {
+    expect(cutBlobUrls(`https://${HOST}/logos/0123456789abcdef0123456789abcdef.png`)).toBe(`https://${HOST}/[redacted]`);
+    expect(cutBlobUrls(`https://${HOST}/Maria.png`)).toBe(`https://${HOST}/[redacted]`);
+    expect(cutBlobUrls(`https://${HOST}`)).toBe(`https://${HOST}/[redacted]`);
+  });
+
+  it("cuts a private store, a bare store host and the bare blob host", () => {
+    expect(cutBlobUrls("https://abc123.private.blob.vercel-storage.com/1730000000000-ab12cd34-Maria.jpg")).toBe(
+      "https://abc123.private.blob.vercel-storage.com/1730000000000-ab12cd34",
+    );
+    expect(cutBlobUrls("https://abc123.blob.vercel-storage.com/1730000000000-ab12cd34-Maria.jpg")).toBe(
+      "https://abc123.blob.vercel-storage.com/1730000000000-ab12cd34",
+    );
+    expect(cutBlobUrls("https://blob.vercel-storage.com/Maria.jpg")).toBe("https://blob.vercel-storage.com/[redacted]");
+  });
+
+  it("cuts every URL in a text and leaves the words around them", () => {
+    const text = `Instagram could not fetch "https://${HOST}/1730000000000-ab12cd34-Maria_passport.jpg" (and https://${HOST}/ul/l1/0123456789abcdef-Lopez.jpg), try again.`;
+    const out = cutBlobUrls(text);
+    expect(out).toBe(
+      `Instagram could not fetch "https://${HOST}/1730000000000-ab12cd34" (and https://${HOST}/ul/l1/0123456789abcdef), try again.`,
+    );
+  });
+
+  it("keeps a closing full stop after the URL", () => {
+    expect(cutBlobUrls(`could not fetch https://${HOST}/1730000000000-ab12cd34-Maria.jpg.`)).toBe(
+      `could not fetch https://${HOST}/1730000000000-ab12cd34.`,
+    );
+  });
+
+  it("leaves every text with no blob URL exactly as it is", () => {
+    for (const text of [
+      "",
+      "plain text with Maria_passport.jpg",
+      "https://blob.example.com/1730000000000-ab12cd34-Maria.jpg?x=1#y",
+      "https://abc.blob.vercel-storage.com.evil.test/Maria.jpg",
+      "https://xblob.vercel-storage.com/Maria.jpg",
+      "abc.public.blob.vercel-storage.com/1730000000000-ab12cd34-Maria.jpg",
+      "https://",
+    ]) {
+      expect(cutBlobUrls(text), text).toBe(text);
+    }
+  });

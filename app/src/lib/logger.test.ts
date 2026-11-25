@@ -356,3 +356,75 @@ describe("Sentry env-gate", () => {
     expect(() => logger.error("[Test] bigint context", { count: BigInt("9007199254740993") })).not.toThrow();
   });
 });
+
+// R70 BF2 (the cure): a stored file's address ends in the customer's file name,
+// so a logger call never prints or forwards one, whichever field or message
+// quotes it (a provider's reply can echo the image URL it could not fetch).
+describe("a stored file's name never leaves the logger", () => {
+  const HOST = "abc123.public.blob.vercel-storage.com";
+  const URL_WITH_NAME = `https://${HOST}/1730000000000-ab12cd34-Maria_passport.jpg`;
+  const CUT = `https://${HOST}/1730000000000-ab12cd34`;
+
+  it("cuts a string in the context, at any depth, from the console and from Sentry", () => {
+    vi.stubEnv("SENTRY_DSN", "https://public@o0.ingest.sentry.io/1");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    logger.error("x", {
+      body: `provider said: could not fetch ${URL_WITH_NAME} (code 9004)`,
+      nested: { list: [{ reply: `{"url":"${URL_WITH_NAME}"}` }] },
+    });
+
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("Maria_passport");
+    expect(JSON.stringify(captureMessageMock.mock.calls)).not.toContain("Maria_passport");
+    const [, context] = errorSpy.mock.calls[0] as [string, { body: string }];
+    expect(context.body).toBe(`provider said: could not fetch ${CUT} (code 9004)`);
+  });
+
+  it("cuts the message, on the console and in Sentry's captureMessage", () => {
+    vi.stubEnv("SENTRY_DSN", "https://public@o0.ingest.sentry.io/1");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    logger.error(`[Test] could not fetch ${URL_WITH_NAME}`);
+
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("Maria_passport");
+    expect(captureMessageMock).toHaveBeenCalledWith(`[Test] could not fetch ${CUT}`, { level: "error", extra: undefined });
+  });
+
+  it("cuts the production JSON line too", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    logger.error(`could not fetch ${URL_WITH_NAME}`, { body: URL_WITH_NAME });
+
+    const [line] = errorSpy.mock.calls[0] as [string];
+    expect(line).not.toContain("Maria_passport");
+    expect(JSON.parse(line)).toMatchObject({ message: `could not fetch ${CUT}`, context: { body: CUT } });
+  });
+
+  it("cuts an Error's message and stack, on the console and in the clone Sentry gets", () => {
+    vi.stubEnv("SENTRY_DSN", "https://public@o0.ingest.sentry.io/1");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const error = new Error(`fetch ${URL_WITH_NAME} failed`);
+    error.stack = `Error: fetch ${URL_WITH_NAME} failed\n    at job (file.ts:1:1)`;
+
+    logger.error("x", { error });
+
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("Maria_passport");
+    const [forwarded, hint] = captureExceptionMock.mock.calls[0] as [Error, unknown];
+    expect(forwarded.message).toBe(`fetch ${CUT} failed`);
+    expect(forwarded.stack).not.toContain("Maria_passport");
+    expect(forwarded.stack).toContain("at job (file.ts:1:1)");
+    expect(JSON.stringify(hint)).not.toContain("Maria_passport");
+  });
+
+  it("leaves every other string byte for byte as it was", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const message = "[Test] failed: https://blob.example.com/1730000000000-ab12cd34-name.jpg?x=1#y  ";
+    const context = { a: "plain  text\n", b: ["https://api.example.com/v1/Maria.jpg"], c: 3, d: null, e: { f: "" } };
+
+    logger.error(message, context);
+
+    expect(errorSpy).toHaveBeenCalledWith(`[ERROR] ${message}`, context);
+    expect(redactContext(context)).toEqual(context);
+  });
+});
