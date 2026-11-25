@@ -8,6 +8,7 @@ import { newWorkspaceBillingData, type TrialClient } from "@/server/billing/newW
 import { billingEnabled } from "./billing";
 import { prisma } from "./db";
 import { signedOutResponse } from "./signedOutResponse";
+import { truncateUtf16AtWord } from "./truncate";
 import { ROLE_CHANGED_MESSAGE } from "./workspaceChanged";
 
 /**
@@ -132,8 +133,15 @@ export function resolveActiveMembershipId(
  */
 function personalWorkspaceName(user: Pick<User, "name" | "email">): string {
   const base = user.name && user.name !== "" ? user.name : user.email.split("@")[0];
-  return `${base}'s workspace`;
+  // R70 second reader: a local part can be 64 characters and a Google name has
+  // no cap, but every rename refuses a name over 60 (WORKSPACE_NAME_MAX_LENGTH),
+  // so the base is cut, at a word and never inside a character, to fit with the suffix.
+  return `${truncateUtf16AtWord(base, WORKSPACE_NAME_CAP - PERSONAL_SUFFIX.length)}${PERSONAL_SUFFIX}`;
 }
+
+/** The workspace name cap every create and rename route keeps (api/workspaces, api/workspaces/active). */
+const WORKSPACE_NAME_CAP = 60;
+const PERSONAL_SUFFIX = "'s workspace";
 
 /**
  * Creates a personal workspace + owner membership for `user` (design §2).

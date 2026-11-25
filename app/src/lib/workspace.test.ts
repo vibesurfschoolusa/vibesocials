@@ -294,6 +294,55 @@ describe("provisionPersonalWorkspace", () => {
     });
   });
 
+  // R70 publishing-flow/new-customer second reader: an email's local part can be
+  // 64 characters and a Google name has no cap, while every rename refuses a
+  // name over 60. The personal workspace's name fits that cap from the start.
+  describe("a long name or email still gives a name within the 60-character cap", () => {
+    async function nameFor(user: { name: string | null; email: string }): Promise<string> {
+      workspaceCreateMock.mockResolvedValue({ id: "ws-long" });
+      workspaceMemberCreateMock.mockResolvedValue({});
+      await provisionPersonalWorkspace(makeTx(), makeUser(user));
+      const call = workspaceCreateMock.mock.calls.at(-1)?.[0] as { data: { name: string } };
+      return call.data.name;
+    }
+
+    it("a 64-character local part is cut to fit", async () => {
+      const local = "a".repeat(64);
+      const name = await nameFor({ name: null, email: `${local}@example.com` });
+      expect(name).toBe(`${"a".repeat(48)}'s workspace`);
+      expect(name.length).toBeLessThanOrEqual(60);
+    });
+
+    it("a long name with spaces is cut at its last whole word", async () => {
+      const name = await nameFor({
+        name: "Maria Fernanda de los Santos Rodriguez Gutierrez Montoya",
+        email: "maria@example.com",
+      });
+      // The first 48 characters end exactly after "Gutierrez", so that word stays.
+      expect(name).toBe("Maria Fernanda de los Santos Rodriguez Gutierrez's workspace");
+      expect(name.length).toBeLessThanOrEqual(60);
+    });
+
+    it("a cut that would end inside a word drops that word", async () => {
+      const name = await nameFor({
+        name: "Maria Fernanda de los Santos Rodriguez Valenzuela Montoya",
+        email: "maria@example.com",
+      });
+      expect(name).toBe("Maria Fernanda de los Santos Rodriguez's workspace");
+    });
+
+    it("an emoji at the cut is dropped whole, never split", async () => {
+      const name = await nameFor({ name: `${"a".repeat(47)}😀b`, email: "x@example.com" });
+      expect(name).toBe(`${"a".repeat(47)}'s workspace`);
+      expect(name).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    });
+
+    it("a name that already fits is kept as it is", async () => {
+      const fits = "b".repeat(48);
+      expect(await nameFor({ name: fits, email: "x@example.com" })).toBe(`${fits}'s workspace`);
+    });
+  });
+
   it("creates a workspace with name only (brand fields live on Workspace settings)", async () => {
     workspaceCreateMock.mockResolvedValue({ id: "ws-4" });
     workspaceMemberCreateMock.mockResolvedValue({});
