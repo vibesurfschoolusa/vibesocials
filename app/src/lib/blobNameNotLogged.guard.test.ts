@@ -55,7 +55,10 @@ function quoted(url: string): string[] {
   ];
 }
 
-const SAMPLES = URLS.flatMap(quoted);
+/** The same address as a Graph-style JSON body writes it: every slash escaped. */
+const escaped = (text: string) => text.replace(/\//g, "\\/");
+
+const SAMPLES = [...URLS, ...URLS.map(escaped)].flatMap(quoted);
 
 beforeEach(() => {
   vi.stubEnv("NODE_ENV", "test");
@@ -190,6 +193,12 @@ const CRAFTED_RUNS: Record<string, (size: number) => string> = {
   "many trailing full stops": (size) => `https://${STORE}/${fill("a.", 10)}${".".repeat(size)}`,
   "many queries and fragments": (size) => fill(`https://${STORE}/k?${"a=b&".repeat(20)}#f `, size),
   "many urls with names": (size) => fill(`https://${STORE}/1730000000000-ab12cd34-${NAME}.jpg `, size),
+  "many escaped https:\\/\\/ each with a long host run": (size) => fill(`https:\\/\\/${"a".repeat(300)}`, size),
+  "many escaped blob hosts with no lead": (size) => fill(`https:\\/\\/${STORE}`, size),
+  "an escaped host and a long run of escaped slashes": (size) => `https:\\/\\/${STORE}${fill("\\/", size)}`,
+  "an escaped host and many escaped segments with no lead": (size) => `https:\\/\\/${STORE}${fill("\\/x", size)}`,
+  "many slashes and backslashes": (size) => `https://${STORE}${fill("\\/\\", size)}`,
+  "many escaped urls with names": (size) => fill(`https:\\/\\/${STORE}\\/ul\\/l1\\/0123456789abcdef-${NAME}.jpg `, size),
 };
 
 const CRAFTED: Record<string, (size: number) => string> = Object.fromEntries(

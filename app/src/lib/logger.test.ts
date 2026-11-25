@@ -417,6 +417,19 @@ describe("a stored file's name never leaves the logger", () => {
     expect(JSON.stringify(hint)).not.toContain("Maria_passport");
   });
 
+  it("cuts an address written with escaped slashes (a Graph-style JSON body)", () => {
+    vi.stubEnv("SENTRY_DSN", "https://public@o0.ingest.sentry.io/1");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const body = String.raw`{"error":{"url":"https:\/\/${HOST}\/1730000000000-ab12cd34-Maria_passport.jpg"}}`;
+
+    logger.error("x", { body });
+
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("Maria_passport");
+    expect(JSON.stringify(captureMessageMock.mock.calls)).not.toContain("Maria_passport");
+    const [, context] = errorSpy.mock.calls[0] as [string, { body: string }];
+    expect(context.body).toBe(String.raw`{"error":{"url":"https:\/\/${HOST}\/1730000000000-ab12cd34"}}`);
+  });
+
   it("leaves every other string byte for byte as it was", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const message = "[Test] failed: https://blob.example.com/1730000000000-ab12cd34-name.jpg?x=1#y  ";

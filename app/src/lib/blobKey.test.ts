@@ -204,6 +204,52 @@ describe("cutBlobUrls", () => {
     }
   });
 
+  // R70 lead follow-up: a Graph-style API writes JSON with escaped slashes (PHP style).
+  describe("a URL whose slashes are written as \\/", () => {
+    const esc = (text: string) => text.replace(/\//g, "\\/");
+    const KEYS: Array<[string, string]> = [
+      ["1730000000000-ab12cd34-Maria_passport.jpg", "1730000000000-ab12cd34"],
+      ["ul/link_A-1/0123456789abcdef-Maria_passport.jpg", "ul/link_A-1/0123456789abcdef"],
+      ["covers/ws_1/1730000000000-ab12cd34-Maria_passport.jpg", "covers/ws_1/1730000000000-ab12cd34"],
+      ["logos/0123456789abcdef0123456789abcdef.png", "[redacted]"],
+    ];
+
+    it("is cut to its host and lead, or /[redacted], and keeps the escape style", () => {
+      for (const [key, lead] of KEYS) {
+        const out = cutBlobUrls(esc(`https://${HOST}/${key}?download=1`));
+        expect(out, key).toBe(esc(`https://${HOST}/${lead}`));
+        expect(out).not.toContain("Maria_passport");
+      }
+    });
+
+    it("is cut inside a JSON string, with the text around it kept", () => {
+      const json = String.raw`{"error":{"message":"could not fetch","url":"https:\/\/${HOST}\/ul\/link_A-1\/0123456789abcdef-Maria_passport.jpg","code":9004}}`;
+      expect(cutBlobUrls(json)).toBe(
+        String.raw`{"error":{"message":"could not fetch","url":"https:\/\/${HOST}\/ul\/link_A-1\/0123456789abcdef","code":9004}}`,
+      );
+    });
+
+    it("cuts one plain URL and one escaped URL in the same text", () => {
+      const plain = `https://${HOST}/1730000000000-ab12cd34-Maria_passport.jpg`;
+      const out = cutBlobUrls(`a ${plain} b ${esc(plain)} c`);
+      expect(out).toBe(`a https://${HOST}/1730000000000-ab12cd34 b ${esc(`https://${HOST}/1730000000000-ab12cd34`)} c`);
+    });
+
+    it("a cut escaped URL cuts to itself, with a closing full stop too", () => {
+      for (const [key] of KEYS) {
+        const once = cutBlobUrls(`see ${esc(`https://${HOST}/${key}`)}.`);
+        expect(cutBlobUrls(once), key).toBe(once);
+        expect(once.endsWith("."), key).toBe(true);
+      }
+    });
+
+    it("a bare escaped host, and a non-blob escaped URL left alone", () => {
+      expect(cutBlobUrls(esc(`https://${HOST}`))).toBe(esc(`https://${HOST}/[redacted]`));
+      const other = esc("https://blob.example.com/1730000000000-ab12cd34-Maria.jpg");
+      expect(cutBlobUrls(other)).toBe(other);
+    });
+  });
+
   it("leaves every text with no blob URL exactly as it is", () => {
     for (const text of [
       "",

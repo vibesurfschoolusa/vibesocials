@@ -1060,6 +1060,18 @@ describe("a stored file's name never reaches Sentry", () => {
       expect(long).toBe(`https://${HOST}/1730000000000-ab12cd34${CUT_MARK}`);
     });
 
+    it("an address written with escaped slashes, in a JSON string, loses the name", () => {
+      const body = String.raw`{"url":"https:\/\/${HOST}\/covers\/ws_1\/1730000000000-ab12cd34-Maria_passport.jpg"}`;
+      const out = redactForSentry({
+        message: body,
+        breadcrumbs: [{ category: "console", message: body, data: { arguments: [body] } }],
+        extra: { body },
+      });
+      expect(JSON.stringify(out)).not.toContain("Maria_passport");
+      expect(out.message).toBe(String.raw`{"url":"https:\/\/${HOST}\/covers\/ws_1\/1730000000000-ab12cd34"}`);
+      expect(redactForSentry(out)).toEqual(out);
+    });
+
     it("leaves text with no blob URL as it was", () => {
       expect(redactForSentry("GET https://api.example.com/v1/Maria_passport.jpg")).toBe("GET https://api.example.com/v1/Maria_passport.jpg");
     });
