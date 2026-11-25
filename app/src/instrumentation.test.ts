@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { initMock, captureRequestErrorMock } = vi.hoisted(() => ({
+const { initMock, captureRequestErrorMock, installConsoleCutMock } = vi.hoisted(() => ({
   initMock: vi.fn(),
   captureRequestErrorMock: vi.fn(),
+  installConsoleCutMock: vi.fn(),
 }));
+vi.mock("./lib/consoleCut", () => ({ installConsoleCut: installConsoleCutMock }));
 vi.mock("@sentry/nextjs", () => ({
   init: initMock,
   captureRequestError: captureRequestErrorMock,
@@ -80,6 +82,40 @@ describe("instrumentation register()", () => {
 
     expect(JSON.stringify(out)).not.toContain("SESSION-SECRET");
     expect(JSON.stringify(out)).not.toContain("upload_id");
+  });
+
+  // R70 review M1: the Vercel log is cut whether or not Sentry is on.
+  it.each(["nodejs", "edge"])("installs the console cut on the %s runtime, with a DSN and without one", async (runtime) => {
+    vi.stubEnv("NEXT_RUNTIME", runtime);
+    installConsoleCutMock.mockReset();
+
+    await register();
+    expect(installConsoleCutMock).toHaveBeenCalledTimes(1);
+    expect(installConsoleCutMock).toHaveBeenCalledWith(console);
+
+    installConsoleCutMock.mockReset();
+    vi.stubEnv("SENTRY_DSN", "");
+    await register();
+    expect(installConsoleCutMock).toHaveBeenCalledWith(console);
+    expect(initMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("installs the console cut after Sentry.init, so Sentry's own console hook sees cut arguments", async () => {
+    vi.stubEnv("NEXT_RUNTIME", "nodejs");
+    installConsoleCutMock.mockReset();
+
+    await register();
+
+    expect(initMock.mock.invocationCallOrder[0]).toBeLessThan(installConsoleCutMock.mock.invocationCallOrder[0]);
+  });
+
+  it("installs nothing on another runtime", async () => {
+    vi.stubEnv("NEXT_RUNTIME", "");
+    installConsoleCutMock.mockReset();
+
+    await register();
+
+    expect(installConsoleCutMock).not.toHaveBeenCalled();
   });
 
   it("does nothing without a DSN", async () => {

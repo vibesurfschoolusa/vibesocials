@@ -127,10 +127,13 @@ describe("isBlobHost", () => {
       "abc123.blob.vercel-storage.com",
       "blob.vercel-storage.com",
       "ABC123.PUBLIC.BLOB.VERCEL-STORAGE.COM",
+      // new URL() keeps the dot of a fully qualified host name
+      "abc123.public.blob.vercel-storage.com.",
+      "blob.vercel-storage.com.",
     ]) {
       expect(isBlobHost(host), host).toBe(true);
     }
-    for (const host of ["blob.example.com", "xblob.vercel-storage.com", "blob.vercel-storage.com.evil.test", "vercel-storage.com", ""]) {
+    for (const host of ["blob.example.com", "xblob.vercel-storage.com", "blob.vercel-storage.com.evil.test", "vercel-storage.com", "", ".", "blob.vercel-storage.com..", "x.blob.vercel-storage.com.evil."]) {
       expect(isBlobHost(host), host).toBe(false);
     }
   });

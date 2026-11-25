@@ -978,6 +978,21 @@ describe("a stored file's name never reaches Sentry", () => {
       );
     });
 
+    // new URL() keeps the trailing dot of a fully qualified host name.
+    it("a trailing-dot host is cut too, in the URL and in a span's target", () => {
+      const dotted = `https://${HOST}./1730000000000-ab12cd34-Maria_passport.jpg?x=1`;
+      expect(redactOutgoingUrl(dotted)).toBe(`https://${HOST}./1730000000000-ab12cd34`);
+      const span = redactOutgoingSpan({
+        op: "http.client",
+        description: `GET ${dotted}`,
+        data: { url: dotted, "http.target": "/1730000000000-ab12cd34-Maria_passport.jpg" },
+      });
+      expect(JSON.stringify(span)).not.toContain("Maria_passport");
+      expect(span.data["http.target"]).toBe("/1730000000000-ab12cd34");
+      const crumb = redactBreadcrumb({ category: "fetch", message: `GET ${dotted}`, data: { url: dotted } });
+      expect(JSON.stringify(crumb)).not.toContain("Maria_passport");
+    });
+
     it("a non-blob URL keeps scheme, host and path, and an upload URL is still /[redacted]", () => {
       expect(redactOutgoingUrl("https://blob.example.com/1730000000000-ab12cd34-name.jpg?x=1")).toBe(
         "https://blob.example.com/1730000000000-ab12cd34-name.jpg",
