@@ -24,7 +24,7 @@ import { withdrawSend } from "@/server/usage/usageLog";
  */
 
 /**
- * Max due jobs claimed per scan; the every-minute cadence drains any backlog.
+ * Max due jobs claimed per scan; the next scan (every 10 minutes) drains any backlog.
  *
  * 2026-11-01 scale audit (jobs H6): 1000, up from 100, so a 500-post burst is
  * claimed by ONE tick. The old two-steps-per-job dispatch made that unaffordable
@@ -65,7 +65,7 @@ export const MAX_DISPATCH_BYTES = 1_048_576;
  * blip heals within these; a job still failing after the 3rd attempt is left
  * `in_progress` for the stuck-job reconciler. Inngest step retries are deliberately
  * not used for this: their backoff, with the cron's `singleton: skip`, would stall
- * the minute-by-minute scanner.
+ * the 10-minute scanner.
  */
 export const MATERIALIZE_RETRY_DELAYS_MS = [500, 2000] as const;
 

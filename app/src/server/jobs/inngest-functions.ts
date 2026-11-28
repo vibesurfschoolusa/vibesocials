@@ -1439,13 +1439,11 @@ export const publishToAllPlatforms = inngest.createFunction(
  * references the same URL), and soft-deletes the row (`deletedAt = now`, the
  * row itself is kept for history/captions). Never-posted library uploads are exempt — see
  * `isMediaSweepEligible`. The eligibility rule is re-evaluated against fresh data
- * inside the delete transaction, which NARROWS but does not fully close the
- * check-then-act race with a concurrent reuse: under Read Committed an uncommitted
- * reuse is invisible to the re-check, and the sweep's `UPDATE deletedAt` and a
- * reuse's `INSERT PostJob` take non-conflicting row locks. This is unreachable
- * today (no code attaches a PostJob to a pre-existing MediaItem). The reuse phase
- * MUST add row-level locking — `SELECT ... FOR UPDATE` on the MediaItem in BOTH
- * the sweep and the reuse path (or a Serializable transaction) — to close it.
+ * inside the delete transaction, under a `SELECT ... FOR UPDATE` lock on the
+ * MediaItem. Reuse (createPostJobForExistingMedia, posting.ts) takes the same
+ * lock before it re-checks the item and creates its job, so the two serialize:
+ * whichever locks first wins, and the other sees its result (a deleted item, or
+ * a new job that keeps the item).
  *
  * 2026-11-01 scale audit (jobs, media retention): the daily sweep deleted at
  * most 500 items per run while about 10,000 a day become eligible at the
@@ -2414,7 +2412,7 @@ export const stalePostJobSweep = inngest.createFunction(
  * step, `connection-notices`, which also warns before a sign-in that cannot be
  * renewed (LinkedIn) ends (R5-publishing M1, connectionNotices.ts). Cron slot
  * 04:45 UTC - cadence map: media-retention hourly :15, scheduled-scanner every
- * minute, youtube-metrics hourly :00, stale-post-sweep hourly :30.
+ * 10 minutes, youtube-metrics hourly :00, stale-post-sweep hourly :30.
  *
  * SEC: step outputs are ids, expiries and counts only - never connection rows
  * (tokens) or addresses.
