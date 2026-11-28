@@ -25,7 +25,8 @@ export function blobKeyLead(key: string): string | null {
 
 /** Whether `host` is a Vercel Blob host: a store (`<id>.public.` or `.private.`, or bare) or the blob API's own. */
 export function isBlobHost(host: string): boolean {
-  const lower = host.toLowerCase();
+  // new URL() keeps the dot of a fully qualified name ("x.blob.vercel-storage.com.").
+  const lower = host.replace(/\.$/, "").toLowerCase();
   return lower === "blob.vercel-storage.com" || lower.endsWith(".blob.vercel-storage.com");
 }
 
@@ -49,6 +50,11 @@ const BLOB_URL = new RegExp(
 );
 const BLOB_HOST_IN_TEXT = /blob\.vercel-storage\.com/i;
 
+/** Whether a text names a blob host at all: the one quick look before any cutting. */
+export function mentionsBlobHost(text: string): boolean {
+  return BLOB_HOST_IN_TEXT.test(text);
+}
+
 /**
  * R70 (the cure): `text` with every Vercel Blob URL cut to `<scheme>//<host>/<lead>`
  * ({@link blobKeyLead}), or `<scheme>//<host>/[redacted]` when its path has no
@@ -63,7 +69,7 @@ const BLOB_HOST_IN_TEXT = /blob\.vercel-storage\.com/i;
  * URL comes back as it was. Pure, edge-safe and linear.
  */
 export function cutBlobUrls(text: string): string {
-  if (!BLOB_HOST_IN_TEXT.test(text)) return text;
+  if (!mentionsBlobHost(text)) return text;
   return text.replace(BLOB_URL, (_match, scheme: string, host: string, path: string | undefined, rest: string | undefined) => {
     const raw = path ?? "";
     // The escape style of the URL is kept: its slashes are written "\/" if any of them were.

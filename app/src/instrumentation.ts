@@ -1,5 +1,6 @@
 import type { Instrumentation } from "next";
 
+import { installConsoleCut } from "@/lib/consoleCut";
 import { SENTRY_DATA_COLLECTION, redactForSentry } from "@/lib/sentryRedaction";
 
 // Health track H1 — server/edge Sentry init (Next.js instrumentation hook,
@@ -22,12 +23,10 @@ function resolveDsn(): string | undefined {
 /** Runs once when a new server instance starts, for BOTH the Node.js and
  *  edge runtimes (Next calls `register()` in both). */
 export async function register(): Promise<void> {
+  const server = process.env.NEXT_RUNTIME === "nodejs" || process.env.NEXT_RUNTIME === "edge";
   const dsn = resolveDsn();
-  if (!dsn) {
-    return;
-  }
 
-  if (process.env.NEXT_RUNTIME === "nodejs" || process.env.NEXT_RUNTIME === "edge") {
+  if (dsn && server) {
     const Sentry = await import("@sentry/nextjs");
     Sentry.init({
       dsn,
@@ -48,6 +47,14 @@ export async function register(): Promise<void> {
       beforeSendTransaction: redactForSentry,
     });
   }
+
+  // R70 review M1: a stored file's address ends in the customer's file name, and
+  // about 400 direct console calls (some print a provider's raw reply) write to
+  // the Vercel log without the logger. The cut is made once, on the console
+  // itself, with or without Sentry. It comes AFTER Sentry.init on purpose: Sentry
+  // wraps the console too, and a wrapper installed last runs first, so Sentry's
+  // console breadcrumbs get the cut arguments (beforeBreadcrumb cuts them as well).
+  if (server) installConsoleCut(console);
 }
 
 /** Server-side error hook for Route Handlers, Server Components, Server

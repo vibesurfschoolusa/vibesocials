@@ -76,6 +76,19 @@ describe("installConsoleCut", () => {
     expect(error.message).toContain("Maria_passport");
   });
 
+  it("cuts the stack an Error has from the engine (an accessor, not an assigned property)", () => {
+    const { target, spies } = installed();
+    const error = new Error(`fetch ${URL_WITH_NAME} failed`);
+    expect(error.stack).toContain("Maria_passport");
+
+    target.error(error);
+
+    const [copy] = spies.error.mock.calls[0] as [Error];
+    expect(copy.stack).not.toContain("Maria_passport");
+    expect(copy.stack).toContain(CUT);
+    expect(copy.message).toBe(`fetch ${CUT} failed`);
+  });
+
   it("cuts an Error's cause", () => {
     const { target, spies } = installed();
     const error = new Error("outer", { cause: new Error(`inner ${URL_WITH_NAME}`) });
@@ -105,7 +118,7 @@ describe("installConsoleCut", () => {
     const date = new Date(0);
     const symbol = Symbol("s");
 
-    target.log("text", object, array, error, fn, date, symbol, 42, null, undefined, true, 10n);
+    target.log("text", object, array, error, fn, date, symbol, 42, null, undefined, true, BigInt(10));
 
     const args = spies.log.mock.calls[0];
     expect(args[1]).toBe(object);
@@ -113,7 +126,7 @@ describe("installConsoleCut", () => {
     expect(args[3]).toBe(error);
     expect(args[4]).toBe(fn);
     expect(args[5]).toBe(date);
-    expect(args.slice(6)).toEqual([symbol, 42, null, undefined, true, 10n]);
+    expect(args.slice(6)).toEqual([symbol, 42, null, undefined, true, BigInt(10)]);
     expect(args[0]).toBe("text");
   });
 
