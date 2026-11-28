@@ -5,6 +5,8 @@ import { prisma } from "@/lib/db";
 import { readJsonObject } from "@/lib/http";
 import { generateInviteToken, INVITE_TTL_MS } from "@/lib/inviteToken";
 import { logger } from "@/lib/logger";
+import { checkRateLimit } from "@/lib/rateLimit";
+import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { requireOwnerContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 
@@ -53,6 +55,11 @@ export async function GET(request: Request) {
   );
 }
 
+/** New invite links one owner makes in an hour, counted across every workspace they own. */
+const INVITES_PER_HOUR = 10;
+/** The reason before the wait (tooManyTriesResponse), as client-links words its own. */
+export const INVITES_LIMIT_REASON = `You've made new invite links ${INVITES_PER_HOUR} times this hour, counted across all your workspaces.`;
+
 /**
  * POST /api/workspaces/invites
  *
@@ -78,6 +85,10 @@ export async function GET(request: Request) {
  * POST and DELETE carry `{ workspaceId }`, the workspace the Team card was
  * rendered for (F3): the active workspace is one cookie for every tab, so a
  * stale tab must not invite people into, or revoke the link of, another one.
+ *
+ * R71 client-journey L2: each create takes a lock and writes a row, so it has
+ * the same per-person hourly limit as every other link create; the limit also
+ * bounds how many revoked rows pile up.
  */
 export async function POST(request: Request) {
   const contextOrError = await requireOwnerContext();
@@ -88,6 +99,16 @@ export async function POST(request: Request) {
   const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context.workspace.id);
   if (refusal) {
     return refusal;
+  }
+
+  const rateLimit = await checkRateLimit({
+    userId: context.user.id,
+    route: "workspaces/invites",
+    limit: INVITES_PER_HOUR,
+    windowMs: 60 * 60 * 1000,
+  });
+  if (!rateLimit.allowed) {
+    return tooManyTriesResponse(rateLimit, INVITES_LIMIT_REASON);
   }
 
   const { raw, hash } = generateInviteToken();

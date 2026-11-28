@@ -17,7 +17,10 @@ const {
   requireOwnerContextMock,
   generateInviteTokenMock,
   memberCountMock,
+  rateCounts,
 } = vi.hoisted(() => ({
+  // An in-memory checkRateLimit: uses per person and route, as the real fixed window counts them.
+  rateCounts: new Map<string, number>(),
   memberCountMock: vi.fn(),
   findFirstMock: vi.fn(),
   updateManyMock: vi.fn(),
@@ -40,6 +43,15 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+vi.mock("@/lib/rateLimit", () => ({
+  checkRateLimit: vi.fn(async ({ userId, route, limit }: { userId: string; route: string; limit: number }) => {
+    const key = `${userId}:${route}`;
+    const used = (rateCounts.get(key) ?? 0) + 1;
+    rateCounts.set(key, used);
+    return used > limit ? { allowed: false, retryAfterSeconds: 1800 } : { allowed: true };
+  }),
+}));
+
 vi.mock("@/lib/workspace", () => ({
   requireOwnerContext: requireOwnerContextMock,
 }));
@@ -60,7 +72,8 @@ import {
   WORKSPACE_CHANGED_CODE,
   WORKSPACE_CHANGED_SAVE_MESSAGE,
 } from "@/lib/workspaceChanged";
-import { DELETE, GET, POST } from "./route";
+import { tooManyTriesSentence } from "@/lib/tooManyTries";
+import { DELETE, GET, INVITES_LIMIT_REASON, POST } from "./route";
 
 /** R32: a read from a page drawn for `workspaceId` (the mock's own by default; null sends none). */
 function req(workspaceId: string | null = "ws-1", query = ""): Request {
@@ -107,6 +120,7 @@ function makeInviteRow(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 beforeEach(() => {
+  rateCounts.clear();
   findFirstMock.mockReset();
   updateManyMock.mockReset();
   createMock.mockReset();
@@ -432,5 +446,66 @@ describe.each(["POST", "DELETE"] as const)("%s /api/workspaces/invites and the r
     expect(transactionMock).not.toHaveBeenCalled();
     expect(updateManyMock).not.toHaveBeenCalled();
     expect(createMock).not.toHaveBeenCalled();
+  });
+});
+
+// R71 client-journey L2: every other link create allows 10 an hour per person;
+// the invite create had no limit, so each call took a lock and wrote a row.
+describe("POST /api/workspaces/invites - the hourly limit", () => {
+  const LIMIT_TEXT =
+    "You've made new invite links 10 times this hour, counted across all your workspaces. " + tooManyTriesSentence(1800);
+
+  beforeEach(() => {
+    createMock.mockResolvedValue(makeInviteRow({ expiresAt: new Date("2026-07-19T00:00:00Z") }));
+  });
+
+  it("allows 10 creates, and the 11th gets 429 with the too-many-tries text and makes nothing", async () => {
+    for (let i = 0; i < 10; i += 1) {
+      expect((await POST(inviteRequest("POST"))).status).toBe(200);
+    }
+    expect(transactionMock).toHaveBeenCalledTimes(10);
+
+    const refused = await POST(inviteRequest("POST"));
+
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("Retry-After")).toBe("1800");
+    await expect(refused.json()).resolves.toEqual({ error: LIMIT_TEXT, retryAfterSeconds: 1800 });
+    expect(INVITES_LIMIT_REASON).toBe("You've made new invite links 10 times this hour, counted across all your workspaces.");
+    expect(transactionMock).toHaveBeenCalledTimes(10);
+  });
+
+  it("another person is not affected", async () => {
+    for (let i = 0; i < 11; i += 1) await POST(inviteRequest("POST"));
+    requireOwnerContextMock.mockResolvedValue({ ...OWNER_CONTEXT, user: { ...OWNER_CONTEXT.user, id: "user-2" } });
+
+    expect((await POST(inviteRequest("POST"))).status).toBe(200);
+  });
+
+  it("signed out, a member, or a page drawn for another workspace answers as before and uses no try", async () => {
+    requireOwnerContextMock.mockResolvedValue(unauthorizedResponse());
+    for (let i = 0; i < 11; i += 1) expect((await POST(inviteRequest("POST"))).status).toBe(401);
+    requireOwnerContextMock.mockResolvedValue(forbiddenResponse());
+    for (let i = 0; i < 11; i += 1) expect((await POST(inviteRequest("POST"))).status).toBe(403);
+    requireOwnerContextMock.mockResolvedValue(OWNER_CONTEXT);
+    for (let i = 0; i < 11; i += 1) {
+      const response = await POST(inviteRequest("POST", { workspaceId: "ws-other" }));
+      expect(response.status).toBe(409);
+      expect((await response.json()).code).toBe(WORKSPACE_CHANGED_CODE);
+    }
+    expect(rateCounts.size).toBe(0);
+
+    // The owner's own 10 are all still there.
+    for (let i = 0; i < 10; i += 1) expect((await POST(inviteRequest("POST"))).status).toBe(200);
+  });
+
+  it("the success response is unchanged", async () => {
+    process.env.NEXTAUTH_URL = "https://vibesocials.example";
+    const response = await POST(inviteRequest("POST"));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      url: "https://vibesocials.example/join/RAW_TOKEN_VALUE",
+      expiresAt: "2026-07-19T00:00:00.000Z",
+    });
   });
 });
