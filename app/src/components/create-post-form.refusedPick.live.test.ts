@@ -79,6 +79,22 @@ const fetchMock = vi.fn((input: unknown, init?: { body?: unknown }) => {
   if (url.startsWith("/api/media/media-gone")) {
     return Promise.resolve(Response.json({ error: "Media item not found." }, { status: 404 }));
   }
+  if (url.startsWith("/api/media/media-video")) {
+    return Promise.resolve(
+      Response.json({
+        item: {
+          id: "media-video",
+          storageLocation: "https://blob.example/lesson.webm",
+          originalFilename: "lesson.webm",
+          mimeType: "video/webm",
+          sizeBytes: 2048,
+          baseCaption: "",
+          perPlatformOverrides: null,
+          createdAt: "2026-11-01T00:00:00.000Z",
+        },
+      }),
+    );
+  }
   if (url.startsWith("/api/media/media-1")) {
     return Promise.resolve(
       Response.json({
@@ -772,6 +788,258 @@ describe("TikTok video duration before publish", () => {
     expect(dialogButton("Publish now").attributes.disabled).toBeUndefined();
     await run(() => props(dialogButton("Publish now")).onClick());
     expect(postBodies).toHaveLength(1);
+  });
+});
+
+// R71 new-customer L1, pages-b L1, publishing-flow L1: a video's length is
+// known, waiting (before its metadata) or unreadable. A screen-recorder WebM
+// reports Infinity until the browser is asked for its real length; a file the
+// browser cannot decode fires error. Neither may leave the post stuck, and the
+// line says how to send it to the other platforms.
+describe("R71: a video whose length never arrives", () => {
+  const WAITING = "Waiting for the video length.";
+  const OLD_WAITING_ADVICE = "If the preview cannot play, choose another video.";
+  const UNREADABLE =
+    "This browser couldn't read this video's length, so it can't be checked against TikTok's limit. Untick TikTok to post it to the other platforms, or choose another video.";
+
+  /** A stand-in for the preview element: its length, and every seek asked of it. */
+  function element(duration: number) {
+    const seeks: number[] = [];
+    return {
+      duration,
+      seeks,
+      get currentTime() {
+        return seeks.length > 0 ? seeks[seeks.length - 1] : 0;
+      },
+      set currentTime(value: number) {
+        seeks.push(value);
+      },
+    };
+  }
+
+  function video() {
+    const preview = find(container, (node) => node.nodeName === "VIDEO" && "onLoadedMetadata" in props(node));
+    if (!preview) throw new Error("No video preview");
+    return preview;
+  }
+  const fire = (name: string, target: unknown) => run(() => props(video())[name]({ currentTarget: target }));
+
+  function submitButtons(): FakeNode[] {
+    const hits: FakeNode[] = [];
+    (function walk(node: FakeNode) {
+      if (node.nodeName === "BUTTON" && node.attributes?.type === "submit") hits.push(node);
+      node.childNodes.forEach(walk);
+    })(container);
+    if (hits.length === 0) throw new Error("no submit button");
+    return hits;
+  }
+  const sendDisabled = () => submitButtons().every((b) => b.attributes.disabled !== undefined);
+  const sendEnabled = () => submitButtons().every((b) => b.attributes.disabled === undefined);
+
+  function platformBox(label: string): FakeNode {
+    const hit = find(
+      container,
+      (n) =>
+        n.nodeName === "LABEL" &&
+        (n.textContent as string).trim().startsWith(label) &&
+        find(n, (c) => c.nodeName === "INPUT") !== null,
+    );
+    const box = hit && find(hit, (c) => c.nodeName === "INPUT");
+    if (!box) throw new Error(`no ${label} box`);
+    return box;
+  }
+  const tick = (label: string, checked: boolean) =>
+    run(() => props(platformBox(label)).onChange({ target: { checked } }));
+
+  async function tiktokAndX() {
+    conn.platforms = ["tiktok", "x"];
+    await mount();
+    await typeCaption("Surf lesson today");
+  }
+  async function pickVideo(name = "lesson.webm") {
+    await pick(new File(["video"], name, { type: name.endsWith(".webm") ? "video/webm" : "video/mp4" }));
+    await run(() => props(byId("tiktok-privacy")).onChange({ target: { value: "SELF_ONLY" } }));
+    await chooseMode("Publish now");
+  }
+
+  it("1. a finite length: no block, as before", async () => {
+    await tiktokAndX();
+    await pickVideo("lesson.mp4");
+    await fire("onLoadedMetadata", element(12));
+    expect(lineSays(WAITING)).toBe(false);
+    expect(lineSays(UNREADABLE)).toBe(false);
+    expect(sendEnabled()).toBe(true);
+  });
+
+  it("2. before metadata: waiting, with the short line", async () => {
+    await tiktokAndX();
+    await pickVideo();
+    expect(lineSays(WAITING)).toBe(true);
+    expect(pageSays(OLD_WAITING_ADVICE)).toBe(false);
+    expect(lineSays(UNREADABLE)).toBe(false);
+    expect(sendDisabled()).toBe(true);
+  });
+
+  it("3. Infinity at loadedmetadata, then a real length after the seek: known, and the preview is back at 0", async () => {
+    await tiktokAndX();
+    await pickVideo();
+    const target = element(Infinity);
+    await fire("onLoadedMetadata", target);
+    expect(target.seeks).toHaveLength(1);
+    expect(target.seeks[0]).toBeGreaterThan(1e9);
+    expect(lineSays(WAITING)).toBe(true);
+    expect(sendDisabled()).toBe(true);
+    target.duration = 34.5;
+    await fire("onDurationChange", target);
+    expect(target.seeks[target.seeks.length - 1]).toBe(0);
+    // The seek back to 0 finishing is not a second probe.
+    await fire("onSeeked", target);
+    await fire("onTimeUpdate", target);
+    expect(lineSays(WAITING)).toBe(false);
+    expect(lineSays(UNREADABLE)).toBe(false);
+    expect(sendEnabled()).toBe(true);
+  });
+
+  it.each([["onSeeked"], ["onTimeUpdate"]])(
+    "4. Infinity that the seek does not resolve (%s): unreadable, and Publish, Schedule and Save draft stay off",
+    async (doneEvent) => {
+      await tiktokAndX();
+      await pickVideo();
+      const target = element(Infinity);
+      await fire("onLoadedMetadata", target);
+      await fire("onDurationChange", target);
+      expect(lineSays(WAITING)).toBe(true);
+      await fire(doneEvent, target);
+      expect(lineSays(UNREADABLE)).toBe(true);
+      expect(lineSays(WAITING)).toBe(false);
+      expect(target.seeks[target.seeks.length - 1]).toBe(0);
+      expect(sendDisabled()).toBe(true);
+      await chooseMode("Schedule");
+      expect(sendDisabled()).toBe(true);
+      await chooseMode("Save draft");
+      expect(sendDisabled()).toBe(true);
+    },
+  );
+
+  it("4b. a zero length is probed the same way, and unreadable when the seek gives nothing", async () => {
+    await tiktokAndX();
+    await pickVideo();
+    const target = element(0);
+    await fire("onLoadedMetadata", target);
+    expect(target.seeks).toHaveLength(1);
+    await fire("onSeeked", target);
+    expect(lineSays(UNREADABLE)).toBe(true);
+  });
+
+  it("5. the error event: unreadable", async () => {
+    await tiktokAndX();
+    await pickVideo("lesson.mp4");
+    await fire("onError", element(NaN));
+    expect(lineSays(UNREADABLE)).toBe(true);
+    expect(lineSays(WAITING)).toBe(false);
+    expect(sendDisabled()).toBe(true);
+  });
+
+  it("6. unticking TikTok while unreadable enables the buttons; ticking it again blocks again", async () => {
+    await tiktokAndX();
+    await pickVideo("lesson.mp4");
+    await fire("onError", element(NaN));
+    expect(sendDisabled()).toBe(true);
+    await tick("TikTok", false);
+    expect(lineSays(UNREADABLE)).toBe(false);
+    expect(sendEnabled()).toBe(true);
+    await tick("TikTok", true);
+    expect(lineSays(UNREADABLE)).toBe(true);
+    expect(sendDisabled()).toBe(true);
+  });
+
+  it("7. unreadable, then another video: waiting, then known for the new one", async () => {
+    await tiktokAndX();
+    await pickVideo("broken.mp4");
+    await fire("onError", element(NaN));
+    expect(lineSays(UNREADABLE)).toBe(true);
+    await pick(new File(["video"], "good.mp4", { type: "video/mp4" }));
+    expect(lineSays(UNREADABLE)).toBe(false);
+    expect(lineSays(WAITING)).toBe(true);
+    await fire("onLoadedMetadata", element(20));
+    expect(lineSays(WAITING)).toBe(false);
+    expect(sendEnabled()).toBe(true);
+  });
+
+  it("7b. known, then another video: waiting again, not the old length", async () => {
+    await tiktokAndX();
+    await pickVideo("short.mp4");
+    await fire("onLoadedMetadata", element(20));
+    expect(sendEnabled()).toBe(true);
+    await pick(new File(["video"], "next.mp4", { type: "video/mp4" }));
+    expect(lineSays(WAITING)).toBe(true);
+    expect(sendDisabled()).toBe(true);
+  });
+
+  describe("8. the Media reuse preview behaves the same", () => {
+    async function reuseVideo() {
+      conn.platforms = ["tiktok", "x"];
+      nav.params = new URLSearchParams("mediaItemId=media-video");
+      await mount();
+      await typeCaption("Surf lesson today");
+      await run(() => props(byId("tiktok-privacy")).onChange({ target: { value: "SELF_ONLY" } }));
+      await chooseMode("Publish now");
+    }
+
+    it("waiting before its metadata", async () => {
+      await reuseVideo();
+      expect(lineSays(WAITING)).toBe(true);
+      expect(sendDisabled()).toBe(true);
+    });
+
+    it("Infinity the seek does not resolve: unreadable", async () => {
+      await reuseVideo();
+      const target = element(Infinity);
+      await fire("onLoadedMetadata", target);
+      expect(target.seeks).toHaveLength(1);
+      await fire("onSeeked", target);
+      expect(lineSays(UNREADABLE)).toBe(true);
+      expect(target.seeks[target.seeks.length - 1]).toBe(0);
+      expect(sendDisabled()).toBe(true);
+    });
+
+    it("Infinity, then a real length: known", async () => {
+      await reuseVideo();
+      const target = element(Infinity);
+      await fire("onLoadedMetadata", target);
+      target.duration = 15;
+      await fire("onDurationChange", target);
+      expect(lineSays(WAITING)).toBe(false);
+      expect(sendEnabled()).toBe(true);
+    });
+
+    it("the error event: unreadable", async () => {
+      await reuseVideo();
+      await fire("onError", element(NaN));
+      expect(lineSays(UNREADABLE)).toBe(true);
+      expect(sendDisabled()).toBe(true);
+    });
+  });
+
+  it("9. a photo never waits and is never unreadable", async () => {
+    await tiktokAndX();
+    await pick(new File(["photo"], "beach.jpg", { type: "image/jpeg" }));
+    expect(lineSays(WAITING)).toBe(false);
+    expect(lineSays(UNREADABLE)).toBe(false);
+  });
+
+  it("10. turning unreadable while the confirmation is open: its TikTok line says so and confirm is off", async () => {
+    await tiktokAndX();
+    await pickVideo("lesson.mp4");
+    await fire("onLoadedMetadata", element(12));
+    await submit();
+    expect(dialogShown()).toBe(true);
+    expect(dialogButton("Publish now").attributes.disabled).toBeUndefined();
+    await fire("onError", element(NaN));
+    const dialog = find(body, (n) => n.attributes?.role === "dialog") as FakeNode;
+    expect(textOutsideToasts(dialog)).toContain(`TikTok: ${UNREADABLE}`);
+    expect(dialogButton("Publish now").attributes.disabled).toBeDefined();
+    expect(postBodies).toHaveLength(0);
   });
 });
 
