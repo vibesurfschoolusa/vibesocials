@@ -1,5 +1,5 @@
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
-import { formatStorageGb, utcDisplayDate, type UsageLimitKind } from "@/lib/usageLimits";
+import { formatStorageGb, utcDisplayDate, utcMonthName, type UsageLimitKind } from "@/lib/usageLimits";
 import { countWord } from "@/lib/plural";
 import { emailDateTime } from "@/server/notifications/emailTime";
 import { workspaceLink } from "@/server/notifications/links";
@@ -20,12 +20,9 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-// Fixed English names in UTC, as usageLimits.ts names the month in the stored refusal.
-const UTC_MONTH = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
-
-/** The UTC month an X count was for: the one its window, ending at `resetsAt`, covers. */
+/** The UTC month an X count was for: the one its window, ending at `resetsAt`, covers (named as the stored refusal names it). */
 function xCountMonth(resetsAt: Date): string {
-  return UTC_MONTH.format(new Date(resetsAt.getTime() - 1));
+  return utcMonthName(new Date(resetsAt.getTime() - 1));
 }
 
 /**

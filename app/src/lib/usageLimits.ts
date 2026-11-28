@@ -163,7 +163,8 @@ const MONTH_NAMES = [
   "December",
 ] as const;
 
-function utcMonthName(at: Date): string {
+/** The English name of the UTC month of `at`, as the stored refusals and the limit email name it. */
+export function utcMonthName(at: Date): string {
   return MONTH_NAMES[at.getUTCMonth()];
 }
 
