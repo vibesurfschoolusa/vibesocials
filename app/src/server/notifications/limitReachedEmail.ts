@@ -20,6 +20,23 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+// Fixed English names in UTC, as usageLimits.ts names the month in the stored refusal.
+const UTC_MONTH = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
+
+/** The UTC month an X count was for: the one its window, ending at `resetsAt`, covers. */
+function xCountMonth(resetsAt: Date): string {
+  return UTC_MONTH.format(new Date(resetsAt.getTime() - 1));
+}
+
+/**
+ * R71 pubflow-newcust-2 L1: what goes before the workspace's name. The X count
+ * is the X account's, across every workspace posting from it, so the X email
+ * names the account, not the workspace.
+ */
+function firstLineLead(kind: UsageLimitKind): string {
+  return kind === "xPostsPerMonth" ? "The X account connected to " : "";
+}
+
 /** The sentence after the workspace's name, then the body's other lines. */
 function limitLines(
   kind: UsageLimitKind,
@@ -39,7 +56,7 @@ function limitLines(
       ];
     case "xPostsPerMonth":
       return [
-        `has used its ${limit} ${countWord(limit, "X post", "X posts")} for this month.`,
+        `has used its ${limit} ${countWord(limit, "X post", "X posts")} for ${resetsAt ? xCountMonth(resetsAt) : "this month"}, counted across every workspace it posts from.`,
         "Posts to every other platform still go out.",
         resetsAt ? `X posts start again on ${emailDateTime(resetsAt, timeZone)}.` : "X posts start again next month.",
       ];
@@ -105,7 +122,7 @@ export function buildLimitReachedEmail(params: {
   return {
     subject: `${params.workspaceName} reached a Vibe Socials limit`,
     html: [
-      `<p><strong>${workspace}</strong> ${reached}</p>`,
+      `<p>${firstLineLead(params.kind)}<strong>${workspace}</strong> ${reached}</p>`,
       ...rest.map((line) => `<p>${line}</p>`),
       higherLimitLine(params),
       `<p>— Vibe Socials</p>`,

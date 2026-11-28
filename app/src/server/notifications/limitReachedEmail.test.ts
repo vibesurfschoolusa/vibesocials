@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 
+import { xMonthlyLimitMessage } from "@/lib/usageLimits";
+
 import { buildLimitReachedEmail } from "./limitReachedEmail";
 
 describe("buildLimitReachedEmail", () => {
@@ -62,7 +64,9 @@ describe("buildLimitReachedEmail", () => {
       limit: 30,
       resetsAt: new Date("2027-01-01T00:00:00Z"),
     });
-    expect(html).toContain("has used its 30 X posts for this month.");
+    expect(html).toContain(
+      "<p>The X account connected to <strong>Surf Co</strong> has used its 30 X posts for December, counted across every workspace it posts from.</p>",
+    );
     expect(html).toContain("Posts to every other platform still go out.");
     expect(html).toContain("X posts start again on Fri, Jan 1, 2027, 12:00 AM UTC.");
   });
@@ -155,7 +159,9 @@ describe("buildLimitReachedEmail counts agree with their number", () => {
     [2, "X posts"],
     [10, "X posts"],
   ])("X posts: %i %s", (n, words) => {
-    expect(html("xPostsPerMonth", n)).toContain(`has used its ${n} ${words} for this month.`);
+    expect(html("xPostsPerMonth", n)).toContain(
+      `has used its ${n} ${words} for this month, counted across every workspace it posts from.`,
+    );
   });
 
   it.each([
@@ -195,5 +201,67 @@ describe("buildLimitReachedEmail - where a higher limit comes from", () => {
     const { html } = buildLimitReachedEmail({ ...base, planInSettings: false, appBaseUrl: "https://vibesocials.wtf" });
     expect(html).toContain(`<p>If you need a higher limit, write to ${SUPPORT_EMAIL} and we will raise it.</p>`);
     expect(html).not.toContain("/go?");
+  });
+});
+
+// R71 pubflow-newcust-2 L1: the X count is the X account's, across every
+// workspace that posts from it, so the email says so instead of blaming the workspace.
+describe("buildLimitReachedEmail - the X monthly limit names the X account", () => {
+  const x = (limit: number, resetsAt: Date | null, workspaceName = "Surf Co") =>
+    buildLimitReachedEmail({
+      workspaceId: "ws_1",
+      workspaceName,
+      planInSettings: false,
+      appBaseUrl: null,
+      kind: "xPostsPerMonth",
+      limit,
+      resetsAt,
+    });
+
+  it("the exact first line, with the workspace name and the UTC month the count is for", () => {
+    // The count's window ends 00:00 UTC on 1 December: the month is November.
+    const { html } = x(30, new Date("2026-12-01T00:00:00Z"), "Surf & Co");
+    expect(html.split("\n")[0]).toBe(
+      "<p>The X account connected to <strong>Surf &amp; Co</strong> has used its 30 X posts for November, counted across every workspace it posts from.</p>",
+    );
+    expect(html).toContain("<p>Posts to every other platform still go out.</p>");
+    expect(html).toContain("<p>X posts start again on Tue, Dec 1, 2026, 12:00 AM UTC.</p>");
+    expect(html).not.toContain("<p><strong>Surf &amp; Co</strong> has used");
+  });
+
+  it("names the month as the stored refusal does", () => {
+    const now = new Date("2026-11-20T10:00:00Z");
+    expect(xMonthlyLimitMessage(30, now)).toContain("for November, counted across every workspace it posts from.");
+    expect(x(30, new Date("2026-12-01T00:00:00Z")).html).toContain("for November, counted across every workspace it posts from.");
+  });
+
+  it("N = 1 reads 1 X post", () => {
+    expect(x(1, new Date("2027-01-01T00:00:00Z")).html).toContain(
+      "has used its 1 X post for December, counted across every workspace it posts from.",
+    );
+  });
+
+  it("the subject is unchanged and names no limit", () => {
+    expect(x(30, new Date("2026-12-01T00:00:00Z")).subject).toBe("Surf Co reached a Vibe Socials limit");
+  });
+
+  it("every other limit kind keeps its first line", () => {
+    const other = (kind: "postsPerDay" | "youtubeUploadsPerDay" | "storage", limit: number) =>
+      buildLimitReachedEmail({
+        workspaceId: "ws_1",
+        workspaceName: "Surf Co",
+        planInSettings: false,
+        appBaseUrl: null,
+        kind,
+        limit,
+        day: new Date("2026-11-12T00:00:00Z"),
+        resetsAt: null,
+      }).html.split("\n")[0];
+    expect(other("postsPerDay", 20)).toBe(
+      "<p><strong>Surf Co</strong> reached its limit of 20 posts for November 12, 2026 (UTC). Posts on other days are not affected.</p>",
+    );
+    expect(other("youtubeUploadsPerDay", 6)).toBe(
+      "<p><strong>Surf Co</strong> has reached its limit of 6 YouTube uploads a day.</p>",
+    );
   });
 });
