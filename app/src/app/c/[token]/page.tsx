@@ -26,9 +26,10 @@ import {
   linkDifferentAccountMessage,
   linkedInReconnectSignInStep,
 } from "@/lib/differentAccount";
-import { LINKEDIN_SIGN_OUT_URL } from "@/lib/linkedinAccount";
+import { LINKEDIN_SIGN_OUT_URL, linkedInAccountDialogCopy } from "@/lib/linkedinAccount";
 import { differentAccountBanner, shownControl, signInButton } from "@/lib/oauthResult";
 import { PLATFORM_LABELS, PLATFORM_ORDER } from "@/lib/platforms";
+import { firstQueryValue } from "@/lib/queryValue";
 import { utcDisplayDateTime } from "@/lib/usageLimits";
 import { findActiveConnectLink, listLinkConnections } from "@/server/connectLink/link";
 
@@ -59,9 +60,8 @@ export const metadata: Metadata = {
   referrer: "strict-origin",
 };
 
-function first(value: string | string[] | undefined): string | null {
-  return (Array.isArray(value) ? value[0] : value) ?? null;
-}
+// Settings' first-Connect sign-in step, word for word, so the two can't drift.
+const LINKEDIN_FIRST_CONNECT_SIGN_IN_STEP = linkedInAccountDialogCopy("connect").steps[1];
 
 export default async function ConnectLinkPage({ params, searchParams }: ConnectLinkPageProps) {
   const { token } = await params;
@@ -106,12 +106,12 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
 
   const outcome = new URLSearchParams();
   for (const key of ["error", "linkedin_setup"]) {
-    const value = first(query[key]);
+    const value = firstQueryValue(query[key]);
     if (value) outcome.set(key, value);
   }
   // Anyone can type ?success=… by hand, so a success is told only when the
   // workspace really has a working connection for that platform.
-  const success = first(query.success);
+  const success = firstQueryValue(query.success);
   const succeeded = PLATFORM_ORDER.find((platform) => success === `${platform}_connected`);
   const working = succeeded ? byPlatform.get(succeeded) : undefined;
   if (success && working && !working.needsReconnect && !working.reconnectSoon) outcome.set("success", success);
@@ -121,7 +121,7 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
   // Only LinkedIn's sign-in can't be renewed, as on Settings: a typed flag on another platform adds nothing.
   const sameEnd =
     succeeded === "linkedin" &&
-    first(query[SAME_END_PARAM]) !== null &&
+    firstQueryValue(query[SAME_END_PARAM]) !== null &&
     working &&
     !working.needsReconnect &&
     working.reconnectSoon &&
@@ -149,17 +149,17 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
   // Settings' gbpWithoutLocation, since a reload keeps the one-time flag.
   const locationCleared =
     outcome.get("success") === "google_business_profile_connected" &&
-    first(query[LOCATION_CLEARED_PARAM]) !== null &&
+    firstQueryValue(query[LOCATION_CLEARED_PARAM]) !== null &&
     !working?.locationName;
   // R45 pages-a L7: a Connect press a limit refused comes back with its wait;
   // the platform is named only when it is one, so typed text is never shown.
   // R46 client-journey L1: the wait is its end, read against this request's
   // time, so a reload or Back after it has passed names only the step.
-  const limitedValue = first(query.platform);
+  const limitedValue = firstQueryValue(query.platform);
   const limitedPlatform = PLATFORM_ORDER.find((platform) => platform === limitedValue) ?? null;
   const limitSentence = connectAgainSentence(
     outcome.get("error"),
-    first(query.until),
+    firstQueryValue(query.until),
     (limitedPlatform && signInButton(shownControl(byPlatform.get(limitedPlatform)))) || "Connect",
     limitedPlatform ? PLATFORM_LABELS[limitedPlatform] : null,
     Date.now(),
@@ -182,7 +182,7 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
             shown: rowShown,
           });
   const sameEndOn = sameEnd?.expiresAt && working ? { platform: working.platform, expiresAt: sameEnd.expiresAt } : null;
-  const pendingId = first(query.choose);
+  const pendingId = firstQueryValue(query.choose);
   // R40 review: the sign-in button each row below shows, for the choice's limit sentence.
   const choiceButtons: Record<string, string> = {};
   for (const platform of platforms) {
@@ -242,14 +242,17 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
             // signed in to, without asking, so Reconnect first shows the
             // sign-out steps (as Settings does), then the sign-in. A plain
             // <details>: it works without JavaScript, like the rest of the page.
+            // R71 client-journey L1: a first Connect too, or LinkedIn reuses the
+            // same non-admin member and its refusal comes back unchanged.
+            const linkedInLabel = connection ? "Reconnect" : "Connect";
             const button =
-              connection && platform === "linkedin" ? (
+              platform === "linkedin" ? (
                 <details className="min-w-0 max-w-sm flex-1 text-right">
                   <summary
-                    aria-label={`Reconnect ${PLATFORM_LABELS[platform]}`}
+                    aria-label={`${linkedInLabel} ${PLATFORM_LABELS[platform]}`}
                     className={cn(buttonVariants({ size: "md" }), "cursor-pointer list-none [&::-webkit-details-marker]:hidden")}
                   >
-                    Reconnect
+                    {linkedInLabel}
                   </summary>
                   <div className="mt-3 rounded-[var(--radius)] border p-3 text-left text-sm text-muted-foreground">
                     <ol className="list-decimal space-y-1.5 pl-5">
@@ -260,7 +263,11 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
                         and sign out in the new tab. If that tab shows a sign-in page instead, you&apos;re already
                         signed out: close it.
                       </li>
-                      <li>{linkedInReconnectSignInStep(connectedAccountName(connection))}</li>
+                      <li>
+                        {connection
+                          ? linkedInReconnectSignInStep(connectedAccountName(connection))
+                          : LINKEDIN_FIRST_CONNECT_SIGN_IN_STEP}
+                      </li>
                     </ol>
                     <div className="mt-3 flex justify-end">{form("Continue", `Continue to ${PLATFORM_LABELS[platform]}`)}</div>
                   </div>

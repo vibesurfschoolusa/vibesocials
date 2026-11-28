@@ -657,6 +657,58 @@ describe("LinkedIn on the client's page", () => {
     expect(steps).toContain('aria-label="Continue to LinkedIn"');
   });
 
+  // R71 client-journey L1: LinkedIn reuses the signed-in member on a first
+  // Connect too, so its own "sign in as a Super admin" refusal came back the
+  // same each time. The first Connect shows the sign-out steps, as Settings does.
+  it("Connect (no connection) opens the steps: sign out of LinkedIn, then sign in as a Super admin of the page", async () => {
+    const row = linkedInRow(await render());
+    expect(row).toMatch(/<details[\s\S]*<summary[^>]*>Connect<\/summary>/);
+    expect(row).toContain('aria-label="Connect LinkedIn"');
+    expect(row).toContain('href="https://www.linkedin.com/m/logout/"');
+    expect(row).toContain('target="_blank"');
+    expect(row).toContain(
+      "and sign out in the new tab. If that tab shows a sign-in page instead, you&#x27;re already signed out: close it.",
+    );
+    expect(row).toContain(
+      "Come back here and click Continue. LinkedIn asks you to sign in: use an account that is a Super admin of your company page.",
+    );
+    expect(row).not.toContain("Reconnect");
+    const steps = row.slice(row.indexOf("<details"));
+    expect(steps).toContain(`<form action="/api/connect-link/${TOKEN}/start" method="post">`);
+    expect(steps).toContain('name="platform" value="linkedin"');
+    expect(steps).toMatch(/<button[^>]*type="submit"[^>]*>Continue<\/button>/);
+    expect(steps).toContain('aria-label="Continue to LinkedIn"');
+  });
+
+  it("a connected LinkedIn row keeps its Reconnect steps naming the connected page, not the first-connect wording", async () => {
+    h.listConnections.mockResolvedValue([linkedin()]);
+    const row = linkedInRow(await render());
+    expect(row).toMatch(/<summary[^>]*>Reconnect<\/summary>/);
+    expect(row).toContain("sign in with a LinkedIn account that is a Super admin of Surf Co page");
+    expect(row).not.toContain("Super admin of your company page");
+    expect(row).not.toContain('aria-label="Connect LinkedIn"');
+  });
+
+  it("with LinkedIn unconnected, every other row keeps its plain Connect or Reconnect form", async () => {
+    h.listConnections.mockResolvedValue([
+      { platform: "tiktok", accountIdentifier: "open-1", username: "Surf TT", locationName: null, needsReconnect: true },
+    ]);
+    const html = await render();
+    expect(html.match(/<details/g)).toHaveLength(1);
+    expect(html.match(/linkedin\.com\/m\/logout/g)).toHaveLength(1);
+    expect(html).toMatch(/value="tiktok"[\s\S]*?aria-label="Reconnect TikTok"[^>]*>Reconnect<\/button>/);
+    expect(html).toMatch(/value="instagram"[\s\S]*?aria-label="Connect Instagram"[^>]*>Connect<\/button>/);
+    expect(html).toMatch(/value="facebook_page"[\s\S]*?aria-label="Connect Facebook Page"[^>]*>Connect<\/button>/);
+  });
+
+  it("a link that does not offer LinkedIn shows no LinkedIn row, as before", async () => {
+    h.findLink.mockResolvedValue(LINK);
+    const html = await render();
+    expect(html).not.toContain(">LinkedIn<");
+    expect(html).not.toContain("<details");
+    expect(html).not.toContain('value="linkedin"');
+  });
+
   it("without the page's name: the connected LinkedIn page, never the profile id", async () => {
     h.listConnections.mockResolvedValue([linkedin({ username: null, accountIdentifier: "aB3xYz9q" })]);
     const html = await render({ error: "linkedin_different_account" });
@@ -665,6 +717,8 @@ describe("LinkedIn on the client's page", () => {
   });
 
   it("other platforms keep the plain Reconnect form", async () => {
+    // R71: an unconnected LinkedIn row now has steps of its own, so this link leaves it out.
+    h.findLink.mockResolvedValue(LINK);
     h.listConnections.mockResolvedValue([
       { platform: "tiktok", accountIdentifier: "open-1", username: "Surf TT", locationName: null, needsReconnect: true },
     ]);
