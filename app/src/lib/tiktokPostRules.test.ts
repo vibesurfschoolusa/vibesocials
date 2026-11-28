@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   TIKTOK_BRANDED_PRIVATE_TEXT,
   TIKTOK_DISCLOSURE_INCOMPLETE_TEXT,
+  TIKTOK_VIDEO_LENGTH_UNREADABLE_TEXT,
   formatDuration,
   tiktokDisclosureLabel,
   tiktokPrivacyLabel,
@@ -71,6 +72,32 @@ describe("tiktokPostRules", () => {
 
     it("lets a complete TikTok post through", () => {
       expect(tiktokPublishBlock(base)).toBeNull();
+    });
+
+    // R71: a video whose length the browser couldn't read can't be checked
+    // against the account's limit; the line says how to post it elsewhere.
+    it("blocks a video whose length couldn't be read, saying to untick TikTok", () => {
+      expect(TIKTOK_VIDEO_LENGTH_UNREADABLE_TEXT).toBe(
+        "This browser couldn't read this video's length, so it can't be checked against TikTok's limit. Untick TikTok to post it to the other platforms, or choose another video.",
+      );
+      expect(tiktokPublishBlock({ ...base, videoLengthUnreadable: true })).toBe(TIKTOK_VIDEO_LENGTH_UNREADABLE_TEXT);
+    });
+
+    it("an unreadable length never blocks when TikTok isn't a target", () => {
+      expect(tiktokPublishBlock({ ...base, tiktokSelected: false, videoLengthUnreadable: true })).toBeNull();
+    });
+
+    it("the panel's own reason still comes first", () => {
+      expect(tiktokPublishBlock({ ...base, blockingReason: "TikTok says this account can't post right now.", videoLengthUnreadable: true })).toBe(
+        "TikTok says this account can't post right now.",
+      );
+    });
+
+    it("a readable length changes nothing", () => {
+      expect(tiktokPublishBlock({ ...base, videoLengthUnreadable: false })).toBeNull();
+      expect(tiktokPublishBlock({ ...base, videoLengthUnreadable: false, commercialContentEnabled: true })).toBe(
+        TIKTOK_DISCLOSURE_INCOMPLETE_TEXT,
+      );
     });
   });
 });
