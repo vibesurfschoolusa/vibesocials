@@ -797,7 +797,11 @@ describe("TikTok video duration before publish", () => {
 // browser cannot decode fires error. Neither may leave the post stuck, and the
 // line says how to send it to the other platforms.
 describe("R71: a video whose length never arrives", () => {
-  const WAITING = "Waiting for the video length.";
+  // R71 BG1 review F1: the wait before the metadata has a next step (a browser that
+  // waits for a tap loads on play), and names TikTok itself, since the button's
+  // hover text carries no "TikTok:" prefix.
+  const WAITING =
+    "Waiting for the video length. If it doesn't appear, play the preview once, or untick TikTok to post to the other platforms.";
   const OLD_WAITING_ADVICE = "If the preview cannot play, choose another video.";
   const UNREADABLE =
     "This browser couldn't read this video's length, so it can't be checked against TikTok's limit. Untick TikTok to post it to the other platforms, or choose another video.";
