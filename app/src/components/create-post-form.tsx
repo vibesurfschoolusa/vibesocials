@@ -106,6 +106,7 @@ import { extractVideoFrames } from "@/lib/extractVideoFrames";
 import { captureVideoFrame } from "@/lib/captureVideoFrame";
 import { coverBlobPathname } from "@/lib/coverBlobPath";
 import { coverRequestFields, type CoverChoice, type UploadedCoverImage } from "@/lib/videoCover";
+import { VIDEO_LENGTH_WAITING_TEXT } from "@/lib/videoLengthText";
 import { automaticRequestMayGo, coverUploadFailedText } from "@/app/posts/bulk/bulkExtras";
 import {
   deriveComposerPlatforms,
@@ -1601,7 +1602,7 @@ function CreatePostFormInner({
   const tiktokBlock = tiktokPublishBlock({
     tiktokSelected,
     blockingReason: tiktokBlockingReason ?? (waitingForVideoLength
-      ? "Waiting for the video length."
+      ? VIDEO_LENGTH_WAITING_TEXT
       : null),
     videoLengthUnreadable,
     commercialContentEnabled: tiktokCommercialEnabled,
