@@ -17,6 +17,15 @@ export const TIKTOK_DISCLOSURE_INCOMPLETE_TEXT =
   "You need to indicate if your content promotes yourself, a third party, or both.";
 
 /**
+ * 1c: shown when the browser couldn't read the video's length (it can't
+ * decode the file, or a screen recording still reports no length after the
+ * browser was asked for it). The length can't be checked against the limit,
+ * and the post can still go to every other platform.
+ */
+export const TIKTOK_VIDEO_LENGTH_UNREADABLE_TEXT =
+  "This browser couldn't read this video's length, so it can't be checked against TikTok's limit. Untick TikTok to post it to the other platforms, or choose another video.";
+
+/**
  * 3a: the label TikTok will put on the video. Branded content (alone or with
  * Your brand) is "Paid partnership"; Your brand alone is "Promotional content".
  */
@@ -55,16 +64,19 @@ export function formatDuration(totalSeconds: number): string {
  * target: the user can always unselect TikTok and post elsewhere.
  * - `blockingReason`: from the TikTok panel (can't post now, settings didn't
  *   load, video too long).
+ * - `videoLengthUnreadable`: the browser couldn't read the video's length.
  * - 3a: disclosure turned on with neither option ticked.
  */
 export function tiktokPublishBlock(input: {
   tiktokSelected: boolean;
   blockingReason: string | null;
+  videoLengthUnreadable?: boolean;
   commercialContentEnabled: boolean;
   metadata: Pick<TikTokPostMetadata, "brandedContent" | "brandOrganic">;
 }): string | null {
   if (!input.tiktokSelected) return null;
   if (input.blockingReason) return input.blockingReason;
+  if (input.videoLengthUnreadable) return TIKTOK_VIDEO_LENGTH_UNREADABLE_TEXT;
   if (input.commercialContentEnabled && !input.metadata.brandedContent && !input.metadata.brandOrganic) {
     return TIKTOK_DISCLOSURE_INCOMPLETE_TEXT;
   }

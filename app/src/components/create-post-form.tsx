@@ -1185,6 +1185,16 @@ export function NothingConnectedState({ isMember }: { isMember: boolean }) {
   );
 }
 
+/** A video's length as the preview has read it (R71). */
+type VideoLength = { kind: "waiting" } | { kind: "known"; seconds: number } | { kind: "unreadable" };
+
+/** Far past the end of any video: the seek that makes a browser work out a missing length. */
+const LENGTH_PROBE_SEEK_SEC = 1e101;
+
+function usableVideoLength(seconds: number): boolean {
+  return Number.isFinite(seconds) && seconds > 0;
+}
+
 function CreatePostFormInner({
   footerSettings,
   holdsForApproval = false,
@@ -1409,10 +1419,62 @@ function CreatePostFormInner({
   // TikTok guideline 1b/1c: why TikTok can't take this post (from the TikTok
   // panel), and the chosen video's length once the browser has read it.
   const [tiktokBlockingReason, setTiktokBlockingReason] = useState<string | null>(null);
-  const [videoDurationSec, setVideoDurationSec] = useState<number | null>(null);
+  // R71: a length is known (finite and > 0), waiting (before the metadata, or
+  // while the browser is asked for it) or unreadable. A screen recording
+  // (MediaRecorder WebM) reports Infinity until the browser is asked; a file it
+  // can't decode never gives one. Either way the post must not just wait.
+  const [videoLength, setVideoLength] = useState<VideoLength>({ kind: "waiting" });
+  const videoDurationSec = videoLength.kind === "known" ? videoLength.seconds : null;
+  // The preview being asked for its real length. A ref, so an event that comes
+  // before the next render already sees it.
+  const lengthProbeRef = useRef<HTMLVideoElement | null>(null);
+  function resetVideoLength() {
+    lengthProbeRef.current = null;
+    setVideoLength({ kind: "waiting" });
+  }
+  function readVideoMetadata(event: React.SyntheticEvent<HTMLVideoElement>) {
+    const video = event.currentTarget;
+    if (usableVideoLength(video.duration)) {
+      setVideoLength({ kind: "known", seconds: video.duration });
+      return;
+    }
+    // The known fix for MediaRecorder files: a seek far past the end makes the
+    // browser work the real length out (durationchange); the seek is undone
+    // when it has, before anyone could have pressed play on a preview this new.
+    lengthProbeRef.current = video;
+    setVideoLength({ kind: "waiting" });
+    try {
+      video.currentTime = LENGTH_PROBE_SEEK_SEC;
+    } catch {
+      lengthProbeRef.current = null;
+      setVideoLength({ kind: "unreadable" });
+    }
+  }
   function readVideoDuration(event: React.SyntheticEvent<HTMLVideoElement>) {
-    const seconds = event.currentTarget.duration;
-    setVideoDurationSec(Number.isFinite(seconds) && seconds > 0 ? seconds : null);
+    const video = event.currentTarget;
+    // A length that isn't usable yet changes nothing: before the metadata it is
+    // still waiting, and during the seek the seek's end decides.
+    if (!usableVideoLength(video.duration)) return;
+    setVideoLength({ kind: "known", seconds: video.duration });
+    if (lengthProbeRef.current === video) {
+      lengthProbeRef.current = null;
+      video.currentTime = 0;
+    }
+  }
+  // The bound on the probe: once its seek has finished (seeked, or the
+  // timeupdate a seek fires), a length still not usable is unreadable.
+  function finishLengthProbe(event: React.SyntheticEvent<HTMLVideoElement>) {
+    const video = event.currentTarget;
+    if (lengthProbeRef.current !== video) return;
+    lengthProbeRef.current = null;
+    setVideoLength(
+      usableVideoLength(video.duration) ? { kind: "known", seconds: video.duration } : { kind: "unreadable" },
+    );
+    video.currentTime = 0;
+  }
+  function readVideoError() {
+    lengthProbeRef.current = null;
+    setVideoLength({ kind: "unreadable" });
   }
   // V1: the video's cover, kept with the video it was chosen for, so another
   // file (or a sent post) is back to the platform default without a reset.
@@ -1531,13 +1593,15 @@ function CreatePostFormInner({
   // Only while the page is in text mode: with a file again it has nothing to say.
   const fileLostShown = noFile && fileLostNoticeShown(fileLost);
   const tiktokSelected = selectedPlatforms.includes("tiktok");
-  const waitingForVideoLength = activeMimeType?.startsWith("video/") && videoDurationSec === null;
+  const waitingForVideoLength = activeMimeType?.startsWith("video/") && videoLength.kind === "waiting";
+  const videoLengthUnreadable = Boolean(activeMimeType?.startsWith("video/")) && videoLength.kind === "unreadable";
   // Why Publish is blocked for TikTok right now, or null (lib/tiktokPostRules.ts).
   const tiktokBlock = tiktokPublishBlock({
     tiktokSelected,
     blockingReason: tiktokBlockingReason ?? (waitingForVideoLength
-      ? "Waiting for the video length. If the preview cannot play, choose another video."
+      ? "Waiting for the video length."
       : null),
+    videoLengthUnreadable,
     commercialContentEnabled: tiktokCommercialEnabled,
     metadata: tiktokMetadata,
   });
@@ -1652,6 +1716,7 @@ function CreatePostFormInner({
 
         const item = data.item;
         setReuseItem(item);
+        resetVideoLength();
         fileEvent({ type: "attached" });
         setSingleAltText("");
         singlePhotoRef.current = item;
@@ -1948,7 +2013,7 @@ function CreatePostFormInner({
     forgetMediaCaption();
     changePhotoSet((prev) => (prev.length === 0 ? prev : []));
     setUploadFile(null);
-    setVideoDurationSec(null);
+    resetVideoLength();
     setUploadedBlob(null);
     // A description belongs to its photo: a new pick starts without one.
     setSingleAltText("");
@@ -3182,9 +3247,11 @@ function CreatePostFormInner({
                   src={reuseItem.storageLocation}
                   controls
                   preload="metadata"
-                  onLoadedMetadata={readVideoDuration}
+                  onLoadedMetadata={readVideoMetadata}
                   onDurationChange={readVideoDuration}
-                  onError={() => setVideoDurationSec(null)}
+                  onSeeked={finishLengthProbe}
+                  onTimeUpdate={finishLengthProbe}
+                  onError={readVideoError}
                   className="max-h-64 w-full rounded-[var(--radius)] border border-border"
                 />
               ) : null}
@@ -3271,9 +3338,11 @@ function CreatePostFormInner({
                       src={previewUrl}
                       controls
                       preload="metadata"
-                      onLoadedMetadata={readVideoDuration}
+                      onLoadedMetadata={readVideoMetadata}
                       onDurationChange={readVideoDuration}
-                      onError={() => setVideoDurationSec(null)}
+                      onSeeked={finishLengthProbe}
+                      onTimeUpdate={finishLengthProbe}
+                      onError={readVideoError}
                       className="max-h-64 w-full rounded-[var(--radius)] border border-border"
                     />
                   ) : null}
