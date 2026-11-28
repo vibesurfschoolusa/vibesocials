@@ -1472,9 +1472,11 @@ function CreatePostFormInner({
     );
     video.currentTime = 0;
   }
+  // Only while the length is still unread (before the metadata, or during the
+  // probe). An error during playback after it was read leaves the length true.
   function readVideoError() {
     lengthProbeRef.current = null;
-    setVideoLength({ kind: "unreadable" });
+    setVideoLength((current) => (current.kind === "known" ? current : { kind: "unreadable" }));
   }
   // V1: the video's cover, kept with the video it was chosen for, so another
   // file (or a sent post) is back to the platform default without a reset.
