@@ -1070,3 +1070,104 @@ describe("SettingsPage — the connected banner follows the platform's row", () 
     expect(await renderWith([row("tiktok")], "instagram_connected")).not.toContain("Instagram connected.");
   });
 });
+
+// R71 pages-a L1: Next passes a repeated key (?error=a&error=b) as an array.
+// Every query value the page reads is taken as its first, so a repeat never
+// throws ("Application error") and an empty array reads as absent.
+describe("SettingsPage — a repeated or empty query value", () => {
+  afterEach(() => {
+    findConnectionsMock.mockReset();
+    findConnectionsMock.mockResolvedValue([]);
+  });
+
+  const working = (platform: string) => ({
+    platform,
+    accountIdentifier: "acct-1",
+    metadata: { username: "Surf Co" },
+    needsReconnect: false,
+    expiresAt: null,
+    refreshToken: "sealed",
+  });
+  const gbpWithoutLocation = {
+    platform: "google_business_profile",
+    accountIdentifier: "google_business_profile",
+    metadata: { locationName: null },
+    needsReconnect: false,
+    expiresAt: null,
+    refreshToken: "sealed",
+  };
+  const NO_PERMISSION =
+    "YouTube wasn&#x27;t connected: the permission to see your YouTube account wasn&#x27;t allowed. Click Connect again and";
+  const LOCATION_LINE =
+    "Reconnected. Choose the location to post to; the one chosen before isn&#x27;t available to this Google account.";
+
+  async function renderQuery(query: Record<string, string | string[] | undefined>, rows: unknown[] = []) {
+    findConnectionsMock.mockResolvedValue(rows);
+    getWorkspaceContextMock.mockResolvedValue(context("owner"));
+    return renderToStaticMarkup(
+      (await SettingsPage({ searchParams: Promise.resolve(query) as never })) as ReactElement,
+    );
+  }
+
+  it("a single value works as before: success, error and the location-cleared line", async () => {
+    expect(await renderQuery({ success: "instagram_connected" }, [working("instagram")])).toContain("Instagram connected.");
+    expect(await renderQuery({ error: "youtube_readonly_not_allowed" })).toContain(NO_PERMISSION);
+    expect(
+      await renderQuery({ success: "google_business_profile_connected", location_cleared: "1" }, [gbpWithoutLocation]),
+    ).toContain(LOCATION_LINE);
+  });
+
+  it("an array for error renders the first value's banner and does not throw", async () => {
+    expect(await renderQuery({ error: ["youtube_readonly_not_allowed", "instagram_access_denied"] })).toContain(
+      NO_PERMISSION,
+    );
+  });
+
+  it("an array for error naming a different account or a failed check does not throw", async () => {
+    await expect(renderQuery({ error: ["youtube_different_account", "x"] }, [working("youtube")])).resolves.toEqual(
+      expect.any(String),
+    );
+    await expect(
+      renderQuery({ error: ["google_business_profile_account_check_failed", "x"] }, [working("google_business_profile")]),
+    ).resolves.toEqual(expect.any(String));
+  });
+
+  it("an array for success renders the first value's banner and does not throw", async () => {
+    const html = await renderQuery({ success: ["instagram_connected", "tiktok_connected"] }, [
+      working("instagram"),
+      working("tiktok"),
+    ]);
+    expect(html).toContain("Instagram connected.");
+    expect(html).not.toContain("TikTok connected.");
+  });
+
+  it("an array for the location-cleared param (and success) renders the location line", async () => {
+    expect(
+      await renderQuery(
+        { success: ["google_business_profile_connected", "x"], location_cleared: ["1", "2"] },
+        [gbpWithoutLocation],
+      ),
+    ).toContain(LOCATION_LINE);
+  });
+
+  it("an array for billing or same_end does not throw", async () => {
+    await expect(
+      renderQuery({ success: ["linkedin_connected"], same_end: ["1", "1"], billing: ["success", "x"] }, [working("linkedin")]),
+    ).resolves.toEqual(expect.any(String));
+  });
+
+  it("an empty array reads as absent", async () => {
+    const html = await renderQuery({ error: [], success: [] }, [working("instagram")]);
+    expect(html).not.toContain("connected.</p>");
+    expect(html).not.toContain(NO_PERMISSION);
+    expect(
+      await renderQuery({ success: "google_business_profile_connected", location_cleared: [] }, [gbpWithoutLocation]),
+    ).not.toContain(LOCATION_LINE);
+  });
+
+  it("absent values: no banner, as before", async () => {
+    const html = await renderQuery({}, [gbpWithoutLocation]);
+    expect(html).not.toContain(LOCATION_LINE);
+    expect(html).not.toContain(NO_PERMISSION);
+  });
+});

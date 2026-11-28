@@ -65,6 +65,7 @@ import {
 } from "@/lib/connectionExpiry";
 import type { UserSettings } from "@/lib/userSettings";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
+import { firstQueryValue } from "@/lib/queryValue";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import { SettingsSectionNav } from "@/components/settings-section-nav";
 
@@ -79,13 +80,7 @@ export const metadata: Metadata = {
 export default async function SettingsPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    error?: string;
-    success?: string;
-    billing?: string;
-    location_cleared?: string;
-    same_end?: string;
-  }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   // Team Workspaces (Task 6): getWorkspaceContext() covers the auth gate
   // (null when unauthenticated, same as a bare getCurrentUser() check) and
@@ -99,7 +94,15 @@ export default async function SettingsPage({
     redirect(`/login?callbackUrl=${encodeURIComponent("/settings")}`);
   }
 
-  const params = await searchParams;
+  // R71 pages-a L1: a repeated key arrives as an array; each value is read as its first.
+  const query = await searchParams;
+  const params = {
+    error: firstQueryValue(query.error),
+    success: firstQueryValue(query.success),
+    billing: firstQueryValue(query.billing),
+    locationCleared: firstQueryValue(query[LOCATION_CLEARED_PARAM]),
+    sameEnd: firstQueryValue(query[SAME_END_PARAM]),
+  };
 
   // SEC-1: project only browser-safe fields so passwordHash/email never reach
   // the client component payload. See lib/userSettings.ts.
@@ -144,7 +147,7 @@ export default async function SettingsPage({
     return shownControl(row && { needsReconnect: row.needsReconnect, reconnectSoon: inExpiryWarningWindow(row, new Date()) });
   };
   let oauthResult: OAuthResult | null = describeOAuthResult(
-    { error: params.error ?? null, success: params.success ?? null },
+    { error: params.error, success: params.success },
     { shown: rowShown },
   );
   // R61 new-customer L1: Disconnect only refreshes the page, so ?success=
@@ -167,7 +170,7 @@ export default async function SettingsPage({
   const gbpWithoutLocation = connections.some((c) => c.platform === "google_business_profile" && !c.locationName);
   if (
     params.success === "google_business_profile_connected" &&
-    params[LOCATION_CLEARED_PARAM] !== undefined &&
+    params.locationCleared !== null &&
     gbpWithoutLocation
   ) {
     oauthResult = {
@@ -210,7 +213,7 @@ export default async function SettingsPage({
   // whose new sign-in still ends inside the warning window. The date comes
   // from the stored row, and only when it really is in that window.
   const sameEndRow =
-    params.success === "linkedin_connected" && params[SAME_END_PARAM] !== undefined
+    params.success === "linkedin_connected" && params.sameEnd !== null
       ? rows.find((row) => row.platform === "linkedin" && inExpiryWarningWindow(row, now) && !expiryEnded(row, now))
       : undefined;
   if (sameEndRow) {
@@ -282,7 +285,7 @@ export default async function SettingsPage({
   // P1: the same plans' yearly prices, where configured; none otherwise, and nothing is read.
   const yearlyPlanOffers =
     planActions && planActions.choose.length > 0 ? await getYearlyPlanOffers(planActions.choose) : [];
-  const planNotice = paymentsConfigured() ? planReturnNotice(params.billing, planWorkspace, new Date()) : null;
+  const planNotice = paymentsConfigured() ? planReturnNotice(params.billing ?? undefined, planWorkspace, new Date()) : null;
   // R8-new-customer L1: the viewer's own daily number, where the per-person
   // limit counts this workspace; never for one an operator owns (usageLog.ts).
   const planOwners = planLabel
