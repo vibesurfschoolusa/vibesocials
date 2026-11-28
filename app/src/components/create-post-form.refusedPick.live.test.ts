@@ -1028,18 +1028,45 @@ describe("R71: a video whose length never arrives", () => {
     expect(lineSays(UNREADABLE)).toBe(false);
   });
 
-  it("10. turning unreadable while the confirmation is open: its TikTok line says so and confirm is off", async () => {
+  // Fix round 1, F2: an error after the length was read (a network or decode
+  // error during playback) doesn't make the length unreadable.
+  it("10. an error after the length is known changes nothing: no block, and the open confirmation stays enabled", async () => {
     await tiktokAndX();
     await pickVideo("lesson.mp4");
     await fire("onLoadedMetadata", element(12));
     await submit();
     expect(dialogShown()).toBe(true);
     expect(dialogButton("Publish now").attributes.disabled).toBeUndefined();
-    await fire("onError", element(NaN));
-    const dialog = find(body, (n) => n.attributes?.role === "dialog") as FakeNode;
-    expect(textOutsideToasts(dialog)).toContain(`TikTok: ${UNREADABLE}`);
-    expect(dialogButton("Publish now").attributes.disabled).toBeDefined();
-    expect(postBodies).toHaveLength(0);
+    await fire("onError", element(12));
+    expect(lineSays(UNREADABLE)).toBe(false);
+    expect(dialogButton("Publish now").attributes.disabled).toBeUndefined();
+    await run(() => props(dialogButton("Publish now")).onClick());
+    expect(postBodies).toHaveLength(1);
+  });
+
+  it("10b. an error after the length is known, with no dialog open: still known, the buttons stay on", async () => {
+    await tiktokAndX();
+    await pickVideo("lesson.mp4");
+    await fire("onLoadedMetadata", element(12));
+    await fire("onError", element(12));
+    expect(lineSays(UNREADABLE)).toBe(false);
+    expect(lineSays(WAITING)).toBe(false);
+    expect(sendEnabled()).toBe(true);
+  });
+
+  it("10c. an error during the probe: unreadable", async () => {
+    await tiktokAndX();
+    await pickVideo();
+    const target = element(Infinity);
+    await fire("onLoadedMetadata", target);
+    expect(lineSays(WAITING)).toBe(true);
+    await fire("onError", target);
+    expect(lineSays(UNREADABLE)).toBe(true);
+    expect(sendDisabled()).toBe(true);
+    // The probe is over: its seek's end no longer decides anything.
+    target.duration = 30;
+    await fire("onSeeked", target);
+    expect(lineSays(UNREADABLE)).toBe(true);
   });
 });
 
