@@ -333,12 +333,18 @@ describe("every helper that walks user text runs in linear time", () => {
   }, 60_000);
 
   it("fails on a planted quadratic helper through the growth check alone", () => {
-    // The pattern removeXMentions used before R68, which restarts at every
-    // comma of a run not at the very end, on the whole text: about 1,200 ms at
-    // 32,000 on a developer machine and about 450 ms on CI's runner, so over
-    // MATERIAL_MS on either. R71: the earlier 60% slice cost 155 ms on CI, under
-    // the bar, so the guard rightly let it through and this test failed.
-    const quadratic = (text: string) => text.replace(/[,;]+$/, "");
+    // A plain double loop: exactly quadratic on any machine and any Node. The
+    // regex the guard was built against (removeXMentions before R68) grew only
+    // about 3.2x per doubling on CI's runner, so its growth check could miss it
+    // there (R71: this test failed on main twice). About 1,500 ms at 32,000 on
+    // a developer machine, so well over MATERIAL_MS on a runner 3x faster.
+    const quadratic = (text: string) => {
+      let marks = 0;
+      for (let from = 0; from < text.length; from += 1) {
+        for (let at = from; at < text.length; at += 1) marks += text.charCodeAt(at) & 1;
+      }
+      return String(marks);
+    };
     const commas = sizedInputs().filter(({ name }) => name === "commas after a mention");
     // No budget can fail it here, so only the growth check can.
     const found = failures(quadratic, Number.POSITIVE_INFINITY, commas);
