@@ -215,10 +215,11 @@ function growthFailures(
   sizes: readonly number[],
   materialMs: number,
   measured?: string[],
+  times = TIMINGS,
 ): string[] {
   const found: string[] = [];
   for (const [name, at] of Object.entries(inputs)) {
-    const ms = sizes.map((size) => bestOf(helper, at(size)));
+    const ms = sizes.map((size) => bestOf(helper, at(size), times));
     measured?.push(growthMessage(name, sizes, ms));
     const grew = ms.slice(1).map((value, index) => value > MAX_GROWTH * ms[index]);
     // Over 3x at each of the last two steps AND material at the largest size.
@@ -277,7 +278,15 @@ describe("cutting stored-file addresses costs linear time", () => {
     };
     const runs = { "a run of a": (size: number) => "a".repeat(size) };
     const sizes = [4_000, 8_000, 16_000, 32_000];
-    expect(growthFailures(quadratic, runs, sizes, 20)).toHaveLength(1);
+    // A quadratic grows about 4x per doubling against the 3x line, so a busy
+    // runner that slows one size's every timing can hide one step. Best of 5,
+    // and up to 3 tries: a guard that really missed a quadratic misses all 3.
+    let found: string[] = [];
+    const tries: string[] = [];
+    for (let attempt = 0; attempt < 3 && found.length === 0; attempt += 1) {
+      found = growthFailures(quadratic, runs, sizes, 20, tries, 5);
+    }
+    expect(found, tries.join("\n")).toHaveLength(1);
     expect(growthFailures((text) => text.replace(/a+/g, "a"), runs, sizes, 0)).toEqual([]);
   }, 60_000);
 
