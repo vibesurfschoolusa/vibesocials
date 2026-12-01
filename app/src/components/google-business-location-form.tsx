@@ -227,6 +227,11 @@ export function watchedToSave(
 const WATCH_LOAD_FAILED_TEXT =
   "Couldn't read which locations are watched for reviews. Press Fetch locations from Google again in a minute.";
 const WATCH_SAVE_FAILED_TEXT = "The locations to watch weren't saved. Try again in a minute.";
+// As the location save (saveLost): no answer, or an unreadable 5xx, may come after the save.
+const WATCH_SAVE_LOST_TEXT = answerLostText(
+  "the locations to watch may have been saved",
+  "Reload this page and press Fetch locations from Google to see which are ticked.",
+);
 const WATCH_HINT_TEXT =
   "The dashboard counts the Google reviews waiting at these locations. Press Fetch locations from Google to choose them; until you do, it counts all of them.";
 
@@ -298,13 +303,14 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
       });
       const data = (await response.json().catch(() => null)) as { error?: string; code?: string; signIn?: unknown } | null;
       if (!response.ok) {
-        const failed = locationFailure(data, WATCH_SAVE_FAILED_TEXT, workspaceId);
+        const fallback = response.status >= 500 ? WATCH_SAVE_LOST_TEXT : WATCH_SAVE_FAILED_TEXT;
+        const failed = locationFailure(data, fallback, workspaceId);
         setStatus({ message: failed.message, signInUrl: failed.signInUrl, reload: failed.reload });
       } else {
         toast.success("Saved. The dashboard counts waiting reviews at the ticked locations.");
       }
     } catch {
-      setStatus({ message: WATCH_SAVE_FAILED_TEXT, signInUrl: null });
+      setStatus({ message: WATCH_SAVE_LOST_TEXT, signInUrl: null });
     } finally {
       setWatchSaving(false);
     }
