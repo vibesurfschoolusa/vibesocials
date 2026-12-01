@@ -264,8 +264,17 @@ describe("cutting stored-file addresses costs linear time", () => {
   }, 60_000);
 
   it("fails on a planted quadratic cut through the growth check alone", () => {
-    // A pattern that restarts at every "a" of a run with no "b" after it.
-    const quadratic: Helper = (text) => text.replace(/a*b/g, "");
+    // A plain double loop: exactly quadratic on any machine and any Node. The
+    // regex planted before (/a*b/g on a run of "a") grew too little per
+    // doubling on CI's runner, so the growth check missed it and this test
+    // failed on PR #317 (the same cure as linearText.guard.test.ts in #316).
+    const quadratic: Helper = (text) => {
+      let marks = 0;
+      for (let from = 0; from < text.length; from += 1) {
+        for (let at = from; at < text.length; at += 1) marks += text.charCodeAt(at) & 1;
+      }
+      return String(marks);
+    };
     const runs = { "a run of a": (size: number) => "a".repeat(size) };
     const sizes = [4_000, 8_000, 16_000, 32_000];
     expect(growthFailures(quadratic, runs, sizes, 20)).toHaveLength(1);
