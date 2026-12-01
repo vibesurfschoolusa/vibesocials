@@ -26,6 +26,14 @@ export const TIKTOK_VIDEO_LENGTH_UNREADABLE_TEXT =
   "This browser couldn't read this video's length, so it can't be checked against TikTok's limit. Untick TikTok to post it to the other platforms, or choose another video.";
 
 /**
+ * 2026-11-30: shown on Create while TikTok is ticked and the workspace's last
+ * settled TikTok post was refused because the account is public (the Direct
+ * Post audit has not passed). It blocks nothing.
+ */
+export const TIKTOK_LAST_POST_PUBLIC_ACCOUNT_TEXT =
+  "TikTok refused your last post because your TikTok account is public. Until TikTok approves Vibe Socials for public posting, it only accepts posts from private accounts. Untick TikTok to post everywhere else, or make the TikTok account private.";
+
+/**
  * 3a: the label TikTok will put on the video. Branded content (alone or with
  * Your brand) is "Paid partnership"; Your brand alone is "Promotional content".
  */

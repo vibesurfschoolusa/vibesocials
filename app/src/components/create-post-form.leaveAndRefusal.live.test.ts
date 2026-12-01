@@ -199,6 +199,13 @@ describe("Create: the leave guard", () => {
     await mount();
     await typeCaption("Surf lesson today");
     expect(guardUp()).toBe(true);
+    await typeCaption("");
+    expect(guardUp()).toBe(false);
+    conn.platforms = ["youtube"];
+    await mount();
+    await typeCaption("Surf lesson today");
+    await pickVideo();
+    expect(guardUp()).toBe(true);
     await run(() => props(button("Schedule")).onClick());
     await run(() => props(byId("post-schedule")).onChange({ target: { value: tomorrowNoon() } }));
     await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));

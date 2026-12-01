@@ -54,6 +54,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import { CONNECTIONS_FAILED_TEXT, useConnections } from "@/hooks/useConnections";
+import { useLeaveWarning } from "@/hooks/useLeaveWarning";
+import { CREATE_LEAVE_MESSAGE, createHasUnsentWork } from "@/lib/leaveWarning";
+import { publicAccountRefusalLine } from "@/lib/publicAccountRefusalLine";
 import { generateBlobKey, uploadSizePayload } from "@/lib/blobKey";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
 import { captionCounter, captionTooLongMessage } from "@/lib/captionLimits";
@@ -1158,6 +1161,11 @@ interface CreatePostFormInnerProps {
   youtubePrivacyDefault?: string | null;
   /** R11-client-journey L2: the viewer is a member; only the nothing-connected state reads it. */
   isMember?: boolean;
+  /**
+   * 2026-11-30: the workspace's last settled post to the short-video platform
+   * was refused because its account is public (app/posts/new/page.tsx).
+   */
+  lastPublicPostRefused?: boolean;
 }
 
 /**
@@ -1206,6 +1214,7 @@ function CreatePostFormInner({
   googleButtonDefault = null,
   youtubePrivacyDefault = null,
   isMember = false,
+  lastPublicPostRefused = false,
 }: CreatePostFormInnerProps) {
   const toast = useToast();
   const searchParams = useSearchParams();
@@ -1661,6 +1670,19 @@ function CreatePostFormInner({
   // Publish now's dialog covers the form while it sends. R65 review L1: each part
   // takes it as its own disabled prop; nothing is wrapped around a part.
   const sendLocksFields = uploadLoading && !confirmPublishOpen;
+  // 2026-11-30: a close, reload or link away asks first while the post holds
+  // anything not yet sent. A send resets the form, which takes the guard down.
+  useLeaveWarning(
+    createHasUnsentWork({
+      hasFile: uploadFile !== null || photoSet.length > 0 || reuseItem !== null || preparingPick !== null,
+      caption: uploadCaption,
+      overrides: platformOverrides,
+      sending: uploadLoading,
+    }),
+    CREATE_LEAVE_MESSAGE,
+  );
+  // 2026-11-30: said up front while that platform is ticked; it blocks nothing.
+  const publicRefusalLine = publicAccountRefusalLine(selectedPlatforms, lastPublicPostRefused);
   // V1: the video the Cover control is for, and the source its frame is captured from.
   const coverVideo: { url: string; source: File | string } | null =
     reuseItem && reuseItem.mimeType.startsWith("video/")
@@ -3602,6 +3624,7 @@ function CreatePostFormInner({
                 {note.text}
               </p>
             ))}
+            {publicRefusalLine ? <p className="text-xs text-foreground">{publicRefusalLine}</p> : null}
           </fieldset>
         ) : null}
 
@@ -3981,6 +4004,8 @@ export interface CreatePostFormProps {
   youtubePrivacyDefault?: string | null;
   /** R11-client-journey L2: the viewer is a member (app/posts/new/page.tsx); for the nothing-connected state. */
   isMember?: boolean;
+  /** 2026-11-30: see CreatePostFormInnerProps (app/posts/new/page.tsx). */
+  lastPublicPostRefused?: boolean;
 }
 
 /**
@@ -3996,6 +4021,7 @@ export function CreatePostForm({
   googleButtonDefault,
   youtubePrivacyDefault,
   isMember,
+  lastPublicPostRefused,
 }: CreatePostFormProps) {
   return (
     <Suspense fallback={<CreatePostFormSkeleton />}>
@@ -4006,6 +4032,7 @@ export function CreatePostForm({
         googleButtonDefault={googleButtonDefault}
         youtubePrivacyDefault={youtubePrivacyDefault}
         isMember={isMember}
+        lastPublicPostRefused={lastPublicPostRefused}
       />
     </Suspense>
   );

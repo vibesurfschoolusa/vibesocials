@@ -10,6 +10,7 @@ vi.mock("@/lib/platformLimits", async (importOriginal) => ({
   textPostsEnabled: h.textPostsEnabled,
 }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: h.getWorkspaceContext }));
+vi.mock("@/server/lastPublicAccountRefusal", () => ({ lastTikTokPostRefusedForPublicAccount: () => Promise.resolve(false) }));
 vi.mock("next/navigation", () => ({ redirect: h.redirect }));
 vi.mock("@/components/create-post-form", () => ({
   CreatePostForm: ({ isMember }: { isMember?: boolean }) =>

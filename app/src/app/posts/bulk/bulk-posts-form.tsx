@@ -15,6 +15,8 @@ import { NO_PLATFORM_SELECTED_MESSAGE } from "@/lib/platformSelection";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useConnections } from "@/hooks/useConnections";
+import { useLeaveWarning } from "@/hooks/useLeaveWarning";
+import { BULK_LEAVE_MESSAGE, bulkHasUnsentWork } from "@/lib/leaveWarning";
 import { generateBlobKey, uploadSizePayload } from "@/lib/blobKey";
 import { focusAfterPress } from "@/lib/focusAfter";
 import {
@@ -1143,6 +1145,12 @@ export function BulkPostsForm({
   const busy =
     uploadsPending || captionProgress !== null || rows.some((r) => r.improving || r.altTextWriting);
   const done = allRowsCreated(rows);
+  // 2026-11-30: a close, reload or link away asks first while items are still
+  // to send. Created rows stay listed, so only the rest count.
+  useLeaveWarning(
+    bulkHasUnsentWork({ unsentCount: rowsToSend(rows).length, sending: sendingMode !== null }),
+    BULK_LEAVE_MESSAGE,
+  );
   const uploadingIndex = rows.findIndex((r) => r.upload === "working");
 
   // Full, or posts being created: no more files.

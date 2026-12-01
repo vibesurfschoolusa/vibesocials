@@ -1,0 +1,107 @@
+/**
+ * 2026-11-30: Create and Add many ask before a close, reload or link click
+ * throws away a post that hasn't been sent. The picked file is already
+ * uploaded, but nothing on the page could bring it back.
+ */
+
+export const CREATE_LEAVE_MESSAGE = "Leave this page? Your post isn't sent yet, and what you've added will be lost.";
+export const BULK_LEAVE_MESSAGE = "Leave this page? Your posts aren't sent yet, and what you've added will be lost.";
+
+/**
+ * Create holds unsent work: a file, photos or Media item, or caption text.
+ * A send in progress has its own handling, and a sent post resets the form.
+ */
+export function createHasUnsentWork(state: {
+  hasFile: boolean;
+  caption: string;
+  overrides: Partial<Record<string, string | undefined>> | null;
+  sending: boolean;
+}): boolean {
+  if (state.sending) return false;
+  if (state.hasFile || state.caption.trim() !== "") return true;
+  return Object.values(state.overrides ?? {}).some((text) => (text ?? "").trim() !== "");
+}
+
+/** Add many holds unsent work: items not yet created. Created rows stay on the page. */
+export function bulkHasUnsentWork(state: { unsentCount: number; sending: boolean }): boolean {
+  return !state.sending && state.unsentCount > 0;
+}
+
+type ElementLike = { nodeName?: string; parentNode?: unknown; getAttribute?(name: string): string | null };
+
+export type LeaveClick = {
+  target: unknown;
+  button?: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  defaultPrevented?: boolean;
+};
+
+/**
+ * The address a click is about to leave this page for, or null when it isn't
+ * one the guard should ask about: a modified or non-left click (new tab or
+ * window), a link opening elsewhere, a hash or same-page link, or another site
+ * (the browser's own beforeunload question covers that one).
+ */
+export function leavingLinkHref(event: LeaveClick, currentHref: string): string | null {
+  if (event.defaultPrevented) return null;
+  if ((event.button ?? 0) !== 0) return null;
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return null;
+
+  let node = event.target as ElementLike | null;
+  while (node && String(node.nodeName ?? "").toUpperCase() !== "A") node = (node.parentNode as ElementLike | null) ?? null;
+  if (!node || typeof node.getAttribute !== "function") return null;
+
+  const target = node.getAttribute("target");
+  if (target && target !== "_self") return null;
+  if (node.getAttribute("download") !== null) return null;
+  const href = node.getAttribute("href");
+  if (href === null) return null;
+
+  let url: URL;
+  let here: URL;
+  try {
+    url = new URL(href, currentHref);
+    here = new URL(currentHref);
+  } catch {
+    return null;
+  }
+  if (url.origin !== here.origin) return null;
+  if (url.pathname === here.pathname && url.search === here.search) return null;
+  return url.href;
+}
+
+type GuardWindow = Pick<Window, "addEventListener" | "removeEventListener" | "confirm"> & { location: { href: string } };
+type GuardDocument = Pick<Document, "addEventListener" | "removeEventListener">;
+
+/**
+ * Puts up the guard: beforeunload for close, reload and typed addresses, and a
+ * capture-phase click listener on document for links inside the app, which
+ * runs before React's handlers (Next's Link) see the click. Returns the remover.
+ */
+export function installLeaveGuard(win: GuardWindow, doc: GuardDocument, message: string): () => void {
+  const onBeforeUnload = (event: Event) => {
+    event.preventDefault();
+    (event as BeforeUnloadEvent).returnValue = "";
+  };
+  const onClick = (event: Event) => {
+    if (leavingLinkHref(event as unknown as LeaveClick, win.location.href) === null) return;
+    if (win.confirm(message)) {
+      // The person chose to leave: a plain link's full page load must not ask again.
+      remove();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+  };
+  function remove() {
+    win.removeEventListener("beforeunload", onBeforeUnload);
+    doc.removeEventListener("click", onClick, true);
+  }
+  win.addEventListener("beforeunload", onBeforeUnload);
+  doc.addEventListener("click", onClick, true);
+  return remove;
+}

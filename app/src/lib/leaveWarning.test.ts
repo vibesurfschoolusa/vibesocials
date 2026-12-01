@@ -76,7 +76,8 @@ function el(nodeName: string, attrs: Record<string, string> = {}, parent: Node |
 }
 const HERE = "https://vibesocials.wtf/posts/new";
 
-function click(target: unknown, extra: Partial<Record<"button" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey", number | boolean>> = {}) {
+type Extra = { button?: number; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean };
+function click(target: unknown, extra: Extra = {}) {
   return {
     target,
     button: 0,
@@ -104,7 +105,7 @@ describe("which clicks leave the page", () => {
     ["meta", { metaKey: true }],
     ["shift", { shiftKey: true }],
     ["middle button", { button: 1 }],
-  ])("a %s click: never stopped", (_name, extra) => {
+  ] as [string, Extra][])("a %s click: never stopped", (_name, extra) => {
     expect(leavingLinkHref(click(el("A", { href: "/queue" }), extra), HERE)).toBeNull();
   });
 
@@ -146,7 +147,13 @@ function fakeTargets(confirmAnswer: boolean) {
       if (docListeners.get(type)?.fn === fn) docListeners.delete(type);
     },
   };
-  return { win, doc, winListeners, docListeners, confirm };
+  return {
+    win: win as unknown as Parameters<typeof installLeaveGuard>[0],
+    doc: doc as unknown as Parameters<typeof installLeaveGuard>[1],
+    winListeners,
+    docListeners,
+    confirm,
+  };
 }
 
 describe("the installed guard", () => {

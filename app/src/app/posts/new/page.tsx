@@ -8,6 +8,7 @@ import { CreatePostForm } from "@/components/create-post-form";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
 import { googleButtonFromWorkspace } from "@/lib/googlePostOptions";
 import { textPostsEnabled } from "@/lib/platformLimits";
+import { lastTikTokPostRefusedForPublicAccount } from "@/server/lastPublicAccountRefusal";
 
 export const metadata = { title: "Create post | Vibe Socials" };
 
@@ -38,6 +39,11 @@ export default async function NewPostPage() {
   const holdsForApproval =
     context.role === "member" && context.workspace.requireApproval;
 
+  // 2026-11-30: until TikTok passes the app's Direct Post audit it refuses
+  // public accounts; Create says so up front when the last TikTok post was
+  // refused that way. Only the boolean reaches the client.
+  const lastPublicPostRefused = await lastTikTokPostRefusedForPublicAccount(context.workspace.id);
+
   return (
     <div className="mx-auto max-w-2xl px-4 py-8 md:px-6">
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -67,6 +73,7 @@ export default async function NewPostPage() {
         youtubePrivacyDefault={context.workspace.youtubePrivacyDefault}
         // R11-client-journey L2: only the owner can connect a platform.
         isMember={context.role === "member"}
+        lastPublicPostRefused={lastPublicPostRefused}
       />
     </div>
   );
