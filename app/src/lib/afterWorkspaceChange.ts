@@ -56,6 +56,9 @@ export const ONE_TIME_PARAMS: readonly string[] = [
   // R45 pages-a L7 / R46 client-journey L1: /c's limit refusal (the wait's end); they go with its ?error=.
   "until",
   "platform",
+  // WA: /reviews?location=, the Needs you link; a Google location of the last
+  // workspace (an agency's login lists every client's), never the next one's.
+  "location",
 ];
 
 /**

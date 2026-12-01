@@ -255,3 +255,13 @@ describe("every parameter a page reads is sorted", () => {
     for (const name of ["success", "error", "billing", "notice", "choose", "linkedin_setup", "mediaItemId", "media"]) expect(seen).toContain(name);
   });
 });
+
+// WA (30 Nov): the dashboard links an owner to /reviews?location=<name>; after a
+// switch the Reviews page must not open on the last workspace's location.
+describe("afterWorkspaceChange and the Reviews page's location", () => {
+  it("drops ?location= and keeps the rest", () => {
+    expect(withoutOneTimeParams("https://vibesocials.wtf/reviews?location=accounts%2F1%2Flocations%2F2&q=x")).toBe(
+      "/reviews?q=x",
+    );
+  });
+});
