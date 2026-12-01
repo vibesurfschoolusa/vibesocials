@@ -9,7 +9,6 @@ import {
   BULK_NO_TIME_MESSAGE,
   BULK_MAYBE_CREATED_MESSAGE,
   BULK_DRAFTS_NOTE,
-  BULK_YOUTUBE_PRIVACY_DEFAULT,
   UNREADABLE_BODY,
   type BulkScheduleControls,
   type BulkSendableRow,
@@ -655,10 +654,6 @@ describe("minimum input values", () => {
 });
 
 describe("YouTube privacy", () => {
-  it("starts unlisted, as on Create", () => {
-    expect(BULK_YOUTUBE_PRIVACY_DEFAULT).toBe("unlisted");
-  });
-
   it("is offered only when YouTube is chosen and at least one row is a video", () => {
     expect(youtubePrivacyShown(["youtube", "x"], ["image/jpeg", "video/mp4"])).toBe(true);
     expect(youtubePrivacyShown(["youtube"], ["image/jpeg"])).toBe(false);

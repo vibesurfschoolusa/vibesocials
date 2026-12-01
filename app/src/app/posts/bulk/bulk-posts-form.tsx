@@ -24,7 +24,6 @@ import {
   BULK_NO_TIME_MESSAGE,
   BULK_TIKTOK_NOTE,
   BULK_TOO_MANY_FILES_MESSAGE,
-  BULK_YOUTUBE_PRIVACY_DEFAULT,
   UNREADABLE_BODY,
   type BulkCaptionStatus,
   type BulkFinishMode,
@@ -52,6 +51,7 @@ import {
 import { Select } from "@/components/ui/select";
 import type { YouTubePostMetadata } from "@/server/platforms/types";
 import { YOUTUBE_PRIVACY_LABELS } from "@/components/youtube-post-settings";
+import { youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
 import type { UploadedBlob } from "@/lib/createPostRequest";
 import { requestPhotoDescription } from "@/components/composer/attached-photos";
 import { StoryPlacementSettings } from "@/components/story-placement";
@@ -344,6 +344,7 @@ export function BulkPostsForm({
   initialMedia = [],
   skippedMedia = 0,
   googleButtonDefault = null,
+  youtubePrivacyDefault = null,
   isMember = false,
 }: {
   workspaceId: string;
@@ -351,6 +352,8 @@ export function BulkPostsForm({
   isMember?: boolean;
   /** The workspace's default Google button, which the batch's Google options start from (as on Create). */
   googleButtonDefault?: GoogleButton | null;
+  /** The workspace's YouTube visibility for new posts, which the batch starts on (as on Create); null is Public. */
+  youtubePrivacyDefault?: string | null;
   /** Media items to start with (the Media page's "Schedule with Add many"). */
   initialMedia?: MediaItemDto[];
   /** How many selected items the page left out. */
@@ -446,8 +449,9 @@ export function BulkPostsForm({
   // Null until mount, for the same reason as the first day.
   const [now, setNow] = useState<Date | null>(null);
   const zone = useSyncExternalStore(noSubscription, localTimeZoneLabel, () => null);
-  const [youtubePrivacy, setYoutubePrivacy] =
-    useState<YouTubePostMetadata["privacyStatus"]>(BULK_YOUTUBE_PRIVACY_DEFAULT);
+  const [youtubePrivacy, setYoutubePrivacy] = useState<YouTubePostMetadata["privacyStatus"]>(() =>
+    youtubePrivacyFromWorkspace(youtubePrivacyDefault),
+  );
   // Batch settings Create has per post, applied to every row.
   const [googleMetadata, setGoogleMetadata] = useState<GoogleBusinessPostMetadata>(() =>
     initialBulkGoogleMetadata(googleButtonDefault),

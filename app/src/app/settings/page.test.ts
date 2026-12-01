@@ -1180,7 +1180,9 @@ describe("SettingsPage — YouTube visibility for new posts", () => {
       ...owner,
       workspace: { ...owner.workspace, youtubePrivacyDefault: "private" },
     });
-    const html = renderToStaticMarkup((await SettingsPage({ searchParams: Promise.resolve({}) })) as ReactElement);
-    expect(html).toMatch(/<option value="private" selected="">Private<\/option>/);
+    renderToStaticMarkup((await SettingsPage({ searchParams: Promise.resolve({}) })) as ReactElement);
+    expect((sectionProps.SettingsForm as { settings: Record<string, unknown> }).settings).toMatchObject({
+      youtubePrivacyDefault: "private",
+    });
   });
 });

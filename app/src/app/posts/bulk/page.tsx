@@ -49,6 +49,7 @@ export default async function BulkPostsPage({
           initialMedia={handoff.items}
           skippedMedia={handoff.skipped}
           googleButtonDefault={googleButtonFromWorkspace(context.workspace)}
+          youtubePrivacyDefault={context.workspace.youtubePrivacyDefault}
           // R11-client-journey L2: only the owner can connect a platform.
           isMember={context.role === "member"}
         />

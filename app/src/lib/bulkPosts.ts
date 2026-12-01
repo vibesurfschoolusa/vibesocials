@@ -5,7 +5,6 @@ import { composerSubmitOutcome } from "@/lib/composerSubmitOutcome";
 import { platformAcceptsMedia } from "@/lib/platformLimits";
 import { nextFreeSlots, SLOT_TAKEN_WITHIN_MS, type PostingSlot } from "@/lib/postingSlots";
 import { SCHEDULE_BUFFER_MS, SCHEDULED_TIME_TOO_SOON_MESSAGE, toDateTimeLocalValue } from "@/lib/scheduling";
-import type { YouTubePostMetadata } from "@/server/platforms/types";
 
 /**
  * Pure rules for the Add-many page (/posts/bulk): how many files a batch takes,
@@ -338,9 +337,6 @@ export function refreshedFirstDay(state: { firstDay: string; setByUser: boolean 
   const tomorrow = tomorrowLocalDate(now);
   return state.firstDay === tomorrow ? null : tomorrow;
 }
-
-/** The Create page's starting YouTube privacy. */
-export const BULK_YOUTUBE_PRIVACY_DEFAULT: YouTubePostMetadata["privacyStatus"] = "unlisted";
 
 /** One YouTube privacy choice is shown when YouTube is chosen and a row is a video. */
 export function youtubePrivacyShown(selected: readonly Platform[], mimeTypes: readonly string[]): boolean {

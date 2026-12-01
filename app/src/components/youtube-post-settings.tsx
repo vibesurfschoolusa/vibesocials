@@ -3,6 +3,7 @@
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { YOUTUBE_PRIVACY_HELP } from "@/lib/youtubePrivacy";
 import type { YouTubePostMetadata } from "@/server/platforms/types";
 
 /**
@@ -48,9 +49,7 @@ export function YouTubePostSettings({ metadata, onChange, disabled = false }: Yo
             </option>
           ))}
         </Select>
-        <p className="text-xs text-muted-foreground">
-          Unlisted: only people with the link can view &mdash; recommended.
-        </p>
+        <p className="text-xs text-muted-foreground">{YOUTUBE_PRIVACY_HELP}</p>
       </div>
     </Card>
   );

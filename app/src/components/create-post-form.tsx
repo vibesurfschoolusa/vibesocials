@@ -34,6 +34,7 @@ import { PlatformPreviewList } from "./composer/platform-preview";
 import { PublishBar, type SubmitControlView } from "./composer/publish-bar";
 import { TikTokConsentDeclaration, TikTokPostSettings } from "./tiktok-post-settings";
 import { YOUTUBE_PRIVACY_LABELS, YouTubePostSettings } from "./youtube-post-settings";
+import { youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
 import { StoryPlacementSettings } from "./story-placement";
 import { SetPostingTimesPrompt } from "./posting-times-prompt";
 import { VideoCoverPicker } from "./video-cover-picker";
@@ -1153,6 +1154,8 @@ interface CreatePostFormInnerProps {
   workspaceId: string;
   /** 2026-11-10 — the workspace's default Google button; Google posts start from it. */
   googleButtonDefault?: GoogleButton | null;
+  /** 2026-11-30 — the workspace's YouTube visibility for new posts; null or missing is Public. */
+  youtubePrivacyDefault?: string | null;
   /** R11-client-journey L2: the viewer is a member; only the nothing-connected state reads it. */
   isMember?: boolean;
 }
@@ -1201,6 +1204,7 @@ function CreatePostFormInner({
   holdsForApproval = false,
   workspaceId,
   googleButtonDefault = null,
+  youtubePrivacyDefault = null,
   isMember = false,
 }: CreatePostFormInnerProps) {
   const toast = useToast();
@@ -1483,8 +1487,10 @@ function CreatePostFormInner({
   // file (or a sent post) is back to the platform default without a reset.
   const [coverState, setCoverState] = useState<{ videoUrl: string; choice: CoverChoice } | null>(null);
 
+  // 2026-11-30 — starts on the workspace's choice in Settings, Public when unset.
+  const initialYoutubePrivacy = youtubePrivacyFromWorkspace(youtubePrivacyDefault);
   const [youtubeMetadata, setYoutubeMetadata] = useState<YouTubePostMetadata>({
-    privacyStatus: "unlisted",
+    privacyStatus: initialYoutubePrivacy,
   });
   // 2026-11-10 — a Google photo post's type and button, from the workspace default.
   const initialGoogleMetadata = (): GoogleBusinessPostMetadata =>
@@ -2812,7 +2818,7 @@ function CreatePostFormInner({
         disableStitch: true,
       });
       setTiktokCommercialEnabled(false);
-      setYoutubeMetadata({ privacyStatus: "unlisted" });
+      setYoutubeMetadata({ privacyStatus: initialYoutubePrivacy });
       setGoogleMetadata(initialGoogleMetadata());
       setGoogleBoxOpen(false);
       setGoogleMemory(initialGoogleMemory());
@@ -3971,6 +3977,8 @@ export interface CreatePostFormProps {
   workspaceId: string;
   /** 2026-11-10 — the workspace's default Google button (app/posts/new/page.tsx). */
   googleButtonDefault?: GoogleButton | null;
+  /** 2026-11-30 — the workspace's YouTube visibility for new posts (app/posts/new/page.tsx). */
+  youtubePrivacyDefault?: string | null;
   /** R11-client-journey L2: the viewer is a member (app/posts/new/page.tsx); for the nothing-connected state. */
   isMember?: boolean;
 }
@@ -3986,6 +3994,7 @@ export function CreatePostForm({
   holdsForApproval,
   workspaceId,
   googleButtonDefault,
+  youtubePrivacyDefault,
   isMember,
 }: CreatePostFormProps) {
   return (
@@ -3995,6 +4004,7 @@ export function CreatePostForm({
         holdsForApproval={holdsForApproval}
         workspaceId={workspaceId}
         googleButtonDefault={googleButtonDefault}
+        youtubePrivacyDefault={youtubePrivacyDefault}
         isMember={isMember}
       />
     </Suspense>

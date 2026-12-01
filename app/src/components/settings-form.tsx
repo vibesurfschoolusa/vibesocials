@@ -29,6 +29,8 @@ import {
 } from "@/lib/googlePostOptions";
 import { trackedWebsiteLink } from "@/lib/trackingTags";
 import type { UserSettings } from "@/lib/userSettings";
+import { YOUTUBE_PRIVACY_VALUES, youtubePrivacyFromWorkspace, type YouTubePrivacy } from "@/lib/youtubePrivacy";
+import { YOUTUBE_PRIVACY_LABELS } from "@/components/youtube-post-settings";
 import { answerLostText } from "@/lib/answerLost";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
 import { readWorkspaceRefusalText, withWorkspaceId } from "@/lib/workspaceChanged";
@@ -151,7 +153,11 @@ interface SettingsFormProps {
    * save for any other (F3): the active workspace is one cookie every tab shares.
    */
   workspaceId: string;
-  settings: UserSettings;
+  /**
+   * 2026-11-30: youtubePrivacyDefault rides along with the stored settings; it
+   * is the workspace's YouTube visibility for new posts, null meaning Public.
+   */
+  settings: UserSettings & { youtubePrivacyDefault?: string | null };
   /**
    * Team Workspaces (Task 7, design §7): the caption footer
    * (companyWebsite/defaultHashtags) is workspace-level and owner-only to
@@ -192,6 +198,10 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
     ? parseGoogleButton({ type: googleButtonType, url: googleButtonUrl })
     : null;
   const googleButtonError = googleButtonCheck && !googleButtonCheck.ok ? googleButtonCheck.error : null;
+  // 2026-11-30: what Create and Add many start a YouTube post on.
+  const [youtubePrivacyDefault, setYoutubePrivacyDefault] = useState<YouTubePrivacy>(() =>
+    youtubePrivacyFromWorkspace(settings.youtubePrivacyDefault),
+  );
   const [brandVoice, setBrandVoice] = useState(settings.brandVoice ?? "");
   const [brandVoiceExamples, setExamplesState] = useState(settings.brandVoiceExamples ?? "");
   // The box's current text, for "Use my recent posts": it merges after the posts
@@ -283,6 +293,8 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
             // Owner-only too (the default Google button).
             googleButtonType: googleButtonType || null,
             googleButtonUrl: googleButtonUrl.trim(),
+            // Owner-only too (YouTube visibility for new posts).
+            youtubePrivacyDefault,
             // Owner-only too; POST /api/settings cleans both (lib/brandVoice.ts).
             brandVoice,
             brandVoiceExamples,
@@ -563,6 +575,29 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
             <p className="text-sm text-muted-foreground">
               Every new Google post starts with this button, and you can change it on each post. Posts
               made without choosing get it too. Offers never have a button.
+            </p>
+          </div>
+        ) : null}
+
+        {/* 2026-11-30: YouTube visibility for new posts, owner-only workspace
+            setting (the route 403s a member's body that mentions it). */}
+        {isOwner ? (
+          <div className="flex flex-col gap-1.5 border-t border-border pt-6">
+            <h3 className="text-sm font-medium text-foreground">YouTube posts</h3>
+            <Label htmlFor="youtubePrivacyDefault">YouTube visibility for new posts</Label>
+            <Select
+              id="youtubePrivacyDefault"
+              value={youtubePrivacyDefault}
+              onChange={(e) => setYoutubePrivacyDefault(youtubePrivacyFromWorkspace(e.target.value))}
+            >
+              {YOUTUBE_PRIVACY_VALUES.map((value) => (
+                <option key={value} value={value}>
+                  {YOUTUBE_PRIVACY_LABELS[value]}
+                </option>
+              ))}
+            </Select>
+            <p className="text-sm text-muted-foreground">
+              New YouTube posts start with this. You can still change it on each post.
             </p>
           </div>
         ) : null}
