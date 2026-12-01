@@ -16,7 +16,11 @@ vi.mock("./connection-actions", () => ({
 vi.mock("./linkedin-account-dialog", () => ({ LinkedInConnectButton: () => null }));
 // R37: the section refreshes the server data on a return from the back-forward cache.
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn(), replace: vi.fn() }) }));
-vi.mock("./google-business-location-form", () => ({ GoogleBusinessLocationForm: () => null }));
+// A marker, so a test can tell whether the owner's form (location and "Watch reviews at") is drawn.
+vi.mock("./google-business-location-form", async () => {
+  const { createElement: h } = await import("react");
+  return { GoogleBusinessLocationForm: () => h("p", null, "[gbp location form]") };
+});
 
 import type { ConnectionSummary } from "@/lib/connectionSummary";
 import { PLATFORM_GUIDES } from "@/lib/platformGuides";
@@ -328,5 +332,18 @@ describe("ConnectionsSection, a TikTok row with no account name", () => {
     const source = readFileSync(fileURLToPath(new URL("./connections-section.tsx", import.meta.url)), "utf8");
     expect(source).not.toMatch(/\.accountIdentifier/);
     expect(source).toContain("connectionShownName(");
+  });
+});
+
+// WA (30 Nov): "Watch reviews at" lives in the owner's Google form; a member sees neither.
+describe("ConnectionsSection, the Google form with Watch reviews at", () => {
+  const gbp = { ...connected("google_business_profile"), locationName: "accounts/1/locations/2" } as ConnectionSummary;
+
+  it("the owner gets the form", () => {
+    expect(render({ connections: [gbp] })).toContain("[gbp location form]");
+  });
+
+  it("a member doesn't", () => {
+    expect(render({ readOnly: true, connections: [gbp] })).not.toContain("[gbp location form]");
   });
 });

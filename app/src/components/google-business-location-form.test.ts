@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
 
 import {
   GBP_RECONNECT_CODE,
@@ -24,6 +27,10 @@ import {
   savedToastText,
   fieldSaveButton,
   titleAfterSave,
+  watchedTicked,
+  watchedToSave,
+  WATCH_NONE_TEXT,
+  GoogleBusinessLocationForm,
 } from "./google-business-location-form";
 import { SignInAgainLink } from "./gbp-sign-in-link";
 
@@ -356,7 +363,8 @@ describe("Google location form: the page's workspace", () => {
   });
 
   it("carries reload into every status the form keeps", () => {
-    expect(formSource.match(/reload: failed\.reload/g)).toHaveLength(2);
+    // The location picker's two and, since WA, Watch reviews at's load and save.
+    expect(formSource.match(/reload: failed\.reload/g)).toHaveLength(4);
 
     // The dropdown's own region shows a pick's Reload too.
     const regionAt = formSource.indexOf('<div id="gbp-pick-status"');
@@ -431,5 +439,50 @@ describe("Google location form: the title after a save comes from the route's an
     expect(save).toContain("setSavedTitle(savedAs);");
     expect(save).toContain("toast.success(savedToastText(savedAs));");
     expect(save).not.toContain("setSavedTitle(title);");
+  });
+});
+
+// WA (30 Nov): "Watch reviews at", the owner's choice of locations whose
+// waiting reviews the dashboard counts.
+describe("Google location form: Watch reviews at", () => {
+  const A = "accounts/1/locations/2";
+  const B = "accounts/1/locations/3";
+  const C = "locations/4";
+  const listed = [A, B, C];
+
+  it("all are ticked when nothing was chosen (null means every listed location)", () => {
+    expect(watchedTicked(listed, null)).toEqual([A, B, C]);
+  });
+
+  it("a saved choice ticks the listed ones it names", () => {
+    expect(watchedTicked(listed, [C, "accounts/9/locations/gone"])).toEqual([C]);
+  });
+
+  it("saving a subset sends it in listing order", () => {
+    expect(watchedToSave(listed, new Set([C, A]))).toEqual({ watchedLocations: [A, C] });
+  });
+
+  it("saving every one sends them all (the route stores that as null, meaning all)", () => {
+    expect(watchedToSave(listed, new Set(listed))).toEqual({ watchedLocations: [A, B, C] });
+  });
+
+  it("an empty list is refused with a plain sentence, the route's own", () => {
+    expect(watchedToSave(listed, new Set())).toEqual({ error: WATCH_NONE_TEXT });
+    const route = readFileSync(
+      path.join(__dirname, "..", "app", "api", "connections", "google_business_profile", "watched-locations", "route.ts"),
+      "utf8",
+    );
+    expect(route).toContain(JSON.stringify(WATCH_NONE_TEXT));
+  });
+
+  it("saves through the owner-only route, with the page's workspace", () => {
+    expect(formSource).toContain('fetchOrNoAnswer("/api/connections/google_business_profile/watched-locations", {');
+    expect(formSource).toContain("JSON.stringify({ watchedLocations: next.watchedLocations, workspaceId })");
+    expect(formSource).toContain('withWorkspaceId("/api/connections/google_business_profile/watched-locations", workspaceId)');
+  });
+
+  it("the form shows the section (the form itself is the owner's only)", () => {
+    const html = renderToStaticMarkup(createElement(GoogleBusinessLocationForm, { workspaceId: "ws-1" }));
+    expect(html).toContain("Watch reviews at");
   });
 });

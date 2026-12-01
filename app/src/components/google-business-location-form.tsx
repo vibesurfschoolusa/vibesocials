@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -200,6 +200,148 @@ export function PickerStatusLine({ status }: { status: PickerStatus }) {
   );
 }
 
+/**
+ * WA (30 Nov): the sentence for an empty "Watch reviews at". The route
+ * (watched-locations/route.ts WATCH_NONE_MESSAGE) refuses with the same words;
+ * this file is client code, so it is repeated here and a test keeps them equal.
+ */
+export const WATCH_NONE_TEXT =
+  "Tick at least one location to watch for reviews. To stop counting a location's reviews, untick it and keep another ticked.";
+
+/** The listed locations ticked for a saved choice: null (never chosen) means all. */
+export function watchedTicked(listed: readonly string[], watched: readonly string[] | null): string[] {
+  if (!watched) return [...listed];
+  const chosen = new Set(watched);
+  return listed.filter((name) => chosen.has(name));
+}
+
+/** What Save sends, in listing order, or why it can't (nothing ticked). */
+export function watchedToSave(
+  listed: readonly string[],
+  ticked: ReadonlySet<string>,
+): { watchedLocations: string[] } | { error: string } {
+  const watchedLocations = listed.filter((name) => ticked.has(name));
+  return watchedLocations.length > 0 ? { watchedLocations } : { error: WATCH_NONE_TEXT };
+}
+
+const WATCH_LOAD_FAILED_TEXT =
+  "Couldn't read which locations are watched for reviews. Press Fetch locations from Google again in a minute.";
+const WATCH_SAVE_FAILED_TEXT = "The locations to watch weren't saved. Try again in a minute.";
+const WATCH_HINT_TEXT =
+  "The dashboard counts the Google reviews waiting at these locations. Press Fetch locations from Google to choose them; until you do, it counts all of them.";
+
+/**
+ * "Watch reviews at" (WA, 30 Nov): which of the login's locations the
+ * dashboard's "Needs you" counts waiting reviews at. Shown with the location
+ * picker, which only an owner gets (connections-section.tsx). The checkboxes
+ * appear once Fetch has listed the locations; the saved choice is read then.
+ */
+function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locations: RemoteLocation[] | null }) {
+  const toast = useToast();
+  const names = locations?.map((location) => location.resourceName) ?? [];
+  // One string, so a new list (each Fetch) reads the saved choice again and the same list doesn't.
+  const listKey = JSON.stringify(names);
+  const [ticked, setTicked] = useState<ReadonlySet<string> | null>(null);
+  const [status, setStatus] = useState<PickerStatus | null>(null);
+  const [watchSaving, setWatchSaving] = useState(false);
+
+  useEffect(() => {
+    const listed = JSON.parse(listKey) as string[];
+    if (listed.length === 0) return;
+    let cancelled = false;
+    fetch(withWorkspaceId("/api/connections/google_business_profile/watched-locations", workspaceId))
+      .then(async (response) => {
+        const data = (await response.json().catch(() => null)) as
+          | { watchedLocations?: unknown; error?: string; code?: string; signIn?: unknown }
+          | null;
+        if (cancelled) return;
+        if (!response.ok) {
+          const failed = locationFailure(data, WATCH_LOAD_FAILED_TEXT, workspaceId);
+          setStatus({ message: failed.message, signInUrl: null, reload: failed.reload });
+          return;
+        }
+        const saved = Array.isArray(data?.watchedLocations) ? (data.watchedLocations as string[]) : null;
+        setTicked(new Set(watchedTicked(listed, saved)));
+        setStatus(null);
+      })
+      .catch(() => {
+        if (!cancelled) setStatus({ message: WATCH_LOAD_FAILED_TEXT, signInUrl: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [listKey, workspaceId]);
+
+  function toggle(name: string) {
+    setTicked((prev) => {
+      const next = new Set(prev ?? []);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
+  async function save() {
+    if (watchSaving || !ticked) return;
+    const next = watchedToSave(names, ticked);
+    if ("error" in next) {
+      setStatus({ message: next.error, signInUrl: null });
+      return;
+    }
+    setWatchSaving(true);
+    setStatus(null);
+    try {
+      const response = await fetchOrNoAnswer("/api/connections/google_business_profile/watched-locations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ watchedLocations: next.watchedLocations, workspaceId }),
+      });
+      const data = (await response.json().catch(() => null)) as { error?: string; code?: string; signIn?: unknown } | null;
+      if (!response.ok) {
+        const failed = locationFailure(data, WATCH_SAVE_FAILED_TEXT, workspaceId);
+        setStatus({ message: failed.message, signInUrl: failed.signInUrl, reload: failed.reload });
+      } else {
+        toast.success("Saved. The dashboard counts waiting reviews at the ticked locations.");
+      }
+    } catch {
+      setStatus({ message: WATCH_SAVE_FAILED_TEXT, signInUrl: null });
+    } finally {
+      setWatchSaving(false);
+    }
+  }
+
+  const shown = locations && locations.length > 0 && ticked;
+  return (
+    <fieldset className="flex flex-col gap-2 border-t border-border pt-4">
+      <legend className="text-sm font-medium text-foreground">Watch reviews at</legend>
+      {shown ? (
+        <>
+          {locations.map((location) => (
+            <label key={location.resourceName} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={ticked.has(location.resourceName)}
+                onChange={() => toggle(location.resourceName)}
+              />
+              {[location.title || location.resourceName, location.address].filter(Boolean).join(" · ")}
+            </label>
+          ))}
+          <div>
+            <Button type="button" size="sm" variant="secondary" loading={watchSaving} onClick={save}>
+              {watchSaving ? "Saving…" : "Save locations to watch"}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <p className="text-sm text-muted-foreground">{WATCH_HINT_TEXT}</p>
+      )}
+      <div id="gbp-watch-status" role="status" className="empty:sr-only">
+        {status ? <PickerStatusLine status={status} /> : null}
+      </div>
+    </fieldset>
+  );
+}
+
 export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, initialLocationTitle }: Props) {
   const toast = useToast();
   const router = useRouter();
@@ -395,6 +537,8 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
           {!saving && pickFailure?.reload ? <ReloadPageButton /> : null}
         </div>
       </div>
+
+      <WatchReviewsAt workspaceId={workspaceId} locations={locations} />
 
       {/* Secondary/advanced: paste a resource name or store code directly. */}
       <form onSubmit={handleSubmit} className="flex flex-col gap-1.5 border-t border-border pt-4">
