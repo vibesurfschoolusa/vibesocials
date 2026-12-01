@@ -292,14 +292,39 @@ describe("needsYouRows: Google reviews waiting across locations", () => {
     });
   });
 
-  it("over the limit: says how many locations were counted and how many left out", () => {
-    const ten = Array.from({ length: 10 }, (_, i) => at(`locations/${i}`, `L${i}`, i === 0 ? 1 : 0));
-    expect(reviewRow(waiting(ten, 2))?.text).toBe(
-      "1 Google review waiting at L0 (counted at 10 locations; 2 more locations not checked)",
-    );
-    expect(reviewRow(waiting(ten, 1))?.text).toBe(
-      "1 Google review waiting at L0 (counted at 10 locations; 1 more location not checked)",
-    );
+  // WA fix round 1: over the limit, the card always says what wasn't checked.
+  describe("over the limit", () => {
+    const ten = (waitingAt: number[]) =>
+      Array.from({ length: 10 }, (_, i) => at(`locations/${i}`, `L${i}`, waitingAt[i] ?? 0));
+
+    it("none waiting at the 10 checked: still a row, to Reviews", () => {
+      expect(reviewRow(waiting(ten([]), 2))).toEqual({
+        kind: "reviews",
+        text: "No Google reviews waiting at the 10 locations checked. 2 more weren't checked: open Reviews to see them.",
+        href: "/reviews",
+      });
+      expect(reviewRow(waiting(ten([]), 1))?.text).toBe(
+        "No Google reviews waiting at the 10 locations checked. 1 more wasn't checked: open Reviews to see them.",
+      );
+    });
+
+    it("one waiting: named, with what wasn't checked", () => {
+      expect(reviewRow(waiting(ten([1]), 2))).toEqual({
+        kind: "reviews",
+        text: "1 Google review waiting at L0, of the 10 locations checked. 2 more weren't checked: open Reviews to see them.",
+        href: "/reviews?location=locations%2F0",
+      });
+    });
+
+    it("several waiting: counted, with what wasn't checked", () => {
+      expect(reviewRow(waiting(ten([0, 3, 2]), 1))?.text).toBe(
+        "5 Google reviews waiting at 2 of the 10 locations checked. 1 more wasn't checked: open Reviews to see them.",
+      );
+    });
+
+    it("nothing omitted and none waiting: no row, as before", () => {
+      expect(reviewRow(waiting(ten([]), 0))).toBeUndefined();
+    });
   });
 
   it("a member's card is unchanged: the saved location's count, worded as before, to /reviews", () => {

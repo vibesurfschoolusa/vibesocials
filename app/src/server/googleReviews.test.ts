@@ -616,6 +616,12 @@ describe("watchedLocationNames", () => {
     ).toEqual(["accounts/1/locations/b"]);
   });
 
+  // WA fix round 1: a reconnect with another Google account keeps the list
+  // while the new login lists none of it; counting nothing would hide reviews.
+  it("no watched name listed any more gives every listed location, as null does", () => {
+    expect(watchedLocationNames({ watchedLocations: ["accounts/9/locations/x", "accounts/9/locations/y"] }, listed)).toEqual(all);
+  });
+
   it.each([
     ["a string", "accounts/1/locations/a"],
     ["an object", { a: 1 }],

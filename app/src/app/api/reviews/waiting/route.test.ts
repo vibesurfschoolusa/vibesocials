@@ -158,6 +158,30 @@ describe("GET /api/reviews/waiting", () => {
     expect(fetchReviewsMock).toHaveBeenCalledTimes(10);
   });
 
+  // Lead decision (WA fix round 1): over the limit, the saved location is
+  // always counted, first, then the rest in listing order.
+  it("12 listed with the saved one 11th: it is counted first, and 2 are omitted", async () => {
+    listMock.mockResolvedValue(listing(12));
+    findFirstMock.mockResolvedValue(connection({ locationName: loc(11) }));
+
+    const body = await (await get()).json();
+
+    expect(body.omitted).toBe(2);
+    expect(body.locations.map((l: { locationName: string }) => l.locationName)).toEqual([
+      loc(11),
+      ...Array.from({ length: 9 }, (_, i) => loc(i + 1)),
+    ]);
+  });
+
+  it("under the limit, the order stays the listing's with the saved one anywhere", async () => {
+    findFirstMock.mockResolvedValue(connection({ locationName: loc(3) }));
+
+    const body = await (await get()).json();
+
+    expect(body.locations.map((l: { locationName: string }) => l.locationName)).toEqual([loc(1), loc(2), loc(3), loc(4)]);
+    expect(body.omitted).toBe(0);
+  });
+
   it("one location failing leaves it out with a flag; the others are counted", async () => {
     fetchReviewsMock.mockImplementation(async (token: string, name: string) => {
       if (name === loc(2)) throw Object.assign(new Error("Failed (status 503)"), { status: 503 });

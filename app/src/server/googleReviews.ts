@@ -1,6 +1,7 @@
 import type { SocialConnection } from "@prisma/client";
 
 import { assertOk } from "@/lib/assertOk";
+import { watchedAmong } from "@/lib/needsYou";
 import {
   CONNECT_CALL_TIMEOUT_MS,
   DEFAULT_FETCH_TIMEOUT_MS,
@@ -545,15 +546,15 @@ export function watchedLocationsSetting(metadata: unknown): string[] | null {
 
 /**
  * The resource names of the listed locations an owner watches, in listing
- * order. A watched location the login no longer lists is skipped: Google
- * would only refuse it.
+ * order. A watched location the login no longer lists is skipped (Google
+ * would only refuse it); when none is listed, all are watched (watchedAmong,
+ * the reader Settings' ticks use too).
  */
 export function watchedLocationNames(metadata: unknown, listed: readonly { resourceName: string }[]): string[] {
-  const watched = watchedLocationsSetting(metadata);
-  const names = listed.map((location) => location.resourceName);
-  if (!watched) return names;
-  const wanted = new Set(watched);
-  return names.filter((name) => wanted.has(name));
+  return watchedAmong(
+    listed.map((location) => location.resourceName),
+    watchedLocationsSetting(metadata),
+  );
 }
 
 /** The location id of `accounts/{a}/locations/{l}` or `locations/{l}`, or null. */

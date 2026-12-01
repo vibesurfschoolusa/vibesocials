@@ -77,6 +77,21 @@ export function reviewsNeedingReply(body: unknown): number | null {
  */
 export const WAITING_LOCATIONS_MAX = 10;
 
+/**
+ * The watched locations among the listed ones, in listing order: the one
+ * reader for the waiting count (server/googleReviews.ts watchedLocationNames)
+ * and Settings' ticks, so the two never disagree. No choice (null) means all,
+ * and so does a choice the login lists none of (WA fix round 1: a reconnect
+ * with another Google account keeps the list, and counting nothing would hide
+ * every waiting review).
+ */
+export function watchedAmong(listed: readonly string[], watched: readonly string[] | null): string[] {
+  if (!watched) return [...listed];
+  const wanted = new Set(watched);
+  const overlap = listed.filter((name) => wanted.has(name));
+  return overlap.length > 0 ? overlap : [...listed];
+}
+
 /** A GET /api/reviews/waiting answer, as the card reads it. */
 export interface WaitingReviews {
   total: number;
@@ -115,6 +130,9 @@ const reviewsWord = (n: number) => (n === 1 ? "Google review" : "Google reviews"
  * counts the locations, and links to the first one.
  */
 function reviewsRow(reviews: number | WaitingReviews | null, role: "owner" | "member"): NeedsYouRow | null {
+  if (role === "owner" && reviews !== null && typeof reviews !== "number" && reviews.omitted > 0) {
+    return partlyCheckedRow(reviews);
+  }
   const total = typeof reviews === "number" ? reviews : (reviews?.total ?? 0);
   if (total <= 0) return null;
   if (typeof reviews === "number" || reviews === null || role === "member") {
@@ -122,15 +140,31 @@ function reviewsRow(reviews: number | WaitingReviews | null, role: "owner" | "me
   }
   const waitingAt = reviews.locations.filter((location) => location.waiting > 0);
   const where = waitingAt.length === 1 ? waitingAt[0].title : `${waitingAt.length} locations`;
-  const left = reviews.omitted;
-  const leftOut =
-    left > 0
-      ? ` (counted at ${WAITING_LOCATIONS_MAX} locations; ${left} more ${left === 1 ? "location" : "locations"} not checked)`
-      : "";
   return {
     kind: "reviews",
-    text: `${total} ${reviewsWord(total)} waiting at ${where}${leftOut}`,
+    text: `${total} ${reviewsWord(total)} waiting at ${where}`,
     href: waitingAt.length > 0 ? reviewsLocationHref(waitingAt[0].locationName) : "/reviews",
+  };
+}
+
+/**
+ * WA fix round 1: watched locations past the limit were not checked, so the
+ * card says so whatever the count, and points to Reviews, where each can be read.
+ */
+function partlyCheckedRow(reviews: WaitingReviews): NeedsYouRow {
+  const left = reviews.omitted;
+  const notChecked = `${left} more ${left === 1 ? "wasn't" : "weren't"} checked: open Reviews to see them.`;
+  const checked = `the ${WAITING_LOCATIONS_MAX} locations checked`;
+  const waitingAt = reviews.locations.filter((location) => location.waiting > 0);
+  const total = reviews.total;
+  if (total <= 0 || waitingAt.length === 0) {
+    return { kind: "reviews", text: `No Google reviews waiting at ${checked}. ${notChecked}`, href: "/reviews" };
+  }
+  const where = waitingAt.length === 1 ? `${waitingAt[0].title}, of ${checked}` : `${waitingAt.length} of ${checked}`;
+  return {
+    kind: "reviews",
+    text: `${total} ${reviewsWord(total)} waiting at ${where}. ${notChecked}`,
+    href: reviewsLocationHref(waitingAt[0].locationName),
   };
 }
 

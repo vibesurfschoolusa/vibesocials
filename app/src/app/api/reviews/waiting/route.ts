@@ -20,6 +20,7 @@ import {
   refreshAccessToken,
   reviewsErrorBody,
   reviewsKindBody,
+  savedLocationIn,
   savedLocationName,
   watchedLocationNames,
   type ReviewsReader,
@@ -105,7 +106,10 @@ export async function GET(request: Request) {
           });
         }
         const titles = new Map(listing.locations.map((location) => [location.resourceName, location.title]));
-        const watched = watchedLocationNames(connection.metadata, listing.locations);
+        const watched = savedFirstWhenOver(
+          watchedLocationNames(connection.metadata, listing.locations),
+          savedLocationIn(listing.locations, saved)?.resourceName ?? null,
+        );
         omitted = Math.max(0, watched.length - WAITING_LOCATIONS_MAX);
         targets = watched.slice(0, WAITING_LOCATIONS_MAX).map((locationName) => ({
           locationName,
@@ -142,6 +146,16 @@ export async function GET(request: Request) {
     const body = reviewsErrorBody(settled, WAITING_FAILED_MESSAGE, role, { where: WHERE });
     return NextResponse.json(body, { status: 500 });
   }
+}
+
+/**
+ * Lead decision (WA fix round 1): over the limit, the workspace's saved
+ * location (where its Google posts go) is always counted, first, then the
+ * rest in listing order. Under it, the listing's order stays.
+ */
+function savedFirstWhenOver(watched: string[], saved: string | null): string[] {
+  if (watched.length <= WAITING_LOCATIONS_MAX || !saved || !watched.includes(saved)) return watched;
+  return [saved, ...watched.filter((name) => name !== saved)];
 }
 
 function answer(locations: WaitingLocation[], omitted: number, failed: number): WaitingAnswer {

@@ -29,6 +29,8 @@ import {
   titleAfterSave,
   watchedTicked,
   watchedToSave,
+  watchSummaryText,
+  WATCH_ALL_TEXT,
   WATCH_NONE_TEXT,
   GoogleBusinessLocationForm,
 } from "./google-business-location-form";
@@ -456,6 +458,36 @@ describe("Google location form: Watch reviews at", () => {
 
   it("a saved choice ticks the listed ones it names", () => {
     expect(watchedTicked(listed, [C, "accounts/9/locations/gone"])).toEqual([C]);
+  });
+
+  it("a saved choice the login lists none of ticks every one, as the dashboard counts them all", () => {
+    expect(watchedTicked(listed, ["accounts/9/locations/gone"])).toEqual([A, B, C]);
+  });
+
+  // WA fix round 1: the line under the heading says what is watched now.
+  describe("the line under Watch reviews at", () => {
+    it("nothing chosen: all locations, before and after Fetch", () => {
+      expect(watchSummaryText(null, null)).toBe(WATCH_ALL_TEXT);
+      expect(watchSummaryText(listed, null)).toBe(WATCH_ALL_TEXT);
+    });
+
+    it("a saved choice the login lists none of: all locations", () => {
+      expect(watchSummaryText(listed, ["accounts/9/locations/gone"])).toBe(WATCH_ALL_TEXT);
+    });
+
+    it("a narrowed list: how many are watched, singular and plural", () => {
+      expect(watchSummaryText(listed, [A, C])).toBe("Watching 2 of your 3 locations.");
+      expect(watchSummaryText(listed, [B])).toBe("Watching 1 of your 3 locations.");
+    });
+
+    it("before Fetch, a narrowed list says how many without the total", () => {
+      expect(watchSummaryText(null, [A, C])).toBe("Watching 2 of your locations.");
+      expect(watchSummaryText(null, [A])).toBe("Watching 1 of your locations.");
+    });
+
+    it("every listed one in the saved list reads as all", () => {
+      expect(watchSummaryText(listed, [A, B, C])).toBe(WATCH_ALL_TEXT);
+    });
   });
 
   it("saving a subset sends it in listing order", () => {

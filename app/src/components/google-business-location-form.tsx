@@ -12,6 +12,7 @@ import { answerLostText } from "@/lib/answerLost";
 import { gbpSignInUrl } from "@/lib/gbpSignIn";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
+import { watchedAmong } from "@/lib/needsYou";
 
 import { SignInAgainLink } from "./gbp-sign-in-link";
 import { isWorkspaceChanged, WORKSPACE_CHANGED_RELOAD_MESSAGE } from "./reviews/workspace-changed";
@@ -208,11 +209,27 @@ export function PickerStatusLine({ status }: { status: PickerStatus }) {
 export const WATCH_NONE_TEXT =
   "Tick at least one location to watch for reviews. To stop counting a location's reviews, untick it and keep another ticked.";
 
-/** The listed locations ticked for a saved choice: null (never chosen) means all. */
+/**
+ * The listed locations ticked for a saved choice: the dashboard's own reader
+ * (watchedAmong), so null, or a choice the login lists none of, ticks all.
+ */
 export function watchedTicked(listed: readonly string[], watched: readonly string[] | null): string[] {
-  if (!watched) return [...listed];
-  const chosen = new Set(watched);
-  return listed.filter((name) => chosen.has(name));
+  return watchedAmong(listed, watched);
+}
+
+export const WATCH_ALL_TEXT =
+  "The dashboard counts the Google reviews waiting at all of your locations, and at new ones you add on Google later.";
+
+/**
+ * WA fix round 1: what is watched now, under the heading. `listed` is null
+ * until Fetch has listed the locations, so only the saved count is known.
+ */
+export function watchSummaryText(listed: readonly string[] | null, saved: readonly string[] | null): string {
+  if (!saved) return WATCH_ALL_TEXT;
+  if (!listed) return `Watching ${saved.length} of your locations.`;
+  const watched = watchedAmong(listed, saved);
+  if (watched.length === listed.length) return WATCH_ALL_TEXT;
+  return `Watching ${watched.length} of your ${listed.length} ${listed.length === 1 ? "location" : "locations"}.`;
 }
 
 /** What Save sends, in listing order, or why it can't (nothing ticked). */
@@ -232,27 +249,29 @@ const WATCH_SAVE_LOST_TEXT = answerLostText(
   "the locations to watch may have been saved",
   "Reload this page and press Fetch locations from Google to see which are ticked.",
 );
-const WATCH_HINT_TEXT =
-  "The dashboard counts the Google reviews waiting at these locations. Press Fetch locations from Google to choose them; until you do, it counts all of them.";
+const WATCH_FETCH_TEXT = "Press Fetch locations from Google to choose them.";
 
 /**
  * "Watch reviews at" (WA, 30 Nov): which of the login's locations the
  * dashboard's "Needs you" counts waiting reviews at. Shown with the location
- * picker, which only an owner gets (connections-section.tsx). The checkboxes
- * appear once Fetch has listed the locations; the saved choice is read then.
+ * picker, which only an owner gets (connections-section.tsx). The saved
+ * choice is read at mount; the checkboxes appear once Fetch has listed the
+ * locations.
  */
 function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locations: RemoteLocation[] | null }) {
   const toast = useToast();
   const names = locations?.map((location) => location.resourceName) ?? [];
-  // One string, so a new list (each Fetch) reads the saved choice again and the same list doesn't.
+  // One string, so ticks changed for one list (one Fetch) don't carry over to another.
   const listKey = JSON.stringify(names);
-  const [ticked, setTicked] = useState<ReadonlySet<string> | null>(null);
+  // The saved choice, read once from the database (no Google call): null is all.
+  const [saved, setSaved] = useState<{ value: string[] | null } | null>(null);
+  const [edited, setEdited] = useState<{ key: string; ticked: ReadonlySet<string> } | null>(null);
   const [status, setStatus] = useState<PickerStatus | null>(null);
   const [watchSaving, setWatchSaving] = useState(false);
+  const ticked: ReadonlySet<string> | null =
+    edited?.key === listKey ? edited.ticked : saved && names.length > 0 ? new Set(watchedTicked(names, saved.value)) : null;
 
   useEffect(() => {
-    const listed = JSON.parse(listKey) as string[];
-    if (listed.length === 0) return;
     let cancelled = false;
     fetch(withWorkspaceId("/api/connections/google_business_profile/watched-locations", workspaceId))
       .then(async (response) => {
@@ -265,9 +284,7 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
           setStatus({ message: failed.message, signInUrl: null, reload: failed.reload });
           return;
         }
-        const saved = Array.isArray(data?.watchedLocations) ? (data.watchedLocations as string[]) : null;
-        setTicked(new Set(watchedTicked(listed, saved)));
-        setStatus(null);
+        setSaved({ value: Array.isArray(data?.watchedLocations) ? (data.watchedLocations as string[]) : null });
       })
       .catch(() => {
         if (!cancelled) setStatus({ message: WATCH_LOAD_FAILED_TEXT, signInUrl: null });
@@ -275,15 +292,13 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
     return () => {
       cancelled = true;
     };
-  }, [listKey, workspaceId]);
+  }, [workspaceId]);
 
   function toggle(name: string) {
-    setTicked((prev) => {
-      const next = new Set(prev ?? []);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
-      return next;
-    });
+    const next = new Set(ticked ?? []);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    setEdited({ key: listKey, ticked: next });
   }
 
   async function save() {
@@ -301,12 +316,17 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ watchedLocations: next.watchedLocations, workspaceId }),
       });
-      const data = (await response.json().catch(() => null)) as { error?: string; code?: string; signIn?: unknown } | null;
+      const data = (await response.json().catch(() => null)) as
+        | { error?: string; code?: string; signIn?: unknown; watchedLocations?: unknown }
+        | null;
       if (!response.ok) {
         const fallback = response.status >= 500 ? WATCH_SAVE_LOST_TEXT : WATCH_SAVE_FAILED_TEXT;
         const failed = locationFailure(data, fallback, workspaceId);
         setStatus({ message: failed.message, signInUrl: failed.signInUrl, reload: failed.reload });
       } else {
+        // The route's answer: null when every location was ticked (all, new ones included).
+        setSaved({ value: Array.isArray(data?.watchedLocations) ? (data.watchedLocations as string[]) : null });
+        setEdited(null);
         toast.success("Saved. The dashboard counts waiting reviews at the ticked locations.");
       }
     } catch {
@@ -320,6 +340,12 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
   return (
     <fieldset className="flex flex-col gap-2 border-t border-border pt-4">
       <legend className="text-sm font-medium text-foreground">Watch reviews at</legend>
+      {saved ? (
+        <p className="text-sm text-muted-foreground">
+          {watchSummaryText(shown ? names : null, saved.value)}
+          {shown ? null : ` ${WATCH_FETCH_TEXT}`}
+        </p>
+      ) : null}
       {shown ? (
         <>
           {locations.map((location) => (
@@ -338,9 +364,7 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
             </Button>
           </div>
         </>
-      ) : (
-        <p className="text-sm text-muted-foreground">{WATCH_HINT_TEXT}</p>
-      )}
+      ) : null}
       <div id="gbp-watch-status" role="status" className="empty:sr-only">
         {status ? <PickerStatusLine status={status} /> : null}
       </div>
