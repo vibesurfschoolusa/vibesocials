@@ -84,3 +84,28 @@ describe("ReviewsPage metadata", () => {
     expect(metadata.title).toBe("Reviews | Vibe Socials");
   });
 });
+
+// WA (30 Nov): the dashboard links an owner to /reviews?location=<name>; a
+// member reads the saved location only (R25), so the link is not passed on.
+describe("ReviewsPage: ?location=", () => {
+  type Asked = { props: { askedLocation: string | null } };
+  const withQuery = (query: Record<string, string | string[] | undefined>) =>
+    ReviewsPage({ searchParams: Promise.resolve(query) }) as Promise<unknown> as Promise<Asked>;
+
+  beforeEach(() => findFirstMock.mockResolvedValue({ metadata: { locationName: "accounts/1/locations/2" } }));
+
+  it("passes an owner's asked location to the view", async () => {
+    expect((await withQuery({ location: "accounts/1/locations/7" })).props.askedLocation).toBe("accounts/1/locations/7");
+  });
+
+  it("a member's is ignored", async () => {
+    getWorkspaceContextMock.mockResolvedValue({ user: { id: "u1" }, workspace: { id: "ws-1" }, role: "member" });
+    expect((await withQuery({ location: "accounts/1/locations/7" })).props.askedLocation).toBeNull();
+  });
+
+  it("none, or a repeated one, passes null", async () => {
+    expect((await withQuery({})).props.askedLocation).toBeNull();
+    expect((await withQuery({ location: ["a", "b"] })).props.askedLocation).toBeNull();
+    expect(((await ReviewsPage()) as unknown as Asked).props.askedLocation).toBeNull();
+  });
+});

@@ -39,3 +39,31 @@ describe("initialLocation", () => {
     expect(initialLocation([withCode("a", "STORE-12"), withCode("b", "STORE-12")], "STORE-12")).toBeNull();
   });
 });
+
+// WA (30 Nov): the page opens where the owner was sent (?location=), else
+// where they last were, else the saved location.
+describe("initialLocation with a link's location and a remembered pick", () => {
+  const A = "accounts/1/locations/a";
+  const B = "accounts/1/locations/b";
+  const C = "accounts/1/locations/c";
+  const listed = [loc(A), loc(B), loc(C)];
+
+  it("?location= wins when the login lists it", () => {
+    expect(initialLocation(listed, A, { asked: C, remembered: B })).toBe(C);
+  });
+
+  it("a ?location= the login doesn't list is passed over", () => {
+    expect(initialLocation(listed, A, { asked: "accounts/9/locations/9", remembered: B })).toBe(B);
+  });
+
+  it("the remembered pick comes next, then the saved location", () => {
+    expect(initialLocation(listed, A, { remembered: B })).toBe(B);
+    expect(initialLocation(listed, A, { remembered: null })).toBe(A);
+  });
+
+  it("a remembered location no longer listed falls back to the saved one, then the first listed", () => {
+    expect(initialLocation(listed, B, { remembered: "accounts/9/locations/gone" })).toBe(B);
+    expect(initialLocation(listed, null, { remembered: "accounts/9/locations/gone" })).toBe(A);
+    expect(initialLocation(listed, "accounts/9/locations/old", { remembered: "accounts/9/locations/gone" })).toBe(A);
+  });
+});

@@ -21,6 +21,7 @@ import { ReviewsEmptyState } from "@/components/reviews/reviews-empty-state";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import { REPLY_TOO_LONG_MESSAGE, replyTooLong } from "@/lib/reviewReplyLength";
 import { initialLocation } from "@/components/reviews/initial-location";
+import { readRememberedLocation, rememberLocation } from "@/components/reviews/remembered-location";
 import { latestRequests, loadReviewsFor } from "@/components/reviews/load-reviews";
 import { LocationPicker } from "@/components/reviews/location-picker";
 import {
@@ -182,10 +183,13 @@ export function ReviewsLoadFailedPage({
  */
 export function ReviewsView({
   savedLocation,
+  askedLocation = null,
   isMember,
   workspaceId,
 }: {
   savedLocation: string | null;
+  /** WA: an owner's ?location= (the page passes none for a member). */
+  askedLocation?: string | null;
   isMember: boolean;
   /** JJ3 lead review: the workspace the page was drawn for, for the in-place Google sign-in. */
   workspaceId: string;
@@ -264,6 +268,8 @@ export function ReviewsView({
   const chooseLocation = (location: string) => {
     setSelectedLocation(location);
     openReply(null);
+    // WA: an owner's pick is where the next visit opens (a member has no picker).
+    if (!isMember) rememberLocation(workspaceId, location);
   };
 
   const loadLocations = useCallback(async () => {
@@ -285,8 +291,13 @@ export function ReviewsView({
       setLocationsNotice(typeof data.notice === "string" && data.notice ? data.notice : null);
       setLocationsSignInAsked(locationsSignIn(data, isMember));
 
-      // The saved location when listed, else the only one; else the person picks.
-      const initial = initialLocation(locs, savedLocation);
+      // An owner's linked or last pick when listed, then the saved location,
+      // else the only one; else the person picks.
+      const initial = initialLocation(
+        locs,
+        savedLocation,
+        isMember ? {} : { asked: askedLocation, remembered: readRememberedLocation(workspaceId) },
+      );
       if (initial) {
         setSelectedLocation(initial);
       }
@@ -298,7 +309,7 @@ export function ReviewsView({
     } finally {
       setLoadingLocations(false);
     }
-  }, [savedLocation, isMember, workspaceId]);
+  }, [savedLocation, askedLocation, isMember, workspaceId]);
 
   const loadReviews = useCallback(async () => {
     // Once the page knows it belongs to another workspace, nothing is asked for until Reload.

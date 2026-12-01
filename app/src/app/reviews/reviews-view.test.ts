@@ -78,7 +78,7 @@ describe("ReviewsView layout", () => {
 // R12 L1: the view words its states for who reads it (the page's isMember, from the server).
 describe("ReviewsView and a member", () => {
   it("hands the role to the empty state and to both error cards", () => {
-    expect(source).toMatch(/export function ReviewsView\(\{\s*savedLocation,\s*isMember,\s*workspaceId,\s*\}/);
+    expect(source).toMatch(/export function ReviewsView\(\{\s*savedLocation,\s*askedLocation = null,\s*isMember,\s*workspaceId,\s*\}/);
     expect(source).toContain("<ReviewsEmptyState");
     expect(source).toContain("isMember={isMember}");
     expect(source.split("<ErrorState").length - 1).toBe(2);
@@ -176,7 +176,7 @@ describe("ReviewsView when a reply form closes", () => {
 
   // R28 client-journey L2: a form left open on A kept B's Draft from opening its box.
   it("a new location closes the open form", () => {
-    expect(source).toMatch(/const chooseLocation = \(location: string\) => \{\s*setSelectedLocation\(location\);\s*openReply\(null\);\s*\};/);
+    expect(source).toMatch(/const chooseLocation = \(location: string\) => \{\s*setSelectedLocation\(location\);\s*openReply\(null\);\s*\/\/[^\n]*\n\s*if \(!isMember\) rememberLocation\(workspaceId, location\);\s*\};/);
   });
 });
 
@@ -537,5 +537,15 @@ describe("ReviewsView when another location's list is refused", () => {
 
   it("tells the panel when the page's notice already shows", () => {
     expect(source).toContain("workspaceNoticeShownAbove={workspaceChanged !== null}");
+  });
+});
+
+// WA (30 Nov): an owner's page opens where a link or their last pick says;
+// a member's never reads either (R25: the saved location only).
+describe("ReviewsView and the location it opens on", () => {
+  it("passes an owner's ?location= and remembered pick to initialLocation, and nothing for a member", () => {
+    expect(source).toMatch(
+      /initialLocation\(\s*locs,\s*savedLocation,\s*isMember \? \{\} : \{ asked: askedLocation, remembered: readRememberedLocation\(workspaceId\) \},\s*\)/,
+    );
   });
 });
