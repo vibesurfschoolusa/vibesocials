@@ -23,9 +23,10 @@ import {
   needsYouHeading,
   needsYouRows,
   needsYouView,
-  reviewsNeedingReply,
+  waitingReviewsFrom,
   type DashboardSummary,
   type NeedsYouRowKind,
+  type WaitingReviews,
 } from "@/lib/needsYou";
 
 const ICONS: Record<NeedsYouRowKind, LucideIcon> = {
@@ -64,7 +65,7 @@ export function NeedsYou({
   const [askedAtMount] = useState(googleNow);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [failed, setFailed] = useState(false);
-  const [reviews, setReviews] = useState<number | null>(null);
+  const [reviews, setReviews] = useState<WaitingReviews | null>(null);
   const [reviewsSettled, setReviewsSettled] = useState(false);
 
   useEffect(() => {
@@ -86,11 +87,12 @@ export function NeedsYou({
   useEffect(() => {
     if (!hasGoogleListing) return;
     let cancelled = false;
-    fetch(withWorkspaceId("/api/reviews", workspaceId))
+    // WA (30 Nov): an owner's count covers every location they watch; a member's, the saved one.
+    fetch(withWorkspaceId("/api/reviews/waiting", workspaceId))
       .then(async (response) => {
         if (!response.ok) return;
-        const count = reviewsNeedingReply(await response.json());
-        if (!cancelled) setReviews(count);
+        const waiting = waitingReviewsFrom(await response.json());
+        if (!cancelled) setReviews(waiting);
       })
       .catch(() => {})
       .finally(() => {

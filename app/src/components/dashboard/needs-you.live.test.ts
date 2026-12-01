@@ -21,7 +21,7 @@ let root: Root;
 let container: FakeNode;
 
 const fetchMock = vi.fn(async (url: string) => {
-  const body = String(url).startsWith("/api/reviews") ? { reviews: [] } : null;
+  const body = String(url).startsWith("/api/reviews") ? { total: 0, locations: [], omitted: 0, failed: 0 } : null;
   return { ok: body !== null, status: body ? 200 : 500, json: async () => body } as unknown as Response;
 });
 
@@ -59,7 +59,8 @@ describe("Needs you: the Google reviews call", () => {
     expect(reviewCalls()).toBe(0);
     await show(true);
     expect(reviewCalls()).toBe(1);
-    expect(fetchMock).toHaveBeenCalledWith("/api/reviews?workspaceId=ws-1");
+    // WA (30 Nov): every watched location for an owner, the saved one for a member.
+    expect(fetchMock).toHaveBeenCalledWith("/api/reviews/waiting?workspaceId=ws-1");
   });
 
   it("a Google listing at mount: one call", async () => {
@@ -90,9 +91,11 @@ describe("Needs you: the Google reviews call", () => {
  * "Checking Google reviews…" line stands in.
  */
 describe("Needs you: a reviews call started after mount", () => {
+  type Waiting = { total: number; locations: { locationName: string; title: string; waiting: number }[]; omitted: number; failed: number };
+  const NONE: Waiting = { total: 0, locations: [], omitted: 0, failed: 0 };
   const QUIET = { problemsLast7Days: 0, awaitingYourApproval: 0, clientChangesRequested: 0, nextScheduled: null };
   let summaryBody: Record<string, unknown> = QUIET;
-  let settleReviews: (outcome: { reviews: unknown[] } | "fail") => void = () => {};
+  let settleReviews: (outcome: Waiting | "fail") => void = () => {};
 
   beforeEach(() => {
     summaryBody = QUIET;
@@ -115,7 +118,7 @@ describe("Needs you: a reviews call started after mount", () => {
 
   const text = () => container.textContent as string;
   const skeleton = () => html(container).includes("animate-pulse");
-  async function settle(outcome: { reviews: unknown[] } | "fail") {
+  async function settle(outcome: Waiting | "fail") {
     await act(async () => {
       settleReviews(outcome);
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -127,7 +130,7 @@ describe("Needs you: a reviews call started after mount", () => {
     expect(skeleton()).toBe(true);
     expect(text()).toContain("Loading what needs you…");
     expect(text()).not.toContain("all caught up");
-    await settle({ reviews: [] });
+    await settle(NONE);
     expect(skeleton()).toBe(false);
     expect(text()).toContain("You're all caught up");
   });
@@ -157,16 +160,17 @@ describe("Needs you: a reviews call started after mount", () => {
   it("settled with reviews: the reviews row is added and the checking line goes", async () => {
     await show(false);
     await show(true);
-    await settle({ reviews: [{ reviewReply: null }, { reviewReply: { comment: "Thanks" } }] });
+    await settle({ total: 1, locations: [{ locationName: "locations/7", title: "Pier", waiting: 1 }], omitted: 0, failed: 0 });
     expect(text()).toContain("Needs you");
-    expect(text()).toContain("1 Google review needs a reply");
+    expect(text()).toContain("1 Google review waiting at Pier");
+    expect(html(container)).toContain('href="/reviews?location=locations%2F7"');
     expect(text()).not.toContain("Checking Google reviews…");
   });
 
   it("settled with none: the caught-up heading comes back", async () => {
     await show(false);
     await show(true);
-    await settle({ reviews: [] });
+    await settle(NONE);
     expect(text()).toContain("You're all caught up");
     expect(text()).not.toContain("Checking Google reviews…");
   });
@@ -179,5 +183,22 @@ describe("Needs you: a reviews call started after mount", () => {
     expect(text()).toContain("2 posts are waiting for your approval");
     expect(text()).not.toContain("Google review");
     expect(text()).not.toContain("Checking Google reviews…");
+  });
+});
+
+// WA (30 Nov): a member's line reads as before (the saved location only).
+describe("Needs you: a member's reviews row", () => {
+  it("is worded as before and goes to /reviews", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      const body = String(url).startsWith("/api/reviews")
+        ? { total: 2, locations: [{ locationName: "locations/7", title: "Pier", waiting: 2 }], omitted: 0, failed: 0 }
+        : { problemsLast7Days: 0, awaitingYourApproval: null, clientChangesRequested: 0, nextScheduled: null };
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    });
+    await show(true);
+    expect(container.textContent).toContain("2 Google reviews need a reply");
+    expect(html(container)).toContain('href="/reviews"');
+    expect(html(container)).not.toContain("location=");
+    fetchMock.mockReset();
   });
 });

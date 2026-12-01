@@ -9,7 +9,9 @@ import {
   needsYouView,
   reviewsNeedingReply,
   shouldMountNeedsYou,
+  waitingReviewsFrom,
   type DashboardSummary,
+  type WaitingReviews,
 } from "./needsYou";
 
 const QUIET: DashboardSummary = {
@@ -22,7 +24,7 @@ const QUIET: DashboardSummary = {
 
 const formatTime = (iso: string) => `T(${iso})`;
 
-function rows(summary: Partial<DashboardSummary>, reviews: number | null, role: "owner" | "member" = "owner") {
+function rows(summary: Partial<DashboardSummary>, reviews: number | WaitingReviews | null, role: "owner" | "member" = "owner") {
   return needsYouRows({ ...QUIET, ...summary }, reviews, role, formatTime);
 }
 
@@ -246,5 +248,86 @@ describe("needsYouRows - the Google business location", () => {
     expect(needsYouRows(older as DashboardSummary, 0, "owner", formatTime).rows.map((row) => row.kind)).toEqual([
       "add_many",
     ]);
+  });
+});
+
+// WA (30 Nov): six reviews at a second location waited 11 days unseen. An
+// owner's line counts every watched location and names where they wait.
+describe("needsYouRows: Google reviews waiting across locations", () => {
+  const LBTS = "accounts/1/locations/2";
+  const at = (locationName: string, title: string, waiting: number) => ({ locationName, title, waiting });
+  const waiting = (locations: ReturnType<typeof at>[], omitted = 0): WaitingReviews => ({
+    total: locations.reduce((sum, l) => sum + l.waiting, 0),
+    locations,
+    omitted,
+  });
+  const reviewRow = (reviews: WaitingReviews, role: "owner" | "member" = "owner") =>
+    rows({}, reviews, role).rows.find((row) => row.kind === "reviews");
+
+  it("none waiting: no row", () => {
+    expect(reviewRow(waiting([at(LBTS, "Lauderdale-By-The-Sea", 0), at("locations/9", "Other", 0)]))).toBeUndefined();
+  });
+
+  it("one location: named by its title, and linked to it", () => {
+    expect(reviewRow(waiting([at("locations/1", "Main", 0), at(LBTS, "Lauderdale-By-The-Sea", 6)]))).toEqual({
+      kind: "reviews",
+      text: "6 Google reviews waiting at Lauderdale-By-The-Sea",
+      href: "/reviews?location=accounts%2F1%2Flocations%2F2",
+    });
+  });
+
+  it("one review at one location: singular", () => {
+    expect(reviewRow(waiting([at(LBTS, "Lauderdale-By-The-Sea", 1)]))?.text).toBe(
+      "1 Google review waiting at Lauderdale-By-The-Sea",
+    );
+  });
+
+  it("several locations: counted, linked to the first with waiting reviews", () => {
+    expect(
+      reviewRow(waiting([at("locations/1", "Main", 0), at(LBTS, "Lauderdale-By-The-Sea", 6), at("locations/3", "Pier", 2)])),
+    ).toEqual({
+      kind: "reviews",
+      text: "8 Google reviews waiting at 2 locations",
+      href: "/reviews?location=accounts%2F1%2Flocations%2F2",
+    });
+  });
+
+  it("over the limit: says how many locations were counted and how many left out", () => {
+    const ten = Array.from({ length: 10 }, (_, i) => at(`locations/${i}`, `L${i}`, i === 0 ? 1 : 0));
+    expect(reviewRow(waiting(ten, 2))?.text).toBe(
+      "1 Google review waiting at L0 (counted at 10 locations; 2 more locations not checked)",
+    );
+    expect(reviewRow(waiting(ten, 1))?.text).toBe(
+      "1 Google review waiting at L0 (counted at 10 locations; 1 more location not checked)",
+    );
+  });
+
+  it("a member's card is unchanged: the saved location's count, worded as before, to /reviews", () => {
+    expect(reviewRow(waiting([at(LBTS, "Lauderdale-By-The-Sea", 3)]), "member")).toEqual({
+      kind: "reviews",
+      text: "3 Google reviews need a reply",
+      href: "/reviews",
+    });
+    expect(reviewRow(waiting([at(LBTS, "Lauderdale-By-The-Sea", 1)]), "member")?.text).toBe(
+      "1 Google review needs a reply",
+    );
+  });
+});
+
+describe("waitingReviewsFrom", () => {
+  it("reads a GET /api/reviews/waiting answer", () => {
+    const body = { total: 2, locations: [{ locationName: "locations/1", title: "A", waiting: 2 }], omitted: 0, failed: 1 };
+    expect(waitingReviewsFrom(body)).toEqual({
+      total: 2,
+      locations: [{ locationName: "locations/1", title: "A", waiting: 2 }],
+      omitted: 0,
+    });
+  });
+
+  it("is null for an answer it cannot read, so no row shows rather than a 0", () => {
+    expect(waitingReviewsFrom(null)).toBeNull();
+    expect(waitingReviewsFrom({ error: "x" })).toBeNull();
+    expect(waitingReviewsFrom({ total: 1, locations: "nope", omitted: 0 })).toBeNull();
+    expect(waitingReviewsFrom({ total: 1, locations: [{ locationName: 3 }], omitted: 0 })).toBeNull();
   });
 });

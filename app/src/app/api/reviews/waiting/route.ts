@@ -3,7 +3,9 @@ import type { SocialConnection } from "@prisma/client";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { prisma } from "@/lib/db";
-import { reviewsNeedingReply } from "@/lib/needsYou";
+// The most locations one load counts (each is its own reviews fetch; the
+// dashboard asks on every visit), shared with the card's line that says so.
+import { WAITING_LOCATIONS_MAX, reviewsNeedingReply } from "@/lib/needsYou";
 import { refreshGoogleTokenEarly } from "@/server/platforms/googleTokens";
 import {
   classifyGoogleFailure,
@@ -31,11 +33,6 @@ export const dynamic = "force-dynamic";
 const WAITING_FAILED_MESSAGE = "Couldn't count your waiting Google reviews. Try again in a minute.";
 const WHERE = "GET /api/reviews/waiting";
 
-/**
- * The most locations one load counts: each is its own reviews fetch, and the
- * dashboard asks on every visit.
- */
-export const WAITING_LOCATIONS_MAX = 10;
 
 export interface WaitingLocation {
   locationName: string;

@@ -71,9 +71,72 @@ export function reviewsNeedingReply(body: unknown): number | null {
   return reviews.filter((review) => !(review as { reviewReply?: unknown } | null)?.reviewReply).length;
 }
 
+/**
+ * WA (30 Nov): the most locations GET /api/reviews/waiting counts in one load
+ * (each is its own Google reviews fetch). Here, beside the line that says so.
+ */
+export const WAITING_LOCATIONS_MAX = 10;
+
+/** A GET /api/reviews/waiting answer, as the card reads it. */
+export interface WaitingReviews {
+  total: number;
+  /** The counted locations, in listing order (a member's: the saved one only). */
+  locations: { locationName: string; title: string; waiting: number }[];
+  /** Watched locations past WAITING_LOCATIONS_MAX, not counted. */
+  omitted: number;
+}
+
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+/** The answer, or null when it is not one (an error body), so the card shows no row rather than a 0. */
+export function waitingReviewsFrom(body: unknown): WaitingReviews | null {
+  if (!body || typeof body !== "object") return null;
+  const { total, locations, omitted } = body as Record<string, unknown>;
+  if (!isCount(total) || !isCount(omitted) || !Array.isArray(locations)) return null;
+  const read: WaitingReviews["locations"] = [];
+  for (const location of locations) {
+    const { locationName, title, waiting } = (location ?? {}) as Record<string, unknown>;
+    if (typeof locationName !== "string" || typeof title !== "string" || !isCount(waiting)) return null;
+    read.push({ locationName, title, waiting });
+  }
+  return { total, locations: read, omitted };
+}
+
+/** The Reviews page opened on one location; only its resource name goes in the URL. */
+export function reviewsLocationHref(locationName: string): string {
+  return `/reviews?${new URLSearchParams({ location: locationName }).toString()}`;
+}
+
+const reviewsWord = (n: number) => (n === 1 ? "Google review" : "Google reviews");
+
+/**
+ * The reviews row. A member's reads as it always has (the saved location
+ * only, R25); an owner's names the one location with waiting reviews, or
+ * counts the locations, and links to the first one.
+ */
+function reviewsRow(reviews: number | WaitingReviews | null, role: "owner" | "member"): NeedsYouRow | null {
+  const total = typeof reviews === "number" ? reviews : (reviews?.total ?? 0);
+  if (total <= 0) return null;
+  if (typeof reviews === "number" || reviews === null || role === "member") {
+    return { kind: "reviews", text: total === 1 ? "1 Google review needs a reply" : `${total} Google reviews need a reply`, href: "/reviews" };
+  }
+  const waitingAt = reviews.locations.filter((location) => location.waiting > 0);
+  const where = waitingAt.length === 1 ? waitingAt[0].title : `${waitingAt.length} locations`;
+  const left = reviews.omitted;
+  const leftOut =
+    left > 0
+      ? ` (counted at ${WAITING_LOCATIONS_MAX} locations; ${left} more ${left === 1 ? "location" : "locations"} not checked)`
+      : "";
+  return {
+    kind: "reviews",
+    text: `${total} ${reviewsWord(total)} waiting at ${where}${leftOut}`,
+    href: waitingAt.length > 0 ? reviewsLocationHref(waitingAt[0].locationName) : "/reviews",
+  };
+}
+
 export function needsYouRows(
   summary: DashboardSummary,
-  reviewsNeedingReplyCount: number | null,
+  reviewsNeedingReplyCount: number | WaitingReviews | null,
   role: "owner" | "member",
   formatTime: (iso: string) => string = formatNextPostTime,
 ): NeedsYouCard {
@@ -86,14 +149,8 @@ export function needsYouRows(
       href: "/settings#connections",
     });
   }
-  const reviews = reviewsNeedingReplyCount ?? 0;
-  if (reviews > 0) {
-    rows.push({
-      kind: "reviews",
-      text: reviews === 1 ? "1 Google review needs a reply" : `${reviews} Google reviews need a reply`,
-      href: "/reviews",
-    });
-  }
+  const reviews = reviewsRow(reviewsNeedingReplyCount, role);
+  if (reviews) rows.push(reviews);
   if (summary.problemsLast7Days > 0) {
     const n = summary.problemsLast7Days;
     rows.push({
