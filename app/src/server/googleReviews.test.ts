@@ -30,6 +30,7 @@ import {
   reviewsKindBody,
   REPLY_FINAL_CODES,
   replyErrorBody,
+  watchedLocationNames,
 } from "./googleReviews";
 import { isTerminalRefreshFailure } from "./platforms/connectionHealth";
 import { googleFailureKind } from "./googleFailure";
@@ -583,5 +584,44 @@ describe("reviewsListedLocation and savedLocationIn", () => {
     expect(savedLocationIn(locations, "B")).toBeNull();
     expect(savedLocationIn(locations, "accounts/9/locations/9")).toBeNull();
     expect(savedLocationIn(locations, null)).toBeNull();
+  });
+});
+
+// WA (30 Nov): an owner watches every listed location unless they narrowed it.
+describe("watchedLocationNames", () => {
+  const listed = [
+    { resourceName: "accounts/1/locations/a", title: "A", storeCode: null },
+    { resourceName: "accounts/1/locations/b", title: "B", storeCode: null },
+    { resourceName: "locations/c", title: "C", storeCode: null },
+  ];
+  const all = ["accounts/1/locations/a", "accounts/1/locations/b", "locations/c"];
+
+  it.each([
+    ["absent", { locationName: "accounts/1/locations/a" }],
+    ["null", { locationName: "accounts/1/locations/a", watchedLocations: null }],
+    ["no metadata", null],
+  ])("%s gives every listed location", (_label, metadata) => {
+    expect(watchedLocationNames(metadata, listed)).toEqual(all);
+  });
+
+  it("a list gives the listed ones it names, in listing order", () => {
+    expect(
+      watchedLocationNames({ watchedLocations: ["locations/c", "accounts/1/locations/a"] }, listed),
+    ).toEqual(["accounts/1/locations/a", "locations/c"]);
+  });
+
+  it("a name no longer listed is skipped", () => {
+    expect(
+      watchedLocationNames({ watchedLocations: ["accounts/1/locations/b", "accounts/9/locations/gone"] }, listed),
+    ).toEqual(["accounts/1/locations/b"]);
+  });
+
+  it.each([
+    ["a string", "accounts/1/locations/a"],
+    ["an object", { a: 1 }],
+    ["non-strings", [1, null, { x: 1 }]],
+    ["a number", 7],
+  ])("garbage (%s) reads as all", (_label, watchedLocations) => {
+    expect(watchedLocationNames({ watchedLocations }, listed)).toEqual(all);
   });
 });

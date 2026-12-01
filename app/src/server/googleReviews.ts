@@ -531,6 +531,31 @@ export function savedLocationName(metadata: unknown): string | null {
   return typeof locationName === "string" && locationName.trim() !== "" ? locationName.trim() : null;
 }
 
+/**
+ * The owner's "Watch reviews at" choice as stored on the connection's metadata
+ * (`watchedLocations`), or null for all. Anything but a non-empty list of
+ * strings reads as all: a bad value must never hide waiting reviews.
+ */
+export function watchedLocationsSetting(metadata: unknown): string[] | null {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
+  const { watchedLocations } = metadata as Record<string, unknown>;
+  if (!Array.isArray(watchedLocations) || watchedLocations.length === 0) return null;
+  return watchedLocations.every((name) => typeof name === "string") ? (watchedLocations as string[]) : null;
+}
+
+/**
+ * The resource names of the listed locations an owner watches, in listing
+ * order. A watched location the login no longer lists is skipped: Google
+ * would only refuse it.
+ */
+export function watchedLocationNames(metadata: unknown, listed: readonly { resourceName: string }[]): string[] {
+  const watched = watchedLocationsSetting(metadata);
+  const names = listed.map((location) => location.resourceName);
+  if (!watched) return names;
+  const wanted = new Set(watched);
+  return names.filter((name) => wanted.has(name));
+}
+
 /** The location id of `accounts/{a}/locations/{l}` or `locations/{l}`, or null. */
 export function locationIdOf(resourceName: string): string | null {
   const match = /(?:^|\/)locations\/([^/]+)$/.exec(resourceName);
