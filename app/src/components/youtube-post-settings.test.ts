@@ -29,3 +29,20 @@ describe("YouTubePostSettings - disabled", () => {
     }
   });
 });
+
+// 2026-11-30: Unlisted is no longer "recommended"; the line says what each choice does.
+describe("YouTubePostSettings - help line", () => {
+  const markup = renderToStaticMarkup(
+    createElement(YouTubePostSettings, { metadata: { privacyStatus: "public" }, onChange: () => {} }),
+  );
+
+  it("no longer recommends Unlisted", () => {
+    expect(markup).not.toMatch(/recommended/i);
+  });
+
+  it("names all three options in one line", () => {
+    expect(markup).toContain(
+      "Public: anyone can find it on your channel and in search. Unlisted: only people with the link. Private: only you.",
+    );
+  });
+});

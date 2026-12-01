@@ -418,3 +418,42 @@ describe("SettingsForm — footer field limits", () => {
     expect(html).toContain(`0 of ${DEFAULT_HASHTAGS_MAX_LENGTH.toLocaleString("en-US")} characters`);
   });
 });
+
+// 2026-11-30: what Create and Add many start a YouTube post on.
+describe("SettingsForm — YouTube visibility for new posts", () => {
+  const renderWith = (youtubePrivacyDefault: string | null, role: "owner" | "member" = "owner") =>
+    renderToStaticMarkup(
+      createElement(SettingsForm, { workspaceId: "ws-1", settings: { ...SETTINGS, youtubePrivacyDefault }, role }),
+    );
+  const selectedIn = (html: string) =>
+    /<select[^>]*id="youtubePrivacyDefault"[^>]*>([\s\S]*?)<\/select>/
+      .exec(html)?.[1]
+      .match(/<option value="([^"]+)" selected="">/)?.[1];
+
+  it("shows an owner the select with Public, Unlisted and Private, and the help line", () => {
+    const html = renderWith(null);
+    expect(html).toContain("YouTube visibility for new posts");
+    expect(html).toMatch(
+      /<select[^>]*id="youtubePrivacyDefault"[^>]*><option value="public"[^>]*>Public<\/option><option value="unlisted"[^>]*>Unlisted<\/option><option value="private"[^>]*>Private<\/option><\/select>/,
+    );
+    expect(html).toContain("New YouTube posts start with this. You can still change it on each post.");
+  });
+
+  it("shows Public when nothing is stored", () => {
+    expect(selectedIn(renderWith(null))).toBe("public");
+  });
+
+  it.each(["public", "unlisted", "private"])("shows the stored %s", (value) => {
+    expect(selectedIn(renderWith(value))).toBe(value);
+  });
+
+  it("shows Public for a stored value that isn't one of the three", () => {
+    expect(selectedIn(renderWith("friends"))).toBe("public");
+  });
+
+  it("is not shown to a member (owner only)", () => {
+    const html = renderWith("private", "member");
+    expect(html).not.toContain("YouTube visibility for new posts");
+    expect(html).not.toContain('id="youtubePrivacyDefault"');
+  });
+});

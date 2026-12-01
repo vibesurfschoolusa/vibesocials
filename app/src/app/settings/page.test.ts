@@ -1171,3 +1171,16 @@ describe("SettingsPage — a repeated or empty query value", () => {
     expect(html).not.toContain(NO_PERMISSION);
   });
 });
+
+// 2026-11-30: the workspace's YouTube visibility for new posts reaches the form.
+describe("SettingsPage — YouTube visibility for new posts", () => {
+  it("passes the stored value into the form", async () => {
+    const owner = context("owner");
+    getWorkspaceContextMock.mockResolvedValue({
+      ...owner,
+      workspace: { ...owner.workspace, youtubePrivacyDefault: "private" },
+    });
+    const html = renderToStaticMarkup((await SettingsPage({ searchParams: Promise.resolve({}) })) as ReactElement);
+    expect(html).toMatch(/<option value="private" selected="">Private<\/option>/);
+  });
+});
