@@ -1099,3 +1099,70 @@ describe("POST /api/settings: an owner demoted while the page was open", () => {
     await expect(response.json()).resolves.toEqual({ error: ROLE_CHANGED });
   });
 });
+
+// 2026-11-30: the visibility new YouTube posts start with (lib/youtubePrivacy.ts).
+describe("youtubePrivacyDefault (YouTube visibility for new posts)", () => {
+  const REFUSAL = `Couldn't read "YouTube visibility for new posts". Reload the page and save again.`;
+
+  for (const value of ["public", "unlisted", "private"]) {
+    it(`keeps "${value}"`, () => {
+      expect(parseSettingsInput({ youtubePrivacyDefault: value })).toEqual({
+        ok: true,
+        data: { youtubePrivacyDefault: value },
+      });
+    });
+  }
+
+  it("keeps null, which clears the choice (so Public)", () => {
+    expect(parseSettingsInput({ youtubePrivacyDefault: null })).toEqual({
+      ok: true,
+      data: { youtubePrivacyDefault: null },
+    });
+  });
+
+  for (const value of ["PUBLIC", "friends", 3, {}]) {
+    it(`refuses ${JSON.stringify(value)} with a sentence naming the field`, () => {
+      expect(parseSettingsInput({ youtubePrivacyDefault: value })).toEqual({ ok: false, error: REFUSAL });
+    });
+  }
+
+  it("leaves data without the key when the body has none", () => {
+    const result = parseSettingsInput({ companyWebsite: "https://example.com" });
+    expect(result.ok && "youtubePrivacyDefault" in result.data).toBe(false);
+  });
+
+  it("is saved by an owner on the workspace row", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+    workspaceUpdateMock.mockResolvedValue({});
+
+    const response = await POST(jsonRequest({ youtubePrivacyDefault: "unlisted" }));
+
+    expect(response.status).toBe(200);
+    expect(workspaceUpdateMock).toHaveBeenCalledWith({
+      where: { id: "ws-1" },
+      data: { youtubePrivacyDefault: "unlisted" },
+    });
+  });
+
+  it("is refused for a member (403), writing nothing", async () => {
+    getWorkspaceContextMock.mockResolvedValue(MEMBER_CONTEXT);
+
+    const response = await POST(jsonRequest({ youtubePrivacyDefault: "public", notifyOnPostComplete: true }));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: OWNER_ONLY_FOOTER_ERROR });
+    expect(workspaceUpdateMock).not.toHaveBeenCalled();
+    expect(userUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves the column untouched when the body doesn't carry it", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+    workspaceUpdateMock.mockResolvedValue({});
+
+    const response = await POST(jsonRequest({ companyWebsite: "https://example.com" }));
+
+    expect(response.status).toBe(200);
+    expect(workspaceUpdateMock).toHaveBeenCalledTimes(1);
+    expect(workspaceUpdateMock.mock.calls[0][0].data).not.toHaveProperty("youtubePrivacyDefault");
+  });
+});

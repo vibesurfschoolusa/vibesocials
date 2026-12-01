@@ -9,6 +9,7 @@ import { cleanBrandVoice, cleanBrandVoiceExamples } from "@/lib/brandVoice";
 import { normalizePostingSlots, type PostingSlot } from "@/lib/postingSlots";
 import { Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
+import { isYouTubePrivacy, type YouTubePrivacy } from "@/lib/youtubePrivacy";
 
 export const COMPANY_WEBSITE_MAX_LENGTH = 2048;
 export const DEFAULT_HASHTAGS_MAX_LENGTH = 1024;
@@ -72,6 +73,11 @@ export interface ParsedSettingsInput {
    * or an empty list clears them.
    */
   postingSlots?: PostingSlot[];
+  /**
+   * 2026-11-30: the visibility new YouTube posts start with. Workspace-level
+   * and OWNER-ONLY; null clears it, which reads as Public.
+   */
+  youtubePrivacyDefault?: YouTubePrivacy | null;
 }
 
 export type SettingsValidationResult =
@@ -291,6 +297,14 @@ export function parseSettingsInput(body: unknown): SettingsValidationResult {
     data.postingSlots = result.slots;
   }
 
+  if (hasKey(record, "youtubePrivacyDefault")) {
+    const value = record.youtubePrivacyDefault;
+    if (value !== null && !isYouTubePrivacy(value)) {
+      return { ok: false, error: unreadableFieldText(`"YouTube visibility for new posts"`) };
+    }
+    data.youtubePrivacyDefault = value;
+  }
+
   return { ok: true, data };
 }
 
@@ -306,7 +320,8 @@ export function touchesWorkspaceFooter(data: ParsedSettingsInput): boolean {
 /**
  * True when the body touches ANY workspace-level, owner-only field: the caption
  * footer (above), the approval flag, the default Google button, the brand
- * voice or the tracking tags. This is the gate for both the 403 and the
+ * voice, the tracking tags, the posting times or the YouTube visibility for
+ * new posts. This is the gate for both the 403 and the
  * `workspace.update` branch in `POST`.
  */
 export function touchesOwnerOnlyWorkspaceFields(data: ParsedSettingsInput): boolean {
@@ -317,7 +332,8 @@ export function touchesOwnerOnlyWorkspaceFields(data: ParsedSettingsInput): bool
     "brandVoice" in data ||
     "brandVoiceExamples" in data ||
     "trackWebsiteLinks" in data ||
-    "postingSlots" in data
+    "postingSlots" in data ||
+    "youtubePrivacyDefault" in data
   );
 }
 
@@ -374,6 +390,7 @@ export async function POST(request: Request) {
         brandVoiceExamples?: string | null;
         trackWebsiteLinks?: boolean;
         postingSlots?: Prisma.InputJsonValue | typeof Prisma.DbNull;
+        youtubePrivacyDefault?: string | null;
       } = {};
       if ("companyWebsite" in data) {
         workspaceData.companyWebsite = data.companyWebsite;
@@ -396,6 +413,9 @@ export async function POST(request: Request) {
       }
       if ("trackWebsiteLinks" in data) {
         workspaceData.trackWebsiteLinks = data.trackWebsiteLinks;
+      }
+      if ("youtubePrivacyDefault" in data) {
+        workspaceData.youtubePrivacyDefault = data.youtubePrivacyDefault;
       }
       if (data.postingSlots) {
         // No times is a null column, the same as a workspace that never saved any.

@@ -47,6 +47,7 @@ export function makeWorkspaceContext(
       requireApproval: overrides.requireApproval ?? false,
       googleButtonType: null,
       googleButtonUrl: null,
+      youtubePrivacyDefault: null,
       brandVoice: null,
       brandVoiceExamples: null,
       trackWebsiteLinks: false,
