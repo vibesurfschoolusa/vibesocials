@@ -15,7 +15,7 @@ import {
   withGoogleTokenRetry,
 } from "@/server/googleFailure";
 import {
-  fetchAllReviews,
+  fetchReviews,
   googleRefusedBody,
   refreshAccessToken,
   reviewsErrorBody,
@@ -54,8 +54,9 @@ export interface WaitingAnswer {
  * Nov: six reviews at a second location went unanswered for 11 days because
  * the card counted the saved location only). An owner's count covers every
  * location they watch (watchedLocationNames), the first WAITING_LOCATIONS_MAX
- * in listing order. A member's covers the saved location only (R25: an
- * agency's Google login lists other clients' locations too).
+ * in listing order, each from one page of its newest 50 reviews. A member's
+ * covers the saved location only (R25: an agency's Google login lists
+ * other clients' locations too).
  */
 export async function GET(request: Request) {
   let role: ReviewsReader = "member";
@@ -114,7 +115,10 @@ export async function GET(request: Request) {
 
       const results = await Promise.allSettled(
         targets.map(async (target) => {
-          return reviewsNeedingReply(await fetchAllReviews(accessToken, target.locationName)) ?? 0;
+          // Lead decision (30 Nov): one page of the newest 50 (Google's largest
+          // page), never the rest; an older unanswered review isn't this card's.
+          const reviews = await fetchReviews(accessToken, target.locationName, { newestFirst: true });
+          return reviewsNeedingReply({ reviews }) ?? 0;
         }),
       );
 

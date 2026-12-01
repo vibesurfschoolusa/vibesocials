@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // WA (30 Nov): the dashboard's "Needs you" counts the unanswered Google
 // reviews at every location an owner watches. Google itself is stubbed out.
-const { getWorkspaceContextMock, findFirstMock, fetchAllReviewsMock, checkRateLimitMock, flagRejectedTokenMock, listMock } =
+const { getWorkspaceContextMock, findFirstMock, fetchAllReviewsMock, fetchReviewsMock, checkRateLimitMock, flagRejectedTokenMock, listMock } =
   vi.hoisted(() => ({
     getWorkspaceContextMock: vi.fn(),
     findFirstMock: vi.fn(),
     fetchAllReviewsMock: vi.fn(),
+    fetchReviewsMock: vi.fn(),
     checkRateLimitMock: vi.fn(),
     flagRejectedTokenMock: vi.fn(),
     listMock: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { findFirst: findFirstM
 vi.mock("@/server/googleReviews", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/googleReviews")>()),
   fetchAllReviews: fetchAllReviewsMock,
+  fetchReviews: fetchReviewsMock,
   refreshAccessToken: vi.fn(),
 }));
 
@@ -55,13 +57,10 @@ const connection = (metadata: Record<string, unknown>) => ({
   metadata,
 });
 /** `waiting` unanswered reviews and one answered one. */
-const reviews = (waiting: number) => ({
-  reviews: [
-    ...Array.from({ length: waiting }, (_, i) => ({ reviewId: `w${i}` })),
-    { reviewId: "done", reviewReply: { comment: "Thanks", updateTime: "x" } },
-  ],
-  truncated: false,
-});
+const reviews = (waiting: number) => [
+  ...Array.from({ length: waiting }, (_, i) => ({ reviewId: `w${i}` })),
+  { reviewId: "done", reviewReply: { comment: "Thanks", updateTime: "x" } },
+];
 /** Each location's waiting count is its number, so the answer shows which were read. */
 const byLocation = async (_token: string, name: string) => reviews(Number(name.split("/").pop()));
 
@@ -75,7 +74,7 @@ beforeEach(() => {
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   flagRejectedTokenMock.mockResolvedValue("flagged");
   listMock.mockResolvedValue(listing(4));
-  fetchAllReviewsMock.mockImplementation(byLocation);
+  fetchReviewsMock.mockImplementation(byLocation);
 });
 
 describe("GET /api/reviews/waiting", () => {
@@ -96,7 +95,17 @@ describe("GET /api/reviews/waiting", () => {
       failed: 0,
     });
     expect(listMock).toHaveBeenCalledTimes(1);
-    expect(fetchAllReviewsMock.mock.calls.map(([, name]) => name)).toEqual([loc(2), loc(3), loc(4)]);
+    expect(fetchReviewsMock.mock.calls.map(([, name]) => name)).toEqual([loc(2), loc(3), loc(4)]);
+  });
+
+  // Lead decision (30 Nov): the card counts the newest reviews only; one page of
+  // Google's largest (50, newest first) per location, never the following pages.
+  it("reads one page of the newest reviews per location, never every page", async () => {
+    await get();
+
+    expect(fetchReviewsMock).toHaveBeenCalledTimes(4);
+    for (const call of fetchReviewsMock.mock.calls) expect(call).toEqual(["tok", expect.any(String), { newestFirst: true }]);
+    expect(fetchAllReviewsMock).not.toHaveBeenCalled();
   });
 
   it("an owner with no choice saved watches every listed location", async () => {
@@ -123,7 +132,7 @@ describe("GET /api/reviews/waiting", () => {
       failed: 0,
     });
     expect(listMock).not.toHaveBeenCalled();
-    expect(fetchAllReviewsMock).toHaveBeenCalledTimes(1);
+    expect(fetchReviewsMock).toHaveBeenCalledTimes(1);
   });
 
   it("a member with no saved location: nothing counted and nothing asked of Google", async () => {
@@ -133,7 +142,7 @@ describe("GET /api/reviews/waiting", () => {
     const response = await get();
 
     await expect(response.json()).resolves.toEqual({ total: 0, locations: [], omitted: 0, failed: 0 });
-    expect(fetchAllReviewsMock).not.toHaveBeenCalled();
+    expect(fetchReviewsMock).not.toHaveBeenCalled();
   });
 
   it("12 listed locations: the first 10 are counted and 2 omitted", async () => {
@@ -146,11 +155,11 @@ describe("GET /api/reviews/waiting", () => {
     expect(body.locations.map((l: { locationName: string }) => l.locationName)).toEqual(
       Array.from({ length: 10 }, (_, i) => loc(i + 1)),
     );
-    expect(fetchAllReviewsMock).toHaveBeenCalledTimes(10);
+    expect(fetchReviewsMock).toHaveBeenCalledTimes(10);
   });
 
   it("one location failing leaves it out with a flag; the others are counted", async () => {
-    fetchAllReviewsMock.mockImplementation(async (token: string, name: string) => {
+    fetchReviewsMock.mockImplementation(async (token: string, name: string) => {
       if (name === loc(2)) throw Object.assign(new Error("Failed (status 503)"), { status: 503 });
       return byLocation(token, name);
     });
@@ -171,7 +180,7 @@ describe("GET /api/reviews/waiting", () => {
   });
 
   it("a token Google rejects at one location fails the answer and flags the row", async () => {
-    fetchAllReviewsMock.mockImplementation(async (token: string, name: string) => {
+    fetchReviewsMock.mockImplementation(async (token: string, name: string) => {
       if (name === loc(2)) throw Object.assign(new Error("Failed (status 401)"), { status: 401 });
       return byLocation(token, name);
     });
@@ -189,7 +198,7 @@ describe("GET /api/reviews/waiting", () => {
     const response = await get();
 
     expect(response.status).toBe(500);
-    expect(fetchAllReviewsMock).not.toHaveBeenCalled();
+    expect(fetchReviewsMock).not.toHaveBeenCalled();
   });
 
   it("signed out: 401", async () => {
@@ -217,7 +226,7 @@ describe("GET /api/reviews/waiting", () => {
 
     expect(response.status).toBe(429);
     expect(listMock).not.toHaveBeenCalled();
-    expect(fetchAllReviewsMock).not.toHaveBeenCalled();
+    expect(fetchReviewsMock).not.toHaveBeenCalled();
   });
 
   it("a connection flagged for reconnect: the reconnect body, and Google is not asked", async () => {
@@ -228,7 +237,7 @@ describe("GET /api/reviews/waiting", () => {
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({ error: GOOGLE_REFUSED_MESSAGE, reconnect: true, signIn: true });
     expect(listMock).not.toHaveBeenCalled();
-    expect(fetchAllReviewsMock).not.toHaveBeenCalled();
+    expect(fetchReviewsMock).not.toHaveBeenCalled();
   });
 
   it("no connection: 404 with the owner's step", async () => {
