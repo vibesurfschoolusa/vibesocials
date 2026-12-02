@@ -1,13 +1,28 @@
 import type { Prisma, SocialConnection } from "@prisma/client";
 import { RetryAfterError } from "inngest";
 
+import { listGbpLocationsWithToken } from "@/app/api/connections/google_business_profile/gbpLocations";
 import { billingFieldsSelect, type BillingFields } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { WAITING_LOCATIONS_MAX } from "@/lib/needsYou";
 import { planIncludes } from "@/lib/planFeatures";
 import { utcDayKey } from "@/lib/usageLimits";
-import { flagIfTokenRejected, withGoogleTokenRetry } from "@/server/googleFailure";
-import { fetchReviews, refreshAccessToken, type GoogleReview } from "@/server/googleReviews";
+import {
+  flagIfTokenRejected,
+  googleFailureKind,
+  isExpiredTokenFailure,
+  withGoogleTokenRetry,
+} from "@/server/googleFailure";
+import {
+  fetchReviews,
+  refreshAccessToken,
+  savedFirstWhenOver,
+  savedLocationIn,
+  watchedLocationNames,
+  watchedLocationsSetting,
+  type GoogleReview,
+} from "@/server/googleReviews";
 import { refreshGoogleTokenEarly } from "@/server/platforms/googleTokens";
 import { isRetryableEmailError, sendEmail } from "@/server/notifications/email";
 import {
@@ -21,32 +36,47 @@ import {
  * runs one step each: `collectReviewAlertConnections` lists the Google
  * connections, oldest-checked first; `checkReviewConnections` asks Google for
  * each one's newest reviews for at most REVIEW_CHECK_BUDGET_MS; and
- * `sendReviewAlerts` emails the owners of each listing that got new reviews.
+ * `sendReviewAlerts` emails the owners of each location that got new reviews.
+ *
+ * F2 (1 Dec): a connection's check covers every location its owner watches
+ * (`watchedLocations`, read as the dashboard's waiting count reads it), not
+ * only the saved one: six reviews at a second location went unnoticed for 11
+ * days. One listing call, then one page per location, at most
+ * WAITING_LOCATIONS_MAX with the saved location first. When the listing fails
+ * the saved location is checked alone, as before, so a listing outage never
+ * stops its email.
  *
  * Nothing about reviews is stored but these keys of `SocialConnection.metadata`:
- * - `reviewsSeenThrough`, the createTime of the newest review seen, and
- *   `reviewsSeenFor`, the location it was seen at. A review created after the
- *   marker is new. A marker saved for another location, or with no location
- *   recorded, counts as missing: the owner may have switched from a quiet
- *   listing to a busy one, whose history is not news. With no marker the check
- *   is a first check: it only sets the marker, so nobody is emailed about old
- *   reviews. An edited old review keeps its createTime, so it is not new.
+ * - `reviewsSeen`, location resource name to the createTime of the newest
+ *   review seen there. A review created after the marker is new. With no
+ *   marker the check is a first check: it only sets the marker, so nobody is
+ *   emailed about old reviews (a newly watched location's history is not
+ *   news). An edited old review keeps its createTime, so it is not new.
+ * - `reviewsSeenThrough` and `reviewsSeenFor`, the saved location's marker as
+ *   the code before F2 kept it. Still written for the saved location, and read
+ *   with its `reviewsSeen` key (the later wins), so either code can run during
+ *   a release without emailing a review twice. A pair saved for another
+ *   location, or with no location recorded, counts as missing.
  * - `reviewsCheckedAt`, when the connection was last checked: the order of the
  *   next run, so a run cut short by its time budget carries on from there.
  *
  * They are written by a guarded merge onto the row as it is at that moment
  * (saveReviewMarkerIfUnchanged), as gbpLocationTitle.ts writes a title.
  *
- * Order: for a listing with new reviews the marker is saved only after its
+ * Order: for a location with new reviews the marker is saved only after its
  * owners' emails were attempted. A send that fails after its retry is logged and
  * the marker still moves: one missed email is better than the same reviews
  * emailed every day. A re-run of the send step on the same day sends nothing
  * twice: Resend drops a repeat of the idempotency key.
  *
- * Step outputs carry ids and counts only. The send step reads the listing's
- * first page again to quote the reviews, and reads owners' addresses itself, so
- * no review text and no address lands in a step's stored output.
+ * Step outputs carry ids, location names and titles, and counts only. The send
+ * step reads the location's first page again to quote the reviews, and reads
+ * owners' addresses itself, so no review text and no address lands in a step's
+ * stored output.
  */
+
+/** The listing call's label in logs. */
+const WHERE = "google-review-alerts";
 
 /** No new connection is checked after this long; the rest wait for the next day. */
 export const REVIEW_CHECK_BUDGET_MS = 120_000;
@@ -114,6 +144,46 @@ export function seenThroughFor(metadata: Record<string, unknown>, locationName: 
   return nonEmptyString(metadata.reviewsSeenThrough);
 }
 
+function reviewsSeenOf(metadata: Record<string, unknown>): Record<string, unknown> {
+  const value = metadata.reviewsSeen;
+  return value && typeof value === "object" && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {};
+}
+
+/**
+ * The marker for one location: its `reviewsSeen` key, and for the saved
+ * location (`savedAs`, as `metadata.locationName` stores it) the legacy pair
+ * too; the later of the two wins, and a time that does not parse is ignored.
+ */
+export function markerFor(
+  metadata: Record<string, unknown>,
+  locationName: string,
+  savedAs?: string,
+): string | null {
+  const candidates = [
+    nonEmptyString(reviewsSeenOf(metadata)[locationName]),
+    savedAs ? seenThroughFor(metadata, savedAs) : null,
+  ].filter((value): value is string => value !== null && Number.isFinite(timeOf(value)));
+  return candidates.reduce<string | null>((best, value) => later(best, value), null);
+}
+
+/** True when `locationName` is the connection's saved location (`savedAs`: as the check found it saved). */
+function isSavedLocation(metadata: Record<string, unknown>, locationName: string, savedAs?: string): boolean {
+  const saved = nonEmptyString(metadata.locationName);
+  return saved !== null && (saved === locationName || saved === savedAs);
+}
+
+/**
+ * True while `locationName` is still this connection's to check: the saved
+ * location, or one the owner watches (no list: all). Read without a listing,
+ * so a list naming only locations the login no longer lists is taken as it
+ * stands: the location waits for the next day's check.
+ */
+function stillChecked(metadata: Record<string, unknown>, locationName: string, savedAs?: string): boolean {
+  if (isSavedLocation(metadata, locationName, savedAs)) return true;
+  const watched = watchedLocationsSetting(metadata);
+  return watched === null || watched.includes(locationName);
+}
+
 export interface NewReviewsResult {
   /** Reviews created after the marker, newest first. Empty on a first check. */
   newReviews: GoogleReview[];
@@ -155,27 +225,37 @@ export function findNewReviews(
 }
 
 /**
- * Saves the check time, and `seenThrough` (with `reviewsSeenFor`) when given,
- * merged onto the metadata as it is NOW, so nothing written meanwhile is lost.
- * Writes nothing when the connection is gone or another location was chosen
- * meanwhile (that location's reviews are not the ones checked), and never moves
- * this location's marker backwards (an overlapping run may have moved it
- * further). A marker saved for another location is replaced.
+ * Saves the check time, and `seenThrough` as this location's `reviewsSeen` key
+ * when given, merged onto the metadata as it is NOW, so nothing written
+ * meanwhile is lost: not the saved location, the watch list, a title or
+ * another location's marker. For the saved location the legacy pair is written
+ * too (a pair saved for another location is replaced). Writes nothing when the
+ * connection is gone or the location is neither saved nor watched any more,
+ * and never moves a marker backwards (an overlapping run may have moved it
+ * further). `savedAs` is `metadata.locationName` as the check found it, when
+ * this location was the saved one (a store code there names it too).
  */
 export async function saveReviewMarkerIfUnchanged(
   id: string,
   locationName: string,
   marker: { seenThrough?: string; checkedAt: Date },
+  savedAs?: string,
 ): Promise<boolean> {
   const fresh = await prisma.socialConnection.findUnique({ where: { id }, select: { metadata: true } });
   if (!fresh) return false;
   const metadata = metadataOf(fresh);
-  if (nonEmptyString(metadata.locationName) !== locationName) return false;
+  if (!stillChecked(metadata, locationName, savedAs)) return false;
 
   const next: Record<string, unknown> = { ...metadata };
   if (marker.seenThrough) {
-    next.reviewsSeenThrough = later(seenThroughFor(metadata, locationName), marker.seenThrough);
-    next.reviewsSeenFor = locationName;
+    const seen = reviewsSeenOf(metadata);
+    seen[locationName] = later(nonEmptyString(seen[locationName]), marker.seenThrough);
+    next.reviewsSeen = seen;
+    const saved = nonEmptyString(metadata.locationName);
+    if (saved && isSavedLocation(metadata, locationName, savedAs)) {
+      next.reviewsSeenThrough = later(seenThroughFor(metadata, saved), marker.seenThrough);
+      next.reviewsSeenFor = saved;
+    }
   }
   next.reviewsCheckedAt = marker.checkedAt.toISOString();
 
@@ -209,14 +289,19 @@ export async function collectReviewAlertConnections(): Promise<string[]> {
 }
 
 /**
- * A listing with new reviews, for the send step: ids and counts only, never
- * review text, secrets or addresses (Inngest stores step outputs).
+ * A location with new reviews, for the send step: ids, the location's name and
+ * title, and counts only, never review text, secrets or addresses (Inngest
+ * stores step outputs).
  */
 export interface ReviewAlert {
   connectionId: string;
   workspaceId: string;
   /** The location checked: the send step quotes it and the marker guard compares it. */
   locationName: string;
+  /** On the saved location: `metadata.locationName` as the check found it. */
+  savedAs?: string;
+  /** The location's title in the listing, when the listing answered. */
+  title?: string;
   /** The marker to save once the owners' emails were attempted. */
   seenThrough: string;
   /** How many reviews are new. */
@@ -231,7 +316,7 @@ export interface ReviewCheckResult {
   checked: number;
   /** Connections not asked: gone, needing reconnection, or no location chosen. */
   skipped: number;
-  /** Checked connections whose check failed; retried the next day. */
+  /** Checked connections whose check failed, wholly or at some location; retried the next day. */
   failed: number;
   /** Connections not reached before the time budget ran out. */
   left: number;
@@ -249,11 +334,62 @@ async function accessTokenOf(connection: SocialConnection): Promise<string> {
   return (await refreshGoogleTokenEarly(connection, refreshAccessToken)).accessToken;
 }
 
+/** A location one connection's check reads. */
+interface CheckTarget {
+  /** The resource name, or the saved value as stored when the listing failed. */
+  locationName: string;
+  savedAs?: string;
+  title?: string;
+}
+
+/**
+ * The locations to check for one connection: the watched ones in the listing,
+ * at most WAITING_LOCATIONS_MAX, the saved one first when over (the waiting
+ * count's rule). The saved location alone when the listing fails, and the
+ * saved location first when a listing that missed some accounts doesn't name
+ * it: an outage never stops its email. An expired token is thrown, for the
+ * caller's one refresh.
+ */
+async function locationsToCheck(
+  row: SocialConnection,
+  metadata: Record<string, unknown>,
+  saved: string,
+): Promise<CheckTarget[]> {
+  const savedTarget: CheckTarget = { locationName: saved, savedAs: saved };
+  let listing: Awaited<ReturnType<typeof listGbpLocationsWithToken>> | null;
+  try {
+    listing = await listGbpLocationsWithToken(
+      { id: row.id, accessToken: row.accessToken ?? "", refreshToken: row.refreshToken ?? null, expiresAt: row.expiresAt },
+      WHERE,
+    );
+  } catch (error) {
+    if (isExpiredTokenFailure(error)) throw error;
+    listing = null;
+  }
+  if (!listing?.ok) {
+    logger.warn("[reviews] Couldn't list the Google locations; checking the saved one only", { connectionId: row.id });
+    return [savedTarget];
+  }
+
+  const savedListed = savedLocationIn(listing.locations, saved)?.resourceName ?? null;
+  const titles = new Map(listing.locations.map((location) => [location.resourceName, location.title]));
+  const targets: CheckTarget[] = savedFirstWhenOver(watchedLocationNames(metadata, listing.locations), savedListed).map(
+    (name) => {
+      const title = titles.get(name);
+      return { locationName: name, ...(name === savedListed ? { savedAs: saved } : {}), ...(title ? { title } : {}) };
+    },
+  );
+  if (!savedListed && !listing.complete) targets.unshift(savedTarget);
+  return targets.slice(0, WAITING_LOCATIONS_MAX);
+}
+
 /**
  * Checks the connections in `ids` in order until REVIEW_CHECK_BUDGET_MS has
- * passed (`clock` is the real clock). A connection with new reviews comes back
- * as an alert and keeps its marker for the send step; every other checked
- * connection gets its check time (and, on a first check, its marker) now.
+ * passed (`clock` is the real clock). Each location with new reviews comes
+ * back as an alert and keeps its marker for the send step; every other checked
+ * location gets its check time (and, on a first check, its marker) now. A
+ * connection's locations are read side by side, so it takes one listing call
+ * and one review call's time, not ten.
  */
 export async function checkReviewConnections(
   ids: string[],
@@ -279,8 +415,8 @@ export async function checkReviewConnections(
       continue;
     }
     const metadata = metadataOf(connection);
-    const locationName = nonEmptyString(metadata.locationName);
-    if (connection.needsReconnect || !locationName) {
+    const saved = nonEmptyString(metadata.locationName);
+    if (connection.needsReconnect || !saved) {
       result.skipped++;
       logger.warn("[reviews] Skipped a Google connection in the review check", {
         connectionId: id,
@@ -296,28 +432,66 @@ export async function checkReviewConnections(
     let used: SocialConnection | null = null;
     try {
       used = await refreshGoogleTokenEarly(connection, refreshAccessToken);
-      const reviews = await withGoogleTokenRetry(used, refreshAccessToken, (row) => {
+      const { targets, settled } = await withGoogleTokenRetry(used, refreshAccessToken, async (row) => {
         used = row;
-        return fetchReviews(row.accessToken ?? "", locationName, { newestFirst: true });
+        const accessToken = row.accessToken ?? "";
+        const targets = await locationsToCheck(row, metadata, saved);
+        const settled = await Promise.allSettled(
+          targets.map((target) => fetchReviews(accessToken, target.locationName, { newestFirst: true })),
+        );
+        // A token Google refused fails every location alike: the whole
+        // connection goes to the refresh-once and flag path, as the waiting count does.
+        for (const outcome of settled) {
+          if (
+            outcome.status === "rejected" &&
+            (isExpiredTokenFailure(outcome.reason) || googleFailureKind(outcome.reason) === "reconnect")
+          ) {
+            throw outcome.reason;
+          }
+        }
+        return { targets, settled };
       });
-      const found = findNewReviews(reviews, seenThroughFor(metadata, locationName), now);
 
-      if (found.newReviews.length === 0) {
-        await saveReviewMarkerIfUnchanged(id, locationName, {
-          ...(found.firstCheck ? { seenThrough: found.seenThrough } : {}),
-          checkedAt: now,
+      let locationFailed = false;
+      for (let at = 0; at < targets.length; at++) {
+        const target = targets[at];
+        const outcome = settled[at];
+        if (outcome.status === "rejected") {
+          locationFailed = true;
+          logger.warn("[reviews] Review check failed at one location; carrying on", {
+            connectionId: id,
+            error: outcome.reason instanceof Error ? outcome.reason.name : "unknown",
+            code: (outcome.reason as { code?: unknown } | null)?.code,
+          });
+          continue;
+        }
+        const found = findNewReviews(outcome.value, markerFor(metadata, target.locationName, target.savedAs), now);
+
+        if (found.newReviews.length === 0) {
+          await saveReviewMarkerIfUnchanged(
+            id,
+            target.locationName,
+            { ...(found.firstCheck ? { seenThrough: found.seenThrough } : {}), checkedAt: now },
+            target.savedAs,
+          );
+          continue;
+        }
+
+        result.alerts.push({
+          connectionId: id,
+          workspaceId: connection.workspaceId,
+          locationName: target.locationName,
+          ...(target.savedAs ? { savedAs: target.savedAs } : {}),
+          ...(target.title ? { title: target.title } : {}),
+          seenThrough: found.seenThrough,
+          count: found.newReviews.length,
+          reviewIds: found.newReviews.slice(0, NEW_REVIEWS_SHOWN).map((review) => review.reviewId),
         });
-        continue;
       }
-
-      result.alerts.push({
-        connectionId: id,
-        workspaceId: connection.workspaceId,
-        locationName,
-        seenThrough: found.seenThrough,
-        count: found.newReviews.length,
-        reviewIds: found.newReviews.slice(0, NEW_REVIEWS_SHOWN).map((review) => review.reviewId),
-      });
+      if (locationFailed) {
+        result.failed++;
+        await stampChecked(id, saved, now);
+      }
     } catch (error) {
       result.failed++;
       // R25: one rule on every Google call. A token Google refused flags the row
@@ -330,22 +504,26 @@ export async function checkReviewConnections(
         error: error instanceof Error ? error.name : "unknown",
         code: (error as { code?: unknown } | null)?.code,
       });
-      // Stamped, so a connection that keeps failing goes behind the others tomorrow.
-      try {
-        await saveReviewMarkerIfUnchanged(id, locationName, { checkedAt: now });
-      } catch {
-        // Best effort: the next run checks it again either way.
-      }
+      await stampChecked(id, saved, now);
     }
   }
 
   return result;
 }
 
+/** Stamped, so a connection that keeps failing goes behind the others tomorrow. */
+async function stampChecked(id: string, saved: string, now: Date): Promise<void> {
+  try {
+    await saveReviewMarkerIfUnchanged(id, saved, { checkedAt: now }, saved);
+  } catch {
+    // Best effort: the next run checks it again either way.
+  }
+}
+
 export interface ReviewAlertSendResult {
   sent: number;
   failed: number;
-  /** Listings over the per-run cap, not emailed; their marker waits for tomorrow. */
+  /** Locations over the per-run cap, not emailed; their marker waits for tomorrow. */
   left: number;
 }
 
@@ -358,7 +536,7 @@ function summarize(review: GoogleReview): NewReviewSummary {
 }
 
 /**
- * The excerpts for `alert`: its listing's first page read again, the reviews it
+ * The excerpts for `alert`: its location's first page read again, the reviews it
  * names picked out in its order. Null when the read fails; the email then goes
  * with the count and the link only.
  */
@@ -392,9 +570,11 @@ async function loadExcerpts(
  * every REVIEW_ALERT_SEND_INTERVAL_MS, then saves that listing's marker. A
  * retryable failure (thrown under throwOnRetryable) is retried once after its
  * delay; one owner's failure never stops the rest. At most
- * REVIEW_ALERT_MAX_EMAILS_PER_RUN sends: a listing whose owners would go over it
- * is left, marker unchanged, for the next day. A listing whose location changed
- * since the check is skipped: its reviews are not the chosen location's.
+ * REVIEW_ALERT_MAX_EMAILS_PER_RUN sends: a location whose owners would go over it
+ * is left, marker unchanged, for the next day. A location neither saved nor
+ * watched any more since the check is skipped. Each location's email has its
+ * own title, link and idempotency key, so two locations' emails on one day are
+ * not dropped as repeats.
  * P1: a workspace whose plan does not include the email gets none, and its
  * marker still moves, so choosing Growth later sends no backlog.
  */
@@ -421,8 +601,8 @@ export async function sendReviewAlerts(
         // P1: the plan columns too, only with billing on.
         include: { workspace: { select: { name: true, ...billingFieldsSelect() } } },
       });
-      if (!connection || nonEmptyString(metadataOf(connection).locationName) !== alert.locationName) {
-        logger.warn("[reviews] Listing gone or moved since the check; not emailed", {
+      if (!connection || !stillChecked(metadataOf(connection), alert.locationName, alert.savedAs)) {
+        logger.warn("[reviews] Location gone or no longer watched since the check; not emailed", {
           connectionId: alert.connectionId,
         });
         continue;
@@ -455,9 +635,14 @@ export async function sendReviewAlerts(
     if (recipients.length > 0) {
       const excerpts =
         clock() - startedAt <= REVIEW_ALERT_FETCH_BUDGET_MS ? await loadExcerpts(connection, alert) : null;
+      const metadata = metadataOf(connection);
+      const savedTitle = isSavedLocation(metadata, alert.locationName, alert.savedAs)
+        ? nonEmptyString(metadata.locationTitle)
+        : null;
       const email = buildNewReviewsEmail({
         workspaceId: alert.workspaceId,
-        locationTitle: nonEmptyString(metadataOf(connection).locationTitle) ?? connection.workspace.name,
+        locationTitle: nonEmptyString(alert.title) ?? savedTitle ?? connection.workspace.name,
+        locationName: alert.locationName,
         count: alert.count,
         reviews: excerpts,
         appBaseUrl,
@@ -472,7 +657,7 @@ export async function sendReviewAlerts(
           sendEmail(
             { to: recipient.user.email, ...email },
             {
-              idempotencyKey: `reviews/${alert.connectionId}/${recipient.userId}/${day}`,
+              idempotencyKey: `reviews/${alert.connectionId}/${alert.locationName}/${recipient.userId}/${day}`,
               throwOnRetryable: true,
             },
           );
@@ -497,13 +682,15 @@ export async function sendReviewAlerts(
     }
 
     try {
-      await saveReviewMarkerIfUnchanged(alert.connectionId, alert.locationName, {
-        seenThrough: alert.seenThrough,
-        checkedAt: now,
-      });
+      await saveReviewMarkerIfUnchanged(
+        alert.connectionId,
+        alert.locationName,
+        { seenThrough: alert.seenThrough, checkedAt: now },
+        alert.savedAs,
+      );
     } catch (error) {
       // Tomorrow's key differs, so these reviews may be emailed once more.
-      logger.error("[reviews] Couldn't save a listing's review marker", {
+      logger.error("[reviews] Couldn't save a location's review marker", {
         error,
         connectionId: alert.connectionId,
       });

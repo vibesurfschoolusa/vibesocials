@@ -62,6 +62,8 @@ export function buildNewReviewsEmail(params: {
   /** The links open this workspace through /go (F4). */
   workspaceId: string;
   locationTitle: string;
+  /** The location's resource name: the link opens Reviews on it (F2). */
+  locationName?: string;
   count: number;
   reviews: NewReviewSummary[] | null;
   /** `process.env.NEXTAUTH_URL`. Null renders the email with no link. */
@@ -72,10 +74,13 @@ export function buildNewReviewsEmail(params: {
   const title = params.locationTitle.replace(/[\r\n]+/g, " ").trim();
   const headline = `${count} new Google review${count === 1 ? "" : "s"} for ${title}`;
 
+  const reviewsPath = params.locationName
+    ? `/reviews?location=${encodeURIComponent(params.locationName)}`
+    : "/reviews";
   // Trim a trailing slash so "https://host/" never yields "https://host//reviews".
   const base = params.appBaseUrl ? params.appBaseUrl.replace(/\/+$/, "") : null;
   const linkLine = base
-    ? `<p><a href="${escapeHtml(workspaceLink(params.workspaceId, "/reviews", base))}">Read and reply on the Reviews page</a></p>`
+    ? `<p><a href="${escapeHtml(workspaceLink(params.workspaceId, reviewsPath, base))}">Read and reply on the Reviews page</a></p>`
     : `<p>Open Reviews in Vibe Socials to read and reply.</p>`;
 
   let body: string[];
