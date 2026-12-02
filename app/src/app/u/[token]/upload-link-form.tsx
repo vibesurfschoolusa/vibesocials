@@ -7,8 +7,10 @@ import { CharacterCount, refuseOverLimit } from "@/components/ui/character-count
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useLeaveWarning } from "@/hooks/useLeaveWarning";
 import { cn } from "@/lib/cn";
 import { focusAfterPress } from "@/lib/focusAfter";
+import { UPLOAD_LINK_LEAVE_MESSAGE } from "@/lib/leaveWarning";
 import { addPickedFiles, fileKind, splitDroppedFiles, type PickedFile } from "@/lib/clientPage";
 import { UPLOAD_LINK_TEXT_MAX } from "@/lib/uploadLink";
 
@@ -276,6 +278,9 @@ export function UploadLinkForm({ token }: { token: string }) {
   const noteRef = useRef<HTMLTextAreaElement>(null);
   // A refused Send's sentence, until the name or note is edited.
   const [textRefusal, setTextRefusal] = useState<string | null>(null);
+  // R72 client-journey L4: a close or reload mid-send stops the files not yet
+  // sent, so the browser asks first. Picked files not yet sent are only a pick away.
+  useLeaveWarning(phase === "sending" ? "close" : "none", UPLOAD_LINK_LEAVE_MESSAGE);
 
   function update(key: string, change: Partial<PickedFile>) {
     setFiles((prev) => prev.map((item) => (item.key === key ? { ...item, ...change } : item)));
