@@ -73,9 +73,10 @@ export function leavingLinkHref(event: LeaveClick, currentHref: string): string 
   return url.href;
 }
 
+
 type GuardWindow = Pick<Window, "addEventListener" | "removeEventListener" | "confirm"> & { location: { href: string } };
 type GuardDocument = Pick<Document, "addEventListener" | "removeEventListener">;
-type GuardHistory = Pick<History, "state" | "pushState" | "back">;
+type GuardHistory = Pick<History, "state" | "pushState" | "back" | "length">;
 
 /**
  * Why the guard comes down. "cleared": the work went (a send) while the page
@@ -87,6 +88,12 @@ export type LeaveGuardRemoval = "cleared" | "unmount";
 
 /** Marks a history entry the guard pushed. Next keeps its router state in the same object. */
 const GUARD_KEY = "__vsLeaveGuard";
+
+/**
+ * How long a Back the person confirmed may take to land. Past it, back() went
+ * nowhere (nothing behind the page), so the guard goes up again.
+ */
+const BACK_WAIT_MS = 400;
 
 function isGuardEntry(state: unknown): boolean {
   return typeof state === "object" && state !== null && (state as Record<string, unknown>)[GUARD_KEY] === true;
@@ -100,6 +107,12 @@ function pathOf(href: string): string {
   }
 }
 
+/** The page an address shows: a #section is still the same page. */
+function addressOf(href: string): string {
+  const hash = href.indexOf("#");
+  return hash < 0 ? href : href.slice(0, hash);
+}
+
 /**
  * A cleared guard's own back() whose popstate hasn't landed yet, per history.
  * A guard put up again in that gap waits for it: otherwise it would read the
@@ -107,8 +120,12 @@ function pathOf(href: string): string {
  */
 const consumingEntry = new WeakMap<object, { then: (() => void) | null }>();
 
+type GuardHandle = { ask: () => boolean; disarm: () => void; rearm: () => void };
+
 /** Every guard now up, so a leave the app starts itself can ask first. */
-const installedGuards = new Set<{ ask: () => boolean; disarm: () => void }>();
+const installedGuards = new Set<GuardHandle>();
+/** The guards the last confirmed app leave took down, to put back if that leave fails. */
+const disarmedGuards = new Set<GuardHandle>();
 
 /**
  * For a leave the app makes itself after changing something on the server (a
@@ -117,22 +134,40 @@ const installedGuards = new Set<{ ask: () => boolean; disarm: () => void }>();
  * would keep a page whose session already changed. Ask first: true with no
  * guard up, or when the person chooses to leave (every guard is then taken
  * down, so the load asks nothing more); false on Cancel, with nothing changed.
+ * When the change then fails and the page stays, call rearmLeaveGuards().
  */
 export function confirmLeaveIfUnsent(): boolean {
   const first = installedGuards.values().next().value;
   if (!first) return true;
   if (!first.ask()) return false;
-  for (const guard of [...installedGuards]) guard.disarm();
+  disarmedGuards.clear();
+  for (const guard of [...installedGuards]) {
+    guard.disarm();
+    disarmedGuards.add(guard);
+  }
   return true;
+}
+
+/**
+ * Puts back, without asking, the guards confirmLeaveIfUnsent took down: the
+ * leave failed, and the work is still on the page. A guard its page removed
+ * in the meantime stays down.
+ */
+export function rearmLeaveGuards(): void {
+  const guards = [...disarmedGuards];
+  disarmedGuards.clear();
+  for (const guard of guards) guard.rearm();
 }
 
 /**
  * Puts up the guard: beforeunload for close, reload and typed addresses, and a
  * capture-phase click listener on document for links inside the app, which
  * runs before React's handlers (Next's Link) see the click. With `history`,
- * Back is covered too: Next handles it on the client with popstate, which
- * neither of those sees, so a guard entry for this same address goes on top
- * and a popstate off it is the person pressing Back. Returns the remover.
+ * Back and Forward are covered too: Next handles them on the client with
+ * popstate, which neither of those sees. A guard entry for this same address
+ * goes on top, so Back first lands on the page's own entry, where the guard
+ * can ask; a step to another address asks before Next moves. Returns the
+ * remover, which the page owns.
  */
 export function installLeaveGuard(
   win: GuardWindow,
@@ -140,10 +175,16 @@ export function installLeaveGuard(
   message: string,
   history?: GuardHistory,
 ): (why?: LeaveGuardRemoval) => void {
-  let removed = false;
-  // The person chose to leave by Back: nothing more is asked or undone.
+  let phase: "on" | "off" | "gone" = "off";
+  // The person (or the app, through confirmLeaveIfUnsent) chose to leave: no
+  // guard entry is used up, since the history is theirs now.
   let leaving = false;
-  let armed = false;
+  let historyArmed = false;
+  // The guard entry as it was set up: Cancel puts back exactly this, so the
+  // page, the address bar and a reload agree.
+  let guardHref = win.location.href;
+  let guardState: object | null = null;
+  let backWait: ReturnType<typeof setTimeout> | null = null;
   const installedPath = pathOf(win.location.href);
 
   const onBeforeUnload = (event: Event) => {
@@ -164,27 +205,86 @@ export function installLeaveGuard(
   // Capture, so it runs before Next's own popstate listener and can keep the
   // router from moving while the question is open.
   const onPopState = (event: Event) => {
-    if (!history || leaving || isGuardEntry(history.state)) return;
+    if (!history || leaving) return;
+    if (addressOf(win.location.href) !== addressOf(guardHref)) {
+      // A step to another page (Forward off a stale guard entry, or past
+      // the page's own entry): OK lets Next take it where they asked.
+      if (win.confirm(message)) {
+        leaving = true;
+        remove();
+        return;
+      }
+      event.stopImmediatePropagation();
+      pushGuardEntry(history);
+      return;
+    }
+    // Forward into a guard entry of this page is no leave.
+    if (isGuardEntry(history.state)) return;
     event.stopImmediatePropagation();
     if (win.confirm(message)) {
-      leaving = true;
-      remove();
-      // Off the guard entry is still this page; one more step is where they meant to go.
-      history.back();
+      leaveByBack(history);
       return;
     }
     pushGuardEntry(history);
   };
+  // The popstate of the person's confirmed Back: it landed, so nothing to put back.
+  const onBackLanded = () => {
+    clearBackWait();
+  };
 
   function pushGuardEntry(h: GuardHistory) {
-    // Spread, never replace: Next's router keys must survive in the entry.
-    h.pushState({ ...(h.state as object | null), [GUARD_KEY]: true }, "", win.location.href);
+    h.pushState(guardState, "", guardHref);
+  }
+  function attach() {
+    if (phase !== "off") return;
+    phase = "on";
+    installedGuards.add(handle);
+    win.addEventListener("beforeunload", onBeforeUnload);
+    doc.addEventListener("click", onClick, true);
+    if (historyArmed) win.addEventListener("popstate", onPopState, { capture: true });
+  }
+  function detach() {
+    if (phase !== "on") return;
+    phase = "off";
+    installedGuards.delete(handle);
+    win.removeEventListener("beforeunload", onBeforeUnload);
+    doc.removeEventListener("click", onClick, true);
+    win.removeEventListener("popstate", onPopState, { capture: true });
   }
   function armHistory() {
-    if (!history || removed) return;
-    if (!isGuardEntry(history.state)) pushGuardEntry(history);
-    win.addEventListener("popstate", onPopState, { capture: true });
-    armed = true;
+    if (!history || phase === "gone") return;
+    // The tab's first entry: the browser's Back is off, so there is nothing to catch.
+    if (history.length <= 1) return;
+    guardHref = win.location.href;
+    if (isGuardEntry(history.state)) {
+      // A guard entry left by an earlier visit: this page's, so it serves again.
+      guardState = history.state as object;
+    } else {
+      // Spread, never replace: Next's router keys must survive in the entry.
+      guardState = { ...(history.state as object | null), [GUARD_KEY]: true };
+      pushGuardEntry(history);
+    }
+    historyArmed = true;
+    if (phase === "on") win.addEventListener("popstate", onPopState, { capture: true });
+  }
+  function leaveByBack(h: GuardHistory) {
+    leaving = true;
+    detach();
+    win.addEventListener("popstate", onBackLanded, { capture: true });
+    backWait = setTimeout(() => {
+      // back() went nowhere: the work is still here, so the guard is too.
+      clearBackWait();
+      leaving = false;
+      attach();
+      pushGuardEntry(h);
+    }, BACK_WAIT_MS);
+    // Off the guard entry is still this page; one more step is where they meant to go.
+    h.back();
+  }
+  function clearBackWait() {
+    if (backWait !== null) clearTimeout(backWait);
+    backWait = null;
+    win.removeEventListener("popstate", onBackLanded, { capture: true });
   }
   function consumeGuardEntry(h: GuardHistory) {
     const pending: { then: (() => void) | null } = { then: null };
@@ -199,29 +299,34 @@ export function installLeaveGuard(
     h.back();
   }
   function remove(why: LeaveGuardRemoval = "unmount") {
-    if (removed) return;
-    removed = true;
-    installedGuards.delete(entry);
-    win.removeEventListener("beforeunload", onBeforeUnload);
-    doc.removeEventListener("click", onClick, true);
-    if (!history || !armed) return;
-    win.removeEventListener("popstate", onPopState, { capture: true });
-    if (leaving || why !== "cleared") return;
+    if (phase === "gone") return;
+    clearBackWait();
+    detach();
+    phase = "gone";
+    disarmedGuards.delete(handle);
+    if (!history || !historyArmed || leaving || why !== "cleared") return;
     if (!isGuardEntry(history.state) || pathOf(win.location.href) !== installedPath) return;
     consumeGuardEntry(history);
   }
 
-  // Disarmed for a leave the app makes: the history is left as it is.
-  const entry = {
+  const handle: GuardHandle = {
     ask: () => win.confirm(message),
+    // For a leave the app makes: the history is left as it is.
     disarm: () => {
       leaving = true;
-      remove();
+      detach();
+    },
+    rearm: () => {
+      if (phase !== "off") return;
+      leaving = false;
+      attach();
+      if (history && historyArmed && !isGuardEntry(history.state) && addressOf(win.location.href) === addressOf(guardHref)) {
+        pushGuardEntry(history);
+      }
     },
   };
-  installedGuards.add(entry);
-  win.addEventListener("beforeunload", onBeforeUnload);
-  doc.addEventListener("click", onClick, true);
+
+  attach();
   if (history) {
     const pending = consumingEntry.get(history);
     if (pending) pending.then = armHistory;

@@ -8,6 +8,7 @@ import {
   createHasUnsentWork,
   installLeaveGuard as putUpGuard,
   leavingLinkHref,
+  rearmLeaveGuards,
 } from "./leaveWarning";
 
 // Guards are listed for confirmLeaveIfUnsent, so every one a test puts up comes
@@ -235,14 +236,15 @@ type Listener = { fn: (event: unknown) => void; capture: boolean };
 type Entry = { state: Record<string, unknown> | null; url: string };
 
 /** A history stack with window listeners; back() lands its popstate after the current task, as browsers do. */
-function fakeBrowser(confirmAnswers: boolean[] = []) {
+function fakeBrowser(confirmAnswers: boolean[] = [], opts: { firstEntry?: boolean } = {}) {
   const ROUTER_STATE = { __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: ["", { children: ["posts"] }] };
   const PREVIOUS = "https://vibesocials.wtf/queue";
   const entries: Entry[] = [
     { state: { __NA: true }, url: PREVIOUS },
     { state: ROUTER_STATE, url: HERE },
   ];
-  let index = 1;
+  if (opts.firstEntry) entries.shift();
+  let index = entries.length - 1;
   const listeners = new Map<string, Listener[]>();
   const confirm = vi.fn(() => confirmAnswers.shift() ?? false);
   const location = { href: HERE };
@@ -279,6 +281,9 @@ function fakeBrowser(confirmAnswers: boolean[] = []) {
   const history = {
     get state() {
       return entries[index].state;
+    },
+    get length() {
+      return entries.length;
     },
     pushState: vi.fn((state: Record<string, unknown> | null, _unused: string, url: string) => {
       entries.splice(index + 1);
@@ -377,11 +382,12 @@ describe("the Back button", () => {
     const b = fakeBrowser([true]);
     const remove = installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
     b.pressBack();
-    expect(b.listenerCount("popstate")).toBe(0);
     expect(b.listenerCount("beforeunload")).toBe(0);
     expect(b.docListeners.size).toBe(0);
     expect(b.rawHistory.back).toHaveBeenCalledTimes(1);
     b.settle();
+    // Fix round 1: one listener waits for that back() to land (see "no page to go back to"); then none.
+    expect(b.listenerCount("popstate")).toBe(0);
     expect(b.location.href).toBe(b.PREVIOUS);
     expect(b.confirm).toHaveBeenCalledTimes(1);
     expect(b.routerSaw).toEqual([{ __NA: true }]); // the app routes to the previous page
@@ -532,5 +538,153 @@ describe("confirmLeaveIfUnsent", () => {
     b.settle();
     expect(confirmLeaveIfUnsent()).toBe(true);
     expect(b.confirm).not.toHaveBeenCalled();
+  });
+});
+
+// --- fix round 1 --------------------------------------------------------------
+
+const MEDIA = "https://vibesocials.wtf/media";
+
+describe("the Back button: stale guard entries and other addresses", () => {
+  /** Work typed, a link followed with OK, then Back onto the stale guard entry and work typed again. */
+  function onStaleGuardEntry(answers: boolean[]) {
+    const b = fakeBrowser(answers);
+    const first = installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    b.rawHistory.pushState({ __NA: true }, "", MEDIA); // the app navigates after the link's OK
+    first("unmount");
+    b.pressBack(); // the app shows Create again, on the stale guard entry
+    b.routerSaw.length = 0;
+    b.rawHistory.pushState.mockClear();
+    const remove = installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    return { b, remove };
+  }
+
+  it("a stale guard entry current at install is reused: nothing pushed", () => {
+    const { b } = onStaleGuardEntry([]);
+    expect(b.rawHistory.pushState).not.toHaveBeenCalled();
+    expect(b.listenerCount("popstate")).toBe(1);
+  });
+
+  it("Forward off it to another address, Cancel: the app never moves, and the guard entry is pushed at the page's own address and router state", () => {
+    const { b } = onStaleGuardEntry([false]);
+    const event = b.pressForward();
+    expect(b.confirm).toHaveBeenCalledWith(CREATE_LEAVE_MESSAGE);
+    expect(event.stopped).toBe(true);
+    expect(b.routerSaw).toHaveLength(0);
+    expect(b.rawHistory.pushState).toHaveBeenCalledTimes(1);
+    expect(b.location.href).toBe(HERE);
+    expect(b.rawHistory.state).toMatchObject({ ...b.ROUTER_STATE, __vsLeaveGuard: true });
+    expect(b.rawHistory.back).not.toHaveBeenCalled();
+    expect(b.listenerCount("beforeunload")).toBe(1);
+  });
+
+  it("Forward off it to another address, OK: the app goes there, with no back() and nothing asked again", () => {
+    const { b } = onStaleGuardEntry([true]);
+    const event = b.pressForward();
+    expect(event.stopped).toBe(false);
+    expect(b.routerSaw).toEqual([{ __NA: true }]);
+    expect(b.location.href).toBe(MEDIA);
+    expect(b.rawHistory.back).not.toHaveBeenCalled();
+    expect(b.listenerCount("popstate")).toBe(0);
+    expect(b.listenerCount("beforeunload")).toBe(0);
+    expect(b.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("Back from it onto the page's own entry still asks as before, and Cancel keeps the page", () => {
+    const { b } = onStaleGuardEntry([false]);
+    const event = b.pressBack();
+    expect(event.stopped).toBe(true);
+    expect(b.confirm).toHaveBeenCalledTimes(1);
+    expect(b.location.href).toBe(HERE);
+    expect(b.rawHistory.state).toMatchObject({ __vsLeaveGuard: true });
+  });
+});
+
+describe("rearmLeaveGuards", () => {
+  it("puts back exactly the guards confirmLeaveIfUnsent took down, asking nothing and pushing nothing", () => {
+    const b = fakeBrowser([true, false]);
+    const remove = installLeaveGuard(b.win, b.doc, BULK_LEAVE_MESSAGE, b.history);
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    expect(b.listenerCount("beforeunload")).toBe(0);
+    rearmLeaveGuards();
+    expect(b.confirm).toHaveBeenCalledTimes(1);
+    expect(b.rawHistory.pushState).toHaveBeenCalledTimes(1);
+    expect(b.listenerCount("beforeunload")).toBe(1);
+    expect(b.listenerCount("popstate")).toBe(1);
+    expect(b.docListeners.size).toBe(1);
+    // The same message, and Back is guarded again.
+    b.pressBack();
+    expect(b.confirm).toHaveBeenLastCalledWith(BULK_LEAVE_MESSAGE);
+    expect(b.location.href).toBe(HERE);
+    // The hook still owns it: its cleanup takes it all down.
+    remove("unmount");
+    expect(b.listenerCount("beforeunload")).toBe(0);
+    expect(b.listenerCount("popstate")).toBe(0);
+    expect(b.docListeners.size).toBe(0);
+  });
+
+  it("a guard its owner removed in the meantime stays down; with nothing taken down it does nothing", () => {
+    const b = fakeBrowser([true]);
+    const remove = installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    remove("unmount");
+    rearmLeaveGuards();
+    expect(b.listenerCount("beforeunload")).toBe(0);
+    rearmLeaveGuards();
+    expect(b.listenerCount("beforeunload")).toBe(0);
+  });
+
+  it("after a re-arm, a second confirmLeaveIfUnsent asks again", () => {
+    const b = fakeBrowser([true, false]);
+    installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    confirmLeaveIfUnsent();
+    rearmLeaveGuards();
+    expect(confirmLeaveIfUnsent()).toBe(false);
+    expect(b.confirm).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the Back button: no page to go back to", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("the tab's first entry (new tab, installed app, share target): no guard entry, no popstate listener; close and links still ask", () => {
+    const b = fakeBrowser([], { firstEntry: true });
+    installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    expect(b.rawHistory.pushState).not.toHaveBeenCalled();
+    expect(b.listenerCount("popstate")).toBe(0);
+    expect(b.listenerCount("beforeunload")).toBe(1);
+    expect(b.docListeners.size).toBe(1);
+  });
+
+  it("OK, but the back() goes nowhere: after a short wait the guard is up again with its guard entry", () => {
+    vi.useFakeTimers();
+    const b = fakeBrowser([true]);
+    installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    b.rawHistory.back.mockImplementation(() => {}); // no popstate ever comes
+    b.pressBack();
+    expect(b.listenerCount("beforeunload")).toBe(0);
+    vi.advanceTimersByTime(399);
+    expect(b.listenerCount("beforeunload")).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(b.listenerCount("beforeunload")).toBe(1);
+    expect(b.listenerCount("popstate")).toBe(1);
+    expect(b.docListeners.size).toBe(1);
+    expect(b.rawHistory.pushState).toHaveBeenCalledTimes(2);
+    expect(b.rawHistory.state).toMatchObject({ ...b.ROUTER_STATE, __vsLeaveGuard: true });
+  });
+
+  it("OK, and the back() lands: nothing is put back after the wait", () => {
+    vi.useFakeTimers();
+    const b = fakeBrowser([true]);
+    installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    b.pressBack();
+    b.settle();
+    expect(b.location.href).toBe(b.PREVIOUS);
+    vi.advanceTimersByTime(1000);
+    expect(b.listenerCount("beforeunload")).toBe(0);
+    expect(b.listenerCount("popstate")).toBe(0);
+    expect(b.rawHistory.pushState).toHaveBeenCalledTimes(1);
   });
 });
