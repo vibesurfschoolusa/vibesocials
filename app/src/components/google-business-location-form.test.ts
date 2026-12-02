@@ -480,9 +480,10 @@ describe("Google location form: Watch reviews at", () => {
       expect(watchSummaryText(listed, [B])).toBe("Watching 1 of your 3 locations.");
     });
 
-    it("before Fetch, a narrowed list says how many without the total", () => {
-      expect(watchSummaryText(null, [A, C])).toBe("Watching 2 of your locations.");
-      expect(watchSummaryText(null, [A])).toBe("Watching 1 of your locations.");
+    it("before Fetch, a narrowed list says only what is certain, as the saved ones may no longer be listed", () => {
+      const text = "You've chosen which locations to watch. Press Fetch locations from Google to see or change them.";
+      expect(watchSummaryText(null, [A, C])).toBe(text);
+      expect(watchSummaryText(null, [A])).toBe(text);
     });
 
     it("every listed one in the saved list reads as all", () => {

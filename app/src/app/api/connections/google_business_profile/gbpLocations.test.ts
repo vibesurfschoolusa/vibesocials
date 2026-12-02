@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   requireOwnerContext: vi.fn(),
   findFirst: vi.fn(),
+  findUnique: vi.fn(),
   update: vi.fn(),
   refresh: vi.fn(),
   refreshGoogle: vi.fn(),
@@ -18,7 +19,7 @@ const h = vi.hoisted(() => ({
   checkRateLimit: vi.fn(),
 }));
 vi.mock("@/lib/workspace", () => ({ requireOwnerContext: h.requireOwnerContext }));
-vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { findFirst: h.findFirst, update: h.update } } }));
+vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { findFirst: h.findFirst, findUnique: h.findUnique, update: h.update } } }));
 vi.mock("@/server/platforms/connectionRefresh", () => ({
   refreshConnectionToken: h.refresh,
   CONNECTION_RECONNECT_REQUIRED_CODE: "RECONNECT_REQUIRED",
@@ -99,6 +100,8 @@ beforeEach(() => {
   h.checkRateLimit.mockResolvedValue({ allowed: true });
   h.flagRejectedToken.mockResolvedValue("flagged");
   h.findFirst.mockResolvedValue(CONNECTION);
+  // The location save re-reads the row's metadata right before its write.
+  h.findUnique.mockImplementation(async () => ({ metadata: (await h.findFirst())?.metadata ?? null }));
   h.update.mockImplementation(async (args: { data: { metadata: unknown } }) => ({ id: "conn-1", metadata: args.data.metadata }));
   vi.spyOn(console, "error").mockImplementation(() => {});
 });

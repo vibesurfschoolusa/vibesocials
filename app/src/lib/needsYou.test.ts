@@ -256,10 +256,11 @@ describe("needsYouRows - the Google business location", () => {
 describe("needsYouRows: Google reviews waiting across locations", () => {
   const LBTS = "accounts/1/locations/2";
   const at = (locationName: string, title: string, waiting: number) => ({ locationName, title, waiting });
-  const waiting = (locations: ReturnType<typeof at>[], omitted = 0): WaitingReviews => ({
+  const waiting = (locations: ReturnType<typeof at>[], omitted = 0, failed = 0): WaitingReviews => ({
     total: locations.reduce((sum, l) => sum + l.waiting, 0),
     locations,
     omitted,
+    failed,
   });
   const reviewRow = (reviews: WaitingReviews, role: "owner" | "member" = "owner") =>
     rows({}, reviews, role).rows.find((row) => row.kind === "reviews");
@@ -300,30 +301,80 @@ describe("needsYouRows: Google reviews waiting across locations", () => {
     it("none waiting at the 10 checked: still a row, to Reviews", () => {
       expect(reviewRow(waiting(ten([]), 2))).toEqual({
         kind: "reviews",
-        text: "No Google reviews waiting at the 10 locations checked. 2 more weren't checked: open Reviews to see them.",
+        text: "No Google reviews waiting at the 10 locations checked. 2 weren't checked: open Reviews to see them.",
         href: "/reviews",
       });
       expect(reviewRow(waiting(ten([]), 1))?.text).toBe(
-        "No Google reviews waiting at the 10 locations checked. 1 more wasn't checked: open Reviews to see them.",
+        "No Google reviews waiting at the 10 locations checked. 1 wasn't checked: open Reviews to see it.",
       );
     });
 
     it("one waiting: named, with what wasn't checked", () => {
       expect(reviewRow(waiting(ten([1]), 2))).toEqual({
         kind: "reviews",
-        text: "1 Google review waiting at L0, of the 10 locations checked. 2 more weren't checked: open Reviews to see them.",
+        text: "1 Google review waiting at L0, of the 10 locations checked. 2 weren't checked: open Reviews to see them.",
         href: "/reviews?location=locations%2F0",
       });
     });
 
     it("several waiting: counted, with what wasn't checked", () => {
       expect(reviewRow(waiting(ten([0, 3, 2]), 1))?.text).toBe(
-        "5 Google reviews waiting at 2 of the 10 locations checked. 1 more wasn't checked: open Reviews to see them.",
+        "5 Google reviews waiting at 2 of the 10 locations checked. 1 wasn't checked: open Reviews to see it.",
       );
     });
 
     it("nothing omitted and none waiting: no row, as before", () => {
       expect(reviewRow(waiting(ten([]), 0))).toBeUndefined();
+    });
+  });
+
+  // F3: a location that failed to load was not checked either, so the card says so.
+  describe("locations that couldn't be checked", () => {
+    const four = (waitingAt: number[]) =>
+      Array.from({ length: 4 }, (_, i) => at(`locations/${i}`, `L${i}`, waitingAt[i] ?? 0));
+
+    it("one failed of 5, none omitted, none waiting: checked count and the singular", () => {
+      expect(reviewRow(waiting(four([]), 0, 1))).toEqual({
+        kind: "reviews",
+        text: "No Google reviews waiting at the 4 locations checked. 1 location couldn't be checked: open Reviews to see it.",
+        href: "/reviews",
+      });
+    });
+
+    it("omitted 2 and failed 1: 3 weren't checked", () => {
+      expect(reviewRow(waiting(four([]), 2, 1))?.text).toBe(
+        "No Google reviews waiting at the 4 locations checked. 3 weren't checked: open Reviews to see them.",
+      );
+    });
+
+    it("failed 2, none omitted: plural", () => {
+      expect(reviewRow(waiting(four([]), 0, 2))?.text).toBe(
+        "No Google reviews waiting at the 4 locations checked. 2 weren't checked: open Reviews to see them.",
+      );
+    });
+
+    it("none loaded and 2 failed: says it couldn't check", () => {
+      expect(reviewRow(waiting([], 0, 2))).toEqual({
+        kind: "reviews",
+        text: "Couldn't check your Google reviews just now. Open Reviews to see them.",
+        href: "/reviews",
+      });
+    });
+
+    it("omitted 0 and failed 0 at 0 waiting: no row", () => {
+      expect(reviewRow(waiting(four([]), 0, 0))).toBeUndefined();
+    });
+
+    it("waiting at one location with one failed: named, and the failure mentioned", () => {
+      expect(reviewRow(waiting(four([0, 6]), 0, 1))).toEqual({
+        kind: "reviews",
+        text: "6 Google reviews waiting at L1, of the 4 locations checked. 1 location couldn't be checked: open Reviews to see it.",
+        href: "/reviews?location=locations%2F1",
+      });
+    });
+
+    it("a member's card ignores failures", () => {
+      expect(reviewRow(waiting(four([0, 6]), 0, 1), "member")?.text).toBe("6 Google reviews need a reply");
     });
   });
 
@@ -346,7 +397,15 @@ describe("waitingReviewsFrom", () => {
       total: 2,
       locations: [{ locationName: "locations/1", title: "A", waiting: 2 }],
       omitted: 0,
+      failed: 1,
     });
+  });
+
+  it("reads a missing or unreadable `failed` as 0, for an old server during a release", () => {
+    const base = { total: 0, locations: [], omitted: 0 };
+    expect(waitingReviewsFrom(base)?.failed).toBe(0);
+    expect(waitingReviewsFrom({ ...base, failed: "2" })?.failed).toBe(0);
+    expect(waitingReviewsFrom({ ...base, failed: -1 })?.failed).toBe(0);
   });
 
   it("is null for an answer it cannot read, so no row shows rather than a 0", () => {
