@@ -55,6 +55,9 @@ let container: FakeNode;
 let body: FakeNode;
 let store: Map<string, string>;
 let postStatus = 201;
+/** Set: the next POST waits until it is called (a send in progress). */
+let postRelease: (() => void) | null = null;
+let postStalls = false;
 const fetched: string[] = [];
 const postBodies: Record<string, unknown>[] = [];
 
@@ -63,9 +66,15 @@ const fetchMock = vi.fn((input: unknown, init?: { method?: string; body?: unknow
   fetched.push(url);
   if (url === "/api/posts" && init?.method === "POST") {
     postBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-    if (postStatus !== 201) return Promise.resolve(Response.json({ error: "Something went wrong." }, { status: postStatus }));
+    const answer = () =>
+      postStatus !== 201
+        ? Response.json({ error: "Something went wrong." }, { status: postStatus })
+        : Response.json({ postJob: { id: "job-1" } }, { status: 201 });
+    if (postStalls) return new Promise<Response>((resolve) => (postRelease = () => resolve(answer())));
+    if (postStatus !== 201) return Promise.resolve(answer());
     return Promise.resolve(Response.json({ postJob: { id: "job-1" } }, { status: 201 }));
   }
+  if (url.startsWith("/api/media/item-gone")) return Promise.resolve(Response.json({ error: "That item was deleted." }, { status: 404 }));
   if (url.startsWith("/api/media/item-1")) return Promise.resolve(Response.json({ item: REUSED_PHOTO }));
   return Promise.resolve(Response.json({}));
 });
@@ -205,6 +214,8 @@ beforeEach(() => {
   fetched.length = 0;
   postBodies.length = 0;
   postStatus = 201;
+  postStalls = false;
+  postRelease = null;
   query.search = "";
   conn.platforms = ["x", "linkedin"];
   root = createRoot(container as unknown as HTMLElement);
@@ -374,4 +385,61 @@ describe("Create: after a send", () => {
     await afterSaveWait();
     expect(kept()?.caption).toBe("Surf lesson today");
   }, 15_000);
+});
+
+// Review fix: work that goes from something to nothing in this visit takes the
+// kept draft with it, so deleted text is never offered back.
+describe("Create: the kept work emptied", () => {
+  it("typed, then everything cleared: the draft is removed after the wait", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Surf lesson today");
+    await typeCaption("");
+    expect(store.has(KEY)).toBe(true);
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  });
+
+  it("restored, then cleared: removed", async () => {
+    keep({ caption: "Old post" });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    await typeCaption("");
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  });
+
+  it("opened empty with a kept draft and nothing touched: kept, and offered", async () => {
+    keep({ caption: "Old post" });
+    await mount();
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Old post");
+    expect(offerShown()).toBe(true);
+  });
+
+  it("while a send is under way the work reads as none, and a failed send: kept", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    await afterSaveWait();
+    postStatus = 500;
+    postStalls = true;
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Surf lesson today");
+    await run(() => postRelease?.());
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Surf lesson today");
+  }, 15_000);
+
+  it("a restored Media item that no longer loads, with no caption: removed", async () => {
+    keep({ caption: "", media: { kind: "library", id: "item-gone" } });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(fetched.some((url) => url.startsWith("/api/media/item-gone"))).toBe(true);
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  });
 });

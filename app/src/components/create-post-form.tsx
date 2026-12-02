@@ -1777,18 +1777,26 @@ function CreatePostFormInner({
   if (draftFileAgain && (firstPickedFile || reuseItem || reuseLoading || preparingPick !== null)) setDraftFileAgain(null);
   // One text value, so a render that changes nothing kept never restarts the wait.
   const draftJson = draftNow ? JSON.stringify(draftNow) : null;
+  // Set once this visit has had work to keep. Work emptied after that (text
+  // deleted, a restored item that no longer loads) takes the kept draft with it,
+  // so deleted text is never offered back; opening Create empty never does, and
+  // nothing is removed while a send is under way (a failed one keeps the post).
+  const draftHadWorkRef = useRef(false);
   useEffect(() => {
-    if (!draftKey || draftJson === null) return;
+    if (!draftKey) return;
+    if (draftJson === null && (!draftHadWorkRef.current || uploadLoading)) return;
+    if (draftJson !== null) draftHadWorkRef.current = true;
     const timer = setTimeout(() => {
       draftSaveTimerRef.current = null;
-      saveCreateDraft(browserDraftStorage(), draftKey, { ...(JSON.parse(draftJson) as CreateDraft), savedAt: Date.now() });
+      if (draftJson === null) clearCreateDraft(browserDraftStorage(), draftKey);
+      else saveCreateDraft(browserDraftStorage(), draftKey, { ...(JSON.parse(draftJson) as CreateDraft), savedAt: Date.now() });
     }, 500);
     draftSaveTimerRef.current = timer;
     return () => {
       clearTimeout(timer);
       if (draftSaveTimerRef.current === timer) draftSaveTimerRef.current = null;
     };
-  }, [draftKey, draftJson]);
+  }, [draftKey, draftJson, uploadLoading]);
   function restoreDraft(draft: CreateDraft) {
     setDraftOffer(null);
     setUploadCaption(draft.caption);
