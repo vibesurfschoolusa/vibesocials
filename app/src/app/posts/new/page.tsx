@@ -82,6 +82,8 @@ export default async function NewPostPage() {
         // R11-client-journey L2: only the owner can connect a platform.
         isMember={context.role === "member"}
         lastPublicPostRefused={lastPublicPostRefused}
+        // 2026-12-01: an unsent post is kept in the browser per workspace and per user.
+        draftUserId={context.user.id}
       />
     </div>
   );

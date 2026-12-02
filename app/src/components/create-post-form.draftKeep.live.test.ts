@@ -1,0 +1,445 @@
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * 2026-12-01, on the mounted Create page: an unsent post is kept in this
+ * browser (lib/createDraft.ts) and offered back when Create opens empty, so
+ * Back, a crash or a closed tab no longer loses it.
+ */
+
+vi.mock("next/link", async () => {
+  const { createElement: h } = await import("react");
+  return { default: ({ href, children, ...rest }: { href: string; children: unknown }) => h("a", { href, ...rest }, children as never) };
+});
+const query = vi.hoisted(() => ({ search: "" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(query.search) }));
+const conn = vi.hoisted(() => ({ platforms: ["x", "linkedin"] as string[] }));
+vi.mock("@/hooks/useConnections", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useConnections")>()),
+  useConnections: () => ({
+    connections: conn.platforms.map((platform) => ({ platform, connected: true })),
+    loading: false,
+    error: null,
+    reload: () => {},
+  }),
+}));
+vi.mock("@/lib/prepareUploadFile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/prepareUploadFile")>()),
+  prepareUploadFile: (file: File) => Promise.resolve(file),
+}));
+vi.mock("@vercel/blob/client", () => ({
+  upload: (key: string) => Promise.resolve({ url: `https://blob.example/${key}` }),
+}));
+
+import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
+import { ToastProvider } from "@/components/ui/toast";
+import { createDraftKey, type CreateDraft } from "@/lib/createDraft";
+import { CreatePostForm } from "./create-post-form";
+
+const KEY = createDraftKey("ws-1", "u-1");
+const REUSED_PHOTO = {
+  id: "item-1",
+  storageLocation: "https://blob.example/media/ws-1/item-1.jpg",
+  originalFilename: "beach.jpg",
+  mimeType: "image/jpeg",
+  sizeBytes: 1000,
+  baseCaption: "",
+  perPlatformOverrides: null,
+  createdAt: "2026-11-01T00:00:00.000Z",
+  lastUsedAt: null,
+};
+
+let root: Root;
+let container: FakeNode;
+let body: FakeNode;
+let store: Map<string, string>;
+let postStatus = 201;
+/** Set: the next POST waits until it is called (a send in progress). */
+let postRelease: (() => void) | null = null;
+let postStalls = false;
+const fetched: string[] = [];
+const postBodies: Record<string, unknown>[] = [];
+
+const fetchMock = vi.fn((input: unknown, init?: { method?: string; body?: unknown }) => {
+  const url = String(input);
+  fetched.push(url);
+  if (url === "/api/posts" && init?.method === "POST") {
+    postBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+    const answer = () =>
+      postStatus !== 201
+        ? Response.json({ error: "Something went wrong." }, { status: postStatus })
+        : Response.json({ postJob: { id: "job-1" } }, { status: 201 });
+    if (postStalls) return new Promise<Response>((resolve) => (postRelease = () => resolve(answer())));
+    if (postStatus !== 201) return Promise.resolve(answer());
+    return Promise.resolve(Response.json({ postJob: { id: "job-1" } }, { status: 201 }));
+  }
+  if (url.startsWith("/api/media/item-gone")) return Promise.resolve(Response.json({ error: "That item was deleted." }, { status: 404 }));
+  if (url.startsWith("/api/media/item-1")) return Promise.resolve(Response.json({ item: REUSED_PHOTO }));
+  return Promise.resolve(Response.json({}));
+});
+
+function find(node: FakeNode, test: (n: FakeNode) => boolean): FakeNode | null {
+  if (test(node)) return node;
+  for (const child of node.childNodes) {
+    const hit = find(child, test);
+    if (hit) return hit;
+  }
+  return null;
+}
+function props(node: FakeNode): Record<string, (arg?: unknown) => unknown> {
+  const key = Object.keys(node).find((k) => k.startsWith("__reactProps$"));
+  return node[key as string] as Record<string, (arg?: unknown) => unknown>;
+}
+/** A plain prop's value (value, checked). */
+function propValue(node: FakeNode, name: string): unknown {
+  return (props(node) as Record<string, unknown>)[name];
+}
+function byId(id: string): FakeNode {
+  const hit = find(container, (n) => n.attributes?.id === id);
+  if (!hit) throw new Error(`no #${id}`);
+  return hit;
+}
+async function settle() {
+  for (let i = 0; i < 5; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+async function run(step: () => unknown) {
+  await act(async () => {
+    void step();
+  });
+  await settle();
+}
+/** Past the save's debounce. */
+async function afterSaveWait() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 650));
+  });
+}
+function findButton(text: string): FakeNode | null {
+  return find(container, (n) => n.nodeName === "BUTTON" && (n.textContent as string).trim() === text);
+}
+function button(text: string): FakeNode {
+  const hit = findButton(text);
+  if (!hit) throw new Error(`no button ${text}`);
+  return hit;
+}
+function dialogButton(text: string): FakeNode {
+  const dialog = find(body, (n) => n.attributes?.role === "dialog");
+  const hit = dialog && find(dialog, (n) => n.nodeName === "BUTTON" && (n.textContent as string).trim() === text);
+  if (!hit) throw new Error(`no dialog button ${text}`);
+  return hit;
+}
+function platformBox(label: string): FakeNode {
+  const hit = find(
+    container,
+    (n) => n.nodeName === "LABEL" && (n.textContent as string).includes(label) && find(n, (c) => c.nodeName === "INPUT") !== null,
+  );
+  if (!hit) throw new Error(`no ${label} box`);
+  return find(hit, (c) => c.nodeName === "INPUT") as FakeNode;
+}
+function tomorrowNoon(): string {
+  const now = new Date(Date.now());
+  const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T12:00`;
+}
+
+const pageSays = (text: string) => (body.textContent as string).includes(text);
+const offerShown = () => pageSays("You have an unsent post from");
+const captionValue = () => propValue(byId("post-caption"), "value") as string;
+const typeCaption = (value: string) => run(() => props(byId("post-caption")).onChange({ target: { value } }));
+const kept = () => (store.has(KEY) ? (JSON.parse(store.get(KEY) as string) as CreateDraft) : null);
+function keep(draft: Partial<CreateDraft>) {
+  store.set(
+    KEY,
+    JSON.stringify({ savedAt: Date.now(), caption: "Surf lesson today", overrides: null, platforms: ["x", "linkedin"], media: null, ...draft }),
+  );
+}
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const made = makeDocument();
+  container = made.container;
+  body = made.doc.body as FakeNode;
+  store = new Map();
+  vi.stubGlobal("window", made.doc.defaultView);
+  vi.stubGlobal("document", made.doc);
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("requestAnimationFrame", (step: () => void) => setTimeout(step, 0));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.assign(made.doc.defaultView as object, {
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+    location: { href: "http://localhost/posts/new" },
+    history: { state: null, replaceState() {} },
+    confirm: () => false,
+    setTimeout: (step: () => void, ms?: number) => setTimeout(step, ms),
+    clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+    addEventListener() {},
+    removeEventListener() {},
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    },
+  });
+  const createNode = made.doc.createElement as (tag: string) => FakeNode;
+  Object.assign(made.doc, {
+    addEventListener() {},
+    removeEventListener() {},
+    createElement: (tag: string) =>
+      Object.assign(createNode(tag), {
+        scrollIntoView() {},
+        focus() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        setCustomValidity() {},
+        checkValidity: () => true,
+        ...(tag === "select" ? { options: [] } : {}),
+      }),
+  });
+  vi.stubGlobal("HTMLElement", class {});
+  vi.stubGlobal("Node", class {});
+  fetched.length = 0;
+  postBodies.length = 0;
+  postStatus = 201;
+  postStalls = false;
+  postRelease = null;
+  query.search = "";
+  conn.platforms = ["x", "linkedin"];
+  root = createRoot(container as unknown as HTMLElement);
+});
+
+async function mount() {
+  await act(async () => {
+    root.render(
+      createElement(ToastProvider, null, createElement(CreatePostForm, { workspaceId: "ws-1", draftUserId: "u-1" })),
+    );
+  });
+  await settle();
+}
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
+
+describe("Create: the offer", () => {
+  it("a kept draft and an empty form: the offer shows the time and the caption cut at 60 with …", async () => {
+    const savedAt = Date.now();
+    keep({ savedAt, caption: "b".repeat(70) });
+    await mount();
+    const time = new Date(savedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    expect(pageSays(`You have an unsent post from ${time}: "${"b".repeat(60)}…"`)).toBe(true);
+    expect(findButton("Restore")).not.toBeNull();
+    expect(findButton("Discard")).not.toBeNull();
+  });
+
+  it("kept on an earlier day: the date", async () => {
+    const savedAt = Date.now() - 3 * 24 * 3600 * 1000;
+    keep({ savedAt });
+    await mount();
+    expect(pageSays(`You have an unsent post from ${new Date(savedAt).toLocaleDateString()}: "Surf lesson today"`)).toBe(true);
+  });
+
+  it("no draft kept: no offer", async () => {
+    await mount();
+    expect(offerShown()).toBe(false);
+  });
+
+  it("opened with ?mediaItemId=: no offer", async () => {
+    keep({});
+    query.search = "mediaItemId=item-1";
+    await mount();
+    expect(offerShown()).toBe(false);
+  });
+
+  it("opened with ?shared=: no offer", async () => {
+    keep({});
+    query.search = "shared=1";
+    await mount();
+    expect(offerShown()).toBe(false);
+  });
+});
+
+describe("Create: Restore", () => {
+  it("fills the caption, the per-platform captions and the ticked platforms still connected", async () => {
+    conn.platforms = ["x", "linkedin", "facebook_page"];
+    keep({ caption: "Main text", overrides: { x: "X only" }, platforms: ["x", "instagram"] });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(offerShown()).toBe(false);
+    expect(captionValue()).toBe("Main text");
+    expect(propValue(platformBox("X"), "checked")).toBe(true);
+    expect(propValue(platformBox("LinkedIn"), "checked")).toBe(false);
+    expect(find(container, (n) => n.nodeName === "TEXTAREA" && propValue(n, "value") === "X only")).not.toBeNull();
+    // Still kept until it is sent or discarded.
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Main text");
+  });
+
+  it("a Media library item comes back through the reuse path", async () => {
+    keep({ caption: "With a photo", media: { kind: "library", id: "item-1" } });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(fetched.some((url) => url.startsWith("/api/media/item-1"))).toBe(true);
+    expect(pageSays("beach.jpg")).toBe(true);
+    expect(captionValue()).toBe("With a photo");
+  });
+
+  it("a picked file: asks for it again, and nothing is downloaded or uploaded", async () => {
+    keep({ caption: "With a video", media: { kind: "file", name: "lesson.mp4", type: "video/mp4" } });
+    await mount();
+    const before = fetched.length;
+    await run(() => props(button("Restore")).onClick());
+    expect(pageSays("Your caption is back. Choose lesson.mp4 again to attach it.")).toBe(true);
+    expect(fetched.slice(before).some((url) => url.includes("blob") || url.includes("upload"))).toBe(false);
+    expect(captionValue()).toBe("With a video");
+    await afterSaveWait();
+    expect(kept()?.media).toEqual({ kind: "file", name: "lesson.mp4", type: "video/mp4" });
+  });
+});
+
+describe("Create: Discard", () => {
+  it("removes the draft and the offer", async () => {
+    keep({});
+    await mount();
+    await run(() => props(button("Discard")).onClick());
+    expect(offerShown()).toBe(false);
+    expect(store.has(KEY)).toBe(false);
+  });
+});
+
+describe("Create: new work", () => {
+  it("typing without restoring hides the offer and replaces the draft", async () => {
+    keep({ caption: "Old post" });
+    await mount();
+    await typeCaption("New post");
+    expect(offerShown()).toBe(false);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("New post");
+    expect(kept()?.platforms).toEqual(["x", "linkedin"]);
+  });
+
+  it("nothing typed: nothing kept", async () => {
+    await mount();
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  });
+});
+
+describe("Create: after a send", () => {
+  async function written() {
+    await mount();
+    await typeCaption("Surf lesson today");
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Surf lesson today");
+  }
+
+  it("Publish now succeeds: the draft is cleared", async () => {
+    await written();
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    await run(() => props(dialogButton("Publish without a photo")).onClick());
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  }, 15_000);
+
+  it("Schedule succeeds: the draft is cleared", async () => {
+    await written();
+    await run(() => props(button("Schedule")).onClick());
+    await run(() => props(byId("post-schedule")).onChange({ target: { value: tomorrowNoon() } }));
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    await run(() => props(dialogButton("Schedule without a photo")).onClick());
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  }, 15_000);
+
+  it("Save draft succeeds: the draft is cleared", async () => {
+    await written();
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  }, 15_000);
+
+  it("a failed send keeps it", async () => {
+    postStatus = 500;
+    await written();
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Surf lesson today");
+  }, 15_000);
+});
+
+// Review fix: work that goes from something to nothing in this visit takes the
+// kept draft with it, so deleted text is never offered back.
+describe("Create: the kept work emptied", () => {
+  it("typed, then everything cleared: the draft is removed after the wait", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Surf lesson today");
+    await typeCaption("");
+    expect(store.has(KEY)).toBe(true);
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  });
+
+  it("restored, then cleared: removed", async () => {
+    keep({ caption: "Old post" });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    await typeCaption("");
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  });
+
+  it("opened empty with a kept draft and nothing touched: kept, and offered", async () => {
+    keep({ caption: "Old post" });
+    await mount();
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Old post");
+    expect(offerShown()).toBe(true);
+  });
+
+  it("while a send is under way the work reads as none, and a failed send: kept", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    await afterSaveWait();
+    postStatus = 500;
+    postStalls = true;
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Surf lesson today");
+    await run(() => postRelease?.());
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Surf lesson today");
+  }, 15_000);
+
+  it("a restored Media item that no longer loads, with no caption: removed", async () => {
+    keep({ caption: "", media: { kind: "library", id: "item-gone" } });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(fetched.some((url) => url.startsWith("/api/media/item-gone"))).toBe(true);
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  });
+});
