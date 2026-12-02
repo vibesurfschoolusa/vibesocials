@@ -1747,6 +1747,9 @@ function CreatePostFormInner({
   // choosing it again, and stays kept by name until then.
   const [draftFileAgain, setDraftFileAgain] = useState<Extract<DraftMedia, { kind: "file" }> | null>(null);
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The single pick being prepared (HEIC to JPEG, shrinking): uploadFile is set
+  // only once it is ready, so until then the draft keeps this pick by name.
+  const [preparingPickFile, setPreparingPickFile] = useState<{ selection: number; name: string; type: string } | null>(null);
   useEffect(() => {
     if (!draftKey || !draftOpensEmpty) return;
     const frame = requestAnimationFrame(() => {
@@ -1756,13 +1759,18 @@ function CreatePostFormInner({
     return () => cancelAnimationFrame(frame);
   }, [draftKey, draftOpensEmpty]);
   const firstPickedFile = photoSet[0]?.file ?? uploadFile;
+  const pickPreparing = preparingPick !== null;
+  const draftPreparingFile =
+    pickPreparing && preparingPickFile?.selection === preparingPick ? preparingPickFile : null;
   const draftMedia: DraftMedia | null = reuseItem
     ? { kind: "library", id: reuseItem.id }
     : reuseLoading && reuseMediaItemId
       ? { kind: "library", id: reuseMediaItemId }
-      : firstPickedFile
-        ? { kind: "file", name: firstPickedFile.name, type: firstPickedFile.type }
-        : draftFileAgain;
+      : draftPreparingFile
+        ? { kind: "file", name: draftPreparingFile.name, type: draftPreparingFile.type }
+        : firstPickedFile
+          ? { kind: "file", name: firstPickedFile.name, type: firstPickedFile.type }
+          : draftFileAgain;
   const draftNow = draftToKeep({
     caption: uploadCaption,
     overrides: cleanPlatformOverrides(platformOverrides, uploadCaption, selectedPlatforms, placements.storyOnly),
@@ -1784,7 +1792,7 @@ function CreatePostFormInner({
   const draftHadWorkRef = useRef(false);
   useEffect(() => {
     if (!draftKey) return;
-    if (draftJson === null && (!draftHadWorkRef.current || uploadLoading)) return;
+    if (draftJson === null && (!draftHadWorkRef.current || uploadLoading || pickPreparing)) return;
     if (draftJson !== null) draftHadWorkRef.current = true;
     const timer = setTimeout(() => {
       draftSaveTimerRef.current = null;
@@ -1796,7 +1804,7 @@ function CreatePostFormInner({
       clearTimeout(timer);
       if (draftSaveTimerRef.current === timer) draftSaveTimerRef.current = null;
     };
-  }, [draftKey, draftJson, uploadLoading]);
+  }, [draftKey, draftJson, uploadLoading, pickPreparing]);
   function restoreDraft(draft: CreateDraft) {
     setDraftOffer(null);
     setUploadCaption(draft.caption);
@@ -1821,6 +1829,9 @@ function CreatePostFormInner({
   function forgetDraft() {
     if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
     draftSaveTimerRef.current = null;
+    // The form's reset after the send is not work emptied: it must not schedule a
+    // second removal, which could take a draft another tab kept meanwhile.
+    draftHadWorkRef.current = false;
     setDraftFileAgain(null);
     if (draftKey) clearCreateDraft(browserDraftStorage(), draftKey);
   }
@@ -2144,6 +2155,7 @@ function CreatePostFormInner({
     setPreparingPick((current) =>
       nextPreparingPick(current, pickedFile ? { type: "pick", selection } : { type: "clear" }),
     );
+    setPreparingPickFile(pickedFile ? { selection, name: pickedFile.name, type: pickedFile.type } : null);
     setPickJudgment((current) =>
       nextPickJudgment(current, pickedFile ? { type: "pick", selection, file: pickedFile } : { type: "clear" }),
     );

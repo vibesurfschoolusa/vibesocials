@@ -24,9 +24,12 @@ vi.mock("@/hooks/useConnections", async (importOriginal) => ({
     reload: () => {},
   }),
 }));
+/** Set: a pick's preparation (HEIC to JPEG, shrinking) waits until it is released. */
+const prep = vi.hoisted(() => ({ hold: false, release: null as (() => void) | null }));
 vi.mock("@/lib/prepareUploadFile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/prepareUploadFile")>()),
-  prepareUploadFile: (file: File) => Promise.resolve(file),
+  prepareUploadFile: (file: File) =>
+    prep.hold ? new Promise<File>((resolve) => (prep.release = () => resolve(file))) : Promise.resolve(file),
 }));
 vi.mock("@vercel/blob/client", () => ({
   upload: (key: string) => Promise.resolve({ url: `https://blob.example/${key}` }),
@@ -54,6 +57,7 @@ let root: Root;
 let container: FakeNode;
 let body: FakeNode;
 let store: Map<string, string>;
+let removals = 0;
 let postStatus = 201;
 /** Set: the next POST waits until it is called (a send in progress). */
 let postRelease: (() => void) | null = null;
@@ -191,7 +195,10 @@ beforeEach(() => {
     localStorage: {
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => void store.set(key, value),
-      removeItem: (key: string) => void store.delete(key),
+      removeItem: (key: string) => {
+        removals += 1;
+        store.delete(key);
+      },
     },
   });
   const createNode = made.doc.createElement as (tag: string) => FakeNode;
@@ -216,6 +223,9 @@ beforeEach(() => {
   postStatus = 201;
   postStalls = false;
   postRelease = null;
+  removals = 0;
+  prep.hold = false;
+  prep.release = null;
   query.search = "";
   conn.platforms = ["x", "linkedin"];
   root = createRoot(container as unknown as HTMLElement);
@@ -442,4 +452,53 @@ describe("Create: the kept work emptied", () => {
     await afterSaveWait();
     expect(store.has(KEY)).toBe(false);
   });
+});
+
+// Second review of the emptied-work fix.
+describe("Create: a pick being prepared, retyping, and one clear per send", () => {
+  const pickPhoto = (name: string) =>
+    run(() => props(byId("post-media")).onChange({ target: { files: [new File(["p"], name, { type: "image/jpeg" })] } }));
+  const wait = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    });
+
+  it("no caption, a file attached, then a pick prepared for over 500 ms: kept throughout, then saved with the new file", async () => {
+    await mount();
+    await pickPhoto("first.jpg");
+    await afterSaveWait();
+    expect(kept()?.media).toEqual({ kind: "file", name: "first.jpg", type: "image/jpeg" });
+    prep.hold = true;
+    await pickPhoto("second.jpg");
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(true);
+    expect(kept()?.media).toEqual({ kind: "file", name: "second.jpg", type: "image/jpeg" });
+    await run(() => prep.release?.());
+    await afterSaveWait();
+    expect(kept()?.media).toEqual({ kind: "file", name: "second.jpg", type: "image/jpeg" });
+  }, 15_000);
+
+  it("typed, cleared and typed again within the wait: the new text is kept", async () => {
+    await mount();
+    await typeCaption("First");
+    await typeCaption("");
+    await typeCaption("Second");
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Second");
+  });
+
+  it("a successful send removes it once; a draft another tab writes 200 ms later survives", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    await afterSaveWait();
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    expect(store.has(KEY)).toBe(false);
+    await wait(200);
+    keep({ caption: "From another tab" });
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("From another tab");
+    expect(removals).toBe(1);
+  }, 15_000);
 });
