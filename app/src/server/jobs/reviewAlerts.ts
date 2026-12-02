@@ -352,7 +352,7 @@ export interface ReviewCheckResult {
   alerts: ReviewAlert[];
   /** Connections Google was asked about (or whose token refresh was tried). */
   checked: number;
-  /** Connections not asked: gone, needing reconnection, or no location chosen. */
+  /** Connections not asked: gone, or needing reconnection. */
   skipped: number;
   /** Checked connections whose check failed, wholly or at some location; retried the next day. */
   failed: number;
@@ -386,18 +386,21 @@ interface CheckTarget {
  * count's rule). When the listing fails (or runs past `limit.deadline`), the
  * saved location alone, and the saved location first when a listing that
  * missed some accounts doesn't name it, so an outage never stops its email;
- * in both, only when the stored list watches it (none: all). An expired token
- * is thrown, for the caller's one refresh.
+ * in both, only when the stored list watches it (none: all). With no saved
+ * location (`saved` null) there is no such fallback: a failed listing checks
+ * nothing (R72 RD item 1: the waiting count still counts these locations, so
+ * the email covers them too). An expired token is thrown, for the caller's one
+ * refresh.
  */
 async function locationsToCheck(
   row: SocialConnection,
   metadata: Record<string, unknown>,
-  saved: string,
+  saved: string | null,
   limit: { deadline: number; now: () => number },
 ): Promise<CheckTarget[]> {
   const watched = watchedLocationsSetting(metadata);
-  const savedWatched = watched === null || watched.includes(saved);
-  const savedTarget: CheckTarget = { locationName: saved, savedAs: saved };
+  const savedWatched = saved !== null && (watched === null || watched.includes(saved));
+  const savedTarget: CheckTarget | null = saved === null ? null : { locationName: saved, savedAs: saved };
   let listing: Awaited<ReturnType<typeof listGbpLocationsWithToken>> | null;
   try {
     listing = await listGbpLocationsWithToken(
@@ -414,18 +417,22 @@ async function locationsToCheck(
       connectionId: row.id,
       savedWatched,
     });
-    return savedWatched ? [savedTarget] : [];
+    return savedWatched && savedTarget ? [savedTarget] : [];
   }
 
-  const savedListed = savedLocationIn(listing.locations, saved)?.resourceName ?? null;
+  const savedListed = saved === null ? null : (savedLocationIn(listing.locations, saved)?.resourceName ?? null);
   const titles = new Map(listing.locations.map((location) => [location.resourceName, location.title]));
   const targets: CheckTarget[] = savedFirstWhenOver(watchedLocationNames(metadata, listing.locations), savedListed).map(
     (name) => {
       const title = titles.get(name);
-      return { locationName: name, ...(name === savedListed ? { savedAs: saved } : {}), ...(title ? { title } : {}) };
+      return {
+        locationName: name,
+        ...(saved !== null && name === savedListed ? { savedAs: saved } : {}),
+        ...(title ? { title } : {}),
+      };
     },
   );
-  if (!savedListed && !listing.complete && savedWatched) targets.unshift(savedTarget);
+  if (!savedListed && !listing.complete && savedWatched && savedTarget) targets.unshift(savedTarget);
   return targets.slice(0, WAITING_LOCATIONS_MAX);
 }
 
@@ -463,11 +470,11 @@ export async function checkReviewConnections(
     }
     const metadata = metadataOf(connection);
     const saved = nonEmptyString(metadata.locationName);
-    if (connection.needsReconnect || !saved) {
+    if (connection.needsReconnect) {
       result.skipped++;
       logger.warn("[reviews] Skipped a Google connection in the review check", {
         connectionId: id,
-        reason: connection.needsReconnect ? "needs_reconnect" : "no_location",
+        reason: "needs_reconnect",
       });
       continue;
     }

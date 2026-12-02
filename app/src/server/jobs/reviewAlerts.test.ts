@@ -475,7 +475,10 @@ describe("checkReviewConnections", () => {
     expect(db.connectionUpdate.mock.calls[0][0].data.metadata.reviewsSeenThrough).toBe("2026-11-09T10:00:00Z");
   });
 
-  it("skips a connection that needs reconnecting, one with no location, and one that errors; the rest continue", async () => {
+  // R72 RD item 1: a connection with no saved location is still checked (its
+  // watched locations, from the listing); with the listing down here, it reads
+  // no reviews and writes nothing.
+  it("skips a connection that needs reconnecting and one that is gone; one that errors fails; the rest continue", async () => {
     useRows([
       row({ id: "flagged", needsReconnect: true }),
       row({ id: "no-location", metadata: { locationTitle: "x" } }),
@@ -489,8 +492,9 @@ describe("checkReviewConnections", () => {
     const result = await checkReviewConnections(["flagged", "no-location", "missing", "broken", "good"], NOW);
 
     expect(fetchReviewsMock).toHaveBeenCalledTimes(2);
+    expect(listMock.mock.calls.map((call) => call[0].id)).toEqual(["no-location", "broken", "good"]);
     expect(result.alerts.map((a) => a.connectionId)).toEqual(["good"]);
-    expect(result).toMatchObject({ checked: 2, skipped: 3, failed: 1, left: 0 });
+    expect(result).toMatchObject({ checked: 3, skipped: 2, failed: 1, left: 0 });
     expect(loggerMock.warn).toHaveBeenCalled();
     // The failed one is stamped, so it goes to the back of tomorrow's queue.
     expect(db.connectionUpdate).toHaveBeenCalledTimes(1);
@@ -1196,6 +1200,67 @@ describe("every watched location", () => {
     const seen = rows[0].metadata?.reviewsSeen as Record<string, string>;
     expect(Object.keys(seen)).toHaveLength(REVIEW_ALERT_MAX_EMAILS_PER_RUN);
     for (const i of [40, 41, 42]) expect(seen[L(i)]).toBeUndefined();
+  });
+
+  // R72 RD item 1: no saved location still checks the watched locations;
+  // only the saved-location fallback and the legacy marker pair are left out.
+  it("with no saved location checks all 3 listed, marks them on day 1, and emails a new review on day 2", async () => {
+    const rows = [row({ expiresAt: new Date(NOW.getTime() + 48 * HOUR), metadata: {} })];
+    useLiveRows(rows);
+    listMock.mockResolvedValue(listing(L(0), L(1), L(2)));
+    reviewsAt({ [L(1)]: [review("old", "2026-11-05T00:00:00Z")] });
+    db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+    const day1 = await checkReviewConnections(["conn-1"], NOW);
+    expect(fetched()).toEqual([L(0), L(1), L(2)]);
+    expect(day1.alerts).toEqual([]);
+    expect(day1).toMatchObject({ checked: 1, skipped: 0, failed: 0 });
+    expect(Object.keys(rows[0].metadata?.reviewsSeen as object).sort()).toEqual([L(0), L(1), L(2)]);
+    expect(rows[0].metadata).not.toHaveProperty("reviewsSeenThrough");
+    expect(rows[0].metadata).not.toHaveProperty("reviewsSeenFor");
+
+    const day2 = new Date(NOW.getTime() + 24 * HOUR);
+    vi.setSystemTime(day2);
+    reviewsAt({ [L(1)]: [review("new", "2026-11-11T08:00:00Z"), review("old", "2026-11-05T00:00:00Z")] });
+    const checked = await checkReviewConnections(["conn-1"], day2);
+    expect(checked.alerts.map((a) => [a.locationName, a.count])).toEqual([[L(1), 1]]);
+    vi.useRealTimers();
+    const sent = await sendWithTimers(checked.alerts);
+
+    expect(sent.sent).toBe(1);
+    expect(sendEmailMock.mock.calls[0][0].subject).toBe("1 new Google review for Shop 1");
+    expect((rows[0].metadata?.reviewsSeen as Record<string, string>)[L(1)]).toBe("2026-11-11T08:00:00Z");
+  });
+
+  it("with no saved location and the listing down, checks nothing and writes nothing", async () => {
+    useLiveRows([row({ metadata: {} })]);
+    listMock.mockResolvedValue({ ok: false, kind: "tryLater", failure: new Error("down") });
+
+    const result = await checkReviewConnections(["conn-1"], NOW);
+
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(fetchReviewsMock).not.toHaveBeenCalled();
+    expect(db.connectionUpdate).not.toHaveBeenCalled();
+    expect(result.alerts).toEqual([]);
+  });
+
+  it("with no saved location, a partial listing checks only the listed watched locations", async () => {
+    useLiveRows([row({ metadata: {} })]);
+    listMock.mockResolvedValue({ ...listing(L(0), L(1)), complete: false, unread: { access: false, failed: true } });
+
+    await checkReviewConnections(["conn-1"], NOW);
+
+    expect(fetched()).toEqual([L(0), L(1)]);
+  });
+
+  it("with no saved location, a connection that needs reconnecting is still skipped", async () => {
+    useLiveRows([row({ needsReconnect: true, metadata: {} })]);
+    listMock.mockResolvedValue(listing(L(0)));
+
+    const result = await checkReviewConnections(["conn-1"], NOW);
+
+    expect(listMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ checked: 0, skipped: 1 });
   });
 
   it("the check's output carries no review text and no email address", async () => {
