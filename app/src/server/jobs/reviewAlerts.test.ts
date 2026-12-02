@@ -1273,7 +1273,7 @@ describe("every watched location", () => {
     const LINK = (ws: string, name: string) =>
       `href="https://app.example/go?w=${ws}&amp;to=${encodeURIComponent(`/reviews?location=${encodeURIComponent(name)}`)}"`;
 
-    function threeWorkspaces() {
+    function useThreeWorkspaces() {
       const rows = ["a", "b", "c"].map((k, i) =>
         row({
           id: `conn-${k}`,
@@ -1290,7 +1290,7 @@ describe("every watched location", () => {
 
     it("one owner of all three gets 1 email, linked to the workspace whose saved location it is, and every copy's marker moves", async () => {
       vi.stubEnv("NEXTAUTH_URL", "https://app.example");
-      const rows = threeWorkspaces();
+      const rows = useThreeWorkspaces();
       db.memberFindMany.mockResolvedValue(owners("user-1"));
 
       const { alerts } = await checkReviewConnections(["conn-a", "conn-b", "conn-c"], NOW);
@@ -1331,7 +1331,7 @@ describe("every watched location", () => {
 
     it("a different owner in each workspace: each owner gets one, linked to their own workspace", async () => {
       vi.stubEnv("NEXTAUTH_URL", "https://app.example");
-      threeWorkspaces();
+      useThreeWorkspaces();
       db.memberFindMany.mockImplementation(async ({ where }: { where: { workspaceId: string } }) =>
         owners(`owner-${where.workspaceId}`),
       );
