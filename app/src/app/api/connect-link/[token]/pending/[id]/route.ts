@@ -1,5 +1,5 @@
 import type { Platform } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import { accountCheckFailedMessage, linkChoiceDifferentAccountMessage } from "@/lib/differentAccount";
 import { connectedWasOffered, pendingSignInEndsSoon } from "@/server/connections/choiceOutcome";
@@ -226,8 +226,10 @@ export async function POST(request: Request, context: RouteContext) {
     // F4: the owner did not make this connect, so they are told (never throws).
     // The choice is deleted above, so a second submit is a 404 and sends nothing.
     // R10-client-journey L2: with whether the sign-in kept its end date.
+    // R72: after the response, capped at 5 seconds, so the answer never waits for it.
     const sameEnd = pendingSignInEndsSoon(pending);
-    await notifyOwnersOfClientConnect({ workspaceId: link.workspaceId, platform: pending.platform, sameEnd });
+    const notice = { workspaceId: link.workspaceId, platform: pending.platform, sameEnd };
+    after(() => notifyOwnersOfClientConnect(notice));
 
     // R7 review 4: /c adds same_end to the success address, as the callback does.
     const response = NextResponse.json(

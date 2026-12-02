@@ -20,6 +20,12 @@ const h = vi.hoisted(() => ({
   notifyConnect: vi.fn(),
   notifyRefused: vi.fn(),
   saveLinkedIn: vi.fn(),
+  after: vi.fn(),
+}));
+// R72: the owners' email runs after the response; the test runs the task at once, unawaited.
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: h.after,
 }));
 vi.mock("@/server/notifications/refusedConnectEmail", () => ({ notifyOwnersOfRefusedConnect: h.notifyRefused }));
 vi.mock("@/lib/db", () => ({
@@ -109,6 +115,9 @@ beforeEach(() => {
   h.connectionFind.mockResolvedValue(null);
   h.linkUpdate.mockResolvedValue({});
   h.saveFacebookPage.mockResolvedValue({ ok: true });
+  h.after.mockImplementation((task: () => unknown) => {
+    void task();
+  });
 });
 
 afterEach(() => {
@@ -358,6 +367,32 @@ describe("POST: the owners are told about the connect (F4)", () => {
   it("nobody is told when the visitor cancels", async () => {
     await DELETE(request("DELETE"), context());
     expect(h.notifyConnect).not.toHaveBeenCalled();
+  });
+
+  // R72 client-journey-2: the email runs after the response, so it never holds up the client.
+  it(
+    "a send that never ends does not delay the answer, and the email is still attempted",
+    async () => {
+      h.notifyConnect.mockReturnValue(new Promise(() => {}));
+
+      const res = await POST(request("POST", { candidateId: "page-2" }), context());
+
+      expect(res.status).toBe(200);
+      expect(h.after).toHaveBeenCalledTimes(1);
+      expect(h.notifyConnect).toHaveBeenCalledWith({ workspaceId: "ws-1", platform: "facebook_page", sameEnd: false });
+    },
+    5_000,
+  );
+
+  it("the email is handed to after(), not sent before the answer", async () => {
+    h.after.mockImplementation(() => {});
+
+    const res = await POST(request("POST", { candidateId: "page-2" }), context());
+
+    expect(res.status).toBe(200);
+    expect(h.notifyConnect).not.toHaveBeenCalled();
+    await (h.after.mock.calls[0][0] as () => Promise<void>)();
+    expect(h.notifyConnect).toHaveBeenCalledTimes(1);
   });
 });
 

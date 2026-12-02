@@ -26,6 +26,12 @@ const h = vi.hoisted(() => ({
   fetch: vi.fn(),
 }));
 
+// R72: the owners' client-connect email runs in after(), which needs a request
+// scope; these tests are about the save and the landing page, so it is held.
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: vi.fn(),
+}));
 vi.mock("@/lib/auth", () => ({ getCurrentUser: h.getCurrentUser }));
 vi.mock("@/lib/workspace", () => ({ isWorkspaceOwner: h.isOwner }));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));

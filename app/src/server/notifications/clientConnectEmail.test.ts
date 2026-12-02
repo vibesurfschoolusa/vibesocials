@@ -15,7 +15,8 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
-vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+const { loggerErrorMock } = vi.hoisted(() => ({ loggerErrorMock: vi.fn() }));
+vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: loggerErrorMock } }));
 
 import { buildClientConnectEmail, notifyOwnersOfClientConnect } from "./clientConnectEmail";
 
@@ -180,6 +181,36 @@ describe("notifyOwnersOfClientConnect", () => {
     await notifyOwnersOfClientConnect({ workspaceId: "ws-1", platform: "linkedin", sameEnd: true });
     expect(sendEmailMock.mock.calls[0][0].html).toContain("Posts in Surf Co can go to LinkedIn now.");
   });
+
+  // R72 client-journey-2: the same 5-second cap as the upload and review emails.
+  it(
+    "stops waiting after 5 seconds when a send stalls, and says so in the log",
+    async () => {
+      vi.useFakeTimers();
+      try {
+        sendEmailMock.mockReturnValue(new Promise(() => {}));
+        let settled = false;
+        const done = notifyOwnersOfClientConnect({ workspaceId: "ws-1", platform: "tiktok" }).then(() => {
+          settled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await done;
+
+        expect(settled).toBe(true);
+        expect(sendEmailMock).toHaveBeenCalledTimes(1);
+        expect(loggerErrorMock).toHaveBeenCalledWith(
+          "[connect-link] Emailing the owners about a client connect took too long; carrying on",
+          { workspaceId: "ws-1", platform: "tiktok", timeoutMs: 5_000 },
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    5_000,
+  );
 
   it("sends nothing for a workspace that is gone", async () => {
     workspaceFindUniqueMock.mockResolvedValue(null);

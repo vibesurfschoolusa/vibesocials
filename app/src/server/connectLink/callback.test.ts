@@ -18,6 +18,12 @@ const h = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
   notifyConnect: vi.fn(),
   notifyRefused: vi.fn(),
+  after: vi.fn(),
+}));
+// R72: the owners' email runs after the response; the test runs the task at once, unawaited.
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: h.after,
 }));
 vi.mock("@/server/notifications/refusedConnectEmail", () => ({ notifyOwnersOfRefusedConnect: h.notifyRefused }));
 vi.mock("@/lib/db", () => ({
@@ -121,6 +127,9 @@ beforeEach(() => {
   h.connectionFind.mockResolvedValue(null);
   h.linkUpdate.mockResolvedValue({});
   h.pendingCount.mockResolvedValue(1);
+  h.after.mockImplementation((task: () => unknown) => {
+    void task();
+  });
 });
 
 afterEach(() => {
@@ -511,5 +520,103 @@ describe("connectLinkWrappedPlatform", () => {
     const GET = withConnectLink("pinterest", handlerAnswering("/settings"));
     expect(connectLinkWrappedPlatform(GET)).toBe("pinterest");
     expect(connectLinkWrappedPlatform(async () => new Response())).toBeNull();
+  });
+});
+
+// R72 client-journey-2 L1: the state is accepted for 10 minutes, the cookie for
+// 15. A sign-in that took longer than the state lives, in the browser that
+// started it, goes back to the client's own page, not the "open your link
+// again in the same browser" page.
+describe("withConnectLink: a correctly signed state that is too old", () => {
+  function oldLinkState(minutes = 11): string {
+    vi.setSystemTime(new Date(NOW.getTime() - minutes * 60 * 1000));
+    const state = linkState();
+    vi.setSystemTime(NOW);
+    return state;
+  }
+
+  it("11 minutes old with the browser's cookie: the client's page with the failed code, callback not called", async () => {
+    const handler = handlerAnswering("/settings?success=tiktok_connected");
+
+    const res = await withConnectLink("tiktok", handler)(stateRequest(oldLinkState(), cookieFor()));
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(location(res).toString()).toBe(`${ORIGIN}/c/${TOKEN}?error=tiktok_connect_failed`);
+    expect(setCookie(res)).toMatch(/^vs_connect=;/);
+    expect(h.notifyConnect).not.toHaveBeenCalled();
+  });
+
+  it("the same when the platform said no: the cancelled code", async () => {
+    const handler = handlerAnswering("/settings?error=tiktok_cancelled");
+
+    const res = await withConnectLink("tiktok", handler)(
+      stateRequest(oldLinkState(), cookieFor(), { error: "access_denied" }),
+    );
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(location(res).toString()).toBe(`${ORIGIN}/c/${TOKEN}?error=tiktok_cancelled`);
+  });
+
+  it("a forged old state (signature does not match) is unchanged: the open-your-link-again page", async () => {
+    const handler = handlerAnswering("/settings?success=tiktok_connected");
+    const envelope = JSON.parse(Buffer.from(oldLinkState(), "base64url").toString("utf8")) as Record<string, string>;
+    const payload = JSON.parse(envelope.p) as Record<string, unknown>;
+    payload.ts = NOW.getTime() - 20 * 60 * 1000;
+    const forged = Buffer.from(JSON.stringify({ ...envelope, p: JSON.stringify(payload) })).toString("base64url");
+
+    const res = await withConnectLink("tiktok", handler)(stateRequest(forged, cookieFor()));
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(location(res).toString()).toBe(`${ORIGIN}/c`);
+  });
+
+  it("an old state with no cookie is unchanged: the open-your-link-again page", async () => {
+    const handler = handlerAnswering("/settings?success=tiktok_connected");
+
+    const res = await withConnectLink("tiktok", handler)(stateRequest(oldLinkState()));
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(location(res).toString()).toBe(`${ORIGIN}/c`);
+  });
+
+  it("an old state whose cookie names another link is unchanged", async () => {
+    const handler = handlerAnswering("/settings?success=tiktok_connected");
+
+    const res = await withConnectLink("tiktok", handler)(stateRequest(oldLinkState(), cookieFor("link-2")));
+
+    expect(location(res).toString()).toBe(`${ORIGIN}/c`);
+    expect(res.headers.get("location")).not.toContain(TOKEN);
+  });
+});
+
+// R72 client-journey-2: the owners' email never holds up the client's return.
+describe("withConnectLink: the owners' email runs after the response", () => {
+  it(
+    "a send that never ends does not delay the redirect, and the email is still attempted",
+    async () => {
+      h.notifyConnect.mockReturnValue(new Promise(() => {}));
+
+      const res = await withConnectLink("tiktok", handlerAnswering("/settings?success=tiktok_connected"))(
+        stateRequest(linkState(), cookieFor()),
+      );
+
+      expect(location(res).toString()).toBe(`${ORIGIN}/c/${TOKEN}?success=tiktok_connected`);
+      expect(h.after).toHaveBeenCalledTimes(1);
+      expect(h.notifyConnect).toHaveBeenCalledWith({ workspaceId: WORKSPACE, platform: "tiktok", sameEnd: false });
+    },
+    5_000,
+  );
+
+  it("the email is handed to after(), not sent before the redirect", async () => {
+    h.after.mockImplementation(() => {});
+
+    await withConnectLink("tiktok", handlerAnswering("/settings?success=tiktok_connected"))(
+      stateRequest(linkState(), cookieFor()),
+    );
+
+    expect(h.after).toHaveBeenCalledTimes(1);
+    expect(h.notifyConnect).not.toHaveBeenCalled();
+    await (h.after.mock.calls[0][0] as () => Promise<void>)();
+    expect(h.notifyConnect).toHaveBeenCalledTimes(1);
   });
 });

@@ -136,8 +136,8 @@ export function looksLikeConnectLinkState(state: string): boolean {
   return decodeEnvelope(state)?.k === LINK_STATE_MARKER;
 }
 
-/** The signed contents of an unexpired link state, or null for anything else. */
-export function readConnectLinkState(state: string): ConnectLinkStatePayload | null {
+/** The signed contents of a link state and when it was made, or null when it is not one or the signature fails. */
+function readSignedLinkState(state: string): { payload: ConnectLinkStatePayload; ts: number } | null {
   try {
     const envelope = decodeEnvelope(state);
     if (!envelope || envelope.k !== LINK_STATE_MARKER) return null;
@@ -151,12 +151,32 @@ export function readConnectLinkState(state: string): ConnectLinkStatePayload | n
     if (!data?.linkId || !data.nonce || !data.userId || !data.workspaceId || typeof data.ts !== "number") {
       return null;
     }
-    if (Date.now() - data.ts > STATE_MAX_AGE_MS) return null;
-
-    return { linkId: data.linkId, nonce: data.nonce, userId: data.userId, workspaceId: data.workspaceId };
+    return {
+      payload: { linkId: data.linkId, nonce: data.nonce, userId: data.userId, workspaceId: data.workspaceId },
+      ts: data.ts,
+    };
   } catch {
     return null;
   }
+}
+
+/** The signed contents of an unexpired link state, or null for anything else. */
+export function readConnectLinkState(state: string): ConnectLinkStatePayload | null {
+  const signed = readSignedLinkState(state);
+  if (!signed || Date.now() - signed.ts > STATE_MAX_AGE_MS) return null;
+  return signed.payload;
+}
+
+/**
+ * R72 client-journey-2 L1: the signed contents of a link state that is only too
+ * old, or null for anything else (fresh, forged, not a link state). It never
+ * makes a state valid: the callback uses it only to send the browser holding
+ * the same link's cookie back to that client's own page with an error.
+ */
+export function readExpiredConnectLinkState(state: string): ConnectLinkStatePayload | null {
+  const signed = readSignedLinkState(state);
+  if (!signed || Date.now() - signed.ts <= STATE_MAX_AGE_MS) return null;
+  return signed.payload;
 }
 
 function verifyConnectLinkState(state: string, link: ConnectLinkFlow): OAuthStateCheck {
