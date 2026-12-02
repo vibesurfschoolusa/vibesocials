@@ -83,3 +83,13 @@ describe("Data deletion: usage counts for the limits", () => {
     expect(text()).toContain("A count of posts per person and per X account, and of workspaces each person created, used for the daily and monthly limits, is kept for 62 days, also after a workspace or account is deleted.");
   });
 });
+
+// R72 RA-4: "drafts" in the list are the saved ones; an unsent post Create kept
+// in a browser is removed only from the browser the deletion is done in.
+describe("Data deletion: an unsent post kept in a browser", () => {
+  it("says where it is removed and when it goes elsewhere", () => {
+    expect(text()).toContain(
+      "An unsent post that Create kept in your browser is removed from the browser you delete in. In any other browser it can no longer be opened, and it is removed there once it is 7 days old and Create is opened.",
+    );
+  });
+});

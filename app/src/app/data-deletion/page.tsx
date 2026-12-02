@@ -94,6 +94,11 @@ export default function DataDeletionPage() {
               </li>
             </ul>
             <p className="mt-2">
+              An unsent post that Create kept in your browser is removed from the browser you delete
+              in. In any other browser it can no longer be opened, and it is removed there once it is
+              7 days old and Create is opened.
+            </p>
+            <p className="mt-2">
               A count of posts per person and per X account, and of workspaces each person created,
               used for the daily and monthly limits, is kept for 62 days, also after a workspace or
               account is deleted.

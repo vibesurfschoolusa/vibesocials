@@ -59,12 +59,14 @@ import { CREATE_LEAVE_MESSAGE, createHasUnsentWork } from "@/lib/leaveWarning";
 import {
   browserDraftStorage,
   clearCreateDraft,
+  clearCreateDraftIfSavedAt,
   createDraftKey,
   draftFileAgainText,
   draftOfferText,
   draftToKeep,
   readCreateDraft,
   saveCreateDraft,
+  sweepCreateDrafts,
   type CreateDraft,
   type DraftMedia,
 } from "@/lib/createDraft";
@@ -1247,7 +1249,7 @@ function CreatePostFormInner({
   // cleanly falls back to the normal upload flow below.
   const mediaItemIdInAddress = searchParams.get("mediaItemId");
   // 2026-12-01: a kept draft's Media item, on Restore, takes the same path as
-  // the one in the address (Restore is offered only when the address has none).
+  // the one in the address (Restore keeps the address's own item instead).
   const [restoredMediaItemId, setRestoredMediaItemId] = useState<string | null>(null);
   const reuseMediaItemId = restoredMediaItemId ?? mediaItemIdInAddress;
   const [reuseItem, setReuseItem] = useState<MediaItemDto | null>(null);
@@ -1739,48 +1741,92 @@ function CreatePostFormInner({
 
   // 2026-12-01: Back can't be guarded in the app router, and a crash or a tab
   // closed after "Leave" loses the post too, so the unsent post is kept in this
-  // browser (lib/createDraft.ts) and offered back when Create opens empty.
+  // browser (lib/createDraft.ts) and offered back when Create opens.
   const draftKey = draftUserId ? createDraftKey(workspaceId, draftUserId) : null;
-  const draftOpensEmpty = !mediaItemIdInAddress && !searchParams.get("shared");
+  // R72 RA-2: opened with a Media item or a shared file, the kept draft is
+  // offered too; Restore brings back its text and keeps what the address brought.
+  const draftFromAddress = Boolean(mediaItemIdInAddress) || Boolean(searchParams.get("shared"));
   const [draftOffer, setDraftOffer] = useState<{ draft: CreateDraft; text: string } | null>(null);
+  // Set once the kept draft can no longer be lost unseen: there was none, it was
+  // restored or discarded, or new work set it aside. Until then nothing is saved,
+  // so a draft not yet offered in this visit is never overwritten.
+  const [draftSettled, setDraftSettled] = useState(false);
   // After Restore of a post with a picked file: the file can only come back by
   // choosing it again, and stays kept by name until then.
-  const [draftFileAgain, setDraftFileAgain] = useState<Extract<DraftMedia, { kind: "file" }> | null>(null);
+  const [draftFileAgain, setDraftFileAgain] = useState<{
+    media: Extract<DraftMedia, { kind: "file" }>;
+    captionBack: boolean;
+  } | null>(null);
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // R72 RA-5: the save waiting out its 500 ms, run at once when the page goes away.
+  const draftPendingSaveRef = useRef<(() => void) | null>(null);
+  // R72 RA-7: the savedAt of the draft this tab last wrote or restored. Only
+  // that one is removed, so a draft another tab kept since survives a send here.
+  const draftWrittenAtRef = useRef<number | null>(null);
   // The single pick being prepared (HEIC to JPEG, shrinking): uploadFile is set
   // only once it is ready, so until then the draft keeps this pick by name.
   const [preparingPickFile, setPreparingPickFile] = useState<{ selection: number; name: string; type: string } | null>(null);
+  // R72 RA-3b: the prepared file and the name and type it was picked under, so
+  // a HEIC photo is asked for again by the name the person knows.
+  const [pickedAs, setPickedAs] = useState<{ file: File; name: string; type: string } | null>(null);
   useEffect(() => {
-    if (!draftKey || !draftOpensEmpty) return;
+    if (!draftKey) return;
     const frame = requestAnimationFrame(() => {
-      const draft = readCreateDraft(browserDraftStorage(), draftKey, Date.now());
-      setDraftOffer(draft ? { draft, text: draftOfferText(draft, new Date()) } : null);
+      const now = Date.now();
+      const storage = browserDraftStorage();
+      // R72 RA-4: drafts of other workspaces and accounts expire too.
+      sweepCreateDrafts(storage, now);
+      const draft = readCreateDraft(storage, draftKey, now);
+      if (draft) setDraftOffer({ draft, text: draftOfferText(draft, new Date()) });
+      else setDraftSettled(true);
     });
     return () => cancelAnimationFrame(frame);
-  }, [draftKey, draftOpensEmpty]);
+  }, [draftKey]);
   const firstPickedFile = photoSet[0]?.file ?? uploadFile;
   const pickPreparing = preparingPick !== null;
   const draftPreparingFile =
     pickPreparing && preparingPickFile?.selection === preparingPick ? preparingPickFile : null;
+  const draftPickedFile = firstPickedFile && pickedAs?.file === firstPickedFile ? pickedAs : firstPickedFile;
   const draftMedia: DraftMedia | null = reuseItem
     ? { kind: "library", id: reuseItem.id }
     : reuseLoading && reuseMediaItemId
       ? { kind: "library", id: reuseMediaItemId }
       : draftPreparingFile
         ? { kind: "file", name: draftPreparingFile.name, type: draftPreparingFile.type }
-        : firstPickedFile
-          ? { kind: "file", name: firstPickedFile.name, type: firstPickedFile.type }
-          : draftFileAgain;
+        : draftPickedFile
+          ? { kind: "file", name: draftPickedFile.name, type: draftPickedFile.type }
+          : (draftFileAgain?.media ?? null);
   const draftNow = draftToKeep({
     caption: uploadCaption,
-    overrides: cleanPlatformOverrides(platformOverrides, uploadCaption, selectedPlatforms, placements.storyOnly),
-    platforms: selectedPlatforms,
+    // R72 RA-6: every connected platform's own caption, selectable now or not:
+    // after Restore of a file draft the platforms needing the file are greyed
+    // out until it is chosen again, and their captions must outlive that.
+    overrides: cleanPlatformOverrides(platformOverrides, uploadCaption, connectedPlatforms, placements.storyOnly),
+    deselected: [...deselected],
     media: draftMedia,
     sending: uploadLoading,
     savedAt: 0,
   });
-  // Starting new work without restoring sets the offer aside; the new work is kept instead.
-  if (draftOffer && draftNow) setDraftOffer(null);
+  // What the person did here sets the offer aside, and the new work is kept
+  // instead. Opened from the address, the item, its own captions, the shared
+  // file and the caption written for it are not their doing: only typing is.
+  const ownCaptions = reuseItem
+    ? captionsAfterReuseDismissed(reuseItem, uploadCaption, platformOverrides)
+    : { caption: uploadCaption, overrides: platformOverrides };
+  const draftOwnWork = draftFromAddress
+    ? draftToKeep({
+        caption: ownCaptions.caption === lastAiCaption ? "" : ownCaptions.caption,
+        overrides: cleanPlatformOverrides(ownCaptions.overrides, uploadCaption, connectedPlatforms),
+        deselected: [],
+        media: null,
+        sending: false,
+        savedAt: 0,
+      }) !== null
+    : draftNow !== null;
+  if (draftOffer && draftOwnWork) {
+    setDraftOffer(null);
+    setDraftSettled(true);
+  }
   // A file attached ends the request to choose the kept one again.
   if (draftFileAgain && (firstPickedFile || reuseItem || reuseLoading || preparingPick !== null)) setDraftFileAgain(null);
   // One text value, so a render that changes nothing kept never restarts the wait.
@@ -1791,49 +1837,84 @@ function CreatePostFormInner({
   // nothing is removed while a send is under way (a failed one keeps the post).
   const draftHadWorkRef = useRef(false);
   useEffect(() => {
-    if (!draftKey) return;
+    draftPendingSaveRef.current = null;
+    if (!draftKey || !draftSettled) return;
     if (draftJson === null && (!draftHadWorkRef.current || uploadLoading || pickPreparing)) return;
     if (draftJson !== null) draftHadWorkRef.current = true;
-    const timer = setTimeout(() => {
+    const save = () => {
       draftSaveTimerRef.current = null;
-      if (draftJson === null) clearCreateDraft(browserDraftStorage(), draftKey);
-      else saveCreateDraft(browserDraftStorage(), draftKey, { ...(JSON.parse(draftJson) as CreateDraft), savedAt: Date.now() });
-    }, 500);
+      draftPendingSaveRef.current = null;
+      const storage = browserDraftStorage();
+      if (draftJson === null) {
+        clearCreateDraftIfSavedAt(storage, draftKey, draftWrittenAtRef.current);
+        draftWrittenAtRef.current = null;
+      } else {
+        const savedAt = Date.now();
+        saveCreateDraft(storage, draftKey, { ...(JSON.parse(draftJson) as CreateDraft), savedAt });
+        draftWrittenAtRef.current = savedAt;
+      }
+    };
+    const timer = setTimeout(save, 500);
     draftSaveTimerRef.current = timer;
+    draftPendingSaveRef.current = () => {
+      clearTimeout(timer);
+      save();
+    };
     return () => {
+      // Not the pending save: the next run replaces it, and leaving runs it.
       clearTimeout(timer);
       if (draftSaveTimerRef.current === timer) draftSaveTimerRef.current = null;
     };
-  }, [draftKey, draftJson, uploadLoading, pickPreparing]);
+  }, [draftKey, draftSettled, draftJson, uploadLoading, pickPreparing]);
+  // R72 RA-5: the last half second of typing is saved when the page goes away.
+  useEffect(() => {
+    const saveNow = () => draftPendingSaveRef.current?.();
+    window.addEventListener("pagehide", saveNow);
+    return () => {
+      window.removeEventListener("pagehide", saveNow);
+      saveNow();
+    };
+  }, []);
   function restoreDraft(draft: CreateDraft) {
     setDraftOffer(null);
-    setUploadCaption(draft.caption);
+    setDraftSettled(true);
+    draftWrittenAtRef.current = draft.savedAt;
     const overrides = Object.fromEntries(
       Object.entries(draft.overrides ?? {}).filter(([platform]) => connectedPlatforms.includes(platform as Platform)),
     ) as PlatformOverrides;
-    setPlatformOverrides(Object.keys(overrides).length > 0 ? overrides : null);
-    // Only platforms still connected can be ticked; every other connected one starts unticked.
-    setDeselected(new Set(connectedPlatforms.filter((platform) => !draft.platforms.includes(platform))));
+    const hasOverrides = Object.keys(overrides).length > 0;
+    // Opened from the address, the item's own captions stay where the draft kept none.
+    if (!draftFromAddress || draft.caption !== "") setUploadCaption(draft.caption);
+    if (!draftFromAddress || hasOverrides) setPlatformOverrides(hasOverrides ? overrides : null);
+    // R72 RA-1: the person's own unticks, for the platforms still connected.
+    setDeselected(new Set(draft.deselected.filter((platform) => connectedPlatforms.includes(platform))));
+    // The item or the shared file the address brought stays attached.
+    if (draftFromAddress) return;
     if (draft.media?.kind === "library") {
       setReuseLoading(true);
       setRestoredMediaItemId(draft.media.id);
     } else if (draft.media?.kind === "file") {
-      setDraftFileAgain(draft.media);
+      setDraftFileAgain({ media: draft.media, captionBack: draft.caption.trim() !== "" || hasOverrides });
     }
   }
   function discardDraft() {
     setDraftOffer(null);
+    setDraftSettled(true);
+    draftWrittenAtRef.current = null;
     if (draftKey) clearCreateDraft(browserDraftStorage(), draftKey);
   }
   /** A sent post is no longer unsent: what was kept for it goes (the form resets in the same step). */
   function forgetDraft() {
     if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
     draftSaveTimerRef.current = null;
+    // Sent: the save that was waiting is not run when the page goes away.
+    draftPendingSaveRef.current = null;
     // The form's reset after the send is not work emptied: it must not schedule a
     // second removal, which could take a draft another tab kept meanwhile.
     draftHadWorkRef.current = false;
     setDraftFileAgain(null);
-    if (draftKey) clearCreateDraft(browserDraftStorage(), draftKey);
+    if (draftKey) clearCreateDraftIfSavedAt(browserDraftStorage(), draftKey, draftWrittenAtRef.current);
+    draftWrittenAtRef.current = null;
   }
 
   // Roadmap Phase 2 — load the reuse target, if any. Runs once per distinct
@@ -2239,6 +2320,7 @@ function CreatePostFormInner({
         return;
       }
       setUploadFile(nextFile);
+      setPickedAs({ file: nextFile, name: pickedFile.name, type: pickedFile.type });
       settleDroppedUpload("changed");
       fileEvent({ type: "attached" });
       singlePhotoRef.current = nextFile;
@@ -3318,7 +3400,7 @@ function CreatePostFormInner({
             onDiscard={discardDraft}
           />
         ) : draftFileAgain ? (
-          <DraftOffer text={draftFileAgainText(draftFileAgain.name)} />
+          <DraftOffer text={draftFileAgainText(draftFileAgain.media.name, draftFileAgain.captionBack)} />
         ) : null}
         {showSuccess && dispatchFailed && (
           <div ref={successRef} className="scroll-mt-24">

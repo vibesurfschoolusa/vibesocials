@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { useSession } from "next-auth/react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { afterWorkspaceChange } from "@/lib/afterWorkspaceChange";
 import { answerLostText } from "@/lib/answerLost";
+import { browserDraftStorage, removeCreateDrafts } from "@/lib/createDraft";
 import { accountDeleteLockedSentence, emailChangeLockedSentence, formatDisplayDate } from "@/lib/displayDate";
 import { focusAfterPress } from "@/lib/focusAfter";
 import { PAID_PLAN_ACCOUNT_DELETE_SENTENCE } from "@/lib/planCopy";
@@ -469,6 +471,9 @@ function DeleteAccount({
     setConfirmValue("");
     setError(null);
   });
+  // R72 RA-4: whose posts Create kept in this browser, removed with the account.
+  const { data: session } = useSession();
+  const userId = (session?.user as { id?: string } | undefined)?.id;
 
   async function handleDelete() {
     setBusy(true);
@@ -496,6 +501,7 @@ function DeleteAccount({
     // show an error, so the page leaves as deleted whatever it does. `busy`
     // stays set while the page unloads. R32 new-customer L2: signOutChecked
     // never leaves for next-auth's own sign-out page.
+    if (userId) removeCreateDrafts(browserDraftStorage(), { userId });
     await signOutChecked();
     // A full load, as after deleting a workspace: the account and its workspaces are gone.
     afterWorkspaceChange("/");

@@ -7,8 +7,11 @@ import {
   draftFileAgainText,
   draftOfferText,
   draftToKeep,
+  clearCreateDraftIfSavedAt,
   readCreateDraft,
+  removeCreateDrafts,
   saveCreateDraft,
+  sweepCreateDrafts,
   type DraftStorage,
 } from "./createDraft";
 
@@ -19,6 +22,10 @@ function memoryStorage(): DraftStorage & { map: Map<string, string> } {
     getItem: (key) => map.get(key) ?? null,
     setItem: (key, value) => void map.set(key, value),
     removeItem: (key) => void map.delete(key),
+    get length() {
+      return map.size;
+    },
+    key: (index) => [...map.keys()][index] ?? null,
   };
 }
 
@@ -26,7 +33,7 @@ const NOW = new Date(2026, 11, 1, 15, 30).getTime();
 const base = {
   caption: "Surf lesson today",
   overrides: { x: "Short one" },
-  platforms: ["x", "linkedin"] as const,
+  deselected: ["linkedin"] as const,
   media: null,
   sending: false,
   savedAt: NOW,
@@ -39,20 +46,20 @@ describe("createDraft: what is kept", () => {
     expect(draftToKeep({ ...base, sending: true })).toBeNull();
   });
 
-  it("keeps exactly the caption, overrides, ticked platforms, media and time", () => {
+  it("keeps exactly the caption, overrides, the person's own unticks, media and time", () => {
     const draft = draftToKeep({ ...base, media: { kind: "file", name: "lesson.mp4", type: "video/mp4" } });
     expect(draft).toEqual({
       savedAt: NOW,
       caption: "Surf lesson today",
       overrides: { x: "Short one" },
-      platforms: ["x", "linkedin"],
+      deselected: ["linkedin"],
       media: { kind: "file", name: "lesson.mp4", type: "video/mp4" },
     });
     const store = memoryStorage();
     saveCreateDraft(store, "k", draft!);
     const raw = [...store.map.values()][0];
     const kept = JSON.parse(raw) as Record<string, unknown>;
-    expect(Object.keys(kept).sort()).toEqual(["caption", "media", "overrides", "platforms", "savedAt"]);
+    expect(Object.keys(kept).sort()).toEqual(["caption", "deselected", "media", "overrides", "savedAt"]);
     expect(raw).not.toMatch(/tiktok|youtube|privacy|schedul|url|blob|alt|cover/i);
   });
 
@@ -95,7 +102,7 @@ describe("createDraft: keys and expiry", () => {
     const store = memoryStorage();
     store.map.set("k", "not json");
     expect(readCreateDraft(store, "k", NOW)).toBeNull();
-    store.map.set("k", JSON.stringify({ savedAt: NOW, caption: 5, overrides: null, platforms: [], media: null }));
+    store.map.set("k", JSON.stringify({ savedAt: NOW, caption: 5, overrides: null, deselected: [], media: null }));
     expect(readCreateDraft(store, "k", NOW)).toBeNull();
     store.map.set(
       "k",
@@ -103,7 +110,7 @@ describe("createDraft: keys and expiry", () => {
         savedAt: NOW,
         caption: "Hi",
         overrides: { x: "a", nowhere: "b", linkedin: 3 },
-        platforms: ["x", "nowhere"],
+        deselected: ["x", "nowhere"],
         media: { kind: "file", name: "a.jpg", type: "image/jpeg", url: "https://blob.example/a" },
       }),
     );
@@ -111,9 +118,20 @@ describe("createDraft: keys and expiry", () => {
       savedAt: NOW,
       caption: "Hi",
       overrides: { x: "a" },
-      platforms: ["x"],
+      deselected: ["x"],
       media: { kind: "file", name: "a.jpg", type: "image/jpeg" },
     });
+  });
+
+  // R72 RA-1: the first kept drafts held the ticked platforms, which left out
+  // the ones greyed on a text-only page. Such a draft unticks nothing.
+  it("a v1 draft with the ticked platforms reads as no unticks known", () => {
+    const store = memoryStorage();
+    store.map.set(
+      "k",
+      JSON.stringify({ savedAt: NOW, caption: "Hi", overrides: null, platforms: ["x"], media: null }),
+    );
+    expect(readCreateDraft(store, "k", NOW)).toEqual({ savedAt: NOW, caption: "Hi", overrides: null, deselected: [], media: null });
   });
 
   it("clear removes it", () => {
@@ -178,6 +196,132 @@ describe("createDraft: the offer line", () => {
   });
 
   it("a picked file: how to attach it again", () => {
-    expect(draftFileAgainText("lesson.mp4")).toBe("Your caption is back. Choose lesson.mp4 again to attach it.");
+    expect(draftFileAgainText("lesson.mp4", true)).toBe("Your caption is back. Choose lesson.mp4 again to attach it.");
+  });
+
+  // R72 RA-3a: nothing written was kept, so nothing "is back".
+  it("a picked file with no caption kept: only how to attach it", () => {
+    expect(draftFileAgainText("lesson.mp4", false)).toBe("Choose lesson.mp4 again to attach it.");
+  });
+});
+
+// R72 RA-4: a draft whose key is never read again (another workspace, another
+// account) used to stay for good.
+describe("createDraft: the sweep when Create opens", () => {
+  const DAY = 24 * 3600 * 1000;
+  const draftAt = (savedAt: number) => JSON.stringify({ ...draftToKeep(base)!, savedAt });
+
+  it("removes an 8-day-old draft of another workspace and keeps a fresh one", () => {
+    const store = memoryStorage();
+    store.map.set(createDraftKey("ws-2", "u-1"), draftAt(NOW - 8 * DAY));
+    store.map.set(createDraftKey("ws-1", "u-1"), draftAt(NOW - DAY));
+    store.map.set("vs:create-draft:v9:ws-3:u-1", draftAt(NOW - 8 * DAY));
+    store.map.set("other-app", "keep me");
+    sweepCreateDrafts(store, NOW);
+    expect([...store.map.keys()].sort()).toEqual([createDraftKey("ws-1", "u-1"), "other-app"].sort());
+  });
+
+  it("removes a draft key whose value can't be read, and an old v1 draft", () => {
+    const store = memoryStorage();
+    store.map.set(createDraftKey("ws-2", "u-1"), "not json");
+    store.map.set(createDraftKey("ws-3", "u-1"), JSON.stringify({ savedAt: "soon" }));
+    store.map.set(
+      createDraftKey("ws-4", "u-1"),
+      JSON.stringify({ savedAt: NOW - 8 * DAY, caption: "Hi", overrides: null, platforms: ["x"], media: null }),
+    );
+    sweepCreateDrafts(store, NOW);
+    expect(store.map.size).toBe(0);
+  });
+
+  it("storage that throws, or can't list its keys: no error", () => {
+    const throwing: DraftStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {},
+      removeItem: () => {
+        throw new Error("denied");
+      },
+      get length(): number {
+        throw new Error("denied");
+      },
+      key: () => {
+        throw new Error("denied");
+      },
+    };
+    expect(() => sweepCreateDrafts(throwing, NOW)).not.toThrow();
+    expect(() => sweepCreateDrafts({ getItem: () => null, setItem() {}, removeItem() {} }, NOW)).not.toThrow();
+    expect(() => sweepCreateDrafts(null, NOW)).not.toThrow();
+  });
+});
+
+describe("createDraft: removed with an account or a workspace", () => {
+  function filled() {
+    const store = memoryStorage();
+    for (const key of [
+      createDraftKey("ws-1", "u-1"),
+      createDraftKey("ws-2", "u-1"),
+      createDraftKey("ws-1", "u-2"),
+      createDraftKey("ws-3", "u-2"),
+      "vs:create-draft:v9:ws-1:u-3",
+      "other-app",
+    ]) {
+      store.map.set(key, JSON.stringify(draftToKeep(base)));
+    }
+    return store;
+  }
+
+  it("a user's keys, in every workspace", () => {
+    const store = filled();
+    removeCreateDrafts(store, { userId: "u-1" });
+    expect([...store.map.keys()].sort()).toEqual(
+      [createDraftKey("ws-1", "u-2"), createDraftKey("ws-3", "u-2"), "vs:create-draft:v9:ws-1:u-3", "other-app"].sort(),
+    );
+  });
+
+  it("a workspace's keys, for every user", () => {
+    const store = filled();
+    removeCreateDrafts(store, { workspaceId: "ws-1" });
+    expect([...store.map.keys()].sort()).toEqual([createDraftKey("ws-2", "u-1"), createDraftKey("ws-3", "u-2"), "other-app"].sort());
+  });
+
+  it("storage that throws: no error", () => {
+    const throwing: DraftStorage = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {
+        throw new Error("denied");
+      },
+      get length(): number {
+        throw new Error("denied");
+      },
+      key: () => null,
+    };
+    expect(() => removeCreateDrafts(throwing, { userId: "u-1" })).not.toThrow();
+    expect(() => removeCreateDrafts(null, { workspaceId: "ws-1" })).not.toThrow();
+  });
+});
+
+// R72 RA-7: a send in one tab must not take the draft another tab kept since.
+describe("createDraft: removed only while it is this tab's", () => {
+  it("the same savedAt: removed; a newer one, or none known: kept", () => {
+    const store = memoryStorage();
+    saveCreateDraft(store, "k", draftToKeep({ ...base, savedAt: NOW })!);
+    expect(clearCreateDraftIfSavedAt(store, "k", NOW - 1)).toBe(false);
+    expect(clearCreateDraftIfSavedAt(store, "k", null)).toBe(false);
+    expect(store.map.has("k")).toBe(true);
+    expect(clearCreateDraftIfSavedAt(store, "k", NOW)).toBe(true);
+    expect(store.map.has("k")).toBe(false);
+  });
+
+  it("unreadable storage: no error", () => {
+    const throwing: DraftStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    expect(clearCreateDraftIfSavedAt(throwing, "k", NOW)).toBe(false);
   });
 });

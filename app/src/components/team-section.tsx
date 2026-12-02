@@ -30,6 +30,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { answerLostText } from "@/lib/answerLost";
 import { afterWorkspaceChange } from "@/lib/afterWorkspaceChange";
+import { browserDraftStorage, removeCreateDrafts } from "@/lib/createDraft";
 import { CLIENT_LINKS_NOT_MADE_MESSAGE, copiesWorkAgainWhen, type ClientLinkBlockKind } from "@/lib/clientLinkWording";
 import { formatDisplayDate } from "@/lib/displayDate";
 import { focusAfterPress } from "@/lib/focusAfter";
@@ -1598,7 +1599,8 @@ export function DeleteWorkspace({
       // full load, so the server and the account menu (which reads its
       // workspaces once per page load) re-resolve it; a client navigation left
       // the menu naming the deleted workspace. `busy` stays set while the page
-      // unloads.
+      // unloads. R72 RA-4: what Create kept in this browser for it goes too.
+      removeCreateDrafts(browserDraftStorage(), { workspaceId });
       afterWorkspaceChange("/");
     } catch (error) {
       setError(confirmFailureText(error, WORKSPACE_MAYBE_DELETED_MESSAGE, onLineAtPress));
