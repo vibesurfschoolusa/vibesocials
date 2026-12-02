@@ -373,6 +373,18 @@ describe("needsYouRows: Google reviews waiting across locations", () => {
       });
     });
 
+    it("1 checked, 1 failed, with waiting: no 'of the 1 location checked' clause", () => {
+      expect(reviewRow(waiting([at("locations/0", "L0", 6)], 0, 1))?.text).toBe(
+        "6 Google reviews waiting at L0. 1 location couldn't be checked: open Reviews to see it.",
+      );
+    });
+
+    it("2 checked, 1 failed, with waiting: the clause stays", () => {
+      expect(reviewRow(waiting([at("locations/0", "L0", 6), at("locations/1", "L1", 0)], 0, 1))?.text).toBe(
+        "6 Google reviews waiting at L0, of the 2 locations checked. 1 location couldn't be checked: open Reviews to see it.",
+      );
+    });
+
     it("a member's card ignores failures", () => {
       expect(reviewRow(waiting(four([0, 6]), 0, 1), "member")?.text).toBe("6 Google reviews need a reply");
     });

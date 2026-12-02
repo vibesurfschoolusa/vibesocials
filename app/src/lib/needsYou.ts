@@ -174,7 +174,13 @@ function partlyCheckedRow(reviews: WaitingReviews): NeedsYouRow {
   if (total <= 0 || waitingAt.length === 0) {
     return { kind: "reviews", text: `No Google reviews waiting at ${checked}. ${notChecked}`, href: "/reviews" };
   }
-  const where = waitingAt.length === 1 ? `${waitingAt[0].title}, of ${checked}` : `${waitingAt.length} of ${checked}`;
+  // With one location checked, "of the 1 location checked" adds nothing.
+  const where =
+    waitingAt.length === 1
+      ? checkedCount === 1
+        ? waitingAt[0].title
+        : `${waitingAt[0].title}, of ${checked}`
+      : `${waitingAt.length} of ${checked}`;
   return {
     kind: "reviews",
     text: `${total} ${reviewsWord(total)} waiting at ${where}. ${notChecked}`,
