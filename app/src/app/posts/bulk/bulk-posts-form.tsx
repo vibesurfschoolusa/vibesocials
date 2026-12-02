@@ -53,7 +53,7 @@ import {
 import { Select } from "@/components/ui/select";
 import type { YouTubePostMetadata } from "@/server/platforms/types";
 import { YOUTUBE_PRIVACY_LABELS } from "@/components/youtube-post-settings";
-import { youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
+import { YOUTUBE_PRIVACY_HELP, youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
 import type { UploadedBlob } from "@/lib/createPostRequest";
 import { requestPhotoDescription } from "@/components/composer/attached-photos";
 import { StoryPlacementSettings } from "@/components/story-placement";
@@ -1321,6 +1321,7 @@ export function BulkPostsForm({
               >
                 <BulkYoutubePrivacyOptions />
               </Select>
+              <p className="text-xs text-muted-foreground">{YOUTUBE_PRIVACY_HELP}</p>
             </div>
           ) : null}
           {selectedPlatforms.includes("instagram") ? (

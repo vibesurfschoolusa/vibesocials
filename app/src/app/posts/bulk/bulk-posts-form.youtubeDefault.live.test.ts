@@ -31,6 +31,7 @@ vi.mock("@vercel/blob/client", () => ({
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { ToastProvider } from "@/components/ui/toast";
+import { YOUTUBE_PRIVACY_HELP } from "@/lib/youtubePrivacy";
 import { BulkPostsForm } from "./bulk-posts-form";
 
 let root: Root;
@@ -123,5 +124,18 @@ describe("Add many: YouTube privacy starts on the workspace's choice (2026-11-30
   it.each(["public", "unlisted", "private"])("starts on %s when the workspace chose it", async (value) => {
     await mountWithAVideo({ youtubePrivacyDefault: value });
     expect(privacy()).toBe(value);
+  }, 10_000);
+});
+
+// R72 publishing-flow-2 L1: Create says what each choice does; Add many didn't.
+describe("Add many: YouTube privacy's help line", () => {
+  it("renders under the select", async () => {
+    await mountWithAVideo();
+    // The field's own box: the nearest one holding both its label and the select.
+    let box = byId("bulk-youtube-privacy").parentNode as FakeNode | null;
+    while (box && findAll(box, (n) => n.nodeName === "LABEL").length === 0) box = box.parentNode as FakeNode | null;
+    const last = box!.childNodes[box!.childNodes.length - 1];
+    expect(last?.nodeName).toBe("P");
+    expect(last?.textContent).toBe(YOUTUBE_PRIVACY_HELP);
   }, 10_000);
 });
