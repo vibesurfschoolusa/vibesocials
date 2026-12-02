@@ -56,6 +56,19 @@ import { useToast } from "@/components/ui/toast";
 import { CONNECTIONS_FAILED_TEXT, useConnections } from "@/hooks/useConnections";
 import { useLeaveWarning } from "@/hooks/useLeaveWarning";
 import { CREATE_LEAVE_MESSAGE, createHasUnsentWork } from "@/lib/leaveWarning";
+import {
+  browserDraftStorage,
+  clearCreateDraft,
+  createDraftKey,
+  draftFileAgainText,
+  draftOfferText,
+  draftToKeep,
+  readCreateDraft,
+  saveCreateDraft,
+  type CreateDraft,
+  type DraftMedia,
+} from "@/lib/createDraft";
+import { DraftOffer } from "@/components/composer/draft-offer";
 import { publicAccountRefusalLine } from "@/lib/publicAccountRefusalLine";
 import { generateBlobKey, uploadSizePayload } from "@/lib/blobKey";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
@@ -1166,6 +1179,12 @@ interface CreatePostFormInnerProps {
    * was refused because its account is public (app/posts/new/page.tsx).
    */
   lastPublicPostRefused?: boolean;
+  /**
+   * 2026-12-01: the signed-in user's id (app/posts/new/page.tsx). An unsent
+   * post is kept in this browser per workspace and per user, so another account
+   * on the same browser never sees it; without it nothing is kept.
+   */
+  draftUserId?: string;
 }
 
 /**
@@ -1215,6 +1234,7 @@ function CreatePostFormInner({
   youtubePrivacyDefault = null,
   isMember = false,
   lastPublicPostRefused = false,
+  draftUserId,
 }: CreatePostFormInnerProps) {
   const toast = useToast();
   const searchParams = useSearchParams();
@@ -1225,9 +1245,13 @@ function CreatePostFormInner({
   // presence of the query param) is the source of truth for whether the
   // reuse UI renders, so a failed fetch or an explicit "use a different file"
   // cleanly falls back to the normal upload flow below.
-  const reuseMediaItemId = searchParams.get("mediaItemId");
+  const mediaItemIdInAddress = searchParams.get("mediaItemId");
+  // 2026-12-01: a kept draft's Media item, on Restore, takes the same path as
+  // the one in the address (Restore is offered only when the address has none).
+  const [restoredMediaItemId, setRestoredMediaItemId] = useState<string | null>(null);
+  const reuseMediaItemId = restoredMediaItemId ?? mediaItemIdInAddress;
   const [reuseItem, setReuseItem] = useState<MediaItemDto | null>(null);
-  const [reuseLoading, setReuseLoading] = useState(() => Boolean(reuseMediaItemId));
+  const [reuseLoading, setReuseLoading] = useState(() => Boolean(mediaItemIdInAddress));
   // Review of R29 pages L6: the "loading from your library" line gets its
   // text a frame after the first render, so a screen reader hears it change
   // (a status region that mounts already filled may not be read).
@@ -1712,6 +1736,86 @@ function CreatePostFormInner({
     uploadCaption,
     selectedPlatforms,
   );
+
+  // 2026-12-01: Back can't be guarded in the app router, and a crash or a tab
+  // closed after "Leave" loses the post too, so the unsent post is kept in this
+  // browser (lib/createDraft.ts) and offered back when Create opens empty.
+  const draftKey = draftUserId ? createDraftKey(workspaceId, draftUserId) : null;
+  const draftOpensEmpty = !mediaItemIdInAddress && !searchParams.get("shared");
+  const [draftOffer, setDraftOffer] = useState<{ draft: CreateDraft; text: string } | null>(null);
+  // After Restore of a post with a picked file: the file can only come back by
+  // choosing it again, and stays kept by name until then.
+  const [draftFileAgain, setDraftFileAgain] = useState<Extract<DraftMedia, { kind: "file" }> | null>(null);
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!draftKey || !draftOpensEmpty) return;
+    const frame = requestAnimationFrame(() => {
+      const draft = readCreateDraft(browserDraftStorage(), draftKey, Date.now());
+      setDraftOffer(draft ? { draft, text: draftOfferText(draft, new Date()) } : null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [draftKey, draftOpensEmpty]);
+  const firstPickedFile = photoSet[0]?.file ?? uploadFile;
+  const draftMedia: DraftMedia | null = reuseItem
+    ? { kind: "library", id: reuseItem.id }
+    : reuseLoading && reuseMediaItemId
+      ? { kind: "library", id: reuseMediaItemId }
+      : firstPickedFile
+        ? { kind: "file", name: firstPickedFile.name, type: firstPickedFile.type }
+        : draftFileAgain;
+  const draftNow = draftToKeep({
+    caption: uploadCaption,
+    overrides: cleanPlatformOverrides(platformOverrides, uploadCaption, selectedPlatforms, placements.storyOnly),
+    platforms: selectedPlatforms,
+    media: draftMedia,
+    sending: uploadLoading,
+    savedAt: 0,
+  });
+  // Starting new work without restoring sets the offer aside; the new work is kept instead.
+  if (draftOffer && draftNow) setDraftOffer(null);
+  // A file attached ends the request to choose the kept one again.
+  if (draftFileAgain && (firstPickedFile || reuseItem || reuseLoading || preparingPick !== null)) setDraftFileAgain(null);
+  // One text value, so a render that changes nothing kept never restarts the wait.
+  const draftJson = draftNow ? JSON.stringify(draftNow) : null;
+  useEffect(() => {
+    if (!draftKey || draftJson === null) return;
+    const timer = setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      saveCreateDraft(browserDraftStorage(), draftKey, { ...(JSON.parse(draftJson) as CreateDraft), savedAt: Date.now() });
+    }, 500);
+    draftSaveTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      if (draftSaveTimerRef.current === timer) draftSaveTimerRef.current = null;
+    };
+  }, [draftKey, draftJson]);
+  function restoreDraft(draft: CreateDraft) {
+    setDraftOffer(null);
+    setUploadCaption(draft.caption);
+    const overrides = Object.fromEntries(
+      Object.entries(draft.overrides ?? {}).filter(([platform]) => connectedPlatforms.includes(platform as Platform)),
+    ) as PlatformOverrides;
+    setPlatformOverrides(Object.keys(overrides).length > 0 ? overrides : null);
+    // Only platforms still connected can be ticked; every other connected one starts unticked.
+    setDeselected(new Set(connectedPlatforms.filter((platform) => !draft.platforms.includes(platform))));
+    if (draft.media?.kind === "library") {
+      setReuseLoading(true);
+      setRestoredMediaItemId(draft.media.id);
+    } else if (draft.media?.kind === "file") {
+      setDraftFileAgain(draft.media);
+    }
+  }
+  function discardDraft() {
+    setDraftOffer(null);
+    if (draftKey) clearCreateDraft(browserDraftStorage(), draftKey);
+  }
+  /** A sent post is no longer unsent: what was kept for it goes (the form resets in the same step). */
+  function forgetDraft() {
+    if (draftSaveTimerRef.current) clearTimeout(draftSaveTimerRef.current);
+    draftSaveTimerRef.current = null;
+    setDraftFileAgain(null);
+    if (draftKey) clearCreateDraft(browserDraftStorage(), draftKey);
+  }
 
   // Roadmap Phase 2 — load the reuse target, if any. Runs once per distinct
   // `reuseMediaItemId` (a fresh navigation from the media library always
@@ -2787,6 +2891,7 @@ function CreatePostFormInner({
       setSubmittedToTikTok(tiktokSelected);
       setShowSuccess(true);
       setPostsSaved((count) => count + 1);
+      forgetDraft();
       // R38 new-customer M1: answers pressed for this post (Improve, Adapt)
       // must not land in the next one.
       captionBox.formReset();
@@ -3186,6 +3291,15 @@ function CreatePostFormInner({
     {untouchedStatus}
     <Card className="p-6">
       <form id="create-post-form" ref={formRef} onSubmit={handleUploadSubmit} className="space-y-5">
+        {draftOffer ? (
+          <DraftOffer
+            text={draftOffer.text}
+            onRestore={() => restoreDraft(draftOffer.draft)}
+            onDiscard={discardDraft}
+          />
+        ) : draftFileAgain ? (
+          <DraftOffer text={draftFileAgainText(draftFileAgain.name)} />
+        ) : null}
         {showSuccess && dispatchFailed && (
           <div ref={successRef} className="scroll-mt-24">
             <Alert variant="warning" title="Publishing didn't start">
@@ -4006,6 +4120,8 @@ export interface CreatePostFormProps {
   isMember?: boolean;
   /** 2026-11-30: see CreatePostFormInnerProps (app/posts/new/page.tsx). */
   lastPublicPostRefused?: boolean;
+  /** 2026-12-01: see CreatePostFormInnerProps (app/posts/new/page.tsx). */
+  draftUserId?: string;
 }
 
 /**
@@ -4022,6 +4138,7 @@ export function CreatePostForm({
   youtubePrivacyDefault,
   isMember,
   lastPublicPostRefused,
+  draftUserId,
 }: CreatePostFormProps) {
   return (
     <Suspense fallback={<CreatePostFormSkeleton />}>
@@ -4033,6 +4150,7 @@ export function CreatePostForm({
         youtubePrivacyDefault={youtubePrivacyDefault}
         isMember={isMember}
         lastPublicPostRefused={lastPublicPostRefused}
+        draftUserId={draftUserId}
       />
     </Suspense>
   );
