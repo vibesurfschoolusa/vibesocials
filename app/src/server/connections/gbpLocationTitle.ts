@@ -30,9 +30,12 @@ import { refreshGoogleToken, refreshGoogleTokenEarly } from "@/server/platforms/
  * - a refresh here can find the Google grant dead and flag the connection
  *   (googleTokens.ts). The owners are emailed by whoever observes that flip, so
  *   the flagged ids are returned and the sweep emails them
- *   (inngest-functions.ts), as `refresh-connection` does for its own. R25: an
- *   API 401 (or a missing scope) here flags the row the same way
- *   (flagIfTokenRejected), and is emailed the same way, once per flag;
+ *   (inngest-functions.ts), as `refresh-connection` does for its own. R25: a
+ *   401 on the title read flags the row the same way (flagIfTokenRejected),
+ *   and is emailed the same way, once per flag. Any other answer there, a 403
+ *   for a missing scope included, is logged and the title is tried again the
+ *   next day. A store code's lookup first (resolveGbpLocationName) rethrows a
+ *   token its listing found refused, which is flagged the same way;
  * - the work is bounded by a count and by a time budget, well inside one step.
  */
 

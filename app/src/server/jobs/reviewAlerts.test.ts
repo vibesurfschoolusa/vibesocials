@@ -475,7 +475,10 @@ describe("checkReviewConnections", () => {
     expect(db.connectionUpdate.mock.calls[0][0].data.metadata.reviewsSeenThrough).toBe("2026-11-09T10:00:00Z");
   });
 
-  it("skips a connection that needs reconnecting, one with no location, and one that errors; the rest continue", async () => {
+  // R72 RD item 1: a connection with no saved location is still checked (its
+  // watched locations, from the listing); with the listing down here, it reads
+  // no reviews and writes nothing.
+  it("skips a connection that needs reconnecting and one that is gone; one that errors fails; the rest continue", async () => {
     useRows([
       row({ id: "flagged", needsReconnect: true }),
       row({ id: "no-location", metadata: { locationTitle: "x" } }),
@@ -489,8 +492,9 @@ describe("checkReviewConnections", () => {
     const result = await checkReviewConnections(["flagged", "no-location", "missing", "broken", "good"], NOW);
 
     expect(fetchReviewsMock).toHaveBeenCalledTimes(2);
+    expect(listMock.mock.calls.map((call) => call[0].id)).toEqual(["no-location", "broken", "good"]);
     expect(result.alerts.map((a) => a.connectionId)).toEqual(["good"]);
-    expect(result).toMatchObject({ checked: 2, skipped: 3, failed: 1, left: 0 });
+    expect(result).toMatchObject({ checked: 3, skipped: 2, failed: 1, left: 0 });
     expect(loggerMock.warn).toHaveBeenCalled();
     // The failed one is stamped, so it goes to the back of tomorrow's queue.
     expect(db.connectionUpdate).toHaveBeenCalledTimes(1);
@@ -573,7 +577,9 @@ describe("sendReviewAlerts", () => {
     serveReviews();
   });
 
-  it("emails each owner who kept the preference on, with the key reviews/<connection>/<location>/<user>/<UTC day>", async () => {
+  // R72 RD item 2: the key names the recipient, the location and the day, not
+  // the connection, so one Google login in several workspaces can't send twice.
+  it("emails each owner who kept the preference on, with the key reviews/<user>/<location>/<UTC day>", async () => {
     db.memberFindMany.mockResolvedValue(owners("user-1"));
 
     const result = await sendWithTimers([alert()]);
@@ -587,7 +593,7 @@ describe("sendReviewAlerts", () => {
     const [params, options] = sendEmailMock.mock.calls[0];
     expect(params.to).toBe("user-1@example.com");
     expect(params.subject).toBe("1 new Google review for Surf Co");
-    expect(options).toEqual({ idempotencyKey: `reviews/conn-1/${LOCATION}/user-1/2026-11-10`, throwOnRetryable: true });
+    expect(options).toEqual({ idempotencyKey: `reviews/user-1/${LOCATION}/2026-11-10`, throwOnRetryable: true });
     expect(result).toEqual({ sent: 1, failed: 0, left: 0 });
   });
 
@@ -666,7 +672,7 @@ describe("sendReviewAlerts", () => {
     const times = [0, 0, REVIEW_ALERT_FETCH_BUDGET_MS + 1];
     const clock = () => times.shift() ?? REVIEW_ALERT_FETCH_BUDGET_MS + 1;
 
-    await sendWithTimers([alert({ connectionId: "a" }), alert({ connectionId: "b" })], clock);
+    await sendWithTimers([alert({ connectionId: "a" }), alert({ connectionId: "b", locationName: OTHER_LOCATION })], clock);
 
     expect(fetchReviewsMock).toHaveBeenCalledTimes(1);
     expect(sendEmailMock.mock.calls[1][0].html).toContain("Open Reviews to read it.");
@@ -767,7 +773,9 @@ describe("sendReviewAlerts", () => {
     useRows(ids.map((id) => row({ id })));
     db.memberFindMany.mockImplementation(async () => owners("user-1"));
 
-    const result = await sendWithTimers(ids.map((id) => alert({ connectionId: id })));
+    const result = await sendWithTimers(
+      ids.map((id, i) => alert({ connectionId: id, locationName: `accounts/1/locations/${1000 + i}` })),
+    );
 
     expect(sendEmailMock).toHaveBeenCalledTimes(REVIEW_ALERT_MAX_EMAILS_PER_RUN);
     expect(db.connectionUpdate).toHaveBeenCalledTimes(REVIEW_ALERT_MAX_EMAILS_PER_RUN);
@@ -1114,7 +1122,7 @@ describe("every watched location", () => {
 
     expect(sent).toEqual({ sent: 2, failed: 0, left: 0 });
     const keys = sendEmailMock.mock.calls.map((call) => call[1].idempotencyKey);
-    expect(keys).toEqual([`reviews/conn-1/${L(0)}/user-1/2026-11-10`, `reviews/conn-1/${L(1)}/user-1/2026-11-10`]);
+    expect(keys).toEqual([`reviews/user-1/${L(0)}/2026-11-10`, `reviews/user-1/${L(1)}/2026-11-10`]);
     const [first, second] = sendEmailMock.mock.calls.map((call) => call[0]);
     expect(first.subject).toBe("1 new Google review for Shop 0");
     expect(second.subject).toBe("2 new Google reviews for Shop 1");
@@ -1196,6 +1204,169 @@ describe("every watched location", () => {
     const seen = rows[0].metadata?.reviewsSeen as Record<string, string>;
     expect(Object.keys(seen)).toHaveLength(REVIEW_ALERT_MAX_EMAILS_PER_RUN);
     for (const i of [40, 41, 42]) expect(seen[L(i)]).toBeUndefined();
+  });
+
+  // R72 RD item 1: no saved location still checks the watched locations;
+  // only the saved-location fallback and the legacy marker pair are left out.
+  it("with no saved location checks all 3 listed, marks them on day 1, and emails a new review on day 2", async () => {
+    const rows = [row({ expiresAt: new Date(NOW.getTime() + 48 * HOUR), metadata: {} })];
+    useLiveRows(rows);
+    listMock.mockResolvedValue(listing(L(0), L(1), L(2)));
+    reviewsAt({ [L(1)]: [review("old", "2026-11-05T00:00:00Z")] });
+    db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+    const day1 = await checkReviewConnections(["conn-1"], NOW);
+    expect(fetched()).toEqual([L(0), L(1), L(2)]);
+    expect(day1.alerts).toEqual([]);
+    expect(day1).toMatchObject({ checked: 1, skipped: 0, failed: 0 });
+    expect(Object.keys(rows[0].metadata?.reviewsSeen as object).sort()).toEqual([L(0), L(1), L(2)]);
+    expect(rows[0].metadata).not.toHaveProperty("reviewsSeenThrough");
+    expect(rows[0].metadata).not.toHaveProperty("reviewsSeenFor");
+
+    const day2 = new Date(NOW.getTime() + 24 * HOUR);
+    vi.setSystemTime(day2);
+    reviewsAt({ [L(1)]: [review("new", "2026-11-11T08:00:00Z"), review("old", "2026-11-05T00:00:00Z")] });
+    const checked = await checkReviewConnections(["conn-1"], day2);
+    expect(checked.alerts.map((a) => [a.locationName, a.count])).toEqual([[L(1), 1]]);
+    vi.useRealTimers();
+    const sent = await sendWithTimers(checked.alerts);
+
+    expect(sent.sent).toBe(1);
+    expect(sendEmailMock.mock.calls[0][0].subject).toBe("1 new Google review for Shop 1");
+    expect((rows[0].metadata?.reviewsSeen as Record<string, string>)[L(1)]).toBe("2026-11-11T08:00:00Z");
+  });
+
+  it("with no saved location and the listing down, checks nothing and writes nothing", async () => {
+    useLiveRows([row({ metadata: {} })]);
+    listMock.mockResolvedValue({ ok: false, kind: "tryLater", failure: new Error("down") });
+
+    const result = await checkReviewConnections(["conn-1"], NOW);
+
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(fetchReviewsMock).not.toHaveBeenCalled();
+    expect(db.connectionUpdate).not.toHaveBeenCalled();
+    expect(result.alerts).toEqual([]);
+  });
+
+  it("with no saved location, a partial listing checks only the listed watched locations", async () => {
+    useLiveRows([row({ metadata: {} })]);
+    listMock.mockResolvedValue({ ...listing(L(0), L(1)), complete: false, unread: { access: false, failed: true } });
+
+    await checkReviewConnections(["conn-1"], NOW);
+
+    expect(fetched()).toEqual([L(0), L(1)]);
+  });
+
+  it("with no saved location, a connection that needs reconnecting is still skipped", async () => {
+    useLiveRows([row({ needsReconnect: true, metadata: {} })]);
+    listMock.mockResolvedValue(listing(L(0)));
+
+    const result = await checkReviewConnections(["conn-1"], NOW);
+
+    expect(listMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ checked: 0, skipped: 1 });
+  });
+
+  // R72 RD item 2: one Google login connected in three workspaces lists the
+  // same locations three times; a new review there is one email per owner.
+  describe("one Google login in several workspaces", () => {
+    const LINK = (ws: string, name: string) =>
+      `href="https://app.example/go?w=${ws}&amp;to=${encodeURIComponent(`/reviews?location=${encodeURIComponent(name)}`)}"`;
+
+    function useThreeWorkspaces() {
+      const rows = ["a", "b", "c"].map((k, i) =>
+        row({
+          id: `conn-${k}`,
+          workspaceId: `ws-${k}`,
+          expiresAt: new Date(NOW.getTime() + 48 * HOUR),
+          metadata: { locationName: L(i), reviewsSeen: { [L(0)]: SEEN, [L(1)]: SEEN, [L(2)]: SEEN } },
+        }),
+      );
+      useLiveRows(rows);
+      listMock.mockResolvedValue(listing(L(0), L(1), L(2)));
+      reviewsAt({ [L(1)]: [review("new", "2026-11-10T08:00:00Z")] });
+      return rows;
+    }
+
+    it("one owner of all three gets 1 email, linked to the workspace whose saved location it is, and every copy's marker moves", async () => {
+      vi.stubEnv("NEXTAUTH_URL", "https://app.example");
+      const rows = useThreeWorkspaces();
+      db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+      const { alerts } = await checkReviewConnections(["conn-a", "conn-b", "conn-c"], NOW);
+      expect(alerts.map((a) => a.connectionId)).toEqual(["conn-a", "conn-b", "conn-c"]);
+      const order: string[] = [];
+      sendEmailMock.mockImplementation(async () => void order.push("send"));
+      const update = db.connectionUpdate.getMockImplementation()!;
+      db.connectionUpdate.mockImplementation(async (args) => {
+        order.push("save");
+        return update(args);
+      });
+      vi.useRealTimers();
+      const sent = await sendWithTimers(alerts);
+
+      expect(sent).toEqual({ sent: 1, failed: 0, left: 0 });
+      expect(sendEmailMock).toHaveBeenCalledTimes(1);
+      expect(sendEmailMock.mock.calls[0][0].html).toContain(LINK("ws-b", L(1)));
+      expect(sendEmailMock.mock.calls[0][1].idempotencyKey).toBe(`reviews/user-1/${L(1)}/2026-11-10`);
+      expect(order).toEqual(["send", "save", "save", "save"]);
+      for (const r of rows) expect((r.metadata?.reviewsSeen as Record<string, string>)[L(1)]).toBe("2026-11-10T08:00:00Z");
+    });
+
+    it("with no saved location matching, the first connection in order is used", async () => {
+      vi.stubEnv("NEXTAUTH_URL", "https://app.example");
+      useLiveRows(
+        ["a", "b"].map((k) => row({ id: `conn-${k}`, workspaceId: `ws-${k}`, metadata: { locationName: L(7) } })),
+      );
+      db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+      await sendWithTimers([
+        alert({ connectionId: "conn-a", workspaceId: "ws-a", locationName: L(1) }),
+        alert({ connectionId: "conn-b", workspaceId: "ws-b", locationName: L(1) }),
+      ]);
+
+      expect(sendEmailMock).toHaveBeenCalledTimes(1);
+      expect(sendEmailMock.mock.calls[0][0].html).toContain(LINK("ws-a", L(1)));
+    });
+
+    it("a different owner in each workspace: each owner gets one, linked to their own workspace", async () => {
+      vi.stubEnv("NEXTAUTH_URL", "https://app.example");
+      useThreeWorkspaces();
+      db.memberFindMany.mockImplementation(async ({ where }: { where: { workspaceId: string } }) =>
+        owners(`owner-${where.workspaceId}`),
+      );
+
+      const { alerts } = await checkReviewConnections(["conn-a", "conn-b", "conn-c"], NOW);
+      vi.useRealTimers();
+      const sent = await sendWithTimers(alerts);
+
+      expect(sent).toEqual({ sent: 3, failed: 0, left: 0 });
+      const calls = sendEmailMock.mock.calls.map(([params, options]) => [params.to, options.idempotencyKey]);
+      expect(calls).toEqual([
+        ["owner-ws-a@example.com", `reviews/owner-ws-a/${L(1)}/2026-11-10`],
+        ["owner-ws-b@example.com", `reviews/owner-ws-b/${L(1)}/2026-11-10`],
+        ["owner-ws-c@example.com", `reviews/owner-ws-c/${L(1)}/2026-11-10`],
+      ]);
+      for (const [index, ws] of ["ws-a", "ws-b", "ws-c"].entries()) {
+        expect(sendEmailMock.mock.calls[index][0].html).toContain(LINK(ws, L(1)));
+      }
+    });
+
+    it(`the ${REVIEW_ALERT_MAX_EMAILS_PER_RUN}-email cap counts only real sends, never the copies`, async () => {
+      useLiveRows([
+        ...["a", "b", "c"].map((k) => row({ id: `conn-${k}`, workspaceId: `ws-${k}`, metadata: { locationName: L(500) } })),
+        row({ metadata: { locationName: L(0) } }),
+      ]);
+      db.memberFindMany.mockImplementation(async () => owners("user-1"));
+      const copies = ["a", "b", "c"].map((k) =>
+        alert({ connectionId: `conn-${k}`, workspaceId: `ws-${k}`, locationName: L(500) }),
+      );
+      const others = Array.from({ length: REVIEW_ALERT_MAX_EMAILS_PER_RUN - 1 }, (_, i) => alert({ locationName: L(i) }));
+
+      const result = await sendWithTimers([...copies, ...others]);
+
+      expect(result).toEqual({ sent: REVIEW_ALERT_MAX_EMAILS_PER_RUN, failed: 0, left: 0 });
+    });
   });
 
   it("the check's output carries no review text and no email address", async () => {

@@ -352,7 +352,7 @@ export interface ReviewCheckResult {
   alerts: ReviewAlert[];
   /** Connections Google was asked about (or whose token refresh was tried). */
   checked: number;
-  /** Connections not asked: gone, needing reconnection, or no location chosen. */
+  /** Connections not asked: gone, or needing reconnection. */
   skipped: number;
   /** Checked connections whose check failed, wholly or at some location; retried the next day. */
   failed: number;
@@ -386,18 +386,21 @@ interface CheckTarget {
  * count's rule). When the listing fails (or runs past `limit.deadline`), the
  * saved location alone, and the saved location first when a listing that
  * missed some accounts doesn't name it, so an outage never stops its email;
- * in both, only when the stored list watches it (none: all). An expired token
- * is thrown, for the caller's one refresh.
+ * in both, only when the stored list watches it (none: all). With no saved
+ * location (`saved` null) there is no such fallback: a failed listing checks
+ * nothing (R72 RD item 1: the waiting count still counts these locations, so
+ * the email covers them too). An expired token is thrown, for the caller's one
+ * refresh.
  */
 async function locationsToCheck(
   row: SocialConnection,
   metadata: Record<string, unknown>,
-  saved: string,
+  saved: string | null,
   limit: { deadline: number; now: () => number },
 ): Promise<CheckTarget[]> {
   const watched = watchedLocationsSetting(metadata);
-  const savedWatched = watched === null || watched.includes(saved);
-  const savedTarget: CheckTarget = { locationName: saved, savedAs: saved };
+  const savedWatched = saved !== null && (watched === null || watched.includes(saved));
+  const savedTarget: CheckTarget | null = saved === null ? null : { locationName: saved, savedAs: saved };
   let listing: Awaited<ReturnType<typeof listGbpLocationsWithToken>> | null;
   try {
     listing = await listGbpLocationsWithToken(
@@ -414,18 +417,22 @@ async function locationsToCheck(
       connectionId: row.id,
       savedWatched,
     });
-    return savedWatched ? [savedTarget] : [];
+    return savedWatched && savedTarget ? [savedTarget] : [];
   }
 
-  const savedListed = savedLocationIn(listing.locations, saved)?.resourceName ?? null;
+  const savedListed = saved === null ? null : (savedLocationIn(listing.locations, saved)?.resourceName ?? null);
   const titles = new Map(listing.locations.map((location) => [location.resourceName, location.title]));
   const targets: CheckTarget[] = savedFirstWhenOver(watchedLocationNames(metadata, listing.locations), savedListed).map(
     (name) => {
       const title = titles.get(name);
-      return { locationName: name, ...(name === savedListed ? { savedAs: saved } : {}), ...(title ? { title } : {}) };
+      return {
+        locationName: name,
+        ...(saved !== null && name === savedListed ? { savedAs: saved } : {}),
+        ...(title ? { title } : {}),
+      };
     },
   );
-  if (!savedListed && !listing.complete && savedWatched) targets.unshift(savedTarget);
+  if (!savedListed && !listing.complete && savedWatched && savedTarget) targets.unshift(savedTarget);
   return targets.slice(0, WAITING_LOCATIONS_MAX);
 }
 
@@ -463,11 +470,11 @@ export async function checkReviewConnections(
     }
     const metadata = metadataOf(connection);
     const saved = nonEmptyString(metadata.locationName);
-    if (connection.needsReconnect || !saved) {
+    if (connection.needsReconnect) {
       result.skipped++;
       logger.warn("[reviews] Skipped a Google connection in the review check", {
         connectionId: id,
-        reason: connection.needsReconnect ? "needs_reconnect" : "no_location",
+        reason: "needs_reconnect",
       });
       continue;
     }
@@ -618,6 +625,52 @@ async function loadExcerpts(
   }
 }
 
+/** One alert of a location, read for the send: its connection and the owners to email. */
+interface ReadyAlert {
+  alert: ReviewAlert;
+  connection: SocialConnection & { workspace: { name: string } & BillingFields };
+  recipients: Array<{ userId: string; user: { email: string } }>;
+  /** The alert's location is its connection's saved one. */
+  saved: boolean;
+}
+
+/**
+ * Reads one alert's connection and the owners to email. Null when the location
+ * is gone or no longer watched since the check (not emailed, marker unchanged),
+ * or when the read failed (marker unchanged: the same reviews are found again
+ * tomorrow).
+ */
+async function readAlert(alert: ReviewAlert, now: Date): Promise<ReadyAlert | null> {
+  try {
+    const connection = await prisma.socialConnection.findUnique({
+      where: { id: alert.connectionId },
+      // P1: the plan columns too, only with billing on.
+      include: { workspace: { select: { name: true, ...billingFieldsSelect() } } },
+    });
+    if (!connection || !stillWatched(metadataOf(connection), alert.locationName, alert.watched)) {
+      logger.warn("[reviews] Location gone or no longer watched since the check; not emailed", {
+        connectionId: alert.connectionId,
+      });
+      return null;
+    }
+    const recipients = planIncludes(connection.workspace, "reviewAlerts", process.env, now)
+      ? await prisma.workspaceMember.findMany({
+          where: { workspaceId: alert.workspaceId, role: "owner", user: { notifyNewReviews: true } },
+          select: { userId: true, user: { select: { email: true } } },
+          orderBy: { userId: "asc" },
+        })
+      : [];
+    const saved = isSavedLocation(metadataOf(connection), alert.locationName, alert.savedAs);
+    return { alert, connection, recipients, saved };
+  } catch (error) {
+    logger.error("[reviews] Couldn't read a listing or its owners; carrying on", {
+      error,
+      connectionId: alert.connectionId,
+    });
+    return null;
+  }
+}
+
 /**
  * Emails each alert's workspace owners who kept `notifyNewReviews` on, one send
  * every REVIEW_ALERT_SEND_INTERVAL_MS, then saves that listing's marker. A
@@ -628,6 +681,16 @@ async function loadExcerpts(
  * watched any more since the check is skipped. Each location's email has its
  * own title, link and idempotency key, so two locations' emails on one day are
  * not dropped as repeats.
+ *
+ * R72 RD item 2: one Google login connected in several workspaces lists the
+ * same locations in each, so the check returns one alert per connection for a
+ * location. The alerts are taken a location at a time, and an owner gets ONE
+ * email for it: from the connection whose saved location it is, else the first
+ * in order, so the link opens the workspace the location belongs to. The
+ * copies are dropped before the cap is counted, the key is (owner, location,
+ * day) so a re-run sends no copy either, and every copy's marker moves after
+ * the one send was attempted.
+ *
  * P1: a workspace whose plan does not include the email gets none, and its
  * marker still moves, so choosing Growth later sends no backlog.
  */
@@ -643,41 +706,33 @@ export async function sendReviewAlerts(
   let failed = 0;
   let attempts = 0;
   let first = true;
+  let done = 0;
 
-  for (let index = 0; index < alerts.length; index++) {
-    const alert = alerts[index];
-    let connection: (SocialConnection & { workspace: { name: string } & BillingFields }) | null;
-    let recipients: Array<{ userId: string; user: { email: string } }>;
-    try {
-      connection = await prisma.socialConnection.findUnique({
-        where: { id: alert.connectionId },
-        // P1: the plan columns too, only with billing on.
-        include: { workspace: { select: { name: true, ...billingFieldsSelect() } } },
-      });
-      if (!connection || !stillWatched(metadataOf(connection), alert.locationName, alert.watched)) {
-        logger.warn("[reviews] Location gone or no longer watched since the check; not emailed", {
-          connectionId: alert.connectionId,
-        });
-        continue;
-      }
-      recipients = planIncludes(connection.workspace, "reviewAlerts", process.env, now)
-        ? await prisma.workspaceMember.findMany({
-            where: { workspaceId: alert.workspaceId, role: "owner", user: { notifyNewReviews: true } },
-            select: { userId: true, user: { select: { email: true } } },
-            orderBy: { userId: "asc" },
-          })
-        : [];
-    } catch (error) {
-      // Marker unchanged: the same reviews are found again tomorrow.
-      logger.error("[reviews] Couldn't read a listing or its owners; carrying on", {
-        error,
-        connectionId: alert.connectionId,
-      });
-      continue;
+  const byLocation = new Map<string, ReviewAlert[]>();
+  for (const alert of alerts) {
+    const group = byLocation.get(alert.locationName);
+    if (group) group.push(alert);
+    else byLocation.set(alert.locationName, [alert]);
+  }
+
+  for (const group of byLocation.values()) {
+    const ready: ReadyAlert[] = [];
+    for (const alert of group) {
+      const read = await readAlert(alert, now);
+      if (read) ready.push(read);
     }
 
-    if (attempts > 0 && attempts + recipients.length > REVIEW_ALERT_MAX_EMAILS_PER_RUN) {
-      const left = alerts.length - index;
+    // Each owner's one email for this location: a saved location's alert wins over the first.
+    const chosen = new Map<string, number>();
+    ready.forEach((item, index) => {
+      for (const recipient of item.recipients) {
+        const current = chosen.get(recipient.userId);
+        if (current === undefined || (item.saved && !ready[current].saved)) chosen.set(recipient.userId, index);
+      }
+    });
+
+    if (attempts > 0 && attempts + chosen.size > REVIEW_ALERT_MAX_EMAILS_PER_RUN) {
+      const left = alerts.length - done;
       logger.warn("[reviews] New review email cap reached; the rest are sent tomorrow", {
         cap: REVIEW_ALERT_MAX_EMAILS_PER_RUN,
         left,
@@ -685,7 +740,10 @@ export async function sendReviewAlerts(
       return { sent, failed, left };
     }
 
-    if (recipients.length > 0) {
+    for (const [index, { alert, connection, recipients }] of ready.entries()) {
+      const mine = recipients.filter((recipient) => chosen.get(recipient.userId) === index);
+      if (mine.length === 0) continue;
+
       const excerpts =
         clock() - startedAt <= REVIEW_ALERT_FETCH_BUDGET_MS ? await loadExcerpts(connection, alert) : null;
       const metadata = metadataOf(connection);
@@ -701,7 +759,7 @@ export async function sendReviewAlerts(
         appBaseUrl,
       });
 
-      for (const recipient of recipients) {
+      for (const recipient of mine) {
         if (!first) await sleep(REVIEW_ALERT_SEND_INTERVAL_MS);
         first = false;
         attempts++;
@@ -710,7 +768,7 @@ export async function sendReviewAlerts(
           sendEmail(
             { to: recipient.user.email, ...email },
             {
-              idempotencyKey: `reviews/${alert.connectionId}/${alert.locationName}/${recipient.userId}/${day}`,
+              idempotencyKey: `reviews/${recipient.userId}/${alert.locationName}/${day}`,
               throwOnRetryable: true,
             },
           );
@@ -734,21 +792,24 @@ export async function sendReviewAlerts(
       }
     }
 
-    try {
-      await saveReviewMarkerIfUnchanged(
-        alert.connectionId,
-        alert.locationName,
-        { seenThrough: alert.seenThrough, checkedAt: now },
-        alert.savedAs,
-        alert.watched,
-      );
-    } catch (error) {
-      // Tomorrow's key differs, so these reviews may be emailed once more.
-      logger.error("[reviews] Couldn't save a location's review marker", {
-        error,
-        connectionId: alert.connectionId,
-      });
+    for (const { alert } of ready) {
+      try {
+        await saveReviewMarkerIfUnchanged(
+          alert.connectionId,
+          alert.locationName,
+          { seenThrough: alert.seenThrough, checkedAt: now },
+          alert.savedAs,
+          alert.watched,
+        );
+      } catch (error) {
+        // Tomorrow's key differs, so these reviews may be emailed once more.
+        logger.error("[reviews] Couldn't save a location's review marker", {
+          error,
+          connectionId: alert.connectionId,
+        });
+      }
     }
+    done += group.length;
   }
 
   return { sent, failed, left: 0 };
