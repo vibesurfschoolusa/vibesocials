@@ -646,7 +646,9 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
             <span className="text-sm text-foreground">Email me when a new Google review arrives</span>
           </label>
           <p className="text-sm text-muted-foreground">
-            Sent to workspace owners, once a day, on days when the Google listing gets new reviews.
+            Sent to workspace owners: one email per location, on days that location gets new reviews.
+            Which locations are checked follows &quot;Watch reviews at&quot; under Connections, and at
+            most 10 are counted and emailed.
           </p>
           {planNotes.reviewAlerts ? <p className="text-sm text-muted-foreground">{planNotes.reviewAlerts}</p> : null}
           <label className="mt-3 flex items-center gap-2">

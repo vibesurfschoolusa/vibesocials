@@ -300,6 +300,17 @@ describe("SettingsForm — what the plan leaves out", () => {
   });
 });
 
+// R72 RC5: the review-email toggle says what decides the locations and how often.
+describe("SettingsForm: the new-review email line", () => {
+  it("says one email per location on days it gets new reviews, follows Watch reviews at, and the cap", () => {
+    const html = renderToStaticMarkup(createElement(SettingsForm, { workspaceId: "ws-1", settings: SETTINGS, role: "owner" }));
+    expect(html).toContain(
+      "Sent to workspace owners: one email per location, on days that location gets new reviews. Which locations are checked follows &quot;Watch reviews at&quot; under Connections, and at most 10 are counted and emailed.",
+    );
+    expect(html).not.toContain("once a day, on days when the Google listing gets new reviews");
+  });
+});
+
 // P1 fix round 2: the monthly report toggle's line on Starter.
 describe("SettingsForm — the monthly report email and the plan", () => {
   const LINE = "The monthly report email is part of the Growth and Pro plans.";

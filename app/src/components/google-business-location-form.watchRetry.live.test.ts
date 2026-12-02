@@ -55,9 +55,10 @@ beforeEach(() => {
   const made = makeDocument();
   container = made.container;
   // The fake page has no <select> options; React reads them when a select mounts.
-  const create = made.doc.createElement.bind(made.doc);
-  (made.doc as unknown as { createElement: (tag: string) => FakeNode }).createElement = (tag: string) => {
-    const node = create(tag) as FakeNode;
+  const fakeDoc = made.doc as unknown as { createElement: (tag: string) => FakeNode };
+  const create = fakeDoc.createElement.bind(fakeDoc);
+  fakeDoc.createElement = (tag: string) => {
+    const node = create(tag);
     if (tag.toLowerCase() === "select") (node as unknown as { options: unknown[] }).options = [];
     return node;
   };

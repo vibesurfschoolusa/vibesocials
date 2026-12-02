@@ -54,6 +54,15 @@ describe("Privacy: post numbers read back from the platforms", () => {
   });
 });
 
+// R72 RC6: the daily review check covers the watched locations, not "the listing".
+describe("Privacy: the daily review check", () => {
+  it("says it covers each location you watch, by default every location the Google login lists", () => {
+    expect(text()).toContain(
+      "Once a day we also check each location you watch (by default every location your Google login lists) for new reviews, to email you about them;",
+    );
+  });
+});
+
 describe("Privacy: the Google listing's numbers", () => {
   it("names the daily numbers read", () => {
     expect(text()).toContain(
