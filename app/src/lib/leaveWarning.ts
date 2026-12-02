@@ -99,18 +99,25 @@ function isGuardEntry(state: unknown): boolean {
   return typeof state === "object" && state !== null && (state as Record<string, unknown>)[GUARD_KEY] === true;
 }
 
-function pathOf(href: string): string {
+/** The page an address shows (origin, path and query): a #fragment is still the same page. */
+function addressOf(href: string): string {
   try {
-    return new URL(href).pathname;
+    const url = new URL(href);
+    return url.origin + url.pathname + url.search;
   } catch {
-    return href;
+    const hash = href.indexOf("#");
+    return hash < 0 ? href : href.slice(0, hash);
   }
 }
 
-/** The page an address shows: a #section is still the same page. */
-function addressOf(href: string): string {
-  const hash = href.indexOf("#");
-  return hash < 0 ? href : href.slice(0, hash);
+/**
+ * The history the guard may use for Back, or undefined when it can't push,
+ * step back or hear popstate (an old or embedded browser, a test's window).
+ */
+function backHandlingHistory(win: GuardWindow, history: GuardHistory | undefined): GuardHistory | undefined {
+  if (!history || typeof history.pushState !== "function" || typeof history.back !== "function") return undefined;
+  if (typeof win.addEventListener !== "function" || typeof win.removeEventListener !== "function") return undefined;
+  return history;
 }
 
 /**
@@ -173,8 +180,10 @@ export function installLeaveGuard(
   win: GuardWindow,
   doc: GuardDocument,
   message: string,
-  history?: GuardHistory,
+  maybeHistory?: GuardHistory,
 ): (why?: LeaveGuardRemoval) => void {
+  // Back handling only where the history can take it; close, reload and links are guarded regardless.
+  const history = backHandlingHistory(win, maybeHistory);
   let phase: "on" | "off" | "gone" = "off";
   // The person (or the app, through confirmLeaveIfUnsent) chose to leave: no
   // guard entry is used up, since the history is theirs now.
@@ -185,7 +194,6 @@ export function installLeaveGuard(
   let guardHref = win.location.href;
   let guardState: object | null = null;
   let backWait: ReturnType<typeof setTimeout> | null = null;
-  const installedPath = pathOf(win.location.href);
 
   const onBeforeUnload = (event: Event) => {
     event.preventDefault();
@@ -218,8 +226,9 @@ export function installLeaveGuard(
       pushGuardEntry(history);
       return;
     }
-    // Forward into a guard entry of this page is no leave.
-    if (isGuardEntry(history.state)) return;
+    // Forward into a guard entry of this page is no leave, and nor is a
+    // #fragment link (Skip to content) or a step between such entries.
+    if (isGuardEntry(history.state) || win.location.href !== guardHref) return;
     event.stopImmediatePropagation();
     if (win.confirm(message)) {
       leaveByBack(history);
@@ -227,9 +236,11 @@ export function installLeaveGuard(
     }
     pushGuardEntry(history);
   };
-  // The popstate of the person's confirmed Back: it landed, so nothing to put back.
+  // The popstate of the person's confirmed Back. Landing on another page is
+  // the leave they chose; still on this page, the work is too, so the guard is.
   const onBackLanded = () => {
     clearBackWait();
+    if (addressOf(win.location.href) === addressOf(guardHref)) restore();
   };
 
   function pushGuardEntry(h: GuardHistory) {
@@ -274,12 +285,18 @@ export function installLeaveGuard(
     backWait = setTimeout(() => {
       // back() went nowhere: the work is still here, so the guard is too.
       clearBackWait();
-      leaving = false;
-      attach();
-      pushGuardEntry(h);
+      restore();
     }, BACK_WAIT_MS);
     // Off the guard entry is still this page; one more step is where they meant to go.
     h.back();
+  }
+  /** Puts this guard back up, with a guard entry on top if the current entry has none (Next's replaceState can drop the flag). */
+  function restore() {
+    leaving = false;
+    attach();
+    if (history && historyArmed && !isGuardEntry(history.state) && addressOf(win.location.href) === addressOf(guardHref)) {
+      pushGuardEntry(history);
+    }
   }
   function clearBackWait() {
     if (backWait !== null) clearTimeout(backWait);
@@ -305,7 +322,7 @@ export function installLeaveGuard(
     phase = "gone";
     disarmedGuards.delete(handle);
     if (!history || !historyArmed || leaving || why !== "cleared") return;
-    if (!isGuardEntry(history.state) || pathOf(win.location.href) !== installedPath) return;
+    if (!isGuardEntry(history.state) || addressOf(win.location.href) !== addressOf(guardHref)) return;
     consumeGuardEntry(history);
   }
 
@@ -317,12 +334,7 @@ export function installLeaveGuard(
       detach();
     },
     rearm: () => {
-      if (phase !== "off") return;
-      leaving = false;
-      attach();
-      if (history && historyArmed && !isGuardEntry(history.state) && addressOf(win.location.href) === addressOf(guardHref)) {
-        pushGuardEntry(history);
-      }
+      if (phase === "off") restore();
     },
   };
 
