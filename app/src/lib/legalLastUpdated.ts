@@ -55,7 +55,7 @@ export function billingOnLastUpdated(
  * 2026-11-20 (R46 pages-a L7): TikTok names only video.publish, the scope the app asks for.
  * 2026-11-20 (R52 pages-a L6): section 1 lists the time zone the browser sends, for times in the app and emails.
  */
-export const PRIVACY_LAST_UPDATED = "November 20, 2026";
+export const PRIVACY_LAST_UPDATED = "December 1, 2026";
 
 /**
  * The privacy policy's "Last updated": the latest of its own date, the shared
