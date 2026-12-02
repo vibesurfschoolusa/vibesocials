@@ -1,12 +1,12 @@
 import type { SocialConnection } from "@prisma/client";
 
 import { assertOk } from "@/lib/assertOk";
-import { GBP_ACCESS_REFUSED_TEXT, googleSetupRefusedMessage } from "@/lib/publishFailureText";
+import { GBP_ACCESS_REFUSED_TEXT, asStorageReadFailure, googleSetupRefusedMessage } from "@/lib/publishFailureText";
 import { googleFailureKind, googlePublish403, isExpiredTokenRejection, withGoogleTokenRetry } from "@/server/googleFailure";
 import { prisma } from "@/lib/db";
 import { resolveGooglePostMetadata } from "@/lib/googlePostOptions";
 import { blobLogRef } from "@/lib/blobKey";
-import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit, fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
 import { trackedGoogleButtonUrl } from "@/lib/trackingTags";
 import { truncateGraphemesAtWord } from "@/lib/truncate";
@@ -14,6 +14,7 @@ import { truncateGraphemesAtWord } from "@/lib/truncate";
 import { connectionTokenChangedError, flagRejectedToken } from "./connectionHealth";
 import { refreshConnectionToken } from "./connectionRefresh";
 import { resolveGbpLocationName } from "./gbpLocation";
+import { BLOB_READ_FAILED_CODE } from "./largeUpload";
 import { refreshGoogleToken, refreshGoogleTokenEarly } from "./googleTokens";
 import { commitRequest, readCommitBody, requireCommitId } from "./commitCall";
 import { budgetedTimeout } from "./publishBudget";
@@ -58,8 +59,26 @@ const GBP_TEXT_REFUSED_TEXT =
 // R72 RD item 5: on 30 Nov Google refused a video that met every limit, so the
 // limits are named as what Google takes, not as the cause, and the text says
 // what to do when the video fits.
+// 2 Dec 2026: the cause of that refusal. The video went as `sourceUrl` (our
+// Blob link), and Google fetches a link only up to 25 MiB: its 400 on the
+// retry read "Media fetch response bytes too large (max: 26214400B)" for a
+// 43.9 MB, 24.8 s video. Google's 75 MB limit is for an uploaded file, so every
+// video is now uploaded as bytes (uploadVideo), and this text is accurate again.
 const GBP_VIDEO_REFUSED_TEXT =
   "Google didn't accept this video for your Business Profile, so nothing was posted there. Google takes videos up to 30 seconds and 75 MB, at 720p or higher. If yours fits, press Retry; if it fails again, post it as a photo or skip Google for this post.";
+
+/** Google's video limit, read as MiB so a video Google accepts is never blocked. */
+const GBP_VIDEO_MAX_BYTES = 75 * 1024 * 1024;
+
+/** A video over {@link GBP_VIDEO_MAX_BYTES}, refused before Google is called. */
+function gbpVideoTooLargeText(bytes: number): string {
+  // Rounded up, so a video just over the limit never reads "75 MB".
+  const mb = Math.ceil((bytes / (1024 * 1024)) * 10) / 10;
+  return `Google takes videos up to 75 MB; this one is ${mb} MB, so nothing was posted to Google. Use a shorter or smaller video, or skip Google for this post.`;
+}
+
+/** The storage download and the byte upload each move the whole file. */
+const GBP_VIDEO_TRANSFER_TIMEOUT_MS = 120_000;
 
 /** The code a row is flagged with when Google refuses its token on a post (an API 401). */
 const GBP_RECONNECT_CODE = "GBP_RECONNECT_REQUIRED";
@@ -111,8 +130,20 @@ async function sendWithFreshToken(
   deadline: number | undefined,
   send: (accessToken: string) => Promise<Response>,
 ): Promise<Response> {
+  return (await sendWithFreshTokenOn(connection, deadline, send)).response;
+}
+
+/**
+ * {@link sendWithFreshToken}, also handing back the connection it last sent
+ * with, so a video's later steps use the token a refresh just renewed.
+ */
+async function sendWithFreshTokenOn(
+  connection: SocialConnection,
+  deadline: number | undefined,
+  send: (accessToken: string) => Promise<Response>,
+): Promise<{ response: Response; connection: SocialConnection }> {
   const response = await send(connection.accessToken ?? "");
-  if (response.status !== 401) return response;
+  if (response.status !== 401) return { response, connection };
   if (!isExpiredTokenRejection({ status: 401 }, { expiresAt: connection.expiresAt })) await throwGbpReconnect(connection);
   void response.body?.cancel().catch(() => {});
   const renewed = await refreshConnectionToken(
@@ -122,7 +153,107 @@ async function sendWithFreshToken(
   );
   const again = await send(renewed.accessToken ?? "");
   if (again.status === 401) await throwGbpReconnect(renewed);
-  return again;
+  return { response: again, connection: renewed };
+}
+
+/**
+ * A failed answer from startUpload or the byte upload. Nothing a customer can
+ * see exists yet, so these are ordinary failures, never PUBLISH_UNCONFIRMED: a
+ * 429 is RATE_LIMITED, a 5xx keeps its status (retried in-step), a 403 reads
+ * as the media create's, any other 4xx is the video refusal. assertOk logs
+ * Google's error body, which is how the 2 Dec cause was found.
+ */
+async function assertUploadStepOk(response: Response, failure: { code: string; prefix: string }): Promise<void> {
+  const limited = await classifyRateLimit("google_business_profile", response);
+  if (limited) throw limited;
+  const forbidden = await forbiddenText(response);
+  await assertOk(response, failure).catch((error: Error & { status?: number }) => {
+    if (error.status !== undefined && error.status >= 400 && error.status < 500) error.message = GBP_VIDEO_REFUSED_TEXT;
+    if (forbidden) error.message = forbidden;
+    throw error;
+  });
+}
+
+function videoTooLargeError(bytes: number): Error & { code: string } {
+  return Object.assign(new Error(gbpVideoTooLargeText(bytes)), { code: "GBP_VIDEO_TOO_LARGE" });
+}
+
+/**
+ * Google's upload, steps 1 and 2 (developers.google.com/my-business/content/upload-photos,
+ * read 2 Dec 2026): the video is read from storage, a data reference is
+ * started, and the bytes are uploaded to it. Neither step creates anything a
+ * customer can see, so a failure here is safe to retry. Storage is read first,
+ * so a video too large or unreadable never reaches Google. Returns the
+ * reference for the media create and the connection to send it with.
+ */
+async function uploadVideo(
+  connection: SocialConnection,
+  locationName: string,
+  mediaItem: PublishContext["mediaItem"],
+  deadline: number | undefined,
+): Promise<{ resourceName: string; connection: SocialConnection }> {
+  const recorded = typeof mediaItem.sizeBytes === "number" && mediaItem.sizeBytes > 0 ? mediaItem.sizeBytes : null;
+  if (recorded !== null && recorded > GBP_VIDEO_MAX_BYTES) throw videoTooLargeError(recorded);
+
+  // fetchWithTimeout's own limit stops at the headers; the signal bounds the body.
+  const downloadTimeoutMs = budgetedTimeout(GBP_VIDEO_TRANSFER_TIMEOUT_MS, deadline);
+  const download = await fetchWithTimeout(
+    mediaItem.storageLocation,
+    { signal: AbortSignal.timeout(downloadTimeoutMs) },
+    downloadTimeoutMs,
+  );
+  await assertOk(download, { code: BLOB_READ_FAILED_CODE, prefix: "Failed to fetch video from storage" }).catch(
+    (error: unknown) => {
+      throw asStorageReadFailure(error, "video");
+    },
+  );
+  const bytes = Buffer.from(await download.arrayBuffer());
+  if (bytes.byteLength > GBP_VIDEO_MAX_BYTES) throw videoTooLargeError(bytes.byteLength);
+
+  console.log("[GBP] Uploading the video to Google", {
+    storageLocation: blobLogRef(mediaItem.storageLocation),
+    sizeBytes: bytes.byteLength,
+  });
+
+  const started = await sendWithFreshTokenOn(connection, deadline, (token) =>
+    fetchWithinLimit(
+      `https://mybusiness.googleapis.com/v4/${locationName}/media:startUpload`,
+      { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+      budgetedTimeout(DEFAULT_FETCH_TIMEOUT_MS, deadline),
+    ),
+  );
+  await assertUploadStepOk(started.response, {
+    code: "GBP_START_UPLOAD_FAILED",
+    prefix: "Failed to start the video upload to Google Business Profile",
+  });
+  const ref = (await started.response.json().catch(() => null)) as { resourceName?: unknown } | null;
+  const resourceName = ref?.resourceName;
+  if (typeof resourceName !== "string" || !resourceName) {
+    throw Object.assign(
+      new Error("Google didn't start the video upload, so nothing was posted there. Try again later."),
+      { code: "GBP_START_UPLOAD_FAILED" },
+    );
+  }
+
+  const uploaded = await sendWithFreshTokenOn(started.connection, deadline, (token) =>
+    fetchWithinLimit(
+      `https://mybusiness.googleapis.com/upload/v1/media/${resourceName}?upload_type=media`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": mediaItem.mimeType },
+        body: bytes,
+      },
+      budgetedTimeout(GBP_VIDEO_TRANSFER_TIMEOUT_MS, deadline),
+    ),
+  );
+  await assertUploadStepOk(uploaded.response, {
+    code: "GBP_UPLOAD_VIDEO_FAILED",
+    prefix: "Failed to upload the video to Google Business Profile",
+  });
+  // Only the 2xx matters; release the connection.
+  void uploaded.response.body?.cancel().catch(() => {});
+
+  return { resourceName, connection: uploaded.connection };
 }
 
 export const googleBusinessProfileClient: PlatformClient = {
@@ -179,20 +310,25 @@ export const googleBusinessProfileClient: PlatformClient = {
           },
           refused: GBP_PHOTO_REFUSED_TEXT,
         }
-      : {
-          url: `https://mybusiness.googleapis.com/v4/${locationName}/media`,
-          body: {
-            mediaFormat: "VIDEO",
-            sourceUrl: mediaItem.storageLocation, // Public Vercel Blob URL
-            // ADDITIONAL, not COVER, to avoid COVER's strict aspect ratio.
-            locationAssociation: { category: "ADDITIONAL" },
-          },
-          failure: {
-            code: "GBP_CREATE_MEDIA_FAILED",
-            prefix: "Failed to create media item in Google Business Profile",
-          },
-          refused: GBP_VIDEO_REFUSED_TEXT,
-        };
+      : await (async () => {
+          // Bytes, never a link: Google fetches a link only up to 25 MiB (2 Dec).
+          const upload = await uploadVideo(socialConnection, locationName, mediaItem, deadline);
+          socialConnection = upload.connection;
+          return {
+            url: `https://mybusiness.googleapis.com/v4/${locationName}/media`,
+            body: {
+              mediaFormat: "VIDEO",
+              // ADDITIONAL, not COVER, to avoid COVER's strict aspect ratio.
+              locationAssociation: { category: "ADDITIONAL" },
+              dataRef: { resourceName: upload.resourceName },
+            },
+            failure: {
+              code: "GBP_CREATE_MEDIA_FAILED",
+              prefix: "Failed to create media item in Google Business Profile",
+            },
+            refused: GBP_VIDEO_REFUSED_TEXT,
+          };
+        })();
 
     const createRes = await sendWithFreshToken(socialConnection, deadline, (token) =>
       commitRequest("google_business_profile", () =>

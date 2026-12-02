@@ -153,6 +153,19 @@ describe("googleBusinessProfileClient.publishVideo — what is posted", () => {
   }
   const sentBody = (fetchMock: ReturnType<typeof stubAny>) =>
     JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as Record<string, unknown>;
+  // 2 Dec 2026: a video is read from storage and uploaded as bytes first
+  // (googleBusinessProfileClient.videoUpload.test.ts); `create` answers the media create.
+  function stubVideo(create: () => Response) {
+    const fetchMock = vi.fn<typeof fetch>((input) => {
+      const url = String(input);
+      if (url.startsWith("https://blob.example.com/")) return Promise.resolve(new Response(new Uint8Array(16)));
+      if (url.endsWith("/media:startUpload")) return Promise.resolve(Response.json({ resourceName: "ref-1" }));
+      if (url.includes("/upload/v1/media/")) return Promise.resolve(Response.json({}));
+      return Promise.resolve(create());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
 
   it("posts a photo with the caption as a STANDARD post", async () => {
     const fetchMock = stubAny(
@@ -199,7 +212,7 @@ describe("googleBusinessProfileClient.publishVideo — what is posted", () => {
   });
 
   it("still adds a video to the gallery (posts take photos only)", async () => {
-    const fetchMock = stubAny(() => new Response(JSON.stringify({ name: "accounts/111/locations/999/media/v1" })));
+    const fetchMock = stubVideo(() => new Response(JSON.stringify({ name: "accounts/111/locations/999/media/v1" })));
     const base = makeContext();
 
     await expect(
@@ -209,11 +222,12 @@ describe("googleBusinessProfileClient.publishVideo — what is posted", () => {
       }),
     ).resolves.toEqual({ externalPostId: "accounts/111/locations/999/media/v1" });
 
-    expect(String(fetchMock.mock.calls[0][0])).toBe(MEDIA_URL);
-    expect(sentBody(fetchMock)).toEqual({
+    const create = fetchMock.mock.calls.at(-1)!;
+    expect(String(create[0])).toBe(MEDIA_URL);
+    expect(JSON.parse(String(create[1]?.body))).toEqual({
       mediaFormat: "VIDEO",
-      sourceUrl: "https://blob.example.com/clip.mp4",
       locationAssociation: { category: "ADDITIONAL" },
+      dataRef: { resourceName: "ref-1" },
     });
   });
 
@@ -238,7 +252,7 @@ describe("googleBusinessProfileClient.publishVideo — what is posted", () => {
   });
 
   it("a video Google refuses with 400 says what Google accepts, keeping the code and status", async () => {
-    stubAny(() => new Response(JSON.stringify({ error: { code: 400, status: "INVALID_ARGUMENT" } }), { status: 400 }));
+    stubVideo(() =>new Response(JSON.stringify({ error: { code: 400, status: "INVALID_ARGUMENT" } }), { status: 400 }));
     const base = makeContext();
 
     const error = await failure(
@@ -260,7 +274,7 @@ describe("googleBusinessProfileClient.publishVideo — what is posted", () => {
   });
 
   it("keeps GBP_CREATE_MEDIA_FAILED for a refused video", async () => {
-    stubAny(() => new Response("denied", { status: 403 }));
+    stubVideo(() =>new Response("denied", { status: 403 }));
     const base = makeContext();
 
     const error = await failure(
@@ -946,7 +960,14 @@ describe("googleBusinessProfileClient.publishVideo — post options and the work
 
   it("a video ignores the options and the default (it goes to the gallery, not a post)", async () => {
     workspaceFindUniqueMock.mockResolvedValueOnce({ googleButtonType: "BOOK", googleButtonUrl: "https://e.com/book" });
-    const fetchMock = stubOk();
+    // 2 Dec 2026: storage, startUpload and the byte upload come before the media create.
+    const fetchMock = vi.fn<typeof fetch>((input) => {
+      const url = String(input);
+      if (url.startsWith("https://blob.example.com/")) return Promise.resolve(new Response(new Uint8Array(16)));
+      if (url.endsWith("/media:startUpload")) return Promise.resolve(Response.json({ resourceName: "ref-1" }));
+      return Promise.resolve(Response.json({ name: "accounts/111/locations/999/media/v1" }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
     const base = makeContext();
     await googleBusinessProfileClient.publishVideo({
       ...base,
@@ -957,10 +978,10 @@ describe("googleBusinessProfileClient.publishVideo — post options and the work
         button: { type: "CALL" },
       },
     });
-    expect(sentBody(fetchMock)).toEqual({
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)![1]?.body))).toEqual({
       mediaFormat: "VIDEO",
-      sourceUrl: "https://blob.example.com/clip.mp4",
       locationAssociation: { category: "ADDITIONAL" },
+      dataRef: { resourceName: "ref-1" },
     });
     expect(workspaceFindUniqueMock).not.toHaveBeenCalled();
     workspaceFindUniqueMock.mockReset();
