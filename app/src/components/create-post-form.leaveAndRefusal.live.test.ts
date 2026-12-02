@@ -220,6 +220,35 @@ describe("Create: the leave guard", () => {
     expect(guardUp()).toBe(true);
   });
 
+  it("while a send runs: a close or reload still asks, an in-app link doesn't (R72 RB1)", async () => {
+    conn.platforms = ["youtube"];
+    let finishPost: (response: Response) => void = () => {};
+    const original = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((input: unknown, init?: { method?: string; body?: unknown }) => {
+      const url = String(input);
+      if (url === "/api/posts" && init?.method === "POST") {
+        return new Promise<Response>((resolve) => {
+          finishPost = resolve;
+        });
+      }
+      return Promise.resolve(Response.json({}));
+    });
+    try {
+      await mount();
+      await typeCaption("Surf lesson today");
+      await pickVideo();
+      await run(() => props(button("Schedule")).onClick());
+      await run(() => props(byId("post-schedule")).onChange({ target: { value: tomorrowNoon() } }));
+      await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+      expect(winListeners.has("beforeunload")).toBe(true);
+      expect(docListeners.has("click")).toBe(false);
+      await run(() => finishPost(Response.json({ postJob: { id: "job-2" } }, { status: 201 })));
+      expect(winListeners.has("beforeunload")).toBe(false);
+    } finally {
+      if (original) fetchMock.mockImplementation(original);
+    }
+  }, 15_000);
+
   it("unmounting takes it down", async () => {
     await mount();
     await typeCaption("Surf lesson today");

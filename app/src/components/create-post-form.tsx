@@ -55,7 +55,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/toast";
 import { CONNECTIONS_FAILED_TEXT, useConnections } from "@/hooks/useConnections";
 import { useLeaveWarning } from "@/hooks/useLeaveWarning";
-import { CREATE_LEAVE_MESSAGE, createHasUnsentWork } from "@/lib/leaveWarning";
+import { CREATE_LEAVE_MESSAGE, createLeaveLevel } from "@/lib/leaveWarning";
 import {
   browserDraftStorage,
   clearCreateDraft,
@@ -1697,9 +1697,11 @@ function CreatePostFormInner({
   // takes it as its own disabled prop; nothing is wrapped around a part.
   const sendLocksFields = uploadLoading && !confirmPublishOpen;
   // 2026-11-30: a close, reload or link away asks first while the post holds
-  // anything not yet sent. A send resets the form, which takes the guard down.
+  // anything not yet sent. R72: while it is being sent, a close or reload still
+  // asks (the upload would stop); an in-app link doesn't (the send carries on).
+  // A send resets the form, which takes the guard down.
   useLeaveWarning(
-    createHasUnsentWork({
+    createLeaveLevel({
       hasFile: uploadFile !== null || photoSet.length > 0 || reuseItem !== null || preparingPick !== null,
       caption: uploadCaption,
       overrides: platformOverrides,
