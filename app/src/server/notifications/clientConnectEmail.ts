@@ -87,15 +87,37 @@ async function storedEndDate(workspaceId: string, platform: Platform): Promise<D
   return connection?.expiresAt ?? null;
 }
 
+/** How long the owners' email may run before the caller carries on (as uploadLink.ts and reviewLink.ts). */
+const NOTIFY_TIMEOUT_MS = 5_000;
+
+type ClientConnectNotice = { workspaceId: string; platform: Platform; sameEnd?: boolean };
+
 /**
- * Email every owner of the workspace. Never throws: the connect already succeeded.
+ * Email every owner of the workspace. Never throws: the connect already
+ * succeeded. It stops waiting after 5 seconds (the Resend call has no timeout
+ * of its own); the callers run it after the response (R72).
  * `sameEnd`: the callback's same_end flag (the sign-in kept the end date).
  */
-export async function notifyOwnersOfClientConnect(params: {
-  workspaceId: string;
-  platform: Platform;
-  sameEnd?: boolean;
-}): Promise<void> {
+export async function notifyOwnersOfClientConnect(params: ClientConnectNotice): Promise<void> {
+  const work = sendClientConnectEmails(params);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), NOTIFY_TIMEOUT_MS);
+  });
+  try {
+    if ((await Promise.race([work, timeout])) === "timeout") {
+      logger.error("[connect-link] Emailing the owners about a client connect took too long; carrying on", {
+        workspaceId: params.workspaceId,
+        platform: params.platform,
+        timeoutMs: NOTIFY_TIMEOUT_MS,
+      });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendClientConnectEmails(params: ClientConnectNotice): Promise<void> {
   try {
     const [workspace, owners] = await Promise.all([
       prisma.workspace.findUnique({ where: { id: params.workspaceId }, select: { name: true } }),

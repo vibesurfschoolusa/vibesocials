@@ -1,12 +1,12 @@
 import { timingSafeEqual } from "crypto";
 
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import type { Platform } from "@prisma/client";
 
 import { alreadyConnectedCode, cancelledCode, connectFailedCode, type ConnectLinkFlow } from "@/lib/connectLink";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { looksLikeConnectLinkState, readConnectLinkState } from "@/lib/oauthState";
+import { looksLikeConnectLinkState, readConnectLinkState, readExpiredConnectLinkState } from "@/lib/oauthState";
 import { differentAccountCode, SAME_END_PARAM } from "@/lib/differentAccount";
 import { notifyOwnersOfClientConnect } from "@/server/notifications/clientConnectEmail";
 import { notifyOwnersOfRefusedConnect } from "@/server/notifications/refusedConnectEmail";
@@ -34,8 +34,12 @@ import { appOrigin } from "./origin";
 
 type Handler<R extends Request> = (request: R, link: ConnectLinkFlow | null) => Promise<Response>;
 
-/** What detection read from the request: the link id and nonce it claims, if any could be read. */
-type Claimed = { linkId: string | null; nonce: string | null };
+/**
+ * What detection read from the request: the link id and nonce it claims, if
+ * any could be read. `expiredLinkId`: the link a correctly signed state names
+ * when the state is only too old (R72), else null.
+ */
+type Claimed = { linkId: string | null; nonce: string | null; expiredLinkId?: string | null };
 
 const WRAPPED = new WeakMap<object, Platform>();
 
@@ -81,7 +85,8 @@ async function detectLinkFlow(platform: Platform, request: Request): Promise<Cla
   // In the link envelope: a link flow from here on, even when the signature
   // or age fails (rule 4 then refuses it), never the ordinary path.
   const payload = readConnectLinkState(signed);
-  return { linkId: payload?.linkId ?? null, nonce: payload?.nonce ?? null };
+  if (payload) return { linkId: payload.linkId, nonce: payload.nonce };
+  return { linkId: null, nonce: null, expiredLinkId: readExpiredConnectLinkState(signed)?.linkId ?? null };
 }
 
 function sameText(a: string, b: string): boolean {
@@ -112,6 +117,16 @@ async function runLinkFlow<R extends Request>(
   // Rule 4. Without a cookie that opens and matches, the visitor gets the
   // "open your link again" page and nothing is exchanged or written.
   const cookie = readConnectCookie(request);
+  // R72 client-journey-2 L1: the state is accepted for 10 minutes, the cookie
+  // for 15. A sign-in that outlived the state, in the browser that started it,
+  // goes back to the client's own page with the platform's outcome; the
+  // "open your link again in the same browser" page would blame the wrong
+  // thing. Nothing is exchanged: the state still fails.
+  if (!claimed.linkId && claimed.expiredLinkId && cookie && sameText(cookie.linkId, claimed.expiredLinkId)) {
+    logger.warn("[connect-link] A link flow came back after its state ran out", { platform });
+    const code = platformRefusal(platform, request) === "cancelled" ? cancelledCode(platform) : connectFailedCode(platform);
+    return ending(withError(visitorPage(origin, cookie.token), code));
+  }
   if (
     !cookie ||
     !claimed.linkId ||
@@ -219,11 +234,9 @@ async function toVisitorPage(
       });
     // F4: the owner did not make this connect, so they are told (never throws).
     // R10-client-journey L2: with whether the sign-in kept its end date.
-    await notifyOwnersOfClientConnect({
-      workspaceId: flow.workspaceId,
-      platform,
-      sameEnd: page.searchParams.has(SAME_END_PARAM),
-    });
+    // R72: after the response, capped at 5 seconds, so the client's return never waits for it.
+    const notice = { workspaceId: flow.workspaceId, platform, sameEnd: page.searchParams.has(SAME_END_PARAM) };
+    after(() => notifyOwnersOfClientConnect(notice));
   } else if (page.searchParams.get("error") === differentAccountCode(platform)) {
     // R7-client-journey L4: the save refused another account than the one
     // connected, and the client is told to ask the owner, so the owners hear

@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConnectLinkFlow } from "./connectLink";
-import { createConnectLinkState, createOAuthState, readConnectLinkState, verifyOAuthState } from "./oauthState";
+import {
+  createConnectLinkState,
+  createOAuthState,
+  readConnectLinkState,
+  readExpiredConnectLinkState,
+  verifyOAuthState,
+} from "./oauthState";
 
 /**
  * Client connect link (16): a link flow's state is signed with a key derived
@@ -113,5 +119,40 @@ describe("verifyOAuthState and the connect link", () => {
     });
     expect(readConnectLinkState(createOAuthState({ userId: "u", workspaceId: "w" }))).toBeNull();
     expect(readConnectLinkState("not-a-state")).toBeNull();
+  });
+});
+
+// R72 client-journey-2 L1: a correctly signed state that is only too old still
+// names its link, so the callback can send the client back to their own page.
+describe("readExpiredConnectLinkState", () => {
+  it("reads a correctly signed state that is too old", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-11T08:00:00Z"));
+    const state = linkState();
+    vi.setSystemTime(new Date("2026-11-11T08:11:00Z"));
+    expect(readConnectLinkState(state)).toBeNull();
+    expect(readExpiredConnectLinkState(state)).toEqual({
+      linkId: "link-1",
+      nonce: "nonce-1",
+      userId: "user-creator",
+      workspaceId: "ws-1",
+    });
+  });
+
+  it("is null for a fresh state, a tampered one, an ordinary one and garbage", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-11T08:00:00Z"));
+    const state = linkState();
+    expect(readExpiredConnectLinkState(state)).toBeNull();
+
+    const wrapped = JSON.parse(Buffer.from(state, "base64url").toString("utf8")) as Record<string, string>;
+    const payload = JSON.parse(wrapped.p) as Record<string, unknown>;
+    payload.ts = Date.now() - 60 * 60 * 1000;
+    const forged = Buffer.from(JSON.stringify({ ...wrapped, p: JSON.stringify(payload) })).toString("base64url");
+    expect(readExpiredConnectLinkState(forged)).toBeNull();
+
+    vi.setSystemTime(new Date("2026-11-11T09:00:00Z"));
+    expect(readExpiredConnectLinkState(createOAuthState({ userId: "u", workspaceId: "w" }))).toBeNull();
+    expect(readExpiredConnectLinkState("not-a-state")).toBeNull();
   });
 });
