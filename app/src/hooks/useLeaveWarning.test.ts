@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
+import { confirmLeaveIfUnsent, type LeaveLevel } from "@/lib/leaveWarning";
 import { useLeaveWarning } from "./useLeaveWarning";
 
 /**
@@ -15,7 +16,7 @@ let winListeners: Map<string, unknown>;
 let docListeners: Map<string, unknown>;
 const confirm = vi.fn(() => false);
 
-function Probe({ active }: { active: boolean }) {
+function Probe({ active }: { active: boolean | LeaveLevel }) {
   useLeaveWarning(active, "Leave?");
   return null;
 }
@@ -51,7 +52,7 @@ afterEach(() => {
   confirm.mockClear();
 });
 
-const render = (active: boolean) => act(async () => root.render(createElement(Probe, { active })));
+const render = (active: boolean | LeaveLevel) => act(async () => root.render(createElement(Probe, { active })));
 
 describe("useLeaveWarning", () => {
   it("no work: nothing listens, so a link click never asks", async () => {
@@ -85,6 +86,37 @@ describe("useLeaveWarning", () => {
     (docListeners.get("click") as (e: unknown) => void)(event);
     expect(confirm).toHaveBeenCalledWith("Leave?");
     expect(event.preventDefault).toHaveBeenCalled();
+    await act(async () => root.unmount());
+  });
+
+  // R72 publishing-flow L2, pages-a L1: a running send keeps the close question
+  // and the menu's question; links inside the app don't ask (R62).
+  it("close level (a send running): beforeunload set, no link guard, the menu asks", async () => {
+    await render("close");
+    expect(winListeners.has("beforeunload")).toBe(true);
+    expect(docListeners.has("click")).toBe(false);
+    expect(confirmLeaveIfUnsent()).toBe(false);
+    expect(confirm).toHaveBeenCalledWith("Leave?");
+    await act(async () => root.unmount());
+  });
+
+  it("all to close to none: the link guard goes with the send, everything goes with the work", async () => {
+    await render("all");
+    expect(docListeners.has("click")).toBe(true);
+    await render("close");
+    expect(winListeners.has("beforeunload")).toBe(true);
+    expect(docListeners.has("click")).toBe(false);
+    await render("none");
+    expect(winListeners.has("beforeunload")).toBe(false);
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    await act(async () => root.unmount());
+  });
+
+  it("a failed send goes back to all", async () => {
+    await render("close");
+    await render("all");
+    expect(winListeners.has("beforeunload")).toBe(true);
+    expect(docListeners.has("click")).toBe(true);
     await act(async () => root.unmount());
   });
 });
