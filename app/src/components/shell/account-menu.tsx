@@ -10,7 +10,7 @@ import { accountInitials, accountLabel, accountWorkspaceLine } from "@/lib/accou
 import { answerLostText } from "@/lib/answerLost";
 import { afterWorkspaceChange } from "@/lib/afterWorkspaceChange";
 import { cn } from "@/lib/cn";
-import { confirmLeaveIfUnsent } from "@/lib/leaveWarning";
+import { confirmLeaveIfUnsent, rearmLeaveGuards } from "@/lib/leaveWarning";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import { contactUsHref } from "@/lib/contactUs";
 import { newestAnswer, subscribeWorkspaceChange } from "@/lib/workspaceChangeEvent";
@@ -163,10 +163,13 @@ export async function signOutFromMenu(
   leave: (url: string) => void = (url) => window.location.assign(url),
   // 2026-12-01: asked before signing out; the page's own leave question would come after it.
   confirmLeave: () => boolean = confirmLeaveIfUnsent,
+  // Still signed in on this page, with its work: its leave question is back.
+  rearmGuards: () => void = rearmLeaveGuards,
 ): Promise<void> {
   if (!confirmLeave()) return;
   const check = await signOutFn();
   if (!check.ok) {
+    rearmGuards();
     showError(signOutButtonFailureText(check.kind));
     return;
   }
@@ -296,6 +299,8 @@ export function AccountMenu() {
       });
       if (!response.ok) {
         const data = (await response.json().catch(() => null)) as { error?: string } | null;
+        // The page stays on this workspace, with its work: its leave question is back.
+        rearmLeaveGuards();
         toast.error(switchFailureText(response.status, data));
         setSwitchingId(null);
         return;
@@ -313,6 +318,7 @@ export function AccountMenu() {
     } catch (error) {
       const text = confirmFailureText(error);
       if (text) toast.error(text);
+      rearmLeaveGuards();
       setSwitchingId(null);
     }
   }
@@ -347,6 +353,7 @@ export function AccountMenu() {
       });
       if (!response.ok) {
         const data = (await response.json().catch(() => null)) as { error?: string } | null;
+        rearmLeaveGuards();
         toast.error(createWorkspaceFailureText(response.status, data));
         setCreateBusy(false);
         return;
@@ -358,6 +365,7 @@ export function AccountMenu() {
     } catch (error) {
       const text = confirmFailureText(error, WORKSPACE_MAYBE_MADE_MESSAGE);
       if (text) toast.error(text);
+      rearmLeaveGuards();
       setCreateBusy(false);
     }
   }

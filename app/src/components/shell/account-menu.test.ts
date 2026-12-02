@@ -334,27 +334,8 @@ describe("switchFailureText", () => {
 // a 409, the switcher stuck). Each asks first, before any request.
 describe("AccountMenu: unsent work on the page", () => {
   const source = readFileSync(fileURLToPath(new URL("./account-menu.tsx", import.meta.url)), "utf8");
-  const between = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-  const ASK = "if (!confirmLeaveIfUnsent()) return;";
 
-  it("a switch asks before it marks itself busy or sends anything", () => {
-    const handler = between("async function handleSwitch(", "async function handleCreateWorkspace(");
-    const ask = handler.indexOf(ASK);
-    expect(ask).toBeGreaterThan(-1);
-    expect(ask).toBeLessThan(handler.indexOf("setSwitchingId(workspace.id)"));
-    expect(ask).toBeLessThan(handler.indexOf("fetchOrNoAnswer("));
-    // An active workspace or a switch already under way is not a leave: nothing to ask.
-    expect(handler.indexOf("if (workspace.isActive || switchingId) return;")).toBeLessThan(ask);
-  });
-
-  it("New workspace asks before it marks itself busy or sends anything, after the name checks", () => {
-    const handler = between("async function handleCreateWorkspace(", "const initials =");
-    const ask = handler.indexOf(ASK);
-    expect(ask).toBeGreaterThan(-1);
-    expect(ask).toBeLessThan(handler.indexOf("setCreateBusy(true)"));
-    expect(ask).toBeLessThan(handler.indexOf("fetchOrNoAnswer("));
-    expect(handler.indexOf("if (refused) return;")).toBeLessThan(ask);
-  });
+  // Switch and New workspace: account-menu.leaveGuard.live.test.ts clicks them in the rendered menu.
 
   it("sign-out, no work: signs out and leaves as before, nothing asked", async () => {
     const signOutFn = vi.fn(async () => ({ ok: true as const }));
@@ -407,7 +388,26 @@ describe("AccountMenu: unsent work on the page", () => {
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
-  it("the menu's Sign out asks through the page's guard by default", () => {
+  it("sign-out with work, OK, and the sign-out fails: the page's guard is put back and the menu stays", async () => {
+    const close = vi.fn();
+    const error = vi.fn();
+    const leave = vi.fn();
+    const rearm = vi.fn();
+    await signOutFromMenu(async () => ({ ok: false as const, kind: "lost" as const }), close, error, leave, () => true, rearm);
+    expect(rearm).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(SIGN_OUT_FAILED_MESSAGE);
+    expect(close).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it("a sign-out that goes through never puts the guard back", async () => {
+    const rearm = vi.fn();
+    await signOutFromMenu(async () => ({ ok: true as const }), vi.fn(), vi.fn(), vi.fn(), () => true, rearm);
+    expect(rearm).not.toHaveBeenCalled();
+  });
+
+  it("the menu's Sign out asks through the page's guard, and puts it back, by default", () => {
     expect(source).toMatch(/confirmLeave: \(\) => boolean = confirmLeaveIfUnsent/);
+    expect(source).toMatch(/rearmGuards: \(\) => void = rearmLeaveGuards/);
   });
 });
