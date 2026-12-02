@@ -195,6 +195,12 @@ describe("SettingsPage — words and jump links", () => {
     );
   });
 
+  // R72 RC5: the intro list names every default the section holds.
+  it("the Posts and emails intro names the YouTube visibility default", async () => {
+    const html = (await render("owner")).replace(/\s+/g, " ");
+    expect(html).toContain("approvals, YouTube visibility for new posts and Google post defaults) and which emails you get.");
+  });
+
   it("words the Connections intro for the viewer's role", async () => {
     // The real function runs on the server here (lib/ownerStepAnswers.ts), as in production.
     const owner = await render("owner");

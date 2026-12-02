@@ -82,7 +82,8 @@ export default function PrivacyPage() {
           <li>
             <strong className="text-foreground">Google Business reviews:</strong> if you connect a
             Google Business Profile, the reviews you open in the Service and the replies you send. Once
-            a day we also check the listing for new reviews, to email you about them; we keep only when
+            a day we also check each location you watch (by default every location your Google login
+            lists) for new reviews, to email you about them; we keep only when
             the newest review we saw was written, not the reviews.
           </li>
           <li>

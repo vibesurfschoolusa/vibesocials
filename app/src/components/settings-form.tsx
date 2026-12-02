@@ -32,6 +32,7 @@ import type { UserSettings } from "@/lib/userSettings";
 import { YOUTUBE_PRIVACY_VALUES, youtubePrivacyFromWorkspace, type YouTubePrivacy } from "@/lib/youtubePrivacy";
 import { YOUTUBE_PRIVACY_LABELS } from "@/components/youtube-post-settings";
 import { answerLostText } from "@/lib/answerLost";
+import { WAITING_LOCATIONS_MAX } from "@/lib/needsYou";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
 import { readWorkspaceRefusalText, withWorkspaceId } from "@/lib/workspaceChanged";
 
@@ -646,7 +647,9 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
             <span className="text-sm text-foreground">Email me when a new Google review arrives</span>
           </label>
           <p className="text-sm text-muted-foreground">
-            Sent to workspace owners, once a day, on days when the Google listing gets new reviews.
+            Sent to workspace owners: one email per location, on days that location gets new reviews.
+            Which locations are checked follows &quot;Watch reviews at&quot; under Connections, and at
+            most {WAITING_LOCATIONS_MAX} are counted and emailed.
           </p>
           {planNotes.reviewAlerts ? <p className="text-sm text-muted-foreground">{planNotes.reviewAlerts}</p> : null}
           <label className="mt-3 flex items-center gap-2">

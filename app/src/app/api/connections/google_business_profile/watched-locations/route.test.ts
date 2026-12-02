@@ -79,6 +79,22 @@ describe("POST .../watched-locations", () => {
     expect(updateMock.mock.calls[0][0].data.metadata).toEqual({ ...NOW, watchedLocations: null });
   });
 
+  // R72 RC1: a listing Google sent only in part must not turn "every name I can
+  // see is ticked" into "all", which would silently watch the unseen ones too.
+  it("an incomplete listing with every listed location ticked stores the names, not null", async () => {
+    listMock.mockResolvedValue({ ok: true, locations: LISTED, complete: false, refusedOnly: false });
+    const res = await post({ watchedLocations: [A, B, C] });
+
+    await expect(res.json()).resolves.toEqual({ ok: true, watchedLocations: [A, B, C] });
+    expect(updateMock.mock.calls[0][0].data.metadata).toEqual({ ...NOW, watchedLocations: [A, B, C] });
+  });
+
+  it("a complete listing with a subset ticked stores the names", async () => {
+    const res = await post({ watchedLocations: [B] });
+
+    await expect(res.json()).resolves.toEqual({ ok: true, watchedLocations: [B] });
+  });
+
   it("an empty list is refused with a plain sentence", async () => {
     const res = await post({ watchedLocations: [] });
 

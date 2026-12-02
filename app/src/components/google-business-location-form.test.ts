@@ -30,7 +30,11 @@ import {
   watchedTicked,
   watchedToSave,
   watchSummaryText,
+  watchLineText,
   WATCH_ALL_TEXT,
+  WATCH_EFFECT_TEXT,
+  WATCH_SAVED_TEXT,
+  WATCH_FETCH_TEXT,
   WATCH_NONE_TEXT,
   GoogleBusinessLocationForm,
 } from "./google-business-location-form";
@@ -486,8 +490,44 @@ describe("Google location form: Watch reviews at", () => {
       expect(watchSummaryText(null, [A])).toBe(text);
     });
 
-    it("every listed one in the saved list reads as all", () => {
-      expect(watchSummaryText(listed, [A, B, C])).toBe(WATCH_ALL_TEXT);
+    // R72 RC4: the all-locations sentence promises new locations; a saved list
+    // that happens to name every listed one does not (it stays a list).
+    it("a saved list naming every listed one says so, and that new locations are not watched", () => {
+      expect(watchSummaryText(listed, [A, B, C])).toBe(
+        "Watching all 3 of your locations. Locations you add on Google later won't be watched until you tick them.",
+      );
+      expect(watchSummaryText([A], [A])).toBe(
+        "Watching your 1 location. Locations you add on Google later won't be watched until you tick them.",
+      );
+    });
+  });
+
+  // R72 RC5: the line says what watching drives.
+  describe("the whole line under the heading", () => {
+    it("says the choice drives the count and the emails, one email per location per day with new reviews, at most 10", () => {
+      expect(WATCH_EFFECT_TEXT).toBe(
+        "The same choice decides which locations get new-review emails: one email per location, on days it gets new reviews. At most 10 locations are counted and emailed.",
+      );
+    });
+
+    it("before Fetch, a chosen list shows its sentence without the Fetch instruction repeated", () => {
+      expect(watchLineText(null, [A, C])).toBe(
+        `You've chosen which locations to watch. Press Fetch locations from Google to see or change them. ${WATCH_EFFECT_TEXT}`,
+      );
+    });
+
+    it("before Fetch, the all-locations sentence still says to press Fetch", () => {
+      expect(watchLineText(null, null)).toBe(`${WATCH_ALL_TEXT} ${WATCH_EFFECT_TEXT} ${WATCH_FETCH_TEXT}`);
+    });
+
+    it("after Fetch, no Fetch instruction", () => {
+      expect(watchLineText(listed, [A, C])).toBe(`Watching 2 of your 3 locations. ${WATCH_EFFECT_TEXT}`);
+    });
+
+    it("the save toast says what was saved drives", () => {
+      expect(WATCH_SAVED_TEXT).toBe(
+        "Saved. The dashboard counts waiting reviews, and new-review emails go out, for the ticked locations: one email per location on days it gets new reviews, at most 10 locations.",
+      );
     });
   });
 

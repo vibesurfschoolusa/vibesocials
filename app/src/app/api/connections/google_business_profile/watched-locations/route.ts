@@ -42,8 +42,8 @@ export async function GET(request: Request) {
 /**
  * POST - saves the choice, in the order the location route checks a save:
  * owner, rate limit, the page's workspace, the body, the connection, then
- * every name against the login's listing. Every listed location ticked is
- * stored as null, so locations added on Google later are watched too. The
+ * every name against the login's listing. Every location ticked in a complete
+ * listing is stored as null, so locations added on Google later are watched too. The
  * write merges onto the metadata as it is now (re-read), so the location and
  * the review-alert markers written meanwhile are kept.
  */
@@ -83,7 +83,10 @@ export async function POST(request: Request) {
       ? NextResponse.json({ error: WATCH_NOT_LISTED_MESSAGE }, { status: 400 })
       : NextResponse.json({ error: GOOGLE_NO_ANSWER_MESSAGE }, { status: 503 });
   }
-  const watchedLocations = names.every((name) => wanted.has(name)) ? null : names.filter((name) => wanted.has(name));
+  // null (all, new ones included) only when the listing is whole: from a list
+  // Google sent in part, "every listed one ticked" says nothing about the rest.
+  const watchedLocations =
+    listed.complete && names.every((name) => wanted.has(name)) ? null : names.filter((name) => wanted.has(name));
 
   const fresh = await prisma.socialConnection.findUnique({ where: { id: connection.id }, select: { metadata: true } });
   if (!fresh) return NextResponse.json({ error: GBP_DISCONNECTED_MESSAGE }, { status: 400 });

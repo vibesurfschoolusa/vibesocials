@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { WAITING_LOCATIONS_MAX } from "@/lib/needsYou";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: () => {}, error: () => {} }) }));
@@ -297,6 +298,17 @@ describe("SettingsForm — what the plan leaves out", () => {
     expect(html).toContain('id="brandVoice"');
     expect(html).toContain("Email me when a new Google review arrives");
     expect(html.indexOf(REVIEWS_LINE)).toBeGreaterThan(html.indexOf("Email me when a new Google review arrives"));
+  });
+});
+
+// R72 RC5: the review-email toggle says what decides the locations and how often.
+describe("SettingsForm: the new-review email line", () => {
+  it("says one email per location on days it gets new reviews, follows Watch reviews at, and the cap", () => {
+    const html = renderToStaticMarkup(createElement(SettingsForm, { workspaceId: "ws-1", settings: SETTINGS, role: "owner" }));
+    expect(html).toContain(
+      `Sent to workspace owners: one email per location, on days that location gets new reviews. Which locations are checked follows &quot;Watch reviews at&quot; under Connections, and at most ${WAITING_LOCATIONS_MAX} are counted and emailed.`,
+    );
+    expect(html).not.toContain("once a day, on days when the Google listing gets new reviews");
   });
 });
 

@@ -361,8 +361,8 @@ export default async function SettingsPage({
             <div className="mb-4">
               <h2 id="post-defaults" className="scroll-mt-32 lg:scroll-mt-20 text-lg font-semibold tracking-tight text-foreground">Posts and emails</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                What every post starts with (the footer, the brand voice the AI writes in, approvals
-                and Google post defaults) and which emails you get.
+                What every post starts with (the footer, the brand voice the AI writes in, approvals,
+                YouTube visibility for new posts and Google post defaults) and which emails you get.
               </p>
             </div>
             {/* key: force a REMOUNT when the active workspace changes. This
