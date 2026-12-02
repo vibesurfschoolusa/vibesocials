@@ -196,17 +196,40 @@ function googleGet(url: URL, accessToken: string): Promise<Response> {
 }
 
 /**
+ * Thrown by listGbpLocationsWithToken when its `deadline` passed before the
+ * next Google call (F2 fix round 1: the daily review check lists within its
+ * time budget, so a login with many accounts or pages can't hold the step).
+ */
+export const GBP_LISTING_DEADLINE_CODE = "GBP_LISTING_DEADLINE";
+
+function listingDeadlineError(): Error & { code: string } {
+  return Object.assign(new Error("The Google location listing ran out of time"), { code: GBP_LISTING_DEADLINE_CODE });
+}
+
+function isListingDeadline(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === GBP_LISTING_DEADLINE_CODE;
+}
+
+/**
  * The listing for a token the caller already holds (the Reviews routes, which
  * refresh it early first): `used` is the row it came from, with its stored
  * expiry. R26 platform-clients L1: a 401 on that token after it expired flags
  * nothing (googleFailure.ts flagIfTokenRejected) and is thrown, so the route's
- * withGoogleTokenRetry refreshes once and lists again.
+ * withGoogleTokenRetry refreshes once and lists again. With `deadline` (on the
+ * `now` clock), no call starts after it: the listing throws
+ * GBP_LISTING_DEADLINE_CODE instead. Without one, every page is read.
  */
 export async function listGbpLocationsWithToken(
   used: TokenSnapshot & { expiresAt?: Date | null },
   where: string,
+  limit: { deadline?: number; now?: () => number } = {},
 ): Promise<GbpListing> {
-  const listing = await readGbpLocations({ where, get: (url) => googleGet(url, used.accessToken), used: () => used });
+  const { deadline, now = Date.now } = limit;
+  const get = (url: URL) => {
+    if (deadline !== undefined && now() > deadline) return Promise.reject(listingDeadlineError());
+    return googleGet(url, used.accessToken);
+  };
+  const listing = await readGbpLocations({ where, get, used: () => used, rethrow: isListingDeadline });
   if (!listing.ok && isExpiredTokenFailure(listing.failure)) throw listing.failure;
   return listing;
 }

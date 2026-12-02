@@ -172,16 +172,25 @@ function isSavedLocation(metadata: Record<string, unknown>, locationName: string
   return saved !== null && (saved === locationName || saved === savedAs);
 }
 
+function sameList(a: readonly string[], b: readonly string[] | null | undefined): boolean {
+  return !!b && a.length === b.length && a.every((name, index) => name === b[index]);
+}
+
 /**
- * True while `locationName` is still this connection's to check: the saved
- * location, or one the owner watches (no list: all). Read without a listing,
- * so a list naming only locations the login no longer lists is taken as it
- * stands: the location waits for the next day's check.
+ * True while `locationName` is still watched, read without a listing: no list
+ * (all), a list that names it, or the very list the check read (`watched`, its
+ * snapshot). The last covers a list sharing nothing with the listing, which
+ * the check read as all (watchedAmong): after a reconnect with another Google
+ * account it names none of the locations checked (F2 fix round 1). A list
+ * changed since the check and no longer naming the location stops it.
  */
-function stillChecked(metadata: Record<string, unknown>, locationName: string, savedAs?: string): boolean {
-  if (isSavedLocation(metadata, locationName, savedAs)) return true;
-  const watched = watchedLocationsSetting(metadata);
-  return watched === null || watched.includes(locationName);
+function stillWatched(
+  metadata: Record<string, unknown>,
+  locationName: string,
+  watched: readonly string[] | null | undefined,
+): boolean {
+  const current = watchedLocationsSetting(metadata);
+  return current === null || current.includes(locationName) || sameList(current, watched);
 }
 
 export interface NewReviewsResult {
@@ -224,46 +233,73 @@ export function findNewReviews(
   };
 }
 
+/** One location's marker to merge. */
+export interface MarkerWrite {
+  locationName: string;
+  seenThrough: string;
+  /** On the saved location: `metadata.locationName` as the check found it (a store code there names it too). */
+  savedAs?: string;
+  /** `watchedLocations` as stored when the check read the row (null: all). */
+  watched?: string[] | null;
+}
+
 /**
- * Saves the check time, and `seenThrough` as this location's `reviewsSeen` key
- * when given, merged onto the metadata as it is NOW, so nothing written
- * meanwhile is lost: not the saved location, the watch list, a title or
- * another location's marker. For the saved location the legacy pair is written
- * too (a pair saved for another location is replaced). Writes nothing when the
- * connection is gone or the location is neither saved nor watched any more,
- * and never moves a marker backwards (an overlapping run may have moved it
- * further). `savedAs` is `metadata.locationName` as the check found it, when
- * this location was the saved one (a store code there names it too).
+ * One read-then-write: the row is read again and each marker still watched
+ * (stillWatched) is merged onto it as this location's `reviewsSeen` key, with
+ * the check time, so nothing written meanwhile is lost: not the saved
+ * location, the watch list, a title or another location's marker. For the
+ * saved location the legacy pair is written too (a pair saved for another
+ * location is replaced). A marker never moves backwards (an overlapping run
+ * may have moved it further). Writes nothing when the connection is gone, or
+ * when no marker was still watched and `stamp` is off. True when it wrote.
  */
-export async function saveReviewMarkerIfUnchanged(
+export async function saveReviewMarkers(
   id: string,
-  locationName: string,
-  marker: { seenThrough?: string; checkedAt: Date },
-  savedAs?: string,
+  markers: MarkerWrite[],
+  checkedAt: Date,
+  { stamp }: { stamp: boolean },
 ): Promise<boolean> {
   const fresh = await prisma.socialConnection.findUnique({ where: { id }, select: { metadata: true } });
   if (!fresh) return false;
   const metadata = metadataOf(fresh);
-  if (!stillChecked(metadata, locationName, savedAs)) return false;
+  const accepted = markers.filter((marker) => stillWatched(metadata, marker.locationName, marker.watched));
+  if (accepted.length === 0 && !stamp) return false;
 
   const next: Record<string, unknown> = { ...metadata };
-  if (marker.seenThrough) {
+  if (accepted.length > 0) {
     const seen = reviewsSeenOf(metadata);
-    seen[locationName] = later(nonEmptyString(seen[locationName]), marker.seenThrough);
-    next.reviewsSeen = seen;
     const saved = nonEmptyString(metadata.locationName);
-    if (saved && isSavedLocation(metadata, locationName, savedAs)) {
-      next.reviewsSeenThrough = later(seenThroughFor(metadata, saved), marker.seenThrough);
-      next.reviewsSeenFor = saved;
+    for (const marker of accepted) {
+      seen[marker.locationName] = later(nonEmptyString(seen[marker.locationName]), marker.seenThrough);
+      if (saved && isSavedLocation(metadata, marker.locationName, marker.savedAs)) {
+        next.reviewsSeenThrough = later(seenThroughFor(metadata, saved), marker.seenThrough);
+        next.reviewsSeenFor = saved;
+      }
     }
+    next.reviewsSeen = seen;
   }
-  next.reviewsCheckedAt = marker.checkedAt.toISOString();
+  next.reviewsCheckedAt = checkedAt.toISOString();
 
   await prisma.socialConnection.update({
     where: { id },
     data: { metadata: next as Prisma.InputJsonValue },
   });
   return true;
+}
+
+/**
+ * One location's marker (saveReviewMarkers), or with no `seenThrough` the
+ * check time only. False when nothing was written.
+ */
+export async function saveReviewMarkerIfUnchanged(
+  id: string,
+  locationName: string,
+  marker: { seenThrough?: string; checkedAt: Date },
+  savedAs?: string,
+  watched?: string[] | null,
+): Promise<boolean> {
+  const markers = marker.seenThrough ? [{ locationName, seenThrough: marker.seenThrough, savedAs, watched }] : [];
+  return saveReviewMarkers(id, markers, marker.checkedAt, { stamp: !marker.seenThrough });
 }
 
 /**
@@ -302,6 +338,8 @@ export interface ReviewAlert {
   savedAs?: string;
   /** The location's title in the listing, when the listing answered. */
   title?: string;
+  /** `watchedLocations` as stored when the check read the row (null: all): the send step's guard compares it. */
+  watched?: string[] | null;
   /** The marker to save once the owners' emails were attempted. */
   seenThrough: string;
   /** How many reviews are new. */
@@ -345,30 +383,38 @@ interface CheckTarget {
 /**
  * The locations to check for one connection: the watched ones in the listing,
  * at most WAITING_LOCATIONS_MAX, the saved one first when over (the waiting
- * count's rule). The saved location alone when the listing fails, and the
- * saved location first when a listing that missed some accounts doesn't name
- * it: an outage never stops its email. An expired token is thrown, for the
- * caller's one refresh.
+ * count's rule). When the listing fails (or runs past `limit.deadline`), the
+ * saved location alone, and the saved location first when a listing that
+ * missed some accounts doesn't name it, so an outage never stops its email;
+ * in both, only when the stored list watches it (none: all). An expired token
+ * is thrown, for the caller's one refresh.
  */
 async function locationsToCheck(
   row: SocialConnection,
   metadata: Record<string, unknown>,
   saved: string,
+  limit: { deadline: number; now: () => number },
 ): Promise<CheckTarget[]> {
+  const watched = watchedLocationsSetting(metadata);
+  const savedWatched = watched === null || watched.includes(saved);
   const savedTarget: CheckTarget = { locationName: saved, savedAs: saved };
   let listing: Awaited<ReturnType<typeof listGbpLocationsWithToken>> | null;
   try {
     listing = await listGbpLocationsWithToken(
       { id: row.id, accessToken: row.accessToken ?? "", refreshToken: row.refreshToken ?? null, expiresAt: row.expiresAt },
       WHERE,
+      limit,
     );
   } catch (error) {
     if (isExpiredTokenFailure(error)) throw error;
     listing = null;
   }
   if (!listing?.ok) {
-    logger.warn("[reviews] Couldn't list the Google locations; checking the saved one only", { connectionId: row.id });
-    return [savedTarget];
+    logger.warn("[reviews] Couldn't list the Google locations; checking the saved one only if it is watched", {
+      connectionId: row.id,
+      savedWatched,
+    });
+    return savedWatched ? [savedTarget] : [];
   }
 
   const savedListed = savedLocationIn(listing.locations, saved)?.resourceName ?? null;
@@ -379,7 +425,7 @@ async function locationsToCheck(
       return { locationName: name, ...(name === savedListed ? { savedAs: saved } : {}), ...(title ? { title } : {}) };
     },
   );
-  if (!savedListed && !listing.complete) targets.unshift(savedTarget);
+  if (!savedListed && !listing.complete && savedWatched) targets.unshift(savedTarget);
   return targets.slice(0, WAITING_LOCATIONS_MAX);
 }
 
@@ -387,9 +433,10 @@ async function locationsToCheck(
  * Checks the connections in `ids` in order until REVIEW_CHECK_BUDGET_MS has
  * passed (`clock` is the real clock). Each location with new reviews comes
  * back as an alert and keeps its marker for the send step; every other checked
- * location gets its check time (and, on a first check, its marker) now. A
- * connection's locations are read side by side, so it takes one listing call
- * and one review call's time, not ten.
+ * location gets its check time (and, on a first check, its marker) now, in
+ * one write per connection. A connection's locations are read side by side,
+ * so it takes one listing call and one review call's time, not ten; the
+ * listing stops at the end of the budget.
  */
 export async function checkReviewConnections(
   ids: string[],
@@ -435,7 +482,10 @@ export async function checkReviewConnections(
       const { targets, settled } = await withGoogleTokenRetry(used, refreshAccessToken, async (row) => {
         used = row;
         const accessToken = row.accessToken ?? "";
-        const targets = await locationsToCheck(row, metadata, saved);
+        const targets = await locationsToCheck(row, metadata, saved, {
+          deadline: startedAt + REVIEW_CHECK_BUDGET_MS,
+          now: clock,
+        });
         const settled = await Promise.allSettled(
           targets.map((target) => fetchReviews(accessToken, target.locationName, { newestFirst: true })),
         );
@@ -452,6 +502,9 @@ export async function checkReviewConnections(
         return { targets, settled };
       });
 
+      const watched = watchedLocationsSetting(metadata);
+      const writes: MarkerWrite[] = [];
+      let checkedOnly = false;
       let locationFailed = false;
       for (let at = 0; at < targets.length; at++) {
         const target = targets[at];
@@ -468,12 +521,10 @@ export async function checkReviewConnections(
         const found = findNewReviews(outcome.value, markerFor(metadata, target.locationName, target.savedAs), now);
 
         if (found.newReviews.length === 0) {
-          await saveReviewMarkerIfUnchanged(
-            id,
-            target.locationName,
-            { ...(found.firstCheck ? { seenThrough: found.seenThrough } : {}), checkedAt: now },
-            target.savedAs,
-          );
+          if (found.firstCheck) {
+            writes.push({ locationName: target.locationName, seenThrough: found.seenThrough, savedAs: target.savedAs, watched });
+          }
+          checkedOnly = true;
           continue;
         }
 
@@ -483,15 +534,17 @@ export async function checkReviewConnections(
           locationName: target.locationName,
           ...(target.savedAs ? { savedAs: target.savedAs } : {}),
           ...(target.title ? { title: target.title } : {}),
+          watched,
           seenThrough: found.seenThrough,
           count: found.newReviews.length,
           reviewIds: found.newReviews.slice(0, NEW_REVIEWS_SHOWN).map((review) => review.reviewId),
         });
       }
-      if (locationFailed) {
-        result.failed++;
-        await stampChecked(id, saved, now);
-      }
+      if (locationFailed) result.failed++;
+      // One read-then-write for the whole connection (F2 fix round 1): a
+      // Settings save made meanwhile is overwritten at most once a day, as
+      // before. Locations with new reviews get theirs after the send.
+      if (checkedOnly || locationFailed) await saveReviewMarkers(id, writes, now, { stamp: true });
     } catch (error) {
       result.failed++;
       // R25: one rule on every Google call. A token Google refused flags the row
@@ -504,7 +557,7 @@ export async function checkReviewConnections(
         error: error instanceof Error ? error.name : "unknown",
         code: (error as { code?: unknown } | null)?.code,
       });
-      await stampChecked(id, saved, now);
+      await stampChecked(id, now);
     }
   }
 
@@ -512,9 +565,9 @@ export async function checkReviewConnections(
 }
 
 /** Stamped, so a connection that keeps failing goes behind the others tomorrow. */
-async function stampChecked(id: string, saved: string, now: Date): Promise<void> {
+async function stampChecked(id: string, now: Date): Promise<void> {
   try {
-    await saveReviewMarkerIfUnchanged(id, saved, { checkedAt: now }, saved);
+    await saveReviewMarkers(id, [], now, { stamp: true });
   } catch {
     // Best effort: the next run checks it again either way.
   }
@@ -601,7 +654,7 @@ export async function sendReviewAlerts(
         // P1: the plan columns too, only with billing on.
         include: { workspace: { select: { name: true, ...billingFieldsSelect() } } },
       });
-      if (!connection || !stillChecked(metadataOf(connection), alert.locationName, alert.savedAs)) {
+      if (!connection || !stillWatched(metadataOf(connection), alert.locationName, alert.watched)) {
         logger.warn("[reviews] Location gone or no longer watched since the check; not emailed", {
           connectionId: alert.connectionId,
         });
@@ -687,6 +740,7 @@ export async function sendReviewAlerts(
         alert.locationName,
         { seenThrough: alert.seenThrough, checkedAt: now },
         alert.savedAs,
+        alert.watched,
       );
     } catch (error) {
       // Tomorrow's key differs, so these reviews may be emailed once more.

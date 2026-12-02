@@ -44,7 +44,9 @@ import {
   GBP_RECONNECT_MESSAGE,
   GOOGLE_NO_ANSWER_MESSAGE,
   GBP_MAX_PAGES,
+  GBP_LISTING_DEADLINE_CODE,
   listGbpLocations,
+  listGbpLocationsWithToken,
   listingNotice,
   unreadAccountsNotice,
 } from "./gbpLocations";
@@ -861,5 +863,41 @@ describe("the picker's plain failures", () => {
 
     expect(res.status).toBe(500);
     await expect(res.json()).resolves.toEqual({ error: GBP_LIST_FAILED_MESSAGE });
+  });
+});
+
+// F2 fix round 1: the daily review check lists within its own time budget; a
+// login with many accounts or pages is cut at the deadline, not read to the end.
+describe("listGbpLocationsWithToken with a deadline", () => {
+  const USED = { id: "conn-1", accessToken: "token", refreshToken: "refresh" };
+  const pages = {
+    [`${ACCOUNTS}|`]: { body: { accounts: [{ name: "accounts/1" }], nextPageToken: "p2" } },
+    [`${ACCOUNTS}|p2`]: { body: { accounts: [{ name: "accounts/2" }] } },
+    [`${INFO}/accounts/1/locations|`]: { body: { locations: [location(1, 11)] } },
+    [`${INFO}/accounts/2/locations|`]: { body: { locations: [location(2, 21)] } },
+  };
+
+  it("stops before the first call past the deadline and throws its code", async () => {
+    const fetchMock = google(pages);
+    const times = [0, 50, 101];
+    const now = () => times.shift() ?? 999;
+
+    await expect(listGbpLocationsWithToken(USED, "test", { deadline: 100, now })).rejects.toMatchObject({
+      code: GBP_LISTING_DEADLINE_CODE,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("without a deadline reads every page, as before", async () => {
+    const fetchMock = google(pages);
+
+    const listing = await listGbpLocationsWithToken(USED, "test");
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(listing).toMatchObject({ ok: true, complete: true });
+    expect(listing.ok && listing.locations.map((loc) => loc.resourceName)).toEqual([
+      "accounts/1/locations/11",
+      "accounts/2/locations/21",
+    ]);
   });
 });

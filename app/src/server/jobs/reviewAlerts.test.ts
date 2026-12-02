@@ -383,6 +383,7 @@ describe("checkReviewConnections", () => {
         workspaceId: "ws-1",
         locationName: LOCATION,
         savedAs: LOCATION,
+        watched: null,
         seenThrough: "2026-11-10T08:00:00Z",
         count: 1,
         reviewIds: ["new"],
@@ -960,6 +961,115 @@ describe("every watched location", () => {
     await checkReviewConnections(["conn-1"], NOW);
 
     expect(fetched()).toEqual([L(9), L(0), L(1)]);
+  });
+
+  // Fix round 1, item 1: after a reconnect with another Google account the
+  // stored list names none of the listed locations, which reads as all.
+  it("a stored list the listing shares nothing with marks all locations on day 1 and emails a new review on day 2", async () => {
+    const rows = [
+      row({
+        expiresAt: new Date(NOW.getTime() + 48 * HOUR),
+        metadata: { locationName: L(0), watchedLocations: ["accounts/9/locations/1", "accounts/9/locations/2"] },
+      }),
+    ];
+    useLiveRows(rows);
+    listMock.mockResolvedValue(listing(L(0), L(1), L(2), L(3)));
+    reviewsAt({ [L(2)]: [review("old", "2026-11-05T00:00:00Z")] });
+    db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+    const day1 = await checkReviewConnections(["conn-1"], NOW);
+    expect(day1.alerts).toEqual([]);
+    expect(Object.keys(rows[0].metadata?.reviewsSeen as object).sort()).toEqual([L(0), L(1), L(2), L(3)]);
+
+    const day2 = new Date(NOW.getTime() + 24 * HOUR);
+    vi.setSystemTime(day2);
+    reviewsAt({ [L(2)]: [review("new", "2026-11-11T08:00:00Z"), review("old", "2026-11-05T00:00:00Z")] });
+    const checked = await checkReviewConnections(["conn-1"], day2);
+    expect(checked.alerts.map((a) => [a.locationName, a.count])).toEqual([[L(2), 1]]);
+    vi.useRealTimers();
+    const sent = await sendWithTimers(checked.alerts);
+
+    expect(sent.sent).toBe(1);
+    expect((rows[0].metadata?.reviewsSeen as Record<string, string>)[L(2)]).toBe("2026-11-11T08:00:00Z");
+  });
+
+  it("a list changed after the check but still naming the location sends and marks it", async () => {
+    const rows = [row({ metadata: { locationName: L(0), watchedLocations: [L(0), L(1)], reviewsSeen: { [L(0)]: SEEN, [L(1)]: SEEN } } })];
+    useLiveRows(rows);
+    listMock.mockResolvedValue(listing(L(0), L(1), L(2)));
+    reviewsAt({ [L(1)]: [review("new", "2026-11-10T08:00:00Z")] });
+    db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+    const { alerts } = await checkReviewConnections(["conn-1"], NOW);
+    rows[0].metadata = { ...rows[0].metadata, watchedLocations: [L(1), L(2)] };
+    vi.useRealTimers();
+    await sendWithTimers(alerts);
+
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+    expect((rows[0].metadata?.reviewsSeen as Record<string, string>)[L(1)]).toBe("2026-11-10T08:00:00Z");
+  });
+
+  // Item 2: the fallback and the partial listing respect the watch list.
+  it("when the listing fails and the saved location isn't watched, checks nothing and writes nothing", async () => {
+    useLiveRows([row({ metadata: { locationName: L(0), watchedLocations: [L(1)] } })]);
+    listMock.mockResolvedValue({ ok: false, kind: "tryLater", failure: new Error("down") });
+
+    const result = await checkReviewConnections(["conn-1"], NOW);
+
+    expect(fetchReviewsMock).not.toHaveBeenCalled();
+    expect(db.connectionUpdate).not.toHaveBeenCalled();
+    expect(result.alerts).toEqual([]);
+  });
+
+  it.each([
+    ["watched", [L(9), L(0)], [L(9), L(0)]],
+    ["not watched", [L(0)], [L(0)]],
+  ])("a partial listing without the saved location adds it only when %s", async (_label, watchedLocations, expected) => {
+    useLiveRows([row({ metadata: { locationName: L(9), watchedLocations } })]);
+    listMock.mockResolvedValue({ ...listing(L(0), L(1)), complete: false, unread: { access: false, failed: true } });
+
+    await checkReviewConnections(["conn-1"], NOW);
+
+    expect(fetched()).toEqual(expected);
+  });
+
+  // Item 3: one read-then-write per connection in the check step.
+  it("the check step writes once per connection, with every checked location's marker", async () => {
+    const rows = [row({ metadata: { locationName: L(0) } })];
+    useLiveRows(rows);
+    listMock.mockResolvedValue(listing(L(0), L(1), L(2), L(3)));
+
+    await checkReviewConnections(["conn-1"], NOW);
+
+    expect(db.connectionUpdate).toHaveBeenCalledTimes(1);
+    expect(Object.keys(db.connectionUpdate.mock.calls[0][0].data.metadata.reviewsSeen).sort()).toEqual([L(0), L(1), L(2), L(3)]);
+  });
+
+  it("a Settings save made while the check reads Google survives the check's write", async () => {
+    const rows = [row({ metadata: { locationName: L(0) } })];
+    useLiveRows(rows);
+    listMock.mockResolvedValue(listing(L(0), L(1)));
+    fetchReviewsMock.mockImplementation(async () => {
+      rows[0].metadata = { ...rows[0].metadata, locationName: L(1), watchedLocations: [L(0), L(1)], locationTitle: "Renamed" };
+      return [];
+    });
+
+    await checkReviewConnections(["conn-1"], NOW);
+
+    expect(rows[0].metadata).toMatchObject({ locationName: L(1), watchedLocations: [L(0), L(1)], locationTitle: "Renamed" });
+    expect(Object.keys(rows[0].metadata?.reviewsSeen as object).sort()).toEqual([L(0), L(1)]);
+  });
+
+  // Item 4: the listing is bounded by the check's time budget.
+  it("lists with a deadline at the end of the time budget; a listing cut by it checks the saved location only", async () => {
+    useLiveRows([row({ metadata: { locationName: L(0) } })]);
+    listMock.mockRejectedValue(Object.assign(new Error("deadline"), { code: "GBP_LISTING_DEADLINE" }));
+    const clock = () => 5_000;
+
+    await checkReviewConnections(["conn-1"], NOW, clock);
+
+    expect(listMock.mock.calls[0][2]).toEqual({ deadline: 5_000 + REVIEW_CHECK_BUDGET_MS, now: clock });
+    expect(fetched()).toEqual([L(0)]);
   });
 
   it("a location with no marker yet gets one on its first check, and nobody is emailed about its old reviews", async () => {
