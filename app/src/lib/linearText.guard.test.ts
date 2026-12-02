@@ -346,11 +346,18 @@ describe("every helper that walks user text runs in linear time", () => {
       return String(marks);
     };
     const commas = sizedInputs().filter(({ name }) => name === "commas after a mention");
-    // No budget can fail it here, so only the growth check can.
-    const found = failures(quadratic, Number.POSITIVE_INFINITY, commas);
+    // No budget can fail it here, so only the growth check can. A quadratic grows
+    // about 4x per doubling against the 3x line, so a runner busy with other test
+    // files can slow one size's timings and hide a step (main 4380ed57 failed
+    // this once while its PR passed). Up to 3 tries, as the blob guard's
+    // self-test does: a guard that really missed a quadratic misses all 3.
+    let found: string[] = [];
+    for (let attempt = 0; attempt < 3 && found.length !== 1; attempt += 1) {
+      found = failures(quadratic, Number.POSITIVE_INFINITY, commas);
+    }
     expect(found).toHaveLength(1);
     expect(found[0]).toMatch(/^commas after a mention: grew \d+\.\dx from 8000 to 16000, then \d+\.\dx to 32000 \(\d+ ms\), then \d+\.\dx to 64000/);
     // A linear helper on the same input passes.
     expect(failures((text: string) => text.replace(/,+/g, ","), Number.POSITIVE_INFINITY, commas)).toEqual([]);
-  }, 60_000);
+  }, 180_000);
 });
