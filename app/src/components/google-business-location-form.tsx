@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,7 +12,7 @@ import { answerLostText } from "@/lib/answerLost";
 import { gbpSignInUrl } from "@/lib/gbpSignIn";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
-import { watchedAmong } from "@/lib/needsYou";
+import { WAITING_LOCATIONS_MAX, watchedAmong } from "@/lib/needsYou";
 
 import { SignInAgainLink } from "./gbp-sign-in-link";
 import { isWorkspaceChanged, WORKSPACE_CHANGED_RELOAD_MESSAGE } from "./reviews/workspace-changed";
@@ -220,6 +220,11 @@ export function watchedTicked(listed: readonly string[], watched: readonly strin
 export const WATCH_ALL_TEXT =
   "The dashboard counts the Google reviews waiting at all of your locations, and at new ones you add on Google later.";
 
+/** R72 RC5: what the choice drives besides the count; the caps are the readers' own (needsYou, reviewAlerts). */
+export const WATCH_EFFECT_TEXT = `The same choice decides which locations get new-review emails: one email per location, on days it gets new reviews. At most ${WAITING_LOCATIONS_MAX} locations are counted and emailed.`;
+
+export const WATCH_SAVED_TEXT = `Saved. The dashboard counts waiting reviews, and new-review emails go out, for the ticked locations: one email per location on days it gets new reviews, at most ${WAITING_LOCATIONS_MAX} locations.`;
+
 export const WATCH_CHOSEN_TEXT =
   "You've chosen which locations to watch. Press Fetch locations from Google to see or change them.";
 
@@ -231,8 +236,14 @@ export function watchSummaryText(listed: readonly string[] | null, saved: readon
   if (!saved) return WATCH_ALL_TEXT;
   // The saved ones may no longer be listed, in which case the dashboard counts all of them.
   if (!listed) return WATCH_CHOSEN_TEXT;
+  // A saved list naming none of the listed ones is read as all (watchedAmong), new ones included.
+  if (!saved.some((name) => listed.includes(name))) return WATCH_ALL_TEXT;
   const watched = watchedAmong(listed, saved);
-  if (watched.length === listed.length) return WATCH_ALL_TEXT;
+  // R72 RC4: a list that names every listed one is still a list; later locations are not in it.
+  if (watched.length === listed.length) {
+    const all = listed.length === 1 ? "your 1 location" : `all ${listed.length} of your locations`;
+    return `Watching ${all}. Locations you add on Google later won't be watched until you tick them.`;
+  }
   return `Watching ${watched.length} of your ${listed.length} ${listed.length === 1 ? "location" : "locations"}.`;
 }
 
@@ -253,7 +264,18 @@ const WATCH_SAVE_LOST_TEXT = answerLostText(
   "the locations to watch may have been saved",
   "Reload this page and press Fetch locations from Google to see which are ticked.",
 );
-const WATCH_FETCH_TEXT = "Press Fetch locations from Google to choose them.";
+export const WATCH_FETCH_TEXT = "Press Fetch locations from Google to choose them.";
+
+/**
+ * The whole line under the heading: what is watched, what that drives, and
+ * (only for the all-locations sentence, which doesn't say it) the first step.
+ * R72 RC3: a chosen list already says to press Fetch.
+ */
+export function watchLineText(listed: readonly string[] | null, saved: readonly string[] | null): string {
+  const summary = watchSummaryText(listed, saved);
+  const fetchStep = !listed && !saved ? ` ${WATCH_FETCH_TEXT}` : "";
+  return `${summary} ${WATCH_EFFECT_TEXT}${fetchStep}`;
+}
 
 /**
  * "Watch reviews at" (WA, 30 Nov): which of the login's locations the
@@ -262,7 +284,16 @@ const WATCH_FETCH_TEXT = "Press Fetch locations from Google to choose them.";
  * choice is read at mount; the checkboxes appear once Fetch has listed the
  * locations.
  */
-function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locations: RemoteLocation[] | null }) {
+function WatchReviewsAt({
+  workspaceId,
+  locations,
+  fetchCount,
+}: {
+  workspaceId: string;
+  locations: RemoteLocation[] | null;
+  /** How many times Fetch was pressed: a press reads the saved choice again if it never loaded (R72 RC2). */
+  fetchCount: number;
+}) {
   const toast = useToast();
   const names = locations?.map((location) => location.resourceName) ?? [];
   // One string, so ticks changed for one list (one Fetch) don't carry over to another.
@@ -272,10 +303,13 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
   const [edited, setEdited] = useState<{ key: string; ticked: ReadonlySet<string> } | null>(null);
   const [status, setStatus] = useState<PickerStatus | null>(null);
   const [watchSaving, setWatchSaving] = useState(false);
+  const loadedRef = useRef(false);
   const ticked: ReadonlySet<string> | null =
     edited?.key === listKey ? edited.ticked : saved && names.length > 0 ? new Set(watchedTicked(names, saved.value)) : null;
 
   useEffect(() => {
+    // The first run is the mount's; a later run (Fetch pressed) only retries a read that failed.
+    if (fetchCount > 0 && loadedRef.current) return;
     let cancelled = false;
     fetch(withWorkspaceId("/api/connections/google_business_profile/watched-locations", workspaceId))
       .then(async (response) => {
@@ -288,6 +322,8 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
           setStatus({ message: failed.message, signInUrl: null, reload: failed.reload });
           return;
         }
+        loadedRef.current = true;
+        setStatus(null);
         setSaved({ value: Array.isArray(data?.watchedLocations) ? (data.watchedLocations as string[]) : null });
       })
       .catch(() => {
@@ -296,7 +332,7 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
     return () => {
       cancelled = true;
     };
-  }, [workspaceId]);
+  }, [workspaceId, fetchCount]);
 
   function toggle(name: string) {
     const next = new Set(ticked ?? []);
@@ -331,7 +367,7 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
         // The route's answer: null when every location was ticked (all, new ones included).
         setSaved({ value: Array.isArray(data?.watchedLocations) ? (data.watchedLocations as string[]) : null });
         setEdited(null);
-        toast.success("Saved. The dashboard counts waiting reviews at the ticked locations.");
+        toast.success(WATCH_SAVED_TEXT);
       }
     } catch {
       setStatus({ message: WATCH_SAVE_LOST_TEXT, signInUrl: null });
@@ -346,8 +382,7 @@ function WatchReviewsAt({ workspaceId, locations }: { workspaceId: string; locat
       <legend className="text-sm font-medium text-foreground">Watch reviews at</legend>
       {saved ? (
         <p className="text-sm text-muted-foreground">
-          {watchSummaryText(shown ? names : null, saved.value)}
-          {shown ? null : ` ${WATCH_FETCH_TEXT}`}
+          {watchLineText(shown ? names : null, saved.value)}
         </p>
       ) : null}
       {shown ? (
@@ -389,6 +424,7 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
   const saving = savingFrom !== null;
   const [locations, setLocations] = useState<RemoteLocation[] | null>(null);
   const [loadingLocations, setLoadingLocations] = useState(false);
+  const [fetchCount, setFetchCount] = useState(0);
   // R25 pages L4: the last fetch's failure and what the loaded list says, by
   // Fetch; the last save's failure, by the control that saved (lead review).
   // Each shows in a status region that stays, and only there (no toast), so a
@@ -460,6 +496,7 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
 
   async function handleFetchLocations() {
     setLoadingLocations(true);
+    setFetchCount((count) => count + 1);
     setFetchFailure(null);
     setListNote(null);
     setSaveFailure(null);
@@ -572,7 +609,7 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
         </div>
       </div>
 
-      <WatchReviewsAt workspaceId={workspaceId} locations={locations} />
+      <WatchReviewsAt workspaceId={workspaceId} locations={locations} fetchCount={fetchCount} />
 
       {/* Secondary/advanced: paste a resource name or store code directly. */}
       <form onSubmit={handleSubmit} className="flex flex-col gap-1.5 border-t border-border pt-4">
