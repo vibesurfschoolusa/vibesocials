@@ -10,6 +10,7 @@ import { accountInitials, accountLabel, accountWorkspaceLine } from "@/lib/accou
 import { answerLostText } from "@/lib/answerLost";
 import { afterWorkspaceChange } from "@/lib/afterWorkspaceChange";
 import { cn } from "@/lib/cn";
+import { confirmLeaveIfUnsent } from "@/lib/leaveWarning";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import { contactUsHref } from "@/lib/contactUs";
 import { newestAnswer, subscribeWorkspaceChange } from "@/lib/workspaceChangeEvent";
@@ -160,7 +161,10 @@ export async function signOutFromMenu(
   close: () => void,
   showError: (message: string) => void,
   leave: (url: string) => void = (url) => window.location.assign(url),
+  // 2026-12-01: asked before signing out; the page's own leave question would come after it.
+  confirmLeave: () => boolean = confirmLeaveIfUnsent,
 ): Promise<void> {
+  if (!confirmLeave()) return;
   const check = await signOutFn();
   if (!check.ok) {
     showError(signOutButtonFailureText(check.kind));
@@ -280,6 +284,9 @@ export function AccountMenu() {
 
   async function handleSwitch(workspace: WorkspaceSummary) {
     if (workspace.isActive || switchingId) return;
+    // 2026-12-01: unsent work on the page is asked about before the session
+    // changes; the reload's own question would come after it.
+    if (!confirmLeaveIfUnsent()) return;
     setSwitchingId(workspace.id);
     try {
       const response = await fetchOrNoAnswer("/api/workspaces/switch", {
@@ -329,6 +336,8 @@ export function AccountMenu() {
       (sentence) => toast.error(sentence),
     );
     if (refused) return;
+    // A new workspace becomes the active one: asked before, as a switch.
+    if (!confirmLeaveIfUnsent()) return;
     setCreateBusy(true);
     try {
       const response = await fetchOrNoAnswer("/api/workspaces", {

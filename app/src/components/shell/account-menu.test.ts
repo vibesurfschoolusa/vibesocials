@@ -327,3 +327,87 @@ describe("switchFailureText", () => {
     expect(handler).not.toContain("Couldn't switch workspaces.");
   });
 });
+
+// 2026-12-01: a switch, a new workspace and sign-out each change the session
+// first and load a page after it, so the page's own leave question came too
+// late: Cancel left a Create page on the other workspace's session (every send
+// a 409, the switcher stuck). Each asks first, before any request.
+describe("AccountMenu: unsent work on the page", () => {
+  const source = readFileSync(fileURLToPath(new URL("./account-menu.tsx", import.meta.url)), "utf8");
+  const between = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const ASK = "if (!confirmLeaveIfUnsent()) return;";
+
+  it("a switch asks before it marks itself busy or sends anything", () => {
+    const handler = between("async function handleSwitch(", "async function handleCreateWorkspace(");
+    const ask = handler.indexOf(ASK);
+    expect(ask).toBeGreaterThan(-1);
+    expect(ask).toBeLessThan(handler.indexOf("setSwitchingId(workspace.id)"));
+    expect(ask).toBeLessThan(handler.indexOf("fetchOrNoAnswer("));
+    // An active workspace or a switch already under way is not a leave: nothing to ask.
+    expect(handler.indexOf("if (workspace.isActive || switchingId) return;")).toBeLessThan(ask);
+  });
+
+  it("New workspace asks before it marks itself busy or sends anything, after the name checks", () => {
+    const handler = between("async function handleCreateWorkspace(", "const initials =");
+    const ask = handler.indexOf(ASK);
+    expect(ask).toBeGreaterThan(-1);
+    expect(ask).toBeLessThan(handler.indexOf("setCreateBusy(true)"));
+    expect(ask).toBeLessThan(handler.indexOf("fetchOrNoAnswer("));
+    expect(handler.indexOf("if (refused) return;")).toBeLessThan(ask);
+  });
+
+  it("sign-out, no work: signs out and leaves as before, nothing asked", async () => {
+    const signOutFn = vi.fn(async () => ({ ok: true as const }));
+    const leave = vi.fn();
+    const confirmLeave = vi.fn(() => true);
+    await signOutFromMenu(signOutFn, vi.fn(), vi.fn(), leave, confirmLeave);
+    expect(confirmLeave).toHaveBeenCalledTimes(1);
+    expect(signOutFn).toHaveBeenCalledTimes(1);
+    expect(leave).toHaveBeenCalledWith("/");
+  });
+
+  it("sign-out with work, Cancel: not signed out, the menu stays, nothing loads", async () => {
+    const signOutFn = vi.fn(async () => ({ ok: true as const }));
+    const close = vi.fn();
+    const error = vi.fn();
+    const leave = vi.fn();
+    await signOutFromMenu(signOutFn, close, error, leave, () => false);
+    expect(signOutFn).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("sign-out with work, OK: the guard is off before the sign-out, and the home page loads with no second question", async () => {
+    const { installLeaveGuard, confirmLeaveIfUnsent, CREATE_LEAVE_MESSAGE } = await import("@/lib/leaveWarning");
+    const winListeners = new Map<string, unknown>();
+    const confirm = vi.fn(() => true);
+    const win = {
+      location: { href: "https://vibesocials.wtf/posts/new" },
+      confirm,
+      addEventListener: (type: string, fn: unknown) => winListeners.set(type, fn),
+      removeEventListener: (type: string, fn: unknown) => {
+        if (winListeners.get(type) === fn) winListeners.delete(type);
+      },
+    };
+    const doc = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    installLeaveGuard(win as never, doc as never, CREATE_LEAVE_MESSAGE);
+    const order: string[] = [];
+    await signOutFromMenu(
+      async () => {
+        order.push(winListeners.has("beforeunload") ? "signed out, guard on" : "signed out, guard off");
+        return { ok: true as const };
+      },
+      vi.fn(),
+      vi.fn(),
+      () => order.push(winListeners.has("beforeunload") ? "load asks" : "load"),
+      confirmLeaveIfUnsent,
+    );
+    expect(order).toEqual(["signed out, guard off", "load"]);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("the menu's Sign out asks through the page's guard by default", () => {
+    expect(source).toMatch(/confirmLeave: \(\) => boolean = confirmLeaveIfUnsent/);
+  });
+});
