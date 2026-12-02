@@ -24,12 +24,19 @@ vi.mock("@/hooks/useConnections", async (importOriginal) => ({
     reload: () => {},
   }),
 }));
-/** Set: a pick's preparation (HEIC to JPEG, shrinking) waits until it is released. */
+/**
+ * Set: a pick's preparation (HEIC to JPEG, shrinking) waits until it is released.
+ * A .HEIC pick comes back as a JPEG under a new name, as the real one does.
+ */
 const prep = vi.hoisted(() => ({ hold: false, release: null as (() => void) | null }));
 vi.mock("@/lib/prepareUploadFile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/prepareUploadFile")>()),
-  prepareUploadFile: (file: File) =>
-    prep.hold ? new Promise<File>((resolve) => (prep.release = () => resolve(file))) : Promise.resolve(file),
+  prepareUploadFile: (picked: File) => {
+    const file = /\.heic$/i.test(picked.name)
+      ? new File(["j"], picked.name.replace(/\.heic$/i, ".jpg"), { type: "image/jpeg" })
+      : picked;
+    return prep.hold ? new Promise<File>((resolve) => (prep.release = () => resolve(file))) : Promise.resolve(file);
+  },
 }));
 vi.mock("@vercel/blob/client", () => ({
   upload: (key: string) => Promise.resolve({ url: `https://blob.example/${key}` }),
@@ -157,12 +164,28 @@ const offerShown = () => pageSays("You have an unsent post from");
 const captionValue = () => propValue(byId("post-caption"), "value") as string;
 const typeCaption = (value: string) => run(() => props(byId("post-caption")).onChange({ target: { value } }));
 const kept = () => (store.has(KEY) ? (JSON.parse(store.get(KEY) as string) as CreateDraft) : null);
-function keep(draft: Partial<CreateDraft>) {
+function keep(draft: Partial<CreateDraft> & { platforms?: string[] }) {
   store.set(
     KEY,
-    JSON.stringify({ savedAt: Date.now(), caption: "Surf lesson today", overrides: null, platforms: ["x", "linkedin"], media: null, ...draft }),
+    JSON.stringify({
+      savedAt: Date.now(),
+      caption: "Surf lesson today",
+      overrides: null,
+      ...(draft.platforms ? {} : { deselected: [] }),
+      media: null,
+      ...draft,
+    }),
   );
 }
+/** Window listeners the page added (pagehide), so a test can fire one. */
+let listeners: Map<string, Set<(event: unknown) => void>>;
+function fire(type: string) {
+  return act(async () => {
+    for (const listener of listeners.get(type) ?? []) listener({ type });
+  });
+}
+const pickPhoto = (name: string, type = "image/jpeg") =>
+  run(() => props(byId("post-media")).onChange({ target: { files: [new File(["p"], name, { type })] } }));
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -170,6 +193,7 @@ beforeEach(() => {
   container = made.container;
   body = made.doc.body as FakeNode;
   store = new Map();
+  listeners = new Map();
   vi.stubGlobal("window", made.doc.defaultView);
   vi.stubGlobal("document", made.doc);
   vi.stubGlobal("fetch", fetchMock);
@@ -190,8 +214,13 @@ beforeEach(() => {
     confirm: () => false,
     setTimeout: (step: () => void, ms?: number) => setTimeout(step, ms),
     clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)?.add(listener);
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      listeners.get(type)?.delete(listener);
+    },
     localStorage: {
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => void store.set(key, value),
@@ -199,6 +228,10 @@ beforeEach(() => {
         removals += 1;
         store.delete(key);
       },
+      get length() {
+        return store.size;
+      },
+      key: (index: number) => [...store.keys()][index] ?? null,
     },
   });
   const createNode = made.doc.createElement as (tag: string) => FakeNode;
@@ -268,25 +301,69 @@ describe("Create: the offer", () => {
     expect(offerShown()).toBe(false);
   });
 
-  it("opened with ?mediaItemId=: no offer", async () => {
-    keep({});
+  // R72 RA-2 changed these two on purpose: there was no offer, and the save
+  // replaced the kept draft unseen within half a second.
+  it("opened with ?mediaItemId=: the offer shows, and the kept draft is not replaced", async () => {
+    keep({ caption: "Old post" });
     query.search = "mediaItemId=item-1";
     await mount();
-    expect(offerShown()).toBe(false);
+    expect(offerShown()).toBe(true);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Old post");
+    expect(kept()?.media).toBeNull();
   });
 
-  it("opened with ?shared=: no offer", async () => {
-    keep({});
+  it("opened with ?shared=: the offer shows, and the kept draft is not replaced", async () => {
+    keep({ caption: "Old post" });
     query.search = "shared=1";
     await mount();
+    expect(offerShown()).toBe(true);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Old post");
+  });
+});
+
+describe("Create: opened with ?mediaItemId= and a kept caption (R72 RA-2)", () => {
+  beforeEach(() => {
+    keep({ caption: "Old post", deselected: ["linkedin"] });
+    query.search = "mediaItemId=item-1";
+  });
+
+  it("Restore brings back the caption and the unticks, and keeps the item", async () => {
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(captionValue()).toBe("Old post");
+    expect(pageSays("beach.jpg")).toBe(true);
+    expect(propValue(platformBox("LinkedIn"), "checked")).toBe(false);
+    expect(propValue(platformBox("X"), "checked")).toBe(true);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Old post");
+    expect(kept()?.media).toEqual({ kind: "library", id: "item-1" });
+  });
+
+  it("Discard removes the kept draft", async () => {
+    await mount();
+    await run(() => props(button("Discard")).onClick());
     expect(offerShown()).toBe(false);
+    expect(kept()?.caption ?? "").not.toBe("Old post");
+    await afterSaveWait();
+    expect(kept()?.caption ?? "").not.toBe("Old post");
+  });
+
+  it("typing hides the offer and replaces the draft", async () => {
+    await mount();
+    await typeCaption("New post");
+    expect(offerShown()).toBe(false);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("New post");
+    expect(kept()?.media).toEqual({ kind: "library", id: "item-1" });
   });
 });
 
 describe("Create: Restore", () => {
-  it("fills the caption, the per-platform captions and the ticked platforms still connected", async () => {
+  it("fills the caption, the per-platform captions and the person's unticks", async () => {
     conn.platforms = ["x", "linkedin", "facebook_page"];
-    keep({ caption: "Main text", overrides: { x: "X only" }, platforms: ["x", "instagram"] });
+    keep({ caption: "Main text", overrides: { x: "X only" }, deselected: ["linkedin", "instagram"] });
     await mount();
     await run(() => props(button("Restore")).onClick());
     expect(offerShown()).toBe(false);
@@ -339,7 +416,7 @@ describe("Create: new work", () => {
     expect(offerShown()).toBe(false);
     await afterSaveWait();
     expect(kept()?.caption).toBe("New post");
-    expect(kept()?.platforms).toEqual(["x", "linkedin"]);
+    expect(kept()?.deselected).toEqual([]);
   });
 
   it("nothing typed: nothing kept", async () => {
@@ -456,8 +533,6 @@ describe("Create: the kept work emptied", () => {
 
 // Second review of the emptied-work fix.
 describe("Create: a pick being prepared, retyping, and one clear per send", () => {
-  const pickPhoto = (name: string) =>
-    run(() => props(byId("post-media")).onChange({ target: { files: [new File(["p"], name, { type: "image/jpeg" })] } }));
   const wait = (ms: number) =>
     act(async () => {
       await new Promise((resolve) => setTimeout(resolve, ms));
@@ -500,5 +575,169 @@ describe("Create: a pick being prepared, retyping, and one clear per send", () =
     await afterSaveWait();
     expect(kept()?.caption).toBe("From another tab");
     expect(removals).toBe(1);
+  }, 15_000);
+});
+
+// R72 RA-1: Restore re-applies the person's own unticks, not a list of the
+// ticked platforms (which left out the ones greyed on a text-only page).
+describe("Create: Restore and the platforms", () => {
+  beforeEach(() => {
+    conn.platforms = ["x", "linkedin", "instagram"];
+  });
+
+  it("a text-only draft with X unticked: Restore, add a photo: Instagram ticked, X not", async () => {
+    keep({ caption: "Surf lesson today", deselected: ["x"] });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    await pickPhoto("beach.jpg");
+    expect(propValue(platformBox("Instagram"), "checked")).toBe(true);
+    expect(propValue(platformBox("X"), "checked")).toBe(false);
+    expect(propValue(platformBox("LinkedIn"), "checked")).toBe(true);
+  });
+
+  it("a draft with nothing unticked: everything ticked once a photo is added", async () => {
+    keep({ caption: "Surf lesson today", deselected: [] });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    await pickPhoto("beach.jpg");
+    for (const label of ["X", "LinkedIn", "Instagram"]) expect(propValue(platformBox(label), "checked")).toBe(true);
+  });
+
+  it("an untick of a platform no longer connected is dropped", async () => {
+    keep({ caption: "Surf lesson today", deselected: ["facebook_page", "x"] });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    await afterSaveWait();
+    expect(kept()?.deselected).toEqual(["x"]);
+  });
+
+  it("an old v1 draft (the ticked list): restores with nothing unticked", async () => {
+    keep({ caption: "Surf lesson today", platforms: ["x"] });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(captionValue()).toBe("Surf lesson today");
+    await pickPhoto("beach.jpg");
+    for (const label of ["X", "LinkedIn", "Instagram"]) expect(propValue(platformBox(label), "checked")).toBe(true);
+  });
+});
+
+// R72 RA-3.
+describe("Create: the line asking for the file again", () => {
+  it("no caption kept: only how to attach it", async () => {
+    keep({ caption: "", media: { kind: "file", name: "lesson.mp4", type: "video/mp4" } });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(pageSays("Choose lesson.mp4 again to attach it.")).toBe(true);
+    expect(pageSays("Your caption is back")).toBe(false);
+  });
+
+  it("a HEIC pick is kept by the name the person picked, not the converted JPEG's", async () => {
+    await mount();
+    await pickPhoto("IMG_0001.HEIC", "image/heic");
+    await afterSaveWait();
+    expect(kept()?.media).toMatchObject({ kind: "file", name: "IMG_0001.HEIC" });
+  });
+});
+
+// R72 RA-4.
+describe("Create: the sweep when it opens", () => {
+  it("removes an 8-day-old draft of another workspace and keeps a fresh one", async () => {
+    const old = createDraftKey("ws-2", "u-1");
+    const fresh = createDraftKey("ws-3", "u-1");
+    const draft = { caption: "Hi", overrides: null, deselected: [], media: null };
+    store.set(old, JSON.stringify({ ...draft, savedAt: Date.now() - 8 * 24 * 3600 * 1000 }));
+    store.set(fresh, JSON.stringify({ ...draft, savedAt: Date.now() - 3600 * 1000 }));
+    store.set(createDraftKey("ws-4", "u-1"), "not json");
+    await mount();
+    expect(store.has(old)).toBe(false);
+    expect(store.has(createDraftKey("ws-4", "u-1"))).toBe(false);
+    expect(store.has(fresh)).toBe(true);
+  });
+
+  it("storage that throws: the page still opens and takes typing", async () => {
+    Object.assign(window as object, {
+      localStorage: {
+        getItem: () => {
+          throw new Error("denied");
+        },
+        setItem: () => {
+          throw new Error("denied");
+        },
+        removeItem: () => {
+          throw new Error("denied");
+        },
+        get length(): number {
+          throw new Error("denied");
+        },
+        key: () => {
+          throw new Error("denied");
+        },
+      },
+    });
+    await mount();
+    await typeCaption("Still works");
+    await afterSaveWait();
+    expect(captionValue()).toBe("Still works");
+  });
+});
+
+// R72 RA-5: the last half second of typing used to be dropped.
+describe("Create: the page going away within the wait", () => {
+  it("typed, then unmounted within 500 ms: the draft holds the full text", async () => {
+    await mount();
+    await typeCaption("Surf lesson");
+    await afterSaveWait();
+    await typeCaption("Surf lesson today at 9");
+    await act(async () => root.unmount());
+    expect(kept()?.caption).toBe("Surf lesson today at 9");
+  });
+
+  it("typed, then pagehide within 500 ms: the same", async () => {
+    await mount();
+    await typeCaption("Surf lesson today at 9");
+    expect(store.has(KEY)).toBe(false);
+    await fire("pagehide");
+    expect(kept()?.caption).toBe("Surf lesson today at 9");
+  });
+
+  it("after a successful send: nothing is saved again on pagehide or unmount", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    await fire("pagehide");
+    await act(async () => root.unmount());
+    expect(store.has(KEY)).toBe(false);
+  }, 15_000);
+});
+
+// R72 RA-6: a platform's own caption outlives being greyed out.
+describe("Create: per-platform captions of a file draft", () => {
+  it("Restore without choosing the photo: the Instagram caption stays kept, and shows once the photo is chosen", async () => {
+    conn.platforms = ["x", "instagram"];
+    keep({ caption: "Main text", overrides: { instagram: "IG only" }, media: { kind: "file", name: "beach.jpg", type: "image/jpeg" } });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    await afterSaveWait();
+    expect(kept()?.overrides).toEqual({ instagram: "IG only" });
+    await pickPhoto("beach.jpg");
+    expect(find(container, (n) => n.nodeName === "TEXTAREA" && propValue(n, "value") === "IG only")).not.toBeNull();
+  });
+});
+
+// R72 RA-7: a send in one tab must not take the draft another tab kept since.
+describe("Create: two tabs", () => {
+  it("this tab writes, another writes newer, this tab sends: the other's draft survives", async () => {
+    await mount();
+    await typeCaption("From this tab");
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("From this tab");
+    keep({ caption: "From another tab", savedAt: (kept()?.savedAt ?? 0) + 1000 });
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("From another tab");
   }, 15_000);
 });

@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("next-auth/react", () => ({ signOut: vi.fn() }));
+vi.mock("next-auth/react", () => ({ signOut: vi.fn(), useSession: () => ({ data: null }) }));
 
 import {
   ACCOUNT_MAYBE_DELETED_MESSAGE,

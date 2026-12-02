@@ -20,19 +20,28 @@ export const CREATE_DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type DraftMedia = { kind: "library"; id: string } | { kind: "file"; name: string; type: string };
 
+/**
+ * R72 RA-1: the platforms the person unticked, not the ticked ones. On a
+ * text-only page the platforms that need a file are greyed out, not unticked,
+ * so a list of the ticked ones unticked them all on Restore. The first kept
+ * drafts (`platforms`) read as no unticks known.
+ */
 export type CreateDraft = {
   savedAt: number;
   caption: string;
   overrides: PlatformOverrides | null;
-  platforms: Platform[];
+  deselected: Platform[];
   media: DraftMedia | null;
 };
 
-export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+/** `length` and `key` only for the sweep, which lists every key. */
+export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem"> & Partial<Pick<Storage, "length" | "key">>;
+
+const DRAFT_KEY_PREFIX = "vs:create-draft:";
 
 /** Per workspace and per signed-in user, so another account on this browser never sees it. */
 export function createDraftKey(workspaceId: string, userId: string): string {
-  return `vs:create-draft:v1:${workspaceId}:${userId}`;
+  return `${DRAFT_KEY_PREFIX}v1:${workspaceId}:${userId}`;
 }
 
 /** The browser's storage, or null where it can't be reached (private window, blocked site data). */
@@ -48,7 +57,7 @@ export function browserDraftStorage(): DraftStorage | null {
 export function draftToKeep(state: {
   caption: string;
   overrides: PlatformOverrides | null;
-  platforms: readonly Platform[];
+  deselected: readonly Platform[];
   media: DraftMedia | null;
   sending: boolean;
   savedAt: number;
@@ -64,7 +73,7 @@ export function draftToKeep(state: {
     savedAt: state.savedAt,
     caption: state.caption,
     overrides: cleanOverrides(state.overrides),
-    platforms: [...state.platforms],
+    deselected: PLATFORM_ORDER.filter((platform) => state.deselected.includes(platform)),
     media: cleanMedia(state.media),
   };
 }
@@ -82,6 +91,70 @@ export function clearCreateDraft(storage: DraftStorage | null, key: string): voi
     storage?.removeItem(key);
   } catch {
     // Nothing more can be done; a stale draft expires on its own.
+  }
+}
+
+/**
+ * R72 RA-7: removes the kept draft only if it is still the one this tab last
+ * wrote (or restored), so a send here never takes a draft another tab kept since.
+ */
+export function clearCreateDraftIfSavedAt(storage: DraftStorage | null, key: string, savedAt: number | null): boolean {
+  if (savedAt === null) return false;
+  try {
+    const raw = storage?.getItem(key) ?? null;
+    if (raw === null) return false;
+    const kept = JSON.parse(raw) as { savedAt?: unknown } | null;
+    if (kept?.savedAt !== savedAt) return false;
+  } catch {
+    return false;
+  }
+  clearCreateDraft(storage, key);
+  return true;
+}
+
+/** Every draft key in this storage, or none when it can't be listed. */
+function draftKeys(storage: DraftStorage | null): string[] {
+  const keys: string[] = [];
+  try {
+    if (!storage || typeof storage.key !== "function" || typeof storage.length !== "number") return keys;
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(DRAFT_KEY_PREFIX)) keys.push(key);
+    }
+  } catch {
+    return [];
+  }
+  return keys;
+}
+
+/**
+ * R72 RA-4: run when Create opens. A draft was otherwise removed only when its
+ * own key was read again, so one kept in another workspace or by another
+ * account stayed for good. Every version's key is swept.
+ */
+export function sweepCreateDrafts(storage: DraftStorage | null, now: number): void {
+  for (const key of draftKeys(storage)) {
+    let draft: CreateDraft | null = null;
+    try {
+      const raw = storage?.getItem(key) ?? null;
+      draft = raw === null ? null : parseDraft(JSON.parse(raw));
+    } catch {
+      draft = null;
+    }
+    if (!draft || now - draft.savedAt > CREATE_DRAFT_MAX_AGE_MS) clearCreateDraft(storage, key);
+  }
+}
+
+/**
+ * R72 RA-4: after an account or a workspace is deleted, what this browser kept
+ * for it goes too. Keys are `vs:create-draft:<version>:<workspace>:<user>`.
+ */
+export function removeCreateDrafts(storage: DraftStorage | null, owner: { userId?: string; workspaceId?: string }): void {
+  for (const key of draftKeys(storage)) {
+    const [, , , workspaceId, userId] = key.split(":");
+    const ofUser = owner.userId !== undefined && userId === owner.userId;
+    const ofWorkspace = owner.workspaceId !== undefined && workspaceId === owner.workspaceId;
+    if (ofUser || ofWorkspace) clearCreateDraft(storage, key);
   }
 }
 
@@ -139,12 +212,22 @@ function parseDraft(value: unknown): CreateDraft | null {
   if (!value || typeof value !== "object") return null;
   const draft = value as Record<string, unknown>;
   if (typeof draft.savedAt !== "number" || !Number.isFinite(draft.savedAt)) return null;
-  if (typeof draft.caption !== "string" || !Array.isArray(draft.platforms)) return null;
+  if (typeof draft.caption !== "string") return null;
+  let deselected: Platform[];
+  if (Array.isArray(draft.deselected)) {
+    const unticked: unknown[] = draft.deselected;
+    deselected = PLATFORM_ORDER.filter((platform) => unticked.includes(platform));
+  } else if (Array.isArray(draft.platforms)) {
+    // A v1 draft: its ticked list can't tell an untick from a greyed platform.
+    deselected = [];
+  } else {
+    return null;
+  }
   return {
     savedAt: draft.savedAt,
     caption: draft.caption,
     overrides: cleanOverrides(draft.overrides),
-    platforms: draft.platforms.filter(isPlatform),
+    deselected,
     media: cleanMedia(draft.media),
   };
 }
@@ -162,7 +245,10 @@ export function draftOfferText(draft: CreateDraft, now: Date): string {
   return `You have an unsent post from ${when}: "${cut === caption ? caption : `${cut}…`}"`;
 }
 
-/** After Restore, when the kept post had a picked file: it can only come back by choosing it again. */
-export function draftFileAgainText(name: string): string {
-  return `Your caption is back. Choose ${name} again to attach it.`;
+/**
+ * After Restore, when the kept post had a picked file: it can only come back by
+ * choosing it again. R72 RA-3a: "Your caption is back" only when one was kept.
+ */
+export function draftFileAgainText(name: string, captionBack: boolean): string {
+  return `${captionBack ? "Your caption is back. " : ""}Choose ${name} again to attach it.`;
 }
