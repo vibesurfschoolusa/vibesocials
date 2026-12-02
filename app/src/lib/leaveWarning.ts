@@ -7,24 +7,45 @@
 export const CREATE_LEAVE_MESSAGE = "Leave this page? Your post isn't sent yet, and what you've added will be lost.";
 export const BULK_LEAVE_MESSAGE = "Leave this page? Your posts aren't sent yet, and what you've added will be lost.";
 
+/** R72 client-journey L4: /u while the client's files are still being sent. */
+export const UPLOAD_LINK_LEAVE_MESSAGE = "Your files are still being sent. If you leave now, the rest won't arrive.";
+
 /**
- * Create holds unsent work: a file, photos or Media item, or caption text.
- * A send in progress has its own handling, and a sent post resets the form.
+ * How much the guard asks about. "all": close, reload, in-app links and the
+ * app's own leaves (account menu). "close": everything but in-app links, for a
+ * send that is running: it carries on after an in-app navigation (R62), but a
+ * close, reload, sign-out or workspace switch would cut it off (R72
+ * publishing-flow L2, pages-a L1). "none": nothing up.
  */
-export function createHasUnsentWork(state: {
+export type LeaveLevel = "none" | "close" | "all";
+
+type CreateWork = {
   hasFile: boolean;
   caption: string;
   overrides: Partial<Record<string, string | undefined>> | null;
   sending: boolean;
-}): boolean {
-  if (state.sending) return false;
+};
+
+function createHoldsWork(state: CreateWork): boolean {
   if (state.hasFile || state.caption.trim() !== "") return true;
   return Object.values(state.overrides ?? {}).some((text) => (text ?? "").trim() !== "");
 }
 
-/** Add many holds unsent work: items not yet created. Created rows stay on the page. */
-export function bulkHasUnsentWork(state: { unsentCount: number; sending: boolean }): boolean {
-  return !state.sending && state.unsentCount > 0;
+/** Create's level: its work is a file, photos or Media item, or caption text. A sent post resets the form. */
+export function createLeaveLevel(state: CreateWork): LeaveLevel {
+  if (!createHoldsWork(state)) return "none";
+  return state.sending ? "close" : "all";
+}
+
+/** Create holds work that isn't being sent: what its kept draft (lib/createDraft.ts) is for. */
+export function createHasUnsentWork(state: CreateWork): boolean {
+  return createLeaveLevel(state) === "all";
+}
+
+/** Add many's level: its work is the items not yet created. Created rows stay on the page. */
+export function bulkLeaveLevel(state: { unsentCount: number; sending: boolean }): LeaveLevel {
+  if (state.unsentCount === 0) return "none";
+  return state.sending ? "close" : "all";
 }
 
 type ElementLike = { nodeName?: string; parentNode?: unknown; getAttribute?(name: string): string | null };
@@ -42,8 +63,10 @@ export type LeaveClick = {
 /**
  * The address a click is about to leave this page for, or null when it isn't
  * one the guard should ask about: a modified or non-left click (new tab or
- * window), a link opening elsewhere, a hash or same-page link, or another site
- * (the browser's own beforeunload question covers that one).
+ * window), a link opening elsewhere, a link to this same path, or another site
+ * (the browser's own beforeunload question covers that one). R72 pages-a L2: a
+ * same path with another query is not a leave either: Next keeps the page and
+ * its work mounted, so taking the guard down on OK left that work unguarded.
  */
 export function leavingLinkHref(event: LeaveClick, currentHref: string): string | null {
   if (event.defaultPrevented) return null;
@@ -69,7 +92,7 @@ export function leavingLinkHref(event: LeaveClick, currentHref: string): string 
     return null;
   }
   if (url.origin !== here.origin) return null;
-  if (url.pathname === here.pathname && url.search === here.search) return null;
+  if (url.pathname === here.pathname) return null;
   return url.href;
 }
 
@@ -117,12 +140,18 @@ export function rearmLeaveGuards(): void {
 }
 
 /**
- * Puts up the guard: beforeunload for close, reload and typed addresses, and a
- * capture-phase click listener on document for links inside the app, which
- * runs before React's handlers (Next's Link) see the click. Returns the remover,
+ * Puts up the guard: beforeunload for close, reload and typed addresses, and,
+ * at the "all" level, a capture-phase click listener on document for links
+ * inside the app, which runs before React's handlers (Next's Link) see the
+ * click. Either level is listed for confirmLeaveIfUnsent. Returns the remover,
  * which the page owns.
  */
-export function installLeaveGuard(win: GuardWindow, doc: GuardDocument, message: string): () => void {
+export function installLeaveGuard(
+  win: GuardWindow,
+  doc: GuardDocument,
+  message: string,
+  level: "close" | "all" = "all",
+): () => void {
   let phase: "on" | "off" | "gone" = "off";
 
   const onBeforeUnload = (event: Event) => {
@@ -146,14 +175,14 @@ export function installLeaveGuard(win: GuardWindow, doc: GuardDocument, message:
     phase = "on";
     installedGuards.add(handle);
     win.addEventListener("beforeunload", onBeforeUnload);
-    doc.addEventListener("click", onClick, true);
+    if (level === "all") doc.addEventListener("click", onClick, true);
   }
   function detach() {
     if (phase !== "on") return;
     phase = "off";
     installedGuards.delete(handle);
     win.removeEventListener("beforeunload", onBeforeUnload);
-    doc.removeEventListener("click", onClick, true);
+    if (level === "all") doc.removeEventListener("click", onClick, true);
   }
   function remove() {
     if (phase === "gone") return;

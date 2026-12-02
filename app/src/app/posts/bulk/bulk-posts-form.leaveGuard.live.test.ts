@@ -26,6 +26,7 @@ vi.mock("@vercel/blob/client", () => ({
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { ToastProvider } from "@/components/ui/toast";
+import { confirmLeaveIfUnsent } from "@/lib/leaveWarning";
 import { BulkPostsForm } from "./bulk-posts-form";
 
 let root: Root;
@@ -33,11 +34,16 @@ let container: FakeNode;
 let winListeners: Map<string, unknown>;
 let docListeners: Map<string, unknown>;
 let posts: number;
+// R72: a POST answered only when the test says so, or refused (a 4xx: the row stays unsent).
+let holdPosts: Promise<void> | null;
+let refusePosts: boolean;
 
 const fetchMock = vi.fn(async (input: unknown, init?: { method?: string }) => {
   const url = String(input);
   if (url.startsWith("/api/posts/scheduled-times")) return Response.json({ times: [], slots: [] });
   if (url === "/api/posts" && init?.method === "POST") {
+    if (holdPosts) await holdPosts;
+    if (refusePosts) return Response.json({ error: "This post was refused." }, { status: 400 });
     posts += 1;
     return Response.json({ postJob: { id: `post-${posts}` } });
   }
@@ -130,6 +136,8 @@ beforeEach(() => {
     },
   });
   posts = 0;
+  holdPosts = null;
+  refusePosts = false;
   root = createRoot(container as unknown as HTMLElement);
 });
 
@@ -151,5 +159,34 @@ describe("Add many: the leave guard", () => {
     await run(() => props(button("Save all as drafts")).onClick({ currentTarget: null }));
     expect(posts).toBe(2);
     expect(guardUp()).toBe(false);
+  }, 15_000);
+
+  // R72 publishing-flow L2, pages-a L1: mid-"Schedule all", a close, reload or
+  // the account menu lost the rows not yet created without a question.
+  it("while the batch sends with items left: close and reload ask, links don't, the menu does", async () => {
+    let release = () => {};
+    holdPosts = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await mount();
+    await addTwoPhotos();
+    await run(() => props(button("Save all as drafts")).onClick({ currentTarget: null }));
+    expect(winListeners.has("beforeunload")).toBe(true);
+    expect(docListeners.has("click")).toBe(false);
+    expect(confirmLeaveIfUnsent()).toBe(false);
+    release();
+    await settle();
+    expect(posts).toBe(2);
+    expect(winListeners.has("beforeunload")).toBe(false);
+    expect(docListeners.has("click")).toBe(false);
+  }, 15_000);
+
+  it("a failed send: the full guard is back", async () => {
+    refusePosts = true;
+    await mount();
+    await addTwoPhotos();
+    await run(() => props(button("Save all as drafts")).onClick({ currentTarget: null }));
+    expect(posts).toBe(0);
+    expect(guardUp()).toBe(true);
   }, 15_000);
 });

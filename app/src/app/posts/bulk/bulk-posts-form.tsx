@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useConnections } from "@/hooks/useConnections";
 import { useLeaveWarning } from "@/hooks/useLeaveWarning";
-import { BULK_LEAVE_MESSAGE, bulkHasUnsentWork } from "@/lib/leaveWarning";
+import { BULK_LEAVE_MESSAGE, bulkLeaveLevel } from "@/lib/leaveWarning";
 import { generateBlobKey, uploadSizePayload } from "@/lib/blobKey";
 import { focusAfterPress } from "@/lib/focusAfter";
 import {
@@ -1146,9 +1146,10 @@ export function BulkPostsForm({
     uploadsPending || captionProgress !== null || rows.some((r) => r.improving || r.altTextWriting);
   const done = allRowsCreated(rows);
   // 2026-11-30: a close, reload or link away asks first while items are still
-  // to send. Created rows stay listed, so only the rest count.
+  // to send. Created rows stay listed, so only the rest count. R72: while they
+  // send, a close, reload or the account menu still asks; links don't (R62).
   useLeaveWarning(
-    bulkHasUnsentWork({ unsentCount: rowsToSend(rows).length, sending: sendingMode !== null }),
+    bulkLeaveLevel({ unsentCount: rowsToSend(rows).length, sending: sendingMode !== null }),
     BULK_LEAVE_MESSAGE,
   );
   const uploadingIndex = rows.findIndex((r) => r.upload === "working");

@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BULK_LEAVE_MESSAGE,
   CREATE_LEAVE_MESSAGE,
-  bulkHasUnsentWork,
+  UPLOAD_LINK_LEAVE_MESSAGE,
+  bulkLeaveLevel,
   confirmLeaveIfUnsent,
   createHasUnsentWork,
+  createLeaveLevel,
   installLeaveGuard as putUpGuard,
   leavingLinkHref,
   rearmLeaveGuards,
@@ -61,17 +63,38 @@ describe("Create: is there unsent work?", () => {
   });
 });
 
-describe("Add many: is there unsent work?", () => {
-  it("items in the batch: yes", () => {
-    expect(bulkHasUnsentWork({ unsentCount: 2, sending: false })).toBe(true);
+// R72 publishing-flow L2, pages-a L1: a running send kept nothing up, so a
+// close, reload, sign-out or workspace switch mid-send lost the rest unasked.
+// While a send runs the close question stays ("close"); in-app links don't ask,
+// since the send carries on after an in-app navigation (R62).
+describe("Create: the leave level", () => {
+  it("no work: none", () => {
+    expect(createLeaveLevel(emptyCreate)).toBe("none");
+    expect(createLeaveLevel({ ...emptyCreate, sending: true })).toBe("none");
   });
 
-  it("no items, or every item created: no", () => {
-    expect(bulkHasUnsentWork({ unsentCount: 0, sending: false })).toBe(false);
+  it("work, not sending: all", () => {
+    expect(createLeaveLevel({ ...emptyCreate, caption: "Surf" })).toBe("all");
+    expect(createLeaveLevel({ ...emptyCreate, hasFile: true })).toBe("all");
   });
 
-  it("while the batch sends: no", () => {
-    expect(bulkHasUnsentWork({ unsentCount: 3, sending: true })).toBe(false);
+  it("work while sending: close", () => {
+    expect(createLeaveLevel({ hasFile: true, caption: "Surf", overrides: null, sending: true })).toBe("close");
+  });
+});
+
+describe("Add many: the leave level", () => {
+  it("items in the batch: all", () => {
+    expect(bulkLeaveLevel({ unsentCount: 2, sending: false })).toBe("all");
+  });
+
+  it("no items, or every item created: none, sending or not", () => {
+    expect(bulkLeaveLevel({ unsentCount: 0, sending: false })).toBe("none");
+    expect(bulkLeaveLevel({ unsentCount: 0, sending: true })).toBe("none");
+  });
+
+  it("while the batch sends with items left: close", () => {
+    expect(bulkLeaveLevel({ unsentCount: 3, sending: true })).toBe("close");
   });
 });
 
@@ -79,6 +102,10 @@ describe("the two questions", () => {
   it("say what is lost", () => {
     expect(CREATE_LEAVE_MESSAGE).toBe("Leave this page? Your post isn't sent yet, and what you've added will be lost.");
     expect(BULK_LEAVE_MESSAGE).toBe("Leave this page? Your posts aren't sent yet, and what you've added will be lost.");
+  });
+
+  it("/u says it in the client's words (R72 client-journey L4)", () => {
+    expect(UPLOAD_LINK_LEAVE_MESSAGE).toBe("Your files are still being sent. If you leave now, the rest won't arrive.");
   });
 });
 
@@ -131,6 +158,20 @@ describe("which clicks leave the page", () => {
     expect(leavingLinkHref(click(el("A", { href: "#caption" })), HERE)).toBeNull();
     expect(leavingLinkHref(click(el("A", { href: "/posts/new" })), HERE)).toBeNull();
     expect(leavingLinkHref(click(el("A", { href: "/posts/new#x" })), HERE)).toBeNull();
+  });
+
+  // R72 pages-a L2: OK on a same-path link took the guard down, and Next kept
+  // the page (and its work) mounted, so the guard never came back.
+  it("a link to this same path with another query: not a leave", () => {
+    expect(leavingLinkHref(click(el("A", { href: "/posts/bulk" })), "https://vibesocials.wtf/posts/bulk?media=m-1")).toBeNull();
+    expect(leavingLinkHref(click(el("A", { href: "/posts/new" })), "https://vibesocials.wtf/posts/new?mediaItemId=m-1")).toBeNull();
+    expect(leavingLinkHref(click(el("A", { href: "/posts/new?shared=1" })), HERE)).toBeNull();
+  });
+
+  it("a different path still leaves, query or not", () => {
+    expect(leavingLinkHref(click(el("A", { href: "/posts/bulk" })), "https://vibesocials.wtf/posts/new?mediaItemId=m-1")).toBe(
+      "https://vibesocials.wtf/posts/bulk",
+    );
   });
 
   it("an external link: never stopped (the browser's own leave question covers it)", () => {
@@ -216,6 +257,38 @@ describe("the installed guard", () => {
     t.winListeners.get("beforeunload")!(event);
     expect(event.preventDefault).toHaveBeenCalled();
     expect(event.returnValue).toBe("");
+  });
+
+  it("a same-path link with another query: no question, and the guard stays up", () => {
+    const t = fakeTargets(true);
+    t.win.location.href = "https://vibesocials.wtf/posts/bulk?media=m-1";
+    installLeaveGuard(t.win, t.doc, BULK_LEAVE_MESSAGE);
+    const event = click(el("A", { href: "/posts/bulk" }));
+    t.docListeners.get("click")!.fn(event);
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.winListeners.has("beforeunload")).toBe(true);
+    expect(t.docListeners.has("click")).toBe(true);
+  });
+
+  it("the close level: beforeunload only, no link question, and the app's own leave still asks", () => {
+    const t = fakeTargets(false);
+    installLeaveGuard(t.win, t.doc, CREATE_LEAVE_MESSAGE, "close");
+    expect(t.winListeners.has("beforeunload")).toBe(true);
+    expect(t.docListeners.has("click")).toBe(false);
+    expect(confirmLeaveIfUnsent()).toBe(false);
+    expect(t.confirm).toHaveBeenCalledWith(CREATE_LEAVE_MESSAGE);
+  });
+
+  it("the close level, OK on the app's own leave: down, and put back by rearm", () => {
+    const t = fakeTargets(true);
+    const remove = installLeaveGuard(t.win, t.doc, BULK_LEAVE_MESSAGE, "close");
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    expect(t.winListeners.size).toBe(0);
+    rearmLeaveGuards();
+    expect(t.winListeners.has("beforeunload")).toBe(true);
+    expect(t.docListeners.size).toBe(0);
+    remove();
+    expect(t.winListeners.size).toBe(0);
   });
 
   it("removing the guard removes both listeners", () => {

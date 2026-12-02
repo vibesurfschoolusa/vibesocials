@@ -2,12 +2,16 @@
 
 import { useEffect } from "react";
 
-import { installLeaveGuard } from "@/lib/leaveWarning";
+import { installLeaveGuard, type LeaveLevel } from "@/lib/leaveWarning";
 
-/** While `active`, a close, reload or link click away asks first (lib/leaveWarning.ts). */
-export function useLeaveWarning(active: boolean, message: string): void {
+/**
+ * Puts up the leave guard at `level` (lib/leaveWarning.ts) while it isn't
+ * "none". A boolean is the old form: true asks everywhere, false asks nothing.
+ */
+export function useLeaveWarning(level: LeaveLevel | boolean, message: string): void {
+  const guard: LeaveLevel = level === true ? "all" : level === false ? "none" : level;
   useEffect(() => {
-    if (!active) return;
-    return installLeaveGuard(window, document, message);
-  }, [active, message]);
+    if (guard === "none") return;
+    return installLeaveGuard(window, document, message, guard);
+  }, [guard, message]);
 }
