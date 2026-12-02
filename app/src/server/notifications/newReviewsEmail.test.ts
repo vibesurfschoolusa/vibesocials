@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { goTarget } from "./links";
 import { buildNewReviewsEmail, type NewReviewSummary } from "./newReviewsEmail";
 
 function review(over: Partial<NewReviewSummary> = {}): NewReviewSummary {
@@ -85,6 +86,22 @@ describe("buildNewReviewsEmail", () => {
     expect(html).toContain(
       `turn off &quot;Email me when a new Google review arrives&quot; in <a href="${BASE}/go?w=ws_1&amp;to=%2Fsettings%23post-defaults">Settings, Posts and emails</a>.`,
     );
+  });
+
+  // F2: the email of one watched location opens Reviews on that location, and
+  // /go keeps the query when it sends the browser on.
+  it("with a location, links to the Reviews page opened on it, through /go", () => {
+    const { html } = buildNewReviewsEmail({
+      workspaceId: "ws_1",
+      locationTitle: "Surf Co North",
+      locationName: "accounts/1/locations/2",
+      count: 1,
+      reviews: [review()],
+      appBaseUrl: BASE,
+    });
+    expect(html).toContain(`href="${BASE}/go?w=ws_1&amp;to=%2Freviews%3Flocation%3Daccounts%252F1%252Flocations%252F2"`);
+    const to = new URL(`${BASE}/go?w=ws_1&to=%2Freviews%3Flocation%3Daccounts%252F1%252Flocations%252F2`).searchParams.get("to");
+    expect(goTarget(to)).toBe("/reviews?location=accounts%2F1%2Flocations%2F2");
   });
 
   it("names a reviewer Google does not name, and a rating Google does not give", () => {

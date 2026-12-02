@@ -20,6 +20,7 @@ import {
   refreshAccessToken,
   reviewsErrorBody,
   reviewsKindBody,
+  savedFirstWhenOver,
   savedLocationIn,
   savedLocationName,
   watchedLocationNames,
@@ -146,16 +147,6 @@ export async function GET(request: Request) {
     const body = reviewsErrorBody(settled, WAITING_FAILED_MESSAGE, role, { where: WHERE });
     return NextResponse.json(body, { status: 500 });
   }
-}
-
-/**
- * Lead decision (WA fix round 1): over the limit, the workspace's saved
- * location (where its Google posts go) is always counted, first, then the
- * rest in listing order. Under it, the listing's order stays.
- */
-function savedFirstWhenOver(watched: string[], saved: string | null): string[] {
-  if (watched.length <= WAITING_LOCATIONS_MAX || !saved || !watched.includes(saved)) return watched;
-  return [saved, ...watched.filter((name) => name !== saved)];
 }
 
 function answer(locations: WaitingLocation[], omitted: number, failed: number): WaitingAnswer {

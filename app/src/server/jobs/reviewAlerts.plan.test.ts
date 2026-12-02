@@ -23,7 +23,11 @@ vi.mock("@/server/notifications/email", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications/email")>()),
   sendEmail: db.sendEmail,
 }));
-vi.mock("@/server/googleReviews", () => ({ fetchReviews: vi.fn(async () => []), refreshAccessToken: vi.fn() }));
+vi.mock("@/server/googleReviews", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/googleReviews")>()),
+  fetchReviews: vi.fn(async () => []),
+  refreshAccessToken: vi.fn(),
+}));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 import { sendReviewAlerts, type ReviewAlert } from "./reviewAlerts";

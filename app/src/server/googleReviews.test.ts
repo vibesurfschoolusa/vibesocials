@@ -30,6 +30,7 @@ import {
   reviewsKindBody,
   REPLY_FINAL_CODES,
   replyErrorBody,
+  savedFirstWhenOver,
   watchedLocationNames,
 } from "./googleReviews";
 import { isTerminalRefreshFailure } from "./platforms/connectionHealth";
@@ -629,5 +630,24 @@ describe("watchedLocationNames", () => {
     ["a number", 7],
   ])("garbage (%s) reads as all", (_label, watchedLocations) => {
     expect(watchedLocationNames({ watchedLocations }, listed)).toEqual(all);
+  });
+});
+
+// F2: one rule for the waiting count and the new-review email: over the
+// limit, the saved location first, then the rest in listing order.
+describe("savedFirstWhenOver", () => {
+  const names = Array.from({ length: 12 }, (_, i) => `accounts/1/locations/${i}`);
+
+  it("keeps the listing order at or under the limit", () => {
+    expect(savedFirstWhenOver(names.slice(0, 10), names[5])).toEqual(names.slice(0, 10));
+  });
+
+  it("puts the saved location first over the limit", () => {
+    expect(savedFirstWhenOver(names, names[11])).toEqual([names[11], ...names.slice(0, 11)]);
+  });
+
+  it("keeps the order over the limit when the saved one isn't watched or there is none", () => {
+    expect(savedFirstWhenOver(names, "accounts/9/locations/9")).toEqual(names);
+    expect(savedFirstWhenOver(names, null)).toEqual(names);
   });
 });

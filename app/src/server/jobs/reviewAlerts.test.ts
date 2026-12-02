@@ -6,11 +6,12 @@ const db = vi.hoisted(() => ({
   connectionUpdate: vi.fn(),
   memberFindMany: vi.fn(),
 }));
-const { sendEmailMock, loggerMock, fetchReviewsMock, refreshMock } = vi.hoisted(() => ({
+const { sendEmailMock, loggerMock, fetchReviewsMock, refreshMock, listMock } = vi.hoisted(() => ({
   sendEmailMock: vi.fn(),
   loggerMock: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   fetchReviewsMock: vi.fn(),
   refreshMock: vi.fn(),
+  listMock: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -28,9 +29,14 @@ vi.mock("@/server/notifications/email", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications/email")>()),
   sendEmail: sendEmailMock,
 }));
-vi.mock("@/server/googleReviews", () => ({
+// The Google calls are replaced; the location rules (watched, saved first) stay real.
+vi.mock("@/server/googleReviews", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/googleReviews")>()),
   fetchReviews: fetchReviewsMock,
   refreshAccessToken: refreshMock,
+}));
+vi.mock("@/app/api/connections/google_business_profile/gbpLocations", () => ({
+  listGbpLocationsWithToken: listMock,
 }));
 vi.mock("@/lib/logger", () => ({ logger: loggerMock }));
 const { flagRejectedTokenMock } = vi.hoisted(() => ({ flagRejectedTokenMock: vi.fn() }));
@@ -117,12 +123,15 @@ function useRows(rows: Row[]) {
 
 beforeEach(() => {
   for (const mock of Object.values(db)) mock.mockReset();
-  for (const mock of [sendEmailMock, fetchReviewsMock, refreshMock]) mock.mockReset();
+  for (const mock of [sendEmailMock, fetchReviewsMock, refreshMock, listMock]) mock.mockReset();
   for (const mock of Object.values(loggerMock)) mock.mockReset();
   db.connectionUpdate.mockResolvedValue({});
   db.memberFindMany.mockResolvedValue([]);
   sendEmailMock.mockResolvedValue(undefined);
   fetchReviewsMock.mockResolvedValue([]);
+  // The suites written before F2 run with the listing down: the saved location
+  // only, as the job checked before it read the watched ones.
+  listMock.mockResolvedValue({ ok: false, kind: "tryLater", failure: new Error("Google down") });
 });
 
 afterEach(() => {
@@ -213,14 +222,36 @@ describe("saveReviewMarkerIfUnchanged", () => {
           newReviewUri: "https://g.page/r/x/review",
           reviewsSeenThrough: "2026-11-10T08:00:00Z",
           reviewsSeenFor: LOCATION,
+          reviewsSeen: { [LOCATION]: "2026-11-10T08:00:00Z" },
           reviewsCheckedAt: NOW.toISOString(),
         },
       },
     });
   });
 
-  it("writes nothing when another location was chosen meanwhile", async () => {
-    db.connectionFindUnique.mockResolvedValue({ metadata: { locationName: OTHER_LOCATION } });
+  // F2: a location that is no longer saved but still watched (no list: all)
+  // keeps its own marker; the legacy pair stays the saved location's.
+  it("for a location still watched but no longer saved, writes only its own marker", async () => {
+    db.connectionFindUnique.mockResolvedValue({
+      metadata: { locationName: OTHER_LOCATION, reviewsSeenThrough: "2026-11-01T00:00:00Z", reviewsSeenFor: OTHER_LOCATION },
+    });
+
+    await expect(
+      saveReviewMarkerIfUnchanged("conn-1", LOCATION, { seenThrough: "2026-11-10T08:00:00Z", checkedAt: NOW }),
+    ).resolves.toBe(true);
+    expect(db.connectionUpdate.mock.calls[0][0].data.metadata).toEqual({
+      locationName: OTHER_LOCATION,
+      reviewsSeenThrough: "2026-11-01T00:00:00Z",
+      reviewsSeenFor: OTHER_LOCATION,
+      reviewsSeen: { [LOCATION]: "2026-11-10T08:00:00Z" },
+      reviewsCheckedAt: NOW.toISOString(),
+    });
+  });
+
+  it("writes nothing when the location is neither saved nor watched any more", async () => {
+    db.connectionFindUnique.mockResolvedValue({
+      metadata: { locationName: OTHER_LOCATION, watchedLocations: [OTHER_LOCATION] },
+    });
 
     await expect(
       saveReviewMarkerIfUnchanged("conn-1", LOCATION, { seenThrough: "2026-11-10T08:00:00Z", checkedAt: NOW }),
@@ -351,6 +382,7 @@ describe("checkReviewConnections", () => {
         connectionId: "conn-1",
         workspaceId: "ws-1",
         locationName: LOCATION,
+        savedAs: LOCATION,
         seenThrough: "2026-11-10T08:00:00Z",
         count: 1,
         reviewIds: ["new"],
@@ -384,6 +416,7 @@ describe("checkReviewConnections", () => {
       locationName: LOCATION,
       reviewsSeenThrough: "2026-11-05T00:00:00Z",
       reviewsSeenFor: LOCATION,
+      reviewsSeen: { [LOCATION]: "2026-11-05T00:00:00Z" },
       reviewsCheckedAt: NOW.toISOString(),
     });
   });
@@ -539,7 +572,7 @@ describe("sendReviewAlerts", () => {
     serveReviews();
   });
 
-  it("emails each owner who kept the preference on, with the key reviews/<connection>/<user>/<UTC day>", async () => {
+  it("emails each owner who kept the preference on, with the key reviews/<connection>/<location>/<user>/<UTC day>", async () => {
     db.memberFindMany.mockResolvedValue(owners("user-1"));
 
     const result = await sendWithTimers([alert()]);
@@ -553,7 +586,7 @@ describe("sendReviewAlerts", () => {
     const [params, options] = sendEmailMock.mock.calls[0];
     expect(params.to).toBe("user-1@example.com");
     expect(params.subject).toBe("1 new Google review for Surf Co");
-    expect(options).toEqual({ idempotencyKey: "reviews/conn-1/user-1/2026-11-10", throwOnRetryable: true });
+    expect(options).toEqual({ idempotencyKey: `reviews/conn-1/${LOCATION}/user-1/2026-11-10`, throwOnRetryable: true });
     expect(result).toEqual({ sent: 1, failed: 0, left: 0 });
   });
 
@@ -670,8 +703,8 @@ describe("sendReviewAlerts", () => {
     expect(db.memberFindMany).not.toHaveBeenCalled();
   });
 
-  it("sends nothing for a listing whose location was changed since the check", async () => {
-    useRows([row({ metadata: { locationName: OTHER_LOCATION } })]);
+  it("sends nothing for a location neither saved nor watched since the check", async () => {
+    useRows([row({ metadata: { locationName: OTHER_LOCATION, watchedLocations: [OTHER_LOCATION] } })]);
     db.memberFindMany.mockResolvedValue(owners("user-1"));
 
     await sendWithTimers([alert()]);
@@ -740,13 +773,15 @@ describe("sendReviewAlerts", () => {
     expect(result).toEqual({ sent: REVIEW_ALERT_MAX_EMAILS_PER_RUN, failed: 0, left: 3 });
   });
 
-  it("links the email to the Reviews page", async () => {
+  it("links the email to the Reviews page, opened on the location", async () => {
     vi.stubEnv("NEXTAUTH_URL", "https://app.example");
     db.memberFindMany.mockResolvedValue(owners("user-1"));
 
     await sendWithTimers([alert()]);
 
-    expect(sendEmailMock.mock.calls[0][0].html).toContain(`href="https://app.example/go?w=${alert().workspaceId}&amp;to=%2Freviews"`);
+    expect(sendEmailMock.mock.calls[0][0].html).toContain(
+      `href="https://app.example/go?w=${alert().workspaceId}&amp;to=${encodeURIComponent(`/reviews?location=${encodeURIComponent(LOCATION)}`)}"`,
+    );
   });
 });
 
@@ -832,5 +867,246 @@ describe("checkReviewConnections and a token Google refuses", () => {
 
     expect(flagRejectedTokenMock).not.toHaveBeenCalled();
     expect(db.connectionFindUnique).toHaveBeenCalledTimes(2);
+  });
+});
+
+// F2 (1 Dec): the email covers every location the owner watches, as the
+// dashboard's count does (#319), not only the saved one: six reviews at a
+// second location went unnoticed for 11 days.
+describe("every watched location", () => {
+  const L = (i: number) => `accounts/1/locations/${i}`;
+  const SEEN = "2026-11-09T10:00:00Z";
+
+  function listing(...names: string[]) {
+    return {
+      ok: true,
+      locations: names.map((name) => ({
+        resourceName: name,
+        title: `Shop ${name.split("/").pop()}`,
+        storeCode: null,
+        address: null,
+        accountName: null,
+      })),
+      complete: true,
+      unread: { access: false, failed: false },
+      refusedOnly: false,
+      skippedFailure: null,
+    };
+  }
+
+  function reviewsAt(byLocation: Record<string, GoogleReview[]>) {
+    fetchReviewsMock.mockImplementation(async (_token: string, name: string) => byLocation[name] ?? []);
+  }
+
+  /** Rows that the guarded write really changes, so each write sees the one before. */
+  function useLiveRows(rows: Row[]) {
+    useRows(rows);
+    db.connectionUpdate.mockImplementation(
+      async ({ where, data }: { where: { id: string }; data: { metadata: Record<string, unknown> } }) => {
+        const found = rows.find((r) => r.id === where.id);
+        if (found) found.metadata = data.metadata;
+        return {};
+      },
+    );
+  }
+
+  const fetched = () => fetchReviewsMock.mock.calls.map((call) => call[1]);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  });
+
+  it("with no watch list checks every listed location, at most 10, the saved one first", async () => {
+    const names = Array.from({ length: 12 }, (_, i) => L(i));
+    useLiveRows([row({ metadata: { locationName: L(11) } })]);
+    listMock.mockResolvedValue(listing(...names));
+
+    await checkReviewConnections(["conn-1"], NOW);
+
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(fetched()).toEqual([L(11), L(0), L(1), L(2), L(3), L(4), L(5), L(6), L(7), L(8)]);
+  });
+
+  it("with a narrowed list checks only those locations", async () => {
+    useLiveRows([row({ metadata: { locationName: L(0), watchedLocations: [L(3), L(1)] } })]);
+    listMock.mockResolvedValue(listing(L(0), L(1), L(2), L(3), L(4)));
+
+    await checkReviewConnections(["conn-1"], NOW);
+
+    expect(fetched()).toEqual([L(1), L(3)]);
+  });
+
+  it.each([
+    ["answers with a failure", () => listMock.mockResolvedValue({ ok: false, kind: "tryLater", failure: new Error("down") })],
+    ["throws", () => listMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 503 }))],
+  ])("when the listing %s, checks the saved location only, as before", async (_label, fail) => {
+    useLiveRows([row({ metadata: { locationName: L(0), reviewsSeenThrough: SEEN, reviewsSeenFor: L(0) } })]);
+    fail();
+    reviewsAt({ [L(0)]: [review("new", "2026-11-10T08:00:00Z")] });
+
+    const result = await checkReviewConnections(["conn-1"], NOW);
+
+    expect(fetched()).toEqual([L(0)]);
+    expect(result.alerts.map((a) => [a.locationName, a.count])).toEqual([[L(0), 1]]);
+    expect(result.failed).toBe(0);
+  });
+
+  // A listing that could not read every account may miss the saved location;
+  // the saved location's email must not stop for that.
+  it("when a partial listing does not name the saved location, still checks it, first", async () => {
+    useLiveRows([row({ metadata: { locationName: L(9) } })]);
+    listMock.mockResolvedValue({ ...listing(L(0), L(1)), complete: false, unread: { access: false, failed: true } });
+
+    await checkReviewConnections(["conn-1"], NOW);
+
+    expect(fetched()).toEqual([L(9), L(0), L(1)]);
+  });
+
+  it("a location with no marker yet gets one on its first check, and nobody is emailed about its old reviews", async () => {
+    const rows = [row({ metadata: { locationName: L(0), reviewsSeen: { [L(0)]: SEEN } } })];
+    useLiveRows(rows);
+    listMock.mockResolvedValue(listing(L(0), L(1)));
+    reviewsAt({ [L(1)]: [review("a", "2026-11-05T00:00:00Z"), review("b", "2026-11-10T08:00:00Z")] });
+    db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+    const result = await checkReviewConnections(["conn-1"], NOW);
+    vi.useRealTimers();
+    await sendWithTimers(result.alerts);
+
+    expect(result.alerts).toEqual([]);
+    expect(sendEmailMock).not.toHaveBeenCalled();
+    expect(rows[0].metadata?.reviewsSeen).toEqual({ [L(0)]: SEEN, [L(1)]: "2026-11-10T08:00:00Z" });
+  });
+
+  it("new reviews at 2 locations send 2 emails, with distinct keys, each titled and linked to its location", async () => {
+    vi.stubEnv("NEXTAUTH_URL", "https://app.example");
+    useLiveRows([
+      row({
+        metadata: {
+          locationName: L(0),
+          locationTitle: "Saved Title",
+          reviewsSeenThrough: SEEN,
+          reviewsSeenFor: L(0),
+          reviewsSeen: { [L(0)]: SEEN, [L(1)]: SEEN },
+        },
+      }),
+    ]);
+    listMock.mockResolvedValue(listing(L(0), L(1)));
+    reviewsAt({
+      [L(0)]: [review("n0", "2026-11-10T08:00:00Z")],
+      [L(1)]: [review("n1", "2026-11-10T09:00:00Z"), review("n2", "2026-11-10T07:00:00Z")],
+    });
+    db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+    const { alerts } = await checkReviewConnections(["conn-1"], NOW);
+    vi.useRealTimers();
+    const sent = await sendWithTimers(alerts);
+
+    expect(sent).toEqual({ sent: 2, failed: 0, left: 0 });
+    const keys = sendEmailMock.mock.calls.map((call) => call[1].idempotencyKey);
+    expect(keys).toEqual([`reviews/conn-1/${L(0)}/user-1/2026-11-10`, `reviews/conn-1/${L(1)}/user-1/2026-11-10`]);
+    const [first, second] = sendEmailMock.mock.calls.map((call) => call[0]);
+    expect(first.subject).toBe("1 new Google review for Shop 0");
+    expect(second.subject).toBe("2 new Google reviews for Shop 1");
+    expect(first.html).toContain(encodeURIComponent(`/reviews?location=${encodeURIComponent(L(0))}`));
+    expect(second.html).toContain(encodeURIComponent(`/reviews?location=${encodeURIComponent(L(1))}`));
+  });
+
+  it.each([
+    ["only the legacy marker", { reviewsSeenThrough: SEEN, reviewsSeenFor: L(0) }],
+    // The previous code ran in between during the release and moved only the legacy pair.
+    ["an older per-location marker", { reviewsSeenThrough: SEEN, reviewsSeenFor: L(0), reviewsSeen: { [L(0)]: "2026-11-01T00:00:00Z" } }],
+  ])("the saved location with %s emails nothing about reviews it already saw", async (_label, markers) => {
+    useLiveRows([row({ metadata: { locationName: L(0), ...markers } })]);
+    listMock.mockResolvedValue(listing(L(0)));
+    reviewsAt({
+      [L(0)]: [
+        review("seen1", "2026-11-08T00:00:00Z"),
+        review("seen2", "2026-11-09T09:00:00Z"),
+        review("new", "2026-11-10T08:00:00Z"),
+      ],
+    });
+
+    const { alerts } = await checkReviewConnections(["conn-1"], NOW);
+
+    expect(alerts.map((a) => [a.locationName, a.count, a.reviewIds])).toEqual([[L(0), 1, ["new"]]]);
+  });
+
+  it("a marker write keeps the saved location, the watch list, the title and other locations' markers", async () => {
+    const metadata = {
+      locationName: L(0),
+      locationTitle: "Surf Co",
+      watchedLocations: [L(0), L(1)],
+      reviewsSeenThrough: SEEN,
+      reviewsSeenFor: L(0),
+      reviewsSeen: { [L(0)]: SEEN },
+    };
+    db.connectionFindUnique.mockResolvedValue({ metadata });
+
+    await saveReviewMarkerIfUnchanged("conn-1", L(1), { seenThrough: "2026-11-10T08:00:00Z", checkedAt: NOW });
+
+    expect(db.connectionUpdate.mock.calls[0][0].data.metadata).toEqual({
+      ...metadata,
+      reviewsSeen: { [L(0)]: SEEN, [L(1)]: "2026-11-10T08:00:00Z" },
+      reviewsCheckedAt: NOW.toISOString(),
+    });
+  });
+
+  it("a location taken off the watch list between the check and the send is not emailed, and its marker is not written", async () => {
+    const rows = [
+      row({ metadata: { locationName: L(0), watchedLocations: [L(0), L(1)], reviewsSeen: { [L(0)]: SEEN, [L(1)]: SEEN } } }),
+    ];
+    useLiveRows(rows);
+    listMock.mockResolvedValue(listing(L(0), L(1)));
+    reviewsAt({ [L(1)]: [review("new", "2026-11-10T08:00:00Z")] });
+    db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+    const { alerts } = await checkReviewConnections(["conn-1"], NOW);
+    expect(alerts.map((a) => a.locationName)).toEqual([L(1)]);
+    rows[0].metadata = { ...rows[0].metadata, watchedLocations: [L(0)] };
+    db.connectionUpdate.mockClear();
+    vi.useRealTimers();
+    await sendWithTimers(alerts);
+
+    expect(sendEmailMock).not.toHaveBeenCalled();
+    expect(db.connectionUpdate).not.toHaveBeenCalled();
+  });
+
+  it(`the ${REVIEW_ALERT_MAX_EMAILS_PER_RUN}-email cap counts across locations; the rest keep their markers for tomorrow`, async () => {
+    const rows = [row({ metadata: { locationName: L(0) } })];
+    useLiveRows(rows);
+    db.memberFindMany.mockImplementation(async () => owners("user-1"));
+    const alerts = Array.from({ length: REVIEW_ALERT_MAX_EMAILS_PER_RUN + 3 }, (_, i) =>
+      alert({ locationName: L(i), title: `Shop ${i}` }),
+    );
+
+    const result = await sendWithTimers(alerts);
+
+    expect(result).toEqual({ sent: REVIEW_ALERT_MAX_EMAILS_PER_RUN, failed: 0, left: 3 });
+    const seen = rows[0].metadata?.reviewsSeen as Record<string, string>;
+    expect(Object.keys(seen)).toHaveLength(REVIEW_ALERT_MAX_EMAILS_PER_RUN);
+    for (const i of [40, 41, 42]) expect(seen[L(i)]).toBeUndefined();
+  });
+
+  it("the check's output carries no review text and no email address", async () => {
+    useLiveRows([row({ metadata: { locationName: L(0), reviewsSeen: { [L(0)]: SEEN, [L(1)]: SEEN } } })]);
+    listMock.mockResolvedValue(listing(L(0), L(1)));
+    const secret = { comment: "Secret words", reviewer: { displayName: "Private Person", isAnonymous: false } };
+    reviewsAt({
+      [L(0)]: [review("n0", "2026-11-10T08:00:00Z", secret)],
+      [L(1)]: [review("n1", "2026-11-10T08:00:00Z", secret)],
+    });
+    db.memberFindMany.mockResolvedValue(owners("user-1"));
+
+    const checked = await checkReviewConnections(["conn-1"], NOW);
+    vi.useRealTimers();
+    const sent = await sendWithTimers(checked.alerts);
+
+    expect(checked.alerts).toHaveLength(2);
+    for (const output of [JSON.stringify(checked), JSON.stringify(sent)]) {
+      expect(output).not.toContain("Secret words");
+      expect(output).not.toContain("Private Person");
+      expect(output).not.toContain("@");
+    }
   });
 });

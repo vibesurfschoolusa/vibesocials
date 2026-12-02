@@ -1,7 +1,7 @@
 import type { SocialConnection } from "@prisma/client";
 
 import { assertOk } from "@/lib/assertOk";
-import { watchedAmong } from "@/lib/needsYou";
+import { WAITING_LOCATIONS_MAX, watchedAmong } from "@/lib/needsYou";
 import {
   CONNECT_CALL_TIMEOUT_MS,
   DEFAULT_FETCH_TIMEOUT_MS,
@@ -555,6 +555,17 @@ export function watchedLocationNames(metadata: unknown, listed: readonly { resou
     listed.map((location) => location.resourceName),
     watchedLocationsSetting(metadata),
   );
+}
+
+/**
+ * Lead decision (WA fix round 1): over WAITING_LOCATIONS_MAX, the workspace's
+ * saved location (where its Google posts go) comes first, then the rest in
+ * listing order; under it, the listing's order stays. Shared by the waiting
+ * count and the new-review email (F2), so both read the same locations.
+ */
+export function savedFirstWhenOver(watched: string[], saved: string | null): string[] {
+  if (watched.length <= WAITING_LOCATIONS_MAX || !saved || !watched.includes(saved)) return watched;
+  return [saved, ...watched.filter((name) => name !== saved)];
 }
 
 /** The location id of `accounts/{a}/locations/{l}` or `locations/{l}`, or null. */
