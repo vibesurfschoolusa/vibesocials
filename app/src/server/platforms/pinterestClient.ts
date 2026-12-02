@@ -8,14 +8,17 @@ import {
   fetchWithTimeout,
 } from "@/lib/fetchWithTimeout";
 import {
-  PINTEREST_API_BASE_URL,
   PINTEREST_LINK_MAX,
-  PINTEREST_TOKEN_URL,
   fitPinterestDescription,
   fitPinterestTitle,
+  pinterestApiBaseUrl,
+  pinterestApiEnv,
+  pinterestApiEnvMismatchText,
   pinterestBasicAuthHeader,
   pinterestConfig,
+  pinterestConnectionApiEnv,
   pinterestPinLink,
+  pinterestTokenUrl,
   readPinterestErrorCode,
 } from "@/lib/pinterestApi";
 import { mediaKindOf } from "@/lib/platformLimits";
@@ -70,8 +73,9 @@ import type { PlatformClient, PublishContext, PublishResult } from "./types";
 // was filed 2026-11-10): how long Pinterest keeps an unattached upload (a saved
 // one older than PINTEREST_MEDIA_MAX_AGE_MS is replaced), how long processing
 // takes (PINTEREST_STATUS_MAX_CHECKS), the status of a refresh with a dead refresh
-// token (400 is taken as that; see refreshPinterestToken), and whether a Trial
-// app may create Pins in production at all (docs/PINTEREST_SETUP.md).
+// token (400 is taken as that; see refreshPinterestToken). A Trial app may not
+// create Pins in production (403, code 29, 2 Dec 2026), hence test mode
+// (lib/pinterestApi.ts pinterestApiEnv; docs/PINTEREST_SETUP.md).
 
 const PINTEREST_RECONNECT_CODE = "PINTEREST_RECONNECT_REQUIRED";
 
@@ -127,6 +131,34 @@ async function throwPinterestReconnect(connection: TokenSnapshot): Promise<never
     throw connectionTokenChangedError();
   }
   throw pinterestReconnectRequiredError();
+}
+
+/**
+ * Test mode (lib/pinterestApi.ts pinterestApiEnv): a token works only where it
+ * was issued, so a connection made in the other mode is never sent anywhere. It
+ * is flagged like any dead token (the reconnect path), guarded by its tokens;
+ * when they changed meanwhile (a reconnect), nothing is flagged and the plain,
+ * retryable CONNECTION_TOKEN_CHANGED is thrown. `flag` is the caller's: a
+ * refresh flags as a refresh does.
+ */
+async function assertSameApiEnv(
+  connection: SocialConnection,
+  flag: "refresh" | "call",
+): Promise<void> {
+  const savedIn = pinterestConnectionApiEnv(connection.metadata);
+  const current = pinterestApiEnv();
+  if (savedIn === current) return;
+  console.warn("[Pinterest] Connection was made in the other API mode; reconnect needed", {
+    connectionId: connection.id,
+    savedIn,
+    apiEnv: current,
+  });
+  if (flag === "refresh") {
+    await flagTerminalRefreshFailure(connection, PINTEREST_RECONNECT_CODE);
+  } else if ((await flagRejectedToken(connection, PINTEREST_RECONNECT_CODE)) === "superseded") {
+    throw connectionTokenChangedError();
+  }
+  throw codedError(pinterestApiEnvMismatchText(savedIn), PINTEREST_RECONNECT_CODE);
 }
 
 function bearerHeaders(accessToken: string, extra: Record<string, string> = {}): Record<string, string> {
@@ -201,6 +233,9 @@ export async function refreshPinterestToken(
   connection: SocialConnection,
   opts?: { deadline?: number },
 ): Promise<SocialConnection> {
+  // A token from the other mode is refused by this host: never sent there.
+  await assertSameApiEnv(connection, "refresh");
+
   const refreshToken = connection.refreshToken;
   if (!refreshToken) {
     console.warn("[Pinterest] No refresh token stored; marking connection for reconnect", {
@@ -221,7 +256,7 @@ export async function refreshPinterestToken(
 
   // R47 platform L1: the limit covers the body too; a stall is FETCH_TIMEOUT.
   const response = await fetchWithinLimit(
-    PINTEREST_TOKEN_URL,
+    pinterestTokenUrl(),
     {
       method: "POST",
       headers: {
@@ -307,6 +342,8 @@ export async function ensureFreshPinterestToken(
   connection: SocialConnection,
   deadline?: number,
 ): Promise<SocialConnection> {
+  // Every use of a saved connection (publish, metrics) comes through here.
+  await assertSameApiEnv(connection, "call");
   if (!isExpiredOrExpiringSoon(connection.expiresAt)) return connection;
   return refreshConnectionToken(
     connection,
@@ -391,7 +428,7 @@ async function createPin(args: {
   const post = (body: object, requestTimeoutMs: number) =>
     commitRequest("pinterest", () =>
       fetchWithinLimit(
-        `${PINTEREST_API_BASE_URL}/pins`,
+        `${pinterestApiBaseUrl()}/pins`,
         {
           method: "POST",
           headers: bearerHeaders(connection.accessToken, { "Content-Type": "application/json" }),
@@ -457,7 +494,7 @@ async function registerVideoUpload(
   deadline: number | undefined,
 ): Promise<RegisteredUpload> {
   const response = await fetchWithinLimit(
-    `${PINTEREST_API_BASE_URL}/media`,
+    `${pinterestApiBaseUrl()}/media`,
     {
       method: "POST",
       headers: bearerHeaders(connection.accessToken, { "Content-Type": "application/json" }),
@@ -578,7 +615,7 @@ async function readMediaStatus(
   timeoutMs: number,
 ): Promise<MediaStatus> {
   const response = await fetchWithinLimit(
-    `${PINTEREST_API_BASE_URL}/media/${encodeURIComponent(mediaId)}`,
+    `${pinterestApiBaseUrl()}/media/${encodeURIComponent(mediaId)}`,
     { headers: bearerHeaders(connection.accessToken) },
     timeoutMs,
   );
@@ -792,13 +829,23 @@ export const pinterestClient: PlatformClient = {
       );
     }
 
+    const apiEnv = pinterestApiEnv();
     console.log("[Pinterest] Starting publish", {
       kind,
       boardId,
       mimeType: mediaItem.mimeType,
       sizeBytes: mediaItem.sizeBytes,
       captionLength: ctx.caption?.length ?? 0,
+      apiEnv,
     });
+
+    // Pinterest's API Sandbox has no video Pins. No status: not retried.
+    if (kind === "video" && apiEnv === "sandbox") {
+      throw codedError(
+        "Pinterest's test mode takes photos only, so this video wasn't posted to Pinterest. It will work once Pinterest approves Vibe Socials.",
+        "PINTEREST_TEST_MODE_PHOTOS_ONLY",
+      );
+    }
 
     // A token in its last 5 minutes is refreshed first (terminal failure: flagged
     // PINTEREST_RECONNECT_REQUIRED; a transient one throws unflagged).

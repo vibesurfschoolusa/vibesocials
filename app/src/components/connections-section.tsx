@@ -147,6 +147,11 @@ interface ConnectionsSectionProps {
   sameEndAt?: Partial<Record<Platform, string>>;
   /** R13-pages L3: of those, the ones still ahead: platform -> end date (ISO). */
   endsAt?: Partial<Record<Platform, string>>;
+  /**
+   * Pinterest test mode (PINTEREST_API_ENV=sandbox), read by the page on the
+   * server: the Pinterest row says where Pins go.
+   */
+  pinterestTestMode?: boolean;
 }
 
 export function ConnectionsSection({
@@ -158,6 +163,7 @@ export function ConnectionsSection({
   endedAt = {},
   sameEndAt = {},
   endsAt = {},
+  pinterestTestMode = false,
 }: ConnectionsSectionProps) {
   // R37 new-customer and lead follow-up: Switch account disconnects, then
   // leaves the page; Back can restore it from the cache with the rows still
@@ -238,6 +244,11 @@ export function ConnectionsSection({
                             "Not connected. The workspace owner can connect it."
                           : description}
                     </p>
+                    {key === "pinterest" && pinterestTestMode ? (
+                      <p className="mt-1 break-words text-xs text-muted-foreground">
+                        Test mode: Pins go to Pinterest&apos;s test area, where only the connected account sees them, until Pinterest approves Vibe Socials.
+                      </p>
+                    ) : null}
                     {PLATFORM_MATURITY_NOTES[key] ? (
                       <p className="mt-1 break-words text-xs text-muted-foreground/90">
                         {PLATFORM_MATURITY_NOTES[key]}

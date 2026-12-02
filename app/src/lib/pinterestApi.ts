@@ -9,11 +9,53 @@ import { fitTitle, graphemeCount, truncateGraphemesAtWord } from "@/lib/truncate
  * 5.28.0, read 2026-11-10). No secrets: safe to import anywhere.
  */
 
-export const PINTEREST_API_BASE_URL = "https://api.pinterest.com/v5";
-/** Where the user approves the app ("pinterest_oauth2" authorizationUrl). */
+/** The live API. Every call reads its host through pinterestApiBaseUrl, never this directly. */
+const PINTEREST_LIVE_API_BASE_URL = "https://api.pinterest.com/v5";
+/**
+ * Pinterest's API Sandbox (developers.pinterest.com/docs/developer-tools/sandbox/,
+ * read 2026-12-02): its own boards and Pins, its own tokens, no video Pins.
+ */
+const PINTEREST_SANDBOX_API_BASE_URL = "https://api-sandbox.pinterest.com/v5";
+/** Where the user approves the app ("pinterest_oauth2" authorizationUrl), in both modes. */
 export const PINTEREST_AUTHORIZE_URL = "https://www.pinterest.com/oauth/";
-/** POST, HTTP Basic auth (app id : app secret), form-encoded body. */
-export const PINTEREST_TOKEN_URL = `${PINTEREST_API_BASE_URL}/oauth/token`;
+
+/** Where a Pinterest token was issued, and so where it can be used. */
+export type PinterestApiEnv = "sandbox" | "live";
+
+/**
+ * Test mode (2 Dec 2026): Pinterest refuses a Trial app's Pins in production
+ * (403, code 29, "use API Sandbox"), and grants Standard access only after a
+ * demo of the app creating a Pin. `PINTEREST_API_ENV=sandbox` sends every call
+ * to the API Sandbox for that demo; anything else, or unset, is live mode.
+ */
+export function pinterestApiEnv(env: Record<string, string | undefined> = process.env): PinterestApiEnv {
+  return env.PINTEREST_API_ENV?.trim().toLowerCase() === "sandbox" ? "sandbox" : "live";
+}
+
+/** The base URL every Pinterest API call goes to, for the current mode. */
+export function pinterestApiBaseUrl(env: Record<string, string | undefined> = process.env): string {
+  return pinterestApiEnv(env) === "sandbox" ? PINTEREST_SANDBOX_API_BASE_URL : PINTEREST_LIVE_API_BASE_URL;
+}
+
+/** POST, HTTP Basic auth (app id : app secret), form-encoded body. Follows the mode. */
+export function pinterestTokenUrl(env: Record<string, string | undefined> = process.env): string {
+  return `${pinterestApiBaseUrl(env)}/oauth/token`;
+}
+
+/**
+ * Where a saved connection's token was issued (`metadata.apiEnv`, written at
+ * connect in test mode). Connections without it were made live.
+ */
+export function pinterestConnectionApiEnv(metadata: unknown): PinterestApiEnv {
+  return (metadata as { apiEnv?: unknown } | null)?.apiEnv === "sandbox" ? "sandbox" : "live";
+}
+
+/** Why a connection made in the other mode must be reconnected, and how. */
+export function pinterestApiEnvMismatchText(savedIn: PinterestApiEnv): string {
+  return savedIn === "sandbox"
+    ? "Pinterest was connected in test mode, and test mode is now off. Reconnect Pinterest in Settings, then retry."
+    : "Pinterest was connected before test mode was switched on. Reconnect Pinterest in Settings, then retry.";
+}
 
 /** PinCreate.title maxLength. */
 export const PINTEREST_TITLE_MAX = 100;

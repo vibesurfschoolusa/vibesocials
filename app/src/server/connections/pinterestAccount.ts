@@ -1,6 +1,6 @@
 import { fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import {
-  PINTEREST_API_BASE_URL,
+  pinterestApiBaseUrl,
   parsePinterestBoards,
   type PinterestBoard,
 } from "@/lib/pinterestApi";
@@ -38,7 +38,7 @@ function bearer(accessToken: string): { headers: Record<string, string> } {
 export async function fetchPinterestAccount(accessToken: string): Promise<PinterestAccount | null> {
   // R36 review: bounded headers and body; an answer that never ends reads as unreadable (null).
   const response = await fetchWithinLimit(
-    `${PINTEREST_API_BASE_URL}/user_account`,
+    `${pinterestApiBaseUrl()}/user_account`,
     bearer(accessToken),
     PINTEREST_CONNECT_TIMEOUT_MS,
   );
@@ -75,7 +75,7 @@ export async function listPinterestBoards(accessToken: string): Promise<Pinteres
   let bookmark: string | null = null;
 
   for (let page = 0; page < PINTEREST_BOARD_MAX_PAGES; page++) {
-    const url = new URL(`${PINTEREST_API_BASE_URL}/boards`);
+    const url = new URL(`${pinterestApiBaseUrl()}/boards`);
     url.searchParams.set("page_size", String(PINTEREST_BOARD_PAGE_SIZE));
     if (bookmark) url.searchParams.set("bookmark", bookmark);
 
@@ -108,4 +108,43 @@ export async function listPinterestBoards(accessToken: string): Promise<Pinteres
     bookmark = parsed.bookmark;
   }
   return boards;
+}
+
+/** The board test mode makes in a sandbox that has none. */
+export const PINTEREST_TEST_MODE_BOARD_NAME = "Vibe Socials";
+
+/**
+ * Test mode only (2 Dec 2026): a new API Sandbox has no boards, and a Pin has to
+ * go on one, so the connect makes one (POST /boards, scope boards:write). The
+ * board, or null when Pinterest refuses or answers without one (logged, never
+ * with the token). Live mode never calls this: the app never creates a board on
+ * a real account.
+ */
+export async function createPinterestTestModeBoard(accessToken: string): Promise<PinterestBoard | null> {
+  let response: Response;
+  try {
+    response = await fetchWithinLimit(
+      `${pinterestApiBaseUrl()}/boards`,
+      {
+        method: "POST",
+        headers: { ...bearer(accessToken).headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: PINTEREST_TEST_MODE_BOARD_NAME, privacy: "PUBLIC" }),
+      },
+      PINTEREST_CONNECT_TIMEOUT_MS,
+    );
+  } catch {
+    console.error("[Pinterest OAuth] Could not reach Pinterest to create the test-mode board");
+    return null;
+  }
+  if (!response.ok) {
+    console.error("[Pinterest OAuth] Could not create the test-mode board", { status: response.status });
+    return null;
+  }
+  const body: unknown = await response.json().catch(() => null);
+  const [board] = parsePinterestBoards({ items: [body] }).boards;
+  if (!board) {
+    console.error("[Pinterest OAuth] The test-mode board answer has no board");
+    return null;
+  }
+  return board;
 }

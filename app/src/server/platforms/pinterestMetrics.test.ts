@@ -139,3 +139,16 @@ describe("a stalled Pinterest body", () => {
     );
   });
 });
+
+describe("fetchPinterestPinMetricsBatch follows the test-mode switch", () => {
+  it("asks the sandbox host when PINTEREST_API_ENV is sandbox", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    try {
+      fetchMock.mockResolvedValueOnce(answer({ IMPRESSION: 1 }));
+      await fetchPinterestPinMetricsBatch([pin("123")], "pin-token", NOW);
+      expect(String(fetchMock.mock.calls[0][0])).toMatch(/^https:\/\/api-sandbox\.pinterest\.com\/v5\/pins\/123\/analytics\?/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

@@ -11,6 +11,7 @@ import { PostingSlotsForm } from "@/components/posting-slots-form";
 import { readPostingSlots } from "@/lib/postingSlots";
 import { ConnectionsSection } from "@/components/connections-section";
 import { connectionsSectionIntro } from "@/lib/ownerStepAnswers";
+import { pinterestApiEnv } from "@/lib/pinterestApi";
 import { ConnectLinkSection } from "@/components/connect-link-section";
 import { RemountOnClientLinksReplaced } from "@/components/client-links-refresh";
 import { TeamSection, type WorkspaceDeletionInfo } from "@/components/team-section";
@@ -417,6 +418,8 @@ export default async function SettingsPage({
               readOnly={context.role !== "owner"}
               // Pinterest is listed once its app credentials are set (lib/advertisedPlatforms.ts).
               unavailablePlatforms={advertisedPlatforms().includes("pinterest") ? [] : ["pinterest"]}
+              // Pinterest test mode is read here, on the server; the section gets a plain boolean.
+              pinterestTestMode={pinterestApiEnv() === "sandbox"}
             />
             {/* Owners only; key: one link per workspace, so remount on a switch. */}
             <div id="connect-link" className="mt-4 scroll-mt-32 lg:scroll-mt-20">

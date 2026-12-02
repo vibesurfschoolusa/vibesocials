@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { openSecret, sealSecret } from "@/lib/tokenCrypto";
 
-import type { PinterestBoard } from "@/lib/pinterestApi";
+import type { PinterestApiEnv, PinterestBoard } from "@/lib/pinterestApi";
 
 import type { PinterestAccount } from "./pinterestAccount";
 import {
@@ -81,6 +81,8 @@ export type PendingConnectionPayload =
       };
       account: PinterestAccount;
       boards: PinterestBoard[];
+      /** "sandbox" when connected in test mode; absent (live) otherwise. */
+      apiEnv?: PinterestApiEnv;
     };
 
 /** One account the user can choose. Safe for the browser: no tokens. */
@@ -343,6 +345,7 @@ export async function connectPendingCandidate(
         },
         account: payload.account,
         board,
+        ...(payload.apiEnv === "sandbox" ? { apiEnv: "sandbox" as const } : {}),
       });
     }
   }

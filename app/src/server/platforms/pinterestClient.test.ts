@@ -8,6 +8,7 @@ import {
   PINTEREST_STATUS_CHECK_INTERVAL_MS,
   PINTEREST_STATUS_MAX_CHECKS,
   PINTEREST_VIDEO_STATE_KIND,
+  ensureFreshPinterestToken,
   pinterestClient,
   refreshPinterestToken,
 } from "@/server/platforms/pinterestClient";
@@ -853,5 +854,135 @@ describe("pinterestClient.publishVideo: alt text (07d)", () => {
     );
 
     expect(bodyOf(1)).not.toHaveProperty("alt_text");
+  });
+});
+
+// 2 Dec 2026: Pinterest test mode (PINTEREST_API_ENV=sandbox). A token belongs to
+// the place that issued it (metadata.apiEnv; none means live), so a connection
+// made in the other mode makes no call at all and asks for a reconnect.
+describe("pinterestClient in test mode (API Sandbox)", () => {
+  const SANDBOX = "https://api-sandbox.pinterest.com/v5";
+  const sandboxMetadata = { username: "vibesurfschool", boardId: "555", boardName: "Surf lessons", apiEnv: "sandbox" };
+  const FLAGGED = {
+    where: { id: "conn-1" },
+    data: { needsReconnect: true, lastRefreshErrorCode: "PINTEREST_RECONNECT_REQUIRED", refreshFailedAt: expect.any(Date) },
+  };
+
+  beforeEach(() => vi.stubEnv("PINTEREST_API_ENV", "sandbox"));
+
+  async function errorOf(promise: Promise<unknown>): Promise<{ code?: unknown; message?: unknown; status?: unknown }> {
+    try {
+      await promise;
+    } catch (error) {
+      return error as { code?: unknown; message?: unknown };
+    }
+    throw new Error("resolved");
+  }
+
+  it("a photo Pin goes to the sandbox's /pins", async () => {
+    fetchMock.mockResolvedValueOnce(json(201, { id: "9876" }));
+
+    const result = await pinterestClient.publishVideo(makeContext({}, {}, { metadata: sandboxMetadata }));
+
+    expect(result).toEqual({ externalPostId: "9876" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${SANDBOX}/pins`);
+  });
+
+  it("the token refresh goes to the sandbox's token endpoint", async () => {
+    fetchMock.mockResolvedValueOnce(json(200, { access_token: "new-access", expires_in: 2592000 }));
+
+    await refreshPinterestToken(makeConnection({ metadata: sandboxMetadata }));
+
+    expect(fetchMock.mock.calls[0][0]).toBe(`${SANDBOX}/oauth/token`);
+  });
+
+  it("logs the mode on the start line", async () => {
+    fetchMock.mockResolvedValueOnce(json(201, { id: "9876" }));
+    const log = vi.mocked(console.log);
+
+    await pinterestClient.publishVideo(makeContext({}, {}, { metadata: sandboxMetadata }));
+
+    expect(log).toHaveBeenCalledWith("[Pinterest] Starting publish", expect.objectContaining({ apiEnv: "sandbox" }));
+  });
+
+  it.each([
+    ["no apiEnv", { username: "vibesurfschool", boardId: "555" }],
+    ["apiEnv live", { username: "vibesurfschool", boardId: "555", apiEnv: "live" }],
+  ])("a live-made connection (%s) used in test mode: no call, flagged, reconnect", async (_name, metadata) => {
+    const error = await errorOf(pinterestClient.publishVideo(makeContext({}, {}, { metadata })));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error.code).toBe("PINTEREST_RECONNECT_REQUIRED");
+    expect(error.message).toBe(
+      "Pinterest was connected before test mode was switched on. Reconnect Pinterest in Settings, then retry.",
+    );
+    expect(updateMock).toHaveBeenCalledWith(FLAGGED);
+    expect(publishErrorMessage("pinterest", error)).toBe("Reconnect Pinterest in Settings, then retry.");
+  });
+
+  it("a sandbox-made connection used in live mode: no call, flagged, reconnect", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "");
+
+    const error = await errorOf(pinterestClient.publishVideo(makeContext({}, {}, { metadata: sandboxMetadata })));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error.code).toBe("PINTEREST_RECONNECT_REQUIRED");
+    expect(error.message).toBe(
+      "Pinterest was connected in test mode, and test mode is now off. Reconnect Pinterest in Settings, then retry.",
+    );
+    expect(updateMock).toHaveBeenCalledWith(FLAGGED);
+  });
+
+  it("a mismatched connection whose tokens were replaced meanwhile flags nothing and is retryable", async () => {
+    findUniqueMock.mockResolvedValue({ accessToken: "newer-access", refreshToken: "newer-refresh" });
+
+    expect(await codeOf(pinterestClient.publishVideo(makeContext()))).toBe("CONNECTION_TOKEN_CHANGED");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("a mismatched connection is never refreshed (the health sweep's call)", async () => {
+    const error = await errorOf(refreshPinterestToken(makeConnection()));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error.code).toBe("PINTEREST_RECONNECT_REQUIRED");
+    expect(updateMock).toHaveBeenCalledWith(FLAGGED);
+  });
+
+  it("a mismatched connection gives no token for the metrics read, even far from expiry", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "");
+
+    const error = await errorOf(ensureFreshPinterestToken(makeConnection({ metadata: sandboxMetadata })));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error.code).toBe("PINTEREST_RECONNECT_REQUIRED");
+  });
+
+  it("a video in test mode makes no call and is not retried: the sandbox takes photos only", async () => {
+    const error = await errorOf(
+      pinterestClient.publishVideo(
+        makeContext({}, { mimeType: "video/mp4", storageLocation: "https://blob.example.com/clip.mp4" }, { metadata: sandboxMetadata }),
+      ),
+    );
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(error.code).toBe("PINTEREST_TEST_MODE_PHOTOS_ONLY");
+    expect(error.status).toBeUndefined();
+    const text =
+      "Pinterest's test mode takes photos only, so this video wasn't posted to Pinterest. It will work once Pinterest approves Vibe Socials.";
+    expect(error.message).toBe(text);
+    expect(publishErrorMessage("pinterest", error)).toBe(text);
+  });
+
+  it("a video in live mode still registers its upload, as before", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "");
+    fetchMock.mockResolvedValueOnce(json(500, { code: 1, message: "down" }));
+
+    await errorOf(
+      pinterestClient.publishVideo(makeContext({}, { mimeType: "video/mp4", storageLocation: "https://blob.example.com/clip.mp4" })),
+    );
+
+    expect(fetchMock.mock.calls[0][0]).toBe(MEDIA_URL);
   });
 });

@@ -347,3 +347,25 @@ describe("ConnectionsSection, the Google form with Watch reviews at", () => {
     expect(render({ readOnly: true, connections: [gbp] })).not.toContain("[gbp location form]");
   });
 });
+
+// 2 Dec 2026: Pinterest test mode (PINTEREST_API_ENV=sandbox, read by the page on the server).
+describe("ConnectionsSection Pinterest test mode line", () => {
+  const LINE = "Test mode: Pins go to Pinterest's test area, where only the connected account sees them, until Pinterest approves Vibe Socials.";
+
+  function renderMode(pinterestTestMode: boolean, connections: ConnectionSummary[] = []): string {
+    return renderToStaticMarkup(
+      createElement(ConnectionsSection, { connections, workspaceId: "ws-1", pinterestTestMode }),
+    );
+  }
+
+  it("is on the Pinterest row, connected or not, when test mode is on", () => {
+    expect(renderMode(true)).toContain(escaped(LINE));
+    expect(renderMode(true, [connected("pinterest")])).toContain(escaped(LINE));
+    expect(renderMode(true).split(escaped(LINE))).toHaveLength(2);
+  });
+
+  it("is absent in live mode", () => {
+    expect(renderMode(false)).not.toContain("Test mode");
+    expect(render({})).not.toContain("Test mode");
+  });
+});

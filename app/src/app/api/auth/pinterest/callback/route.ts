@@ -8,14 +8,19 @@ import { guardOAuthCallbackSession, oauthCallbackFailed } from "@/lib/oauthCallb
 import { PINTEREST_SCOPES } from "@/lib/oauthScopes";
 import { verifyOAuthState } from "@/lib/oauthState";
 import {
-  PINTEREST_TOKEN_URL,
+  pinterestTokenUrl,
   pinterestBasicAuthHeader,
+  pinterestApiEnv,
   pinterestConfig,
   readPinterestErrorCode,
 } from "@/lib/pinterestApi";
 import { isWorkspaceOwner } from "@/lib/workspace";
 import { createPendingConnection } from "@/server/connections/pendingConnection";
-import { fetchPinterestAccount, listPinterestBoards } from "@/server/connections/pinterestAccount";
+import {
+  createPinterestTestModeBoard,
+  fetchPinterestAccount,
+  listPinterestBoards,
+} from "@/server/connections/pinterestAccount";
 import { savePinterestConnection, type PinterestToken } from "@/server/connections/saveConnection";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
@@ -92,7 +97,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       return oauthErrorRedirect("pinterest", "not_configured", url.origin);
     }
 
-    const tokenResponse = await fetchWithinLimit(PINTEREST_TOKEN_URL, {
+    const tokenResponse = await fetchWithinLimit(pinterestTokenUrl(), {
       method: "POST",
       headers: {
         Authorization: pinterestBasicAuthHeader(config.appId, config.appSecret),
@@ -153,6 +158,14 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       return oauthErrorRedirect("pinterest", "account_unavailable", url.origin);
     }
 
+    // Test mode: a new API Sandbox has no boards, so one is made to post to.
+    // Live mode never creates a board on a real account.
+    const apiEnv = pinterestApiEnv();
+    if (boards.length === 0 && apiEnv === "sandbox") {
+      const created = await createPinterestTestModeBoard(token.accessToken);
+      if (created) boards.push(created);
+    }
+
     if (boards.length === 0) {
       return oauthErrorRedirect("pinterest", "no_boards", url.origin);
     }
@@ -172,13 +185,15 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
           },
           account,
           boards,
+          // The token works only where it was issued (the chooser saves this with the board).
+          ...(apiEnv === "sandbox" ? { apiEnv } : {}),
         },
       });
       settingsUrl.searchParams.set("choose", pendingId);
       return NextResponse.redirect(settingsUrl);
     }
 
-    const saved = await savePinterestConnection({ userId, workspaceId, token, account, board: boards[0] });
+    const saved = await savePinterestConnection({ userId, workspaceId, token, account, board: boards[0], apiEnv });
     if (!saved.ok) {
       // R6 review low 1: a different account (or, for Business Profile, one
       // that couldn't be checked) than the one connected; nothing changed.

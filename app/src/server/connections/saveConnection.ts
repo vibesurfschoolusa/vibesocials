@@ -8,7 +8,7 @@ import { connectedAccountName } from "@/lib/differentAccount";
 import { platformLabel } from "@/lib/platforms";
 import { META_GRAPH_BASE_URL } from "@/lib/metaGraph";
 import { LINKEDIN_SCOPES } from "@/lib/oauthScopes";
-import type { PinterestBoard } from "@/lib/pinterestApi";
+import type { PinterestApiEnv, PinterestBoard } from "@/lib/pinterestApi";
 import type { PinterestAccount } from "@/server/connections/pinterestAccount";
 import { googleErrorFields, googleFailureKind, isGoogleScopeRefusal, type GoogleFailureKind } from "@/server/googleFailure";
 import { exactStoreCodeMatches, readGbpLocations, storeCodeFilter } from "@/server/platforms/gbpLocation";
@@ -530,10 +530,13 @@ export async function savePinterestConnection({
   token,
   account,
   board,
+  apiEnv,
 }: ConnectionOwner & {
   token: PinterestToken;
   account: PinterestAccount;
   board: PinterestBoard;
+  /** Where the token was issued (lib/pinterestApi.ts pinterestApiEnv at connect); absent is live. */
+  apiEnv?: PinterestApiEnv;
 }): Promise<SaveConnectionResult> {
   const fields = {
     accessToken: token.accessToken,
@@ -547,6 +550,10 @@ export async function savePinterestConnection({
       accountType: account.accountType,
       boardId: board.id,
       boardName: board.name,
+      // Test mode (2 Dec 2026): a sandbox token works only on the sandbox, so
+      // pinterestClient.ts refuses it in live mode, and the reverse. Live rows
+      // stay as they were: no apiEnv means live.
+      ...(apiEnv === "sandbox" ? { apiEnv } : {}),
     },
     ...HEALTHY,
   };

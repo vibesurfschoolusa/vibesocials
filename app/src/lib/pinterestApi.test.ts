@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   PINTEREST_DESCRIPTION_MAX,
@@ -12,6 +12,11 @@ import {
   pinterestCountHint,
   pinterestDescriptionLength,
   pinterestPinLink,
+  pinterestApiBaseUrl,
+  pinterestApiEnv,
+  pinterestApiEnvMismatchText,
+  pinterestConnectionApiEnv,
+  pinterestTokenUrl,
   readPinterestErrorCode,
 } from "./pinterestApi";
 
@@ -255,5 +260,61 @@ describe("fitPinterestDescription cuts at a whole word", () => {
 
   it("a script with no spaces keeps the plain cut", () => {
     expect(fitPinterestDescription(`Surf school ${"波".repeat(1000)}`)).toBe(`Surf school ${"波".repeat(785)}...`);
+  });
+});
+
+// 2 Dec 2026: Pinterest refuses a Trial app's Pins in production (code 29), so
+// test mode sends every call to Pinterest's API Sandbox until Standard access.
+describe("pinterestApiEnv: the test-mode switch", () => {
+  it.each([undefined, "", "  ", "live", "production", "sandboxed"])("%j is live mode", (value) => {
+    const env = { PINTEREST_API_ENV: value };
+    expect(pinterestApiEnv(env)).toBe("live");
+    expect(pinterestApiBaseUrl(env)).toBe("https://api.pinterest.com/v5");
+    expect(pinterestTokenUrl(env)).toBe("https://api.pinterest.com/v5/oauth/token");
+  });
+
+  it.each(["sandbox", " SANDBOX ", "Sandbox"])("%j is test mode, on Pinterest's API Sandbox", (value) => {
+    const env = { PINTEREST_API_ENV: value };
+    expect(pinterestApiEnv(env)).toBe("sandbox");
+    expect(pinterestApiBaseUrl(env)).toBe("https://api-sandbox.pinterest.com/v5");
+    expect(pinterestTokenUrl(env)).toBe("https://api-sandbox.pinterest.com/v5/oauth/token");
+  });
+
+  it("reads the process environment by default", () => {
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    try {
+      expect(pinterestApiEnv()).toBe("sandbox");
+      expect(pinterestApiBaseUrl()).toBe("https://api-sandbox.pinterest.com/v5");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("leaves the authorize page on www.pinterest.com in test mode", () => {
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    try {
+      const url = new URL(buildPinterestAuthorizeUrl({ appId: "1", redirectUri: "https://a.example/cb", state: "s" }));
+      expect(url.origin + url.pathname).toBe("https://www.pinterest.com/oauth/");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("pinterestConnectionApiEnv: where a saved connection's token was issued", () => {
+  it("is sandbox only when the metadata says so; anything else is live", () => {
+    expect(pinterestConnectionApiEnv({ apiEnv: "sandbox" })).toBe("sandbox");
+    expect(pinterestConnectionApiEnv({ apiEnv: "live" })).toBe("live");
+    expect(pinterestConnectionApiEnv({ boardId: "555" })).toBe("live");
+    expect(pinterestConnectionApiEnv(null)).toBe("live");
+  });
+
+  it("says plainly what happened and what to do", () => {
+    expect(pinterestApiEnvMismatchText("sandbox")).toBe(
+      "Pinterest was connected in test mode, and test mode is now off. Reconnect Pinterest in Settings, then retry.",
+    );
+    expect(pinterestApiEnvMismatchText("live")).toBe(
+      "Pinterest was connected before test mode was switched on. Reconnect Pinterest in Settings, then retry.",
+    );
   });
 });

@@ -1744,3 +1744,132 @@ describe("a provider that stalls during the callback", () => {
     }
   }
 });
+
+// 2 Dec 2026: Pinterest test mode (PINTEREST_API_ENV=sandbox). Every call of the
+// connect goes to Pinterest's API Sandbox; the authorize page does not change.
+describe("pinterest test mode (API Sandbox)", () => {
+  type Call = [string, RequestInit | undefined];
+  const calls = () => fetchMock.mock.calls as Call[];
+  const SANDBOX = "https://api-sandbox.pinterest.com/v5";
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    vi.stubEnv("TOKEN_ENCRYPTION_KEY", TEST_TOKEN_KEY);
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    getCurrentUserMock.mockResolvedValue({ id: STATE_USER });
+  });
+
+  /** The sandbox: pinterestProvider for reads, plus POST /boards answered by `created`. */
+  function sandboxProvider(boards: PinterestBoardItem[], created: () => Response = () => json({ id: "777", name: "Vibe Socials", privacy: "PUBLIC" }, 201)) {
+    const reads = pinterestProvider(boards);
+    fetchMock.mockImplementation(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.split("?")[0].endsWith("/v5/boards")) return created();
+      return reads(url);
+    });
+  }
+
+  const boardCreates = () =>
+    calls().filter(([url, init]) => init?.method === "POST" && String(url).split("?")[0].endsWith("/v5/boards"));
+
+  it("exchanges the code, reads the account and lists the boards on the sandbox host", async () => {
+    sandboxProvider([{ id: "555", name: "Surf lessons", privacy: "PUBLIC" }]);
+
+    await pinterestGET(callbackRequest("pinterest", signedState()));
+
+    expect(calls().map(([url]) => String(url).split("?")[0]).sort()).toEqual([
+      `${SANDBOX}/boards`,
+      `${SANDBOX}/oauth/token`,
+      `${SANDBOX}/user_account`,
+    ]);
+  });
+
+  it("a one-board connect records that its token belongs to the sandbox", async () => {
+    sandboxProvider([{ id: "555", name: "Surf lessons", privacy: "PUBLIC" }]);
+
+    const res = await pinterestGET(callbackRequest("pinterest", signedState()));
+
+    expect(location(res).searchParams.get("success")).toBe("pinterest_connected");
+    const created = createMock.mock.calls[0][0] as { data: { metadata: Record<string, unknown> } };
+    expect(created.data.metadata).toMatchObject({ boardId: "555", apiEnv: "sandbox" });
+  });
+
+  it("a board chosen later records the sandbox too", async () => {
+    sandboxProvider([
+      { id: "555", name: "Surf lessons", privacy: "PUBLIC" },
+      { id: "666", name: "Team photos", privacy: "SECRET" },
+    ]);
+
+    const res = await pinterestGET(callbackRequest("pinterest", signedState()));
+    expectChooseRedirect(res);
+    const opened = createdPending().opened as unknown as PendingConnectionPayload;
+    expect(opened).toMatchObject({ platform: "pinterest", apiEnv: "sandbox" });
+
+    const chosen = await connectPendingCandidate(
+      { id: "pending-1", platform: "pinterest", payload: opened, expiresAt: new Date(Date.now() + 60_000) },
+      "666",
+      { userId: STATE_USER, workspaceId: STATE_WORKSPACE },
+    );
+    expect(chosen).toEqual({ ok: true });
+    const created = createMock.mock.calls.at(-1)?.[0] as { data: { metadata: Record<string, unknown> } };
+    expect(created.data.metadata).toMatchObject({ boardId: "666", apiEnv: "sandbox" });
+  });
+
+  it("a board chosen from a live-mode list records nothing new (no apiEnv: live)", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "");
+    useProvider(
+      pinterestProvider([
+        { id: "555", name: "Surf lessons", privacy: "PUBLIC" },
+        { id: "666", name: "Team photos", privacy: "SECRET" },
+      ]),
+    );
+
+    await pinterestGET(callbackRequest("pinterest", signedState()));
+    const opened = createdPending().opened as unknown as PendingConnectionPayload;
+    await connectPendingCandidate(
+      { id: "pending-1", platform: "pinterest", payload: opened, expiresAt: new Date(Date.now() + 60_000) },
+      "555",
+      { userId: STATE_USER, workspaceId: STATE_WORKSPACE },
+    );
+    const created = createMock.mock.calls.at(-1)?.[0] as { data: { metadata: Record<string, unknown> } };
+    expect(created.data.metadata).not.toHaveProperty("apiEnv");
+  });
+
+  it("a new sandbox with no boards gets one named Vibe Socials, and connects to it", async () => {
+    sandboxProvider([]);
+
+    const res = await pinterestGET(callbackRequest("pinterest", signedState()));
+
+    expect(location(res).searchParams.get("success")).toBe("pinterest_connected");
+    const creates = boardCreates();
+    expect(creates).toHaveLength(1);
+    expect(String(creates[0][0])).toBe(`${SANDBOX}/boards`);
+    expect(JSON.parse(String(creates[0][1]?.body))).toEqual({ name: "Vibe Socials", privacy: "PUBLIC" });
+    expect((creates[0][1]?.headers as Record<string, string>).Authorization).toBe("Bearer pin-access");
+    const created = createMock.mock.calls[0][0] as { data: { metadata: Record<string, unknown> } };
+    expect(created.data.metadata).toMatchObject({ boardId: "777", boardName: "Vibe Socials", apiEnv: "sandbox" });
+  });
+
+  it("a board the sandbox won't create is pinterest_no_boards, and nothing is saved", async () => {
+    sandboxProvider([], () => json({ code: 1, message: "nope" }, 400));
+
+    const res = await pinterestGET(callbackRequest("pinterest", signedState()));
+
+    expect(location(res).searchParams.get("error")).toBe("pinterest_no_boards");
+    expect(boardCreates()).toHaveLength(1);
+    expectNoConnectionWrites();
+  });
+
+  it("live mode with no boards never creates one", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "");
+    sandboxProvider([]);
+
+    const res = await pinterestGET(callbackRequest("pinterest", signedState()));
+
+    expect(location(res).searchParams.get("error")).toBe("pinterest_no_boards");
+    expect(boardCreates()).toHaveLength(0);
+    expect(calls().every(([url]) => String(url).startsWith("https://api.pinterest.com/v5/"))).toBe(true);
+    expectNoConnectionWrites();
+  });
+});

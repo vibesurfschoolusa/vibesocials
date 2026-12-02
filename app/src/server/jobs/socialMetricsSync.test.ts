@@ -590,3 +590,41 @@ describe("syncSocialPostMetrics", () => {
     expect(out.selected).toBe(0);
   });
 });
+
+// 2 Dec 2026: in Pinterest test mode (PINTEREST_API_ENV=sandbox) a sandbox Pin's
+// numbers mean nothing, so the sync asks Pinterest nothing at all.
+describe("syncSocialPostMetrics in Pinterest test mode", () => {
+  it("makes no Pinterest call, reads no token, and still reads the other platforms", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    try {
+      m.findMany.mockResolvedValue([row("r1", "instagram", "m1"), row("r5", "pinterest", "555")]);
+      vi.mocked(console.warn).mockClear();
+
+      const out = await syncSocialPostMetrics(NOW);
+
+      expect(m.pinterest).not.toHaveBeenCalled();
+      expect(m.freshPinterest).not.toHaveBeenCalled();
+      expect(m.findUnique).toHaveBeenCalledTimes(1);
+      expect(m.instagram).toHaveBeenCalledTimes(1);
+      // Stamped, so a Pin doesn't sort first again tomorrow; not an error.
+      expect(stamped().sort()).toEqual(["r1", "r5"]);
+      expect(out).toMatchObject({ updated: 1, notFound: 1, errors: 0, skippedConnections: 0 });
+      expect(vi.mocked(console.warn)).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("live mode reads Pinterest as before", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "live");
+    try {
+      m.findMany.mockResolvedValue([row("r5", "pinterest", "555")]);
+
+      await syncSocialPostMetrics(NOW);
+
+      expect(m.pinterest).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

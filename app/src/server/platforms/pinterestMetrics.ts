@@ -1,5 +1,5 @@
 import { fetchWithinLimit } from "@/lib/fetchWithTimeout";
-import { PINTEREST_API_BASE_URL } from "@/lib/pinterestApi";
+import { pinterestApiBaseUrl } from "@/lib/pinterestApi";
 
 import {
   NO_COUNTS,
@@ -79,7 +79,7 @@ export async function fetchPinterestPinMetricsBatch(
       break;
     }
     const { start, end } = pinAnalyticsRange(pin.publishedAt, now);
-    const url = new URL(`${PINTEREST_API_BASE_URL}/pins/${encodeURIComponent(pin.id)}/analytics`);
+    const url = new URL(`${pinterestApiBaseUrl()}/pins/${encodeURIComponent(pin.id)}/analytics`);
     url.searchParams.set("start_date", start);
     url.searchParams.set("end_date", end);
     url.searchParams.set("metric_types", METRIC_TYPES.join(","));

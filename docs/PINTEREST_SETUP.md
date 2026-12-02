@@ -18,16 +18,33 @@ Pinterest was added on 2026-11-10 (API v5). The code is deployed but switched of
    - `PINTEREST_REDIRECT_URI`: `https://vibesocials.wtf/api/auth/pinterest/callback`
 3. Redeploy production. Settings > Connections now lists Pinterest.
 4. Connect, choose a board, and publish one photo and one short video. With Trial access a Pin is visible only to the account that created it.
-   - If Pinterest answers the Pin with a 403 saying Trial apps may not create Pins in production, the test and the demo video have to run against Pinterest's sandbox (`api-sandbox.pinterest.com`) instead. The API address is fixed in `src/lib/pinterestApi.ts`, so that needs a small code change first.
+   - Pinterest does answer a Trial app's Pin with that 403 (confirmed 2 Dec 2026), so the test and the demo video run in test mode: see "Test mode" below.
 5. Check the items under "Not yet confirmed against the live API" below and fix what differs.
 
 ## Getting Standard access (Pins visible to everyone)
 
 Pinterest asks for a video demo of the integration: the whole sign-in on Pinterest's own screen, choosing the board, and a Pin being created and shown on Pinterest. Record it with the Trial app (the same way as the Meta, Google and LinkedIn review videos, `C:\Users\Klaus\Videos\tiktok-demo\reviews\build_review.py`), then request the upgrade on the app's page. One upgrade request can be open at a time.
 
+## Test mode (Pinterest's API Sandbox)
+
+Why: on 2 Dec 2026 the first real photo Pin was refused with HTTP 403, `{"code":29,"message":"Apps with Trial access may not create Pins in production https://api.pinterest.com - use API Sandbox https://api-sandbox.pinterest.com instead."}`. Standard access needs a demo video of the app creating a Pin, so the demo is recorded in test mode.
+
+What it does, when `PINTEREST_API_ENV` is `sandbox` (any case; anything else, or unset, is live mode, exactly as before):
+
+- Every Pinterest API call (token exchange and refresh, `/user_account`, `/boards`, `/pins`, `/media`, Pin analytics) goes to `https://api-sandbox.pinterest.com/v5` (`pinterestApiBaseUrl` in `src/lib/pinterestApi.ts`). The sign-in page is still `https://www.pinterest.com/oauth/`.
+- A connection made in test mode is saved with `apiEnv: "sandbox"` in its metadata. A sandbox token does not work live, nor the reverse, so a connection made in the other mode makes no Pinterest call: it is marked for reconnecting and the post fails with "Reconnect Pinterest in Settings, then retry".
+- A new sandbox has no boards. When the connect finds none, it makes one named "Vibe Socials" and connects to it. In live mode the app never creates a board.
+- Videos do not work: the sandbox has no video Pins. A video to Pinterest fails at once with "Pinterest's test mode takes photos only, so this video wasn't posted to Pinterest. It will work once Pinterest approves Vibe Socials."
+- The daily post numbers skip Pinterest (a sandbox Pin's numbers mean nothing).
+- Settings > Connections says so on the Pinterest card.
+
+Turn it on: in Vercel (project `vibesocials`, Production) add `PINTEREST_API_ENV` = `sandbox`, redeploy, then reconnect Pinterest in Settings (the live connection stops working until you do).
+
+Turn it off (once Pinterest grants Standard access): remove `PINTEREST_API_ENV` in Vercel, redeploy, then reconnect Pinterest in Settings. Pins made in the sandbox stay there; they never appear on the real account.
+
 ## What the integration does
 
-- Scopes: `boards:read`, `boards:write`, `pins:read`, `pins:write`, `user_accounts:read` (`src/lib/oauthScopes.ts`). Pinterest lists `boards:write` as required for creating a Pin; the app never creates or edits a board.
+- Scopes: `boards:read`, `boards:write`, `pins:read`, `pins:write`, `user_accounts:read` (`src/lib/oauthScopes.ts`). Pinterest lists `boards:write` as required for creating a Pin; in live mode the app never creates or edits a board (test mode makes one board in an empty sandbox, see below).
 - Connect: reads the username (`GET /user_account`) and the boards (`GET /boards`). One board connects straight away; several open the "Choose which Pinterest board to post to" dialog; none gives a message asking to create a board. Secret boards are not listed (the app does not ask for `boards:read_secret`). To post to another board, use Switch account and choose again.
 - Photo: `POST /pins` with the photo's public URL.
 - Video: `POST /media`, upload to the URL Pinterest returns, wait for processing (`GET /media/{id}`, checked every 30 s for up to about 6 minutes), then `POST /pins`. The cover is the frame at second 1.
@@ -36,9 +53,10 @@ Pinterest asks for a video demo of the integration: the whole sign-in on Pintere
 
 ## Not yet confirmed against the live API
 
+Confirmed 2 Dec 2026: a Trial app may not create Pins in production (403, code 29); that is why test mode exists.
+
 - How long video processing takes (`PINTEREST_STATUS_MAX_CHECKS` in `src/server/platforms/pinterestClient.ts`).
 - How long Pinterest keeps an uploaded video that has no Pin yet (`PINTEREST_MEDIA_MAX_AGE_MS`).
-- Whether a Trial app may create Pins in production at all (see step 4 above).
 - The status Pinterest answers for a refresh with a dead refresh token. A 400 ends in "reconnect". A 401 does not: a wrong app secret gives a 401 too, and must not mark every customer's connection as broken. A dead connection is then caught when a post is refused.
 - Whether a 429 carries `Retry-After` (without it the run's own backoff applies).
 - Which image formats `image_url` accepts beyond JPEG and PNG.

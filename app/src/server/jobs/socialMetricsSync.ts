@@ -2,6 +2,7 @@ import type { Platform, Prisma, SocialConnection } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { pinterestApiEnv } from "@/lib/pinterestApi";
 import { storyPlatformsOf } from "@/lib/storyPlacement";
 import {
   FACEBOOK_METRICS_ITEMS_PER_BATCH,
@@ -351,6 +352,15 @@ export async function syncSocialPostMetrics(
     }
     if (limited.has(platform)) {
       result.left += items.length;
+      continue;
+    }
+
+    // Pinterest test mode (lib/pinterestApi.ts): a sandbox Pin's numbers mean
+    // nothing, so nothing is asked. Stamped as "no number", so the Pins don't
+    // sort first again tomorrow.
+    if (platform === "pinterest" && pinterestApiEnv() === "sandbox") {
+      result.notFound += items.length;
+      stamped.push(...items.map((item) => item.resultId));
       continue;
     }
 
