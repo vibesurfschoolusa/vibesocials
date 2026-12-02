@@ -1,16 +1,17 @@
 import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { requireOwnerContextMock, findFirstMock, updateMock, listMock } = vi.hoisted(() => ({
+const { requireOwnerContextMock, findFirstMock, findUniqueMock, updateMock, listMock } = vi.hoisted(() => ({
   requireOwnerContextMock: vi.fn(),
   findFirstMock: vi.fn(),
+  findUniqueMock: vi.fn(),
   updateMock: vi.fn(),
   listMock: vi.fn(),
 }));
 
 vi.mock("@/lib/workspace", () => ({ requireOwnerContext: requireOwnerContextMock }));
 vi.mock("@/lib/db", () => ({
-  prisma: { socialConnection: { findFirst: findFirstMock, update: updateMock } },
+  prisma: { socialConnection: { findFirst: findFirstMock, findUnique: findUniqueMock, update: updateMock } },
 }));
 
 // The locations the connected Google account lists (shared with GET .../locations).
@@ -42,11 +43,36 @@ beforeEach(() => {
   vi.clearAllMocks();
   requireOwnerContextMock.mockResolvedValue(CONTEXT);
   findFirstMock.mockResolvedValue({ id: "conn-1", metadata: { locationName: null, other: "kept" } });
+  // The re-read right before the write: by default the row is as it was first read.
+  findUniqueMock.mockImplementation(async () => ({ metadata: (await findFirstMock()).metadata }));
   listMock.mockResolvedValue({ ok: true, locations: LISTED, complete: true });
   updateMock.mockImplementation(async (args: { data: { metadata: unknown } }) => ({ id: "conn-1", metadata: args.data.metadata }));
 });
 
 describe("POST /api/connections/google_business_profile/location", () => {
+  // F3: a watch-list save landing while the Google listing call is in flight must survive.
+  it("keeps keys written between its first read and its write, and writes its own", async () => {
+    findUniqueMock.mockResolvedValue({
+      metadata: { locationName: null, other: "kept", watchedLocations: ["accounts/1/locations/3"], newer: 1 },
+    });
+
+    const res = await post({ locationName: "accounts/1/locations/2" });
+
+    expect(res.status).toBe(200);
+    expect(updateMock).toHaveBeenCalledWith({
+      where: { id: "conn-1" },
+      data: {
+        metadata: {
+          locationName: "accounts/1/locations/2",
+          locationTitle: "Vibe Surf School",
+          other: "kept",
+          watchedLocations: ["accounts/1/locations/3"],
+          newer: 1,
+        },
+      },
+    });
+  });
+
   it("is owner-only", async () => {
     requireOwnerContextMock.mockResolvedValue(NextResponse.json({ error: "Forbidden" }, { status: 403 }));
 

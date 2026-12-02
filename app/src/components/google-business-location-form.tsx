@@ -220,13 +220,17 @@ export function watchedTicked(listed: readonly string[], watched: readonly strin
 export const WATCH_ALL_TEXT =
   "The dashboard counts the Google reviews waiting at all of your locations, and at new ones you add on Google later.";
 
+export const WATCH_CHOSEN_TEXT =
+  "You've chosen which locations to watch. Press Fetch locations from Google to see or change them.";
+
 /**
  * WA fix round 1: what is watched now, under the heading. `listed` is null
  * until Fetch has listed the locations, so only the saved count is known.
  */
 export function watchSummaryText(listed: readonly string[] | null, saved: readonly string[] | null): string {
   if (!saved) return WATCH_ALL_TEXT;
-  if (!listed) return `Watching ${saved.length} of your locations.`;
+  // The saved ones may no longer be listed, in which case the dashboard counts all of them.
+  if (!listed) return WATCH_CHOSEN_TEXT;
   const watched = watchedAmong(listed, saved);
   if (watched.length === listed.length) return WATCH_ALL_TEXT;
   return `Watching ${watched.length} of your ${listed.length} ${listed.length === 1 ? "location" : "locations"}.`;

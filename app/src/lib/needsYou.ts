@@ -99,6 +99,8 @@ export interface WaitingReviews {
   locations: { locationName: string; title: string; waiting: number }[];
   /** Watched locations past WAITING_LOCATIONS_MAX, not counted. */
   omitted: number;
+  /** Watched locations whose reviews failed to load, so were not checked either. */
+  failed: number;
 }
 
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
@@ -114,7 +116,9 @@ export function waitingReviewsFrom(body: unknown): WaitingReviews | null {
     if (typeof locationName !== "string" || typeof title !== "string" || !isCount(waiting)) return null;
     read.push({ locationName, title, waiting });
   }
-  return { total, locations: read, omitted };
+  // An old server during a release sends no `failed`: that reads as none failed.
+  const failedRaw = (body as Record<string, unknown>).failed;
+  return { total, locations: read, omitted, failed: isCount(failedRaw) ? failedRaw : 0 };
 }
 
 /** The Reviews page opened on one location; only its resource name goes in the URL. */
@@ -130,7 +134,7 @@ const reviewsWord = (n: number) => (n === 1 ? "Google review" : "Google reviews"
  * counts the locations, and links to the first one.
  */
 function reviewsRow(reviews: number | WaitingReviews | null, role: "owner" | "member"): NeedsYouRow | null {
-  if (role === "owner" && reviews !== null && typeof reviews !== "number" && reviews.omitted > 0) {
+  if (role === "owner" && reviews !== null && typeof reviews !== "number" && reviews.omitted + reviews.failed > 0) {
     return partlyCheckedRow(reviews);
   }
   const total = typeof reviews === "number" ? reviews : (reviews?.total ?? 0);
@@ -148,19 +152,35 @@ function reviewsRow(reviews: number | WaitingReviews | null, role: "owner" | "me
 }
 
 /**
- * WA fix round 1: watched locations past the limit were not checked, so the
- * card says so whatever the count, and points to Reviews, where each can be read.
+ * Watched locations past the limit, or that failed to load, were not checked,
+ * so the card says so whatever the count, and points to Reviews, where each
+ * can be read. "Checked" is the number that loaded, never the limit.
  */
 function partlyCheckedRow(reviews: WaitingReviews): NeedsYouRow {
-  const left = reviews.omitted;
-  const notChecked = `${left} more ${left === 1 ? "wasn't" : "weren't"} checked: open Reviews to see them.`;
-  const checked = `the ${WAITING_LOCATIONS_MAX} locations checked`;
+  const left = reviews.omitted + reviews.failed;
+  const checkedCount = reviews.locations.length;
+  if (checkedCount === 0) {
+    return { kind: "reviews", text: "Couldn't check your Google reviews just now. Open Reviews to see them.", href: "/reviews" };
+  }
+  const notChecked =
+    left > 1
+      ? `${left} weren't checked: open Reviews to see them.`
+      : reviews.failed > 0
+        ? "1 location couldn't be checked: open Reviews to see it."
+        : "1 wasn't checked: open Reviews to see it.";
+  const checked = `the ${checkedCount} ${checkedCount === 1 ? "location" : "locations"} checked`;
   const waitingAt = reviews.locations.filter((location) => location.waiting > 0);
   const total = reviews.total;
   if (total <= 0 || waitingAt.length === 0) {
     return { kind: "reviews", text: `No Google reviews waiting at ${checked}. ${notChecked}`, href: "/reviews" };
   }
-  const where = waitingAt.length === 1 ? `${waitingAt[0].title}, of ${checked}` : `${waitingAt.length} of ${checked}`;
+  // With one location checked, "of the 1 location checked" adds nothing.
+  const where =
+    waitingAt.length === 1
+      ? checkedCount === 1
+        ? waitingAt[0].title
+        : `${waitingAt[0].title}, of ${checked}`
+      : `${waitingAt.length} of ${checked}`;
   return {
     kind: "reviews",
     text: `${total} ${reviewsWord(total)} waiting at ${where}. ${notChecked}`,

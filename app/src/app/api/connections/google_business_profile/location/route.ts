@@ -104,7 +104,14 @@ export async function POST(request: Request) {
   const title = matched.title?.trim();
   const locationTitle = (title && truncateGraphemesWithinCodePoints(title, MAX_LOCATION_TITLE_LENGTH)) || null;
 
-  const existingMetadata = (connection.metadata as Record<string, unknown> | null) ?? {};
+  // Re-read right before the write: the Google listing above took a while, and
+  // an owner's "Watch reviews at" save (or another key) may have landed since.
+  // Only the two keys this route owns are written onto what is stored now.
+  const fresh = await prisma.socialConnection.findUnique({ where: { id: connection.id }, select: { metadata: true } });
+  const existingMetadata =
+    fresh?.metadata && typeof fresh.metadata === "object" && !Array.isArray(fresh.metadata)
+      ? (fresh.metadata as Record<string, unknown>)
+      : {};
 
   const updated = await prisma.socialConnection.update({
     where: { id: connection.id },

@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 
 import { buttonVariants } from "@/components/ui/buttonVariants";
 
+import { logger } from "@/lib/logger";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { CreatePostForm } from "@/components/create-post-form";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
@@ -42,7 +43,14 @@ export default async function NewPostPage() {
   // 2026-11-30: until TikTok passes the app's Direct Post audit it refuses
   // public accounts; Create says so up front when the last TikTok post was
   // refused that way. Only the boolean reaches the client.
-  const lastPublicPostRefused = await lastTikTokPostRefusedForPublicAccount(context.workspace.id);
+  // A failed lookup must not take the whole Create page down: the notice is
+  // only a hint, so it stays off and one warning is logged (no workspace data).
+  let lastPublicPostRefused = false;
+  try {
+    lastPublicPostRefused = await lastTikTokPostRefusedForPublicAccount(context.workspace.id);
+  } catch {
+    logger.warn("Create page: the TikTok public-account notice could not be read");
+  }
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-8 md:px-6">

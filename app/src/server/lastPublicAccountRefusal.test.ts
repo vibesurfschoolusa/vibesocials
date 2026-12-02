@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * 2026-11-30: Create says up front that TikTok refused the last post because
@@ -23,8 +23,17 @@ vi.mock("@/lib/db", () => ({ prisma: { postJobResult: { findFirst: h.findFirst }
 
 import { lastTikTokPostRefusedForPublicAccount } from "./lastPublicAccountRefusal";
 
+const NOW = Date.UTC(2026, 10, 28, 13, 0);
+const DAY = 86_400_000;
+
 function fakeFindFirst(args: {
-  where: { workspaceId: string; postJob: { workspaceId: string }; platform: string; status: { in: string[] } };
+  where: {
+    workspaceId: string;
+    postJob: { workspaceId: string };
+    platform: string;
+    status: { in: string[] };
+    updatedAt: { gte: Date };
+  };
   orderBy: { updatedAt: "desc" } | { updatedAt: "desc" }[];
   select: Record<string, true>;
 }) {
@@ -35,7 +44,8 @@ function fakeFindFirst(args: {
         r.workspaceId === w.workspaceId &&
         r.jobWorkspaceId === w.postJob.workspaceId &&
         r.platform === w.platform &&
-        w.status.in.includes(r.status),
+        w.status.in.includes(r.status) &&
+        r.updatedAt.getTime() >= w.updatedAt.gte.getTime(),
     )
     .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
   const first = hits[0];
@@ -54,12 +64,26 @@ const row = (over: Partial<Row>): Row => ({
 });
 
 beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
   h.rows = [];
   h.findFirst.mockReset();
   h.findFirst.mockImplementation(fakeFindFirst);
 });
 
+afterEach(() => vi.useRealTimers());
+
 describe("lastTikTokPostRefusedForPublicAccount", () => {
+  it("a refusal older than 30 days no longer counts: false", async () => {
+    h.rows = [row({ updatedAt: new Date(NOW - 31 * DAY) })];
+    expect(await lastTikTokPostRefusedForPublicAccount("ws-1")).toBe(false);
+  });
+
+  it("a refusal inside the 30 days: true", async () => {
+    h.rows = [row({ updatedAt: new Date(NOW - 29 * DAY) })];
+    expect(await lastTikTokPostRefusedForPublicAccount("ws-1")).toBe(true);
+  });
+
   it("the latest settled TikTok result failed with the public-account code: true", async () => {
     h.rows = [row({ status: "success", errorCode: null, updatedAt: at(1) }), row({ updatedAt: at(5) })];
     expect(await lastTikTokPostRefusedForPublicAccount("ws-1")).toBe(true);
@@ -99,9 +123,11 @@ describe("lastTikTokPostRefusedForPublicAccount", () => {
         postJob: { workspaceId: "ws-1" },
         platform: "tiktok",
         status: { in: ["success", "failed"] },
+        updatedAt: { gte: new Date(NOW - 30 * DAY) },
       },
       orderBy: { updatedAt: "desc" },
       select: { errorCode: true },
+      take: 1,
     });
   });
 });
