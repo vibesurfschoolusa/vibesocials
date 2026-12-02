@@ -55,8 +55,11 @@ const GBP_PHOTO_REFUSED_TEXT =
 // names the rest of what was sent.
 const GBP_TEXT_REFUSED_TEXT =
   "Google did not accept this post, so nothing was posted. Check the caption, the button link and any event or offer details.";
+// R72 RD item 5: on 30 Nov Google refused a video that met every limit, so the
+// limits are named as what Google takes, not as the cause, and the text says
+// what to do when the video fits.
 const GBP_VIDEO_REFUSED_TEXT =
-  "Google could not add this video to your Business Profile, so nothing was posted. Google takes videos up to 30 seconds long and 75 MB, at 720p or higher.";
+  "Google didn't accept this video for your Business Profile, so nothing was posted there. Google takes videos up to 30 seconds and 75 MB, at 720p or higher. If yours fits, press Retry; if it fails again, post it as a photo or skip Google for this post.";
 
 /** The code a row is flagged with when Google refuses its token on a post (an API 401). */
 const GBP_RECONNECT_CODE = "GBP_RECONNECT_REQUIRED";
