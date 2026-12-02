@@ -1,13 +1,26 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   BULK_LEAVE_MESSAGE,
   CREATE_LEAVE_MESSAGE,
   bulkHasUnsentWork,
+  confirmLeaveIfUnsent,
   createHasUnsentWork,
-  installLeaveGuard,
+  installLeaveGuard as putUpGuard,
   leavingLinkHref,
 } from "./leaveWarning";
+
+// Guards are listed for confirmLeaveIfUnsent, so every one a test puts up comes
+// down after it, as the page's own cleanup would.
+const removers: (() => void)[] = [];
+const installLeaveGuard: typeof putUpGuard = (...args) => {
+  const remove = putUpGuard(...args);
+  removers.push(() => remove("unmount"));
+  return remove;
+};
+afterEach(() => {
+  for (const remove of removers.splice(0)) remove();
+});
 
 /**
  * 2026-11-30: Create and Add many ask before a click, close or reload throws
@@ -465,5 +478,59 @@ describe("the Back button", () => {
     expect(b.listenerCount("popstate")).toBe(0);
     remove("cleared");
     expect(b.rawHistory.back).not.toHaveBeenCalled();
+  });
+});
+
+// --- leaving by the app's own full load ------------------------------------
+// 2026-12-01: the account menu switches workspace, makes a new one or signs out
+// first and loads the page after, so beforeunload asked too late: Cancel kept a
+// Create page whose session already belonged to another workspace. The menu
+// asks first through confirmLeaveIfUnsent.
+
+describe("confirmLeaveIfUnsent", () => {
+  it("no guard installed: yes, without asking", () => {
+    const b = fakeBrowser([false]);
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    expect(b.confirm).not.toHaveBeenCalled();
+  });
+
+  it("work, Cancel: no, and the guard stays as it was", () => {
+    const b = fakeBrowser([false]);
+    const remove = installLeaveGuard(b.win, b.doc, BULK_LEAVE_MESSAGE, b.history);
+    expect(confirmLeaveIfUnsent()).toBe(false);
+    expect(b.confirm).toHaveBeenCalledWith(BULK_LEAVE_MESSAGE);
+    expect(b.listenerCount("beforeunload")).toBe(1);
+    expect(b.listenerCount("popstate")).toBe(1);
+    expect(b.docListeners.size).toBe(1);
+    expect(b.rawHistory.back).not.toHaveBeenCalled();
+    remove("unmount");
+  });
+
+  it("work, OK: yes, and every part of the guard is off, so the load that follows asks nothing", () => {
+    const b = fakeBrowser([true]);
+    const remove = installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    expect(b.confirm).toHaveBeenCalledTimes(1);
+    expect(b.listenerCount("beforeunload")).toBe(0);
+    expect(b.listenerCount("popstate")).toBe(0);
+    expect(b.docListeners.size).toBe(0);
+    // Nothing moves in the history: the app's own load is the way out.
+    b.settle();
+    expect(b.rawHistory.back).not.toHaveBeenCalled();
+    // The page's own cleanup later changes nothing, and a second ask is a plain yes.
+    remove("cleared");
+    b.settle();
+    expect(b.rawHistory.back).not.toHaveBeenCalled();
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    expect(b.confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("a guard installed and then removed (a send): yes, without asking", () => {
+    const b = fakeBrowser([false]);
+    const remove = installLeaveGuard(b.win, b.doc, CREATE_LEAVE_MESSAGE, b.history);
+    remove("cleared");
+    b.settle();
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    expect(b.confirm).not.toHaveBeenCalled();
   });
 });

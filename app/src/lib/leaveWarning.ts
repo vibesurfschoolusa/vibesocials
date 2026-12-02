@@ -107,6 +107,25 @@ function pathOf(href: string): string {
  */
 const consumingEntry = new WeakMap<object, { then: (() => void) | null }>();
 
+/** Every guard now up, so a leave the app starts itself can ask first. */
+const installedGuards = new Set<{ ask: () => boolean; disarm: () => void }>();
+
+/**
+ * For a leave the app makes itself after changing something on the server (a
+ * workspace switch, a new workspace, sign-out): those load the next page only
+ * once the change is made, so beforeunload would ask too late, and Cancel
+ * would keep a page whose session already changed. Ask first: true with no
+ * guard up, or when the person chooses to leave (every guard is then taken
+ * down, so the load asks nothing more); false on Cancel, with nothing changed.
+ */
+export function confirmLeaveIfUnsent(): boolean {
+  const first = installedGuards.values().next().value;
+  if (!first) return true;
+  if (!first.ask()) return false;
+  for (const guard of [...installedGuards]) guard.disarm();
+  return true;
+}
+
 /**
  * Puts up the guard: beforeunload for close, reload and typed addresses, and a
  * capture-phase click listener on document for links inside the app, which
@@ -182,6 +201,7 @@ export function installLeaveGuard(
   function remove(why: LeaveGuardRemoval = "unmount") {
     if (removed) return;
     removed = true;
+    installedGuards.delete(entry);
     win.removeEventListener("beforeunload", onBeforeUnload);
     doc.removeEventListener("click", onClick, true);
     if (!history || !armed) return;
@@ -191,6 +211,15 @@ export function installLeaveGuard(
     consumeGuardEntry(history);
   }
 
+  // Disarmed for a leave the app makes: the history is left as it is.
+  const entry = {
+    ask: () => win.confirm(message),
+    disarm: () => {
+      leaving = true;
+      remove();
+    },
+  };
+  installedGuards.add(entry);
   win.addEventListener("beforeunload", onBeforeUnload);
   doc.addEventListener("click", onClick, true);
   if (history) {
