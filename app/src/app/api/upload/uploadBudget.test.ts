@@ -21,7 +21,7 @@ import {
   UPLOAD_EMPTY_MESSAGE,
   UPLOAD_SIZE_MISSING_MESSAGE,
   UPLOAD_TOO_LARGE_MESSAGE,
-  NEW_ACCOUNT_UPLOAD_BYTES_PER_DAY,
+  UNCONFIRMED_UPLOAD_BYTES_PER_DAY,
   consumeUploadDayBytes,
   declaredUploadSize,
   releaseUploadDayBytes,
@@ -151,8 +151,9 @@ describe("releaseUploadDayBytes", () => {
 });
 
 // R85-A: an unconfirmed throwaway account could park 20 GB a day in the Blob
-// store. A new account (isNewAccount) has 1 GB a day; established ones keep 20 GB.
-describe("uploadDayAllowance and a new account's 1 GB", () => {
+// store. Fix round 3: while its email is unconfirmed it has 1 GB a day; a
+// confirmed account has 20 GB from its first day.
+describe("uploadDayAllowance and an unconfirmed account's 1 GB", () => {
   const AT = new Date(NOW);
   const OLD = new Date("2026-10-01T00:00:00Z");
   const GB = 1024 * MB;
@@ -173,26 +174,31 @@ describe("uploadDayAllowance and a new account's 1 GB", () => {
   });
 
   it("is 1 GB a day", () => {
-    expect(NEW_ACCOUNT_UPLOAD_BYTES_PER_DAY).toBe(GB);
+    expect(UNCONFIRMED_UPLOAD_BYTES_PER_DAY).toBe(GB);
   });
 
   it("a confirmed account made on an earlier day keeps 20 GB", async () => {
     await expect(uploadDayAllowance(person(), "ws-1", AT)).resolves.toEqual({
       limitBytes: UPLOAD_BYTES_PER_DAY,
-      newAccount: null,
+      unconfirmed: false,
     });
   });
 
-  it("an unconfirmed account has 1 GB, and says why", async () => {
-    await expect(uploadDayAllowance(person({ emailVerifiedAt: null }), "ws-1", AT)).resolves.toEqual({
-      limitBytes: GB,
-      newAccount: "unconfirmed",
-    });
+  it("an unconfirmed account has 1 GB, made today or earlier", async () => {
+    for (const createdAt of [OLD, new Date(NOW - 60 * 60 * 1000)]) {
+      await expect(uploadDayAllowance(person({ emailVerifiedAt: null, createdAt }), "ws-1", AT)).resolves.toEqual({
+        limitBytes: GB,
+        unconfirmed: true,
+      });
+    }
   });
 
-  it("a confirmed account on its first day (UTC) has 1 GB", async () => {
+  it("a confirmed account made today has the full 20 GB", async () => {
     const firstDay = person({ emailVerifiedAt: AT, createdAt: new Date(NOW - 60 * 60 * 1000) });
-    await expect(uploadDayAllowance(firstDay, "ws-1", AT)).resolves.toEqual({ limitBytes: GB, newAccount: "first_day" });
+    await expect(uploadDayAllowance(firstDay, "ws-1", AT)).resolves.toEqual({
+      limitBytes: UPLOAD_BYTES_PER_DAY,
+      unconfirmed: false,
+    });
   });
 
   it("in a grandfathered (billing-exempt) workspace a new account keeps 20 GB", async () => {

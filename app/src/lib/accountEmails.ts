@@ -240,7 +240,16 @@ export const PASSWORD_RESET_GAP_MS = 2 * 60 * 1000;
 export type DeliverAccountEmailOptions = {
   /** password-reset: whether the holder has an unused, unexpired reset link besides this one. */
   hasLiveResetLink?: () => Promise<boolean>;
+  /**
+   * Called when a cap stopped the email: the 2-minute reset gap, the address's
+   * day for this kind, or the service's day. A route whose answer depends on
+   * which (resend-verification) reads it; the others need not.
+   */
+  onSkipped?: (reason: AccountEmailSkipReason) => void;
 };
+
+/** R85-A: which cap stopped an account email. */
+export type AccountEmailSkipReason = "gap" | "recipient-day" | "service-day";
 
 /**
  * R85-A fix round 2: a true 2-minute gap. One row per address holds when its
@@ -296,6 +305,7 @@ async function accountEmailAllowed(
   if (kind === "password-reset") {
     if (!(await claimResetGap(address, now))) {
       logger.warn("[Account] Account email skipped: one went to this address within 2 minutes", { kind });
+      options.onSkipped?.("gap");
       return false;
     }
   }
@@ -307,12 +317,14 @@ async function accountEmailAllowed(
   const pastCapButNoLiveLink = !recipient.allowed && kind === "password-reset" && (await holderHasNoLiveResetLink(options));
   if (!recipient.allowed && !pastCapButNoLiveLink) {
     logger.warn("[Account] Account email skipped: this address has had today's emails of this kind", { kind });
+    options.onSkipped?.("recipient-day");
     return false;
   }
   const serviceLimit = accountEmailsPerDay();
   const service = await consumeFixedWindow({ key: `account-emails:${day}`, limit: serviceLimit, resetAt });
   if (!service.allowed) {
     logger.warn("[Account] Account email skipped: the service has sent today's account emails", { kind, limit: serviceLimit });
+    options.onSkipped?.("service-day");
     await notifyOperatorAfterResponse("email-cap", "Account emails stopped for today", [
       `Vibe Socials has sent ${serviceLimit} account emails today (UTC): sign-up verifications, password resets and email-change confirmations.`,
       "Those are skipped until 00:00 UTC. Security notices to account holders, post results, approvals and digests still go.",

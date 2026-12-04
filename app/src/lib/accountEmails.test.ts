@@ -477,9 +477,20 @@ describe("deliverAccountEmail: caps by kind", () => {
     });
   });
 
-  it("the service cap is 200 a day when LIMIT_ACCOUNT_EMAILS_PER_DAY is unset", async () => {
+  it("the service cap is 80 a day when LIMIT_ACCOUNT_EMAILS_PER_DAY is unset (below Resend's free 100)", async () => {
     await deliverAccountEmail("ana@example.com", email, "verify");
-    expect(consumeFixedWindowMock).toHaveBeenCalledWith(expect.objectContaining({ key: SERVICE_KEY, limit: 200 }));
+    expect(consumeFixedWindowMock).toHaveBeenCalledWith(expect.objectContaining({ key: SERVICE_KEY, limit: 80 }));
+  });
+
+  it("tells the caller why an email was skipped", async () => {
+    const reasons: string[] = [];
+    const onSkipped = (reason: string) => reasons.push(reason);
+    for (let i = 0; i < 4; i += 1) await deliverAccountEmail("ana@example.com", email, "verify", { onSkipped });
+    await deliverAccountEmail("ana@example.com", email, "password-reset", { onSkipped });
+    await deliverAccountEmail("ana@example.com", email, "password-reset", { onSkipped });
+    vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "0");
+    await deliverAccountEmail("bo@example.com", email, "verify", { onSkipped });
+    expect(reasons).toEqual(["recipient-day", "gap", "service-day"]);
   });
 
   it("an email its recipient's cap stops does not count in the service's day", async () => {

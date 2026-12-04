@@ -117,7 +117,7 @@ beforeEach(() => {
   refusalRows.clear();
   releaseDayBytesMock.mockResolvedValue(undefined);
   dayAllowanceMock.mockReset();
-  dayAllowanceMock.mockResolvedValue({ limitBytes: 20 * 1024 * MB, newAccount: null });
+  dayAllowanceMock.mockResolvedValue({ limitBytes: 20 * 1024 * MB, unconfirmed: false });
 });
 
 describe("POST /api/upload — storage limit (usage limits)", () => {
@@ -471,19 +471,11 @@ describe("a refused upload's sentence reaches the person", () => {
     await expect(shown()).resolves.toBe(FULL);
   });
 
-  // R85-A: a new account has 1 GB a day; the sentence says what lets it upload more.
-  it.each([
-    ["unconfirmed", "A new account can upload 1 GB a day, and this file would take you past it. Confirm your email address to upload more today."],
-    [
-      "first_day",
-      "A new account can upload 1 GB on its first day (UTC), and this file would take you past it. You can upload more from midnight UTC.",
-    ],
-    [
-      "first_day_unconfirmed",
-      "A new account can upload 1 GB a day, and this file would take you past it. Confirm your email address, and you can upload more from midnight UTC.",
-    ],
-  ] as const)("a new account (%s) past its 1 GB: the answer and the page say what to do", async (newAccount, sentence) => {
-    dayAllowanceMock.mockResolvedValue({ limitBytes: 1024 * MB, newAccount });
+  // R85-A: an unconfirmed account has 1 GB a day; the sentence says what lets it upload more.
+  it("an unconfirmed account past its 1 GB: the answer and the page say to confirm the email", async () => {
+    const sentence =
+      "An account whose email address is not confirmed can upload 1 GB a day, and this file would take you past it. Confirm your email address to upload more today.";
+    dayAllowanceMock.mockResolvedValue({ limitBytes: 1024 * MB, unconfirmed: true });
     consumeDayBytesMock.mockResolvedValue({ allowed: false, retryAfterSeconds: 32_400, leftBytes: 0 });
     const res = await tokenWith({ pathname: SIGNED_IN_KEY, clientPayload: SIZE_PAYLOAD, multipart: false });
     expect(res.status).toBe(429);

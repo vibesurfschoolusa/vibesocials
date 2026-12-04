@@ -59,8 +59,8 @@ describe("AI_LIMITS", () => {
       name: 200,
       workspaceDailyCalls: 200,
       ownerDailyCalls: 400,
-      newAccountOwnerDailyCalls: 20,
-      newAccountPoolDailyCalls: 300,
+      unconfirmedOwnerDailyCalls: 20,
+      unconfirmedPoolDailyCalls: 300,
     });
     expect(AI_PROVIDER_TIMEOUT_MS).toBe(20_000);
   });
@@ -503,22 +503,26 @@ describe("aiWorkspaceLimitResponse: which owner is spent", () => {
   });
 });
 
-// R85-A: a throwaway account (unconfirmed, or made today) had the full 400 AI
-// calls a day of the operator's OpenAI bill. It has 20, and all such accounts
-// share 300 a day, as new accounts share a pool of posts.
-describe("new accounts' AI allowance", () => {
+// R85-A: a throwaway account had the full 400 AI calls a day of the
+// operator's OpenAI bill. Fix round 3: while its email is unconfirmed it has
+// 20, and all unconfirmed accounts share 300 a day; a confirmed account has
+// the full allowance from its first day.
+describe("unconfirmed accounts' AI allowance", () => {
   const DAY = 24 * 60 * 60 * 1000;
   const NOW = new Date("2026-12-04T15:00:00.000Z");
   const bucket = Math.floor(NOW.getTime() / DAY);
   const ownerKey = (id: string) => `ai:owner:${id}:ai/owner-daily:${bucket}`;
-  const poolKey = `ai:new-accounts:ai/new-account-pool:${bucket}`;
+  const poolKey = `ai:unconfirmed-accounts:ai/unconfirmed-pool:${bucket}`;
   const OLD = new Date("2026-10-01T00:00:00Z");
   const UNCONFIRMED = { userId: "owner-u", user: { email: "u@example.com", name: null, emailVerifiedAt: null, createdAt: OLD } };
-  const FIRST_DAY = {
+  const UNCONFIRMED_TODAY = {
+    userId: "owner-n",
+    user: { email: "n@example.com", name: null, emailVerifiedAt: null, createdAt: new Date("2026-12-04T09:00:00Z") },
+  };
+  const CONFIRMED_TODAY = {
     userId: "owner-f",
     user: { email: "f@example.com", name: null, emailVerifiedAt: NOW, createdAt: new Date("2026-12-04T09:00:00Z") },
   };
-  const OLD_OWNER = { userId: "owner-o", user: { email: "o@example.com", name: null, ...ESTABLISHED } };
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -541,36 +545,27 @@ describe("new accounts' AI allowance", () => {
     const quota = await checkWorkspaceAiQuota("ws-1");
     expect(quota).toMatchObject({ allowed: false, budget: "owner" });
     expect(await sentence(quota, "owner-u")).toBe(
-      "You have reached today's AI limit for a new account (20). Confirm your email address to use more AI today. It resets in 9 hours.",
+      "You have reached today's AI limit for an account whose email address is not confirmed (20). Confirm your email address to use more AI today. It resets in 9 hours.",
     );
     expect(checkRateLimitMock).not.toHaveBeenCalled();
   });
 
-  it("a new account's owner counter is spent at 20", async () => {
-    memberFindManyMock.mockResolvedValue([UNCONFIRMED]);
+  it("an unconfirmed account's owner counter is spent at 20", async () => {
+    memberFindManyMock.mockResolvedValue([UNCONFIRMED_TODAY]);
     await checkWorkspaceAiQuota("ws-1");
     expect(checkRateLimitMock).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: "ai:owner:owner-u", route: "ai/owner-daily", limit: 20, failClosed: true }),
+      expect.objectContaining({ userId: "ai:owner:owner-n", route: "ai/owner-daily", limit: 20, failClosed: true }),
     );
   });
 
-  it("a confirmed account made on an earlier day keeps 400: its 21st call goes", async () => {
-    memberFindManyMock.mockResolvedValue([OLD_OWNER]);
-    entryFindManyMock.mockResolvedValue([{ key: ownerKey("owner-o"), count: 20 }]);
+  it("a confirmed account made today has the full 400: its 21st call and more go", async () => {
+    memberFindManyMock.mockResolvedValue([CONFIRMED_TODAY]);
+    entryFindManyMock.mockResolvedValue([{ key: ownerKey("owner-f"), count: 20 }]);
     await expect(checkWorkspaceAiQuota("ws-1")).resolves.toEqual({ allowed: true });
     expect(checkRateLimitMock.mock.calls.map(([opts]) => [opts.userId, opts.limit])).toEqual([
       ["ai:workspace:ws-1", 200],
-      ["ai:owner:owner-o", 400],
+      ["ai:owner:owner-f", 400],
     ]);
-  });
-
-  it("a confirmed account on its first day (UTC) has 20, and is told when it gets more, not to confirm", async () => {
-    memberFindManyMock.mockResolvedValue([FIRST_DAY]);
-    entryFindManyMock.mockResolvedValue([{ key: ownerKey("owner-f"), count: 20 }]);
-    const quota = await checkWorkspaceAiQuota("ws-1");
-    expect(await sentence(quota, "owner-f")).toBe(
-      "You have reached today's AI limit for a new account (20). The full AI limit starts on the account's second day (UTC). It resets in 9 hours.",
-    );
   });
 
   it("a member reads whose limit it is, and what the owner can do", async () => {
@@ -578,11 +573,11 @@ describe("new accounts' AI allowance", () => {
     entryFindManyMock.mockResolvedValue([{ key: ownerKey("owner-u"), count: 20 }]);
     const quota = await checkWorkspaceAiQuota("ws-1");
     expect(await sentence(quota, "member-1")).toBe(
-      "This workspace's owner has reached today's AI limit for a new account (20). Once they confirm their email address, more AI is available today. It resets in 9 hours.",
+      "This workspace's owner has reached today's AI limit for an account whose email address is not confirmed (20). Once they confirm their email address, more AI is available today. It resets in 9 hours.",
     );
   });
 
-  it("a grandfathered (billing-exempt) workspace keeps the full allowance and no new-account pool", async () => {
+  it("a grandfathered (billing-exempt) workspace keeps the full allowance and no pool", async () => {
     workspaceFindUniqueMock.mockResolvedValue({ billingExempt: true });
     memberFindManyMock.mockResolvedValue([UNCONFIRMED]);
     entryFindManyMock.mockResolvedValue([{ key: ownerKey("owner-u"), count: 20 }]);
@@ -603,25 +598,25 @@ describe("new accounts' AI allowance", () => {
     expect(checkRateLimitMock.mock.calls.map(([opts]) => opts.userId)).toEqual(["ai:workspace:ws-ops"]);
   });
 
-  it("a workspace all of whose owners are new also counts in the pool of 300 a day for new accounts", async () => {
-    memberFindManyMock.mockResolvedValue([UNCONFIRMED, FIRST_DAY]);
+  it("a workspace all of whose owners are unconfirmed also counts in the shared pool of 300 a day", async () => {
+    memberFindManyMock.mockResolvedValue([UNCONFIRMED, UNCONFIRMED_TODAY]);
     await checkWorkspaceAiQuota("ws-1");
     expect(checkRateLimitMock).toHaveBeenCalledWith({
-      userId: "ai:new-accounts",
-      route: "ai/new-account-pool",
+      userId: "ai:unconfirmed-accounts",
+      route: "ai/unconfirmed-pool",
       limit: 300,
       windowMs: DAY,
       failClosed: true,
     });
   });
 
-  it("a workspace with an established owner draws on no pool, but its new owner still has 20", async () => {
-    memberFindManyMock.mockResolvedValue([UNCONFIRMED, OLD_OWNER]);
+  it("the pool counts unconfirmed accounts only: a confirmed owner made today keeps the workspace out of it", async () => {
+    memberFindManyMock.mockResolvedValue([UNCONFIRMED, CONFIRMED_TODAY]);
     await checkWorkspaceAiQuota("ws-1");
     expect(checkRateLimitMock.mock.calls.map(([opts]) => [opts.userId, opts.limit])).toEqual([
       ["ai:workspace:ws-1", 200],
       ["ai:owner:owner-u", 20],
-      ["ai:owner:owner-o", 400],
+      ["ai:owner:owner-f", 400],
     ]);
   });
 
@@ -629,9 +624,9 @@ describe("new accounts' AI allowance", () => {
     memberFindManyMock.mockResolvedValue([UNCONFIRMED]);
     entryFindManyMock.mockResolvedValue([{ key: poolKey, count: 300 }]);
     const quota = await checkWorkspaceAiQuota("ws-1");
-    expect(quota).toMatchObject({ allowed: false, budget: "new-accounts" });
+    expect(quota).toMatchObject({ allowed: false, budget: "unconfirmed-accounts" });
     expect(await sentence(quota, "owner-u")).toBe(
-      "Vibe Socials has reached today's AI limit shared by accounts made today (UTC) or with an unconfirmed email address. Confirm your email address to use more AI today. It resets in 9 hours.",
+      "Vibe Socials has reached today's AI limit shared by accounts whose email address is not confirmed. Confirm your email address to use more AI today. It resets in 9 hours.",
     );
     expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
     expect(notifyOperatorMock).toHaveBeenCalledWith("ai-new-pool", expect.any(String), expect.any(Array));
@@ -641,10 +636,10 @@ describe("new accounts' AI allowance", () => {
   it("the pool found spent while spending refuses and tells the operator too", async () => {
     memberFindManyMock.mockResolvedValue([UNCONFIRMED]);
     checkRateLimitMock.mockImplementation(async ({ userId }: { userId: string }) =>
-      userId === "ai:new-accounts" ? { allowed: false, retryAfterSeconds: 60 } : { allowed: true },
+      userId === "ai:unconfirmed-accounts" ? { allowed: false, retryAfterSeconds: 60 } : { allowed: true },
     );
     const quota = await checkWorkspaceAiQuota("ws-1");
-    expect(quota).toMatchObject({ allowed: false, budget: "new-accounts" });
+    expect(quota).toMatchObject({ allowed: false, budget: "unconfirmed-accounts" });
     expect(notifyOperatorMock).toHaveBeenCalledWith("ai-new-pool", expect.any(String), expect.any(Array));
   });
 });

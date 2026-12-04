@@ -4,7 +4,6 @@ import { logger } from "@/lib/logger";
 import { MAX_MEDIA_BYTES } from "@/lib/mediaInput";
 import { isOperatorUser } from "@/lib/operator";
 import type { RateLimitResult } from "@/lib/rateLimit";
-import { ownerDailyPostLimit, type ReducedReason } from "@/lib/usageLimits";
 import { serviceCapApplies } from "@/server/usage/usageLog";
 
 import { UPLOAD_DAY_LIMIT_MESSAGE, UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, type UploadRefusalReason } from "./uploadRefusal";
@@ -19,11 +18,11 @@ import { UPLOAD_DAY_LIMIT_MESSAGE, UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, type UploadR
 export const UPLOAD_BYTES_PER_DAY = 20 * 1024 * 1024 * 1024;
 
 /**
- * R85-A: the bytes a day of a new account (isNewAccount: made this UTC day, or
- * its email not confirmed), so a throwaway sign-up can't park 20 GB a day in
- * the Blob store.
+ * R85-A: the bytes a day of an account whose email is not confirmed, so a
+ * throwaway sign-up can't park 20 GB a day in the Blob store. Fix round 3: a
+ * confirmed account has the full day from its first day.
  */
-export const NEW_ACCOUNT_UPLOAD_BYTES_PER_DAY = 1024 * 1024 * 1024;
+export const UNCONFIRMED_UPLOAD_BYTES_PER_DAY = 1024 * 1024 * 1024;
 
 /** A page that sends no size was opened before sizes were sent: it needs a reload. */
 export const UPLOAD_SIZE_MISSING_MESSAGE = UPLOAD_PAGE_OUT_OF_DATE_MESSAGE;
@@ -66,20 +65,18 @@ export function declaredUploadSize(
 }
 
 /**
- * R85-A: the person's bytes a day here, and why it is the smaller one: a new
- * account (ownerDailyPostLimit's reason, so isNewAccount's one definition) has
- * NEW_ACCOUNT_UPLOAD_BYTES_PER_DAY in a workspace the post pools count; in the
- * operator's, a grandfathered or a paying one (serviceCapApplies) it keeps the
- * full day. A workspace that can't be read leaves the smaller day.
+ * R85-A: the person's bytes a day here: while their email is not confirmed,
+ * UNCONFIRMED_UPLOAD_BYTES_PER_DAY in a workspace the post pools count; in the
+ * operator's, a grandfathered or a paying one (serviceCapApplies) the full
+ * day. A workspace that can't be read leaves the smaller day.
  */
 export async function uploadDayAllowance(
-  user: { email: string; emailVerifiedAt: Date | null; createdAt: Date },
+  user: { email: string; emailVerifiedAt: Date | null },
   workspaceId: string,
   now: Date = new Date(),
-): Promise<{ limitBytes: number; newAccount: ReducedReason | null }> {
-  const full = { limitBytes: UPLOAD_BYTES_PER_DAY, newAccount: null };
-  const newAccount = ownerDailyPostLimit(user, now).reduced;
-  if (!newAccount || isOperatorUser(user)) return full;
+): Promise<{ limitBytes: number; unconfirmed: boolean }> {
+  const full = { limitBytes: UPLOAD_BYTES_PER_DAY, unconfirmed: false };
+  if (user.emailVerifiedAt) return full;
   try {
     const [owners, fields] = await Promise.all([
       prisma.workspaceMember.findMany({
@@ -90,12 +87,12 @@ export async function uploadDayAllowance(
     ]);
     if (!serviceCapApplies(fields ?? {}, owners.some((owner) => isOperatorUser(owner.user)), now)) return full;
   } catch (error) {
-    logger.warn("[upload] Couldn't read the workspace for a new account's upload day; the smaller day applies", {
+    logger.warn("[upload] Couldn't read the workspace for an unconfirmed account's upload day; the smaller day applies", {
       error: error instanceof Error ? error.message : String(error),
       workspaceId,
     });
   }
-  return { limitBytes: NEW_ACCOUNT_UPLOAD_BYTES_PER_DAY, newAccount };
+  return { limitBytes: UNCONFIRMED_UPLOAD_BYTES_PER_DAY, unconfirmed: true };
 }
 
 /**

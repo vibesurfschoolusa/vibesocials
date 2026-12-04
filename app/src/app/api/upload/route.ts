@@ -24,10 +24,9 @@ import {
   uploadDayAllowance,
 } from "./uploadBudget";
 import {
-  NEW_ACCOUNT_DAY_LIMIT_REASON,
+  UNCONFIRMED_DAY_LIMIT_MESSAGE,
   clearUploadRefusal,
   dayLimitRefusalMessage,
-  newAccountDayLimitMessage,
   readUploadRefusal,
   recordDayLimitRefusal,
   recordUploadRefusal,
@@ -202,7 +201,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (refusal) {
       return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: 403 });
     }
-    // R85-A: a new account's day is 1 GB, not 20 GB.
+    // R85-A: an unconfirmed account's day is 1 GB, not 20 GB.
     const allowance = await uploadDayAllowance(user, context.workspace.id);
     const day = await consumeUploadDayBytes(user.id, declared.size, Date.now(), allowance.limitBytes);
     if (!day.allowed && day.unavailable) {
@@ -212,14 +211,12 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     if (!day.allowed) {
       // R62 pages-a-2 L1: worded from what the day had left before this file.
-      if (allowance.newAccount) {
-        await recordUploadRefusal(user.id, NEW_ACCOUNT_DAY_LIMIT_REASON[allowance.newAccount]);
+      if (allowance.unconfirmed) {
+        await recordUploadRefusal(user.id, "unconfirmed-day-limit");
       } else {
         await recordDayLimitRefusal(user.id, day.leftBytes);
       }
-      const error = allowance.newAccount
-        ? newAccountDayLimitMessage(allowance.newAccount)
-        : dayLimitRefusalMessage(day.leftBytes);
+      const error = allowance.unconfirmed ? UNCONFIRMED_DAY_LIMIT_MESSAGE : dayLimitRefusalMessage(day.leftBytes);
       return NextResponse.json(
         { error, retryAfterSeconds: day.retryAfterSeconds },
         { status: 429, headers: { "Retry-After": String(day.retryAfterSeconds ?? 60) } },

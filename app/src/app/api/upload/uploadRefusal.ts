@@ -2,7 +2,6 @@ import { UPLOAD_PATH_REFUSED_MESSAGE } from "@/lib/blobKey";
 import { prisma } from "@/lib/db";
 import { LIMIT_UNCHECKED_MESSAGE } from "@/lib/limitUnchecked";
 import { tooManyTriesSentence } from "@/lib/tooManyTriesText";
-import type { ReducedReason } from "@/lib/usageLimits";
 import { COVER_IMAGE_RULE } from "@/lib/videoCover";
 import {
   MISSING_WORKSPACE_ID_CODE,
@@ -52,30 +51,9 @@ function pastDayLimitMessage(leftMb: number): string {
   return `${PAST_DAY_LIMIT} A file under ${leftMb} MB can still go today; the limit resets at midnight UTC.`;
 }
 
-/**
- * R85-A: a new account's 1 GB day (uploadBudget.ts uploadDayAllowance), worded
- * by why it is a new account, so the step it names is one that works.
- */
-const NEW_ACCOUNT_DAY_LIMIT_MESSAGES: Record<ReducedReason, string> = {
-  unconfirmed:
-    "A new account can upload 1 GB a day, and this file would take you past it. Confirm your email address to upload more today.",
-  first_day:
-    "A new account can upload 1 GB on its first day (UTC), and this file would take you past it. You can upload more from midnight UTC.",
-  first_day_unconfirmed:
-    "A new account can upload 1 GB a day, and this file would take you past it. Confirm your email address, and you can upload more from midnight UTC.",
-};
-
-/** R85-A: the refusal at a new account's 1 GB, for its reason. */
-export function newAccountDayLimitMessage(reason: ReducedReason): string {
-  return NEW_ACCOUNT_DAY_LIMIT_MESSAGES[reason];
-}
-
-/** R85-A: the remembered reason for a new account's 1 GB refusal. */
-export const NEW_ACCOUNT_DAY_LIMIT_REASON: Record<ReducedReason, UploadRefusalReason> = {
-  unconfirmed: "new-account-day-limit-unconfirmed",
-  first_day: "new-account-day-limit-first-day",
-  first_day_unconfirmed: "new-account-day-limit-first-day-unconfirmed",
-};
+/** R85-A: the refusal at an unconfirmed account's 1 GB day (uploadBudget.ts uploadDayAllowance). */
+export const UNCONFIRMED_DAY_LIMIT_MESSAGE =
+  "An account whose email address is not confirmed can upload 1 GB a day, and this file would take you past it. Confirm your email address to upload more today.";
 
 export type UploadRefusalReason =
   | "out-of-date"
@@ -88,9 +66,7 @@ export type UploadRefusalReason =
   | "workspace-missing"
   | "limit-unchecked"
   | "rate-limited"
-  | "new-account-day-limit-unconfirmed"
-  | "new-account-day-limit-first-day"
-  | "new-account-day-limit-first-day-unconfirmed";
+  | "unconfirmed-day-limit";
 
 const REASONS: Record<UploadRefusalReason, { number: number; error: string; code: string }> = {
   "out-of-date": { number: 1, error: UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, code: "UPLOAD_PAGE_OUT_OF_DATE" },
@@ -109,18 +85,8 @@ const REASONS: Record<UploadRefusalReason, { number: number; error: string; code
   // R44 new-customer L5: the upload token limit. Kept only until the limit's
   // window ends (`until`), and its sentence is built from the wait left then.
   "rate-limited": { number: 9, error: tooManyTriesSentence(undefined), code: "UPLOAD_RATE_LIMITED" },
-  // R85-A: a new account's 1 GB day.
-  "new-account-day-limit-unconfirmed": {
-    number: 11,
-    error: NEW_ACCOUNT_DAY_LIMIT_MESSAGES.unconfirmed,
-    code: "UPLOAD_DAY_LIMIT",
-  },
-  "new-account-day-limit-first-day": { number: 12, error: NEW_ACCOUNT_DAY_LIMIT_MESSAGES.first_day, code: "UPLOAD_DAY_LIMIT" },
-  "new-account-day-limit-first-day-unconfirmed": {
-    number: 13,
-    error: NEW_ACCOUNT_DAY_LIMIT_MESSAGES.first_day_unconfirmed,
-    code: "UPLOAD_DAY_LIMIT",
-  },
+  // R85-A: an unconfirmed account's 1 GB day.
+  "unconfirmed-day-limit": { number: 11, error: UNCONFIRMED_DAY_LIMIT_MESSAGE, code: "UPLOAD_DAY_LIMIT" },
 };
 
 function refusalKey(userId: string): string {

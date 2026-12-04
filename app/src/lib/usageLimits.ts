@@ -53,11 +53,14 @@ function envLimit(env: Record<string, string | undefined>, name: string): number
 }
 
 /**
- * R85-A: account emails (sign-up links, password resets, email-change links
- * and notices) the whole service sends in a UTC day. Resend's free plan takes
- * 100 a day for every email together, so sign-ups alone must not use it up.
+ * R85-A: the capped account emails (sign-up verifications, password resets and
+ * email-change confirmations; never the holder's security notices) the whole
+ * service sends in a UTC day. Resend's free plan allows 100 emails a day for
+ * ALL email together (these, post results, approvals, digests, operator
+ * notices), so this brake must engage before Resend's own limit does: 80 leaves
+ * 20 for the rest. On a paid Resend plan, raise LIMIT_ACCOUNT_EMAILS_PER_DAY.
  */
-export const DEFAULT_ACCOUNT_EMAILS_PER_DAY = 200;
+export const DEFAULT_ACCOUNT_EMAILS_PER_DAY = 80;
 
 /** LIMIT_ACCOUNT_EMAILS_PER_DAY when it is a valid number (zero is a limit), else the default. */
 export function accountEmailsPerDay(env: Record<string, string | undefined> = process.env): number {

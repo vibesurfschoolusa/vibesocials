@@ -146,7 +146,9 @@ describe("POST /api/auth/resend-verification", () => {
     expect(store.rows[0]).toMatchObject({ userId: "user-1", type: "email_verify" });
     expect(buildVerifyEmailMock).toHaveBeenCalledWith(expect.objectContaining({ to: "user@example.com" }));
     expect(store.rows[0].tokenHash).toBe(hashAccountToken(buildVerifyEmailMock.mock.calls[0][0].rawToken));
-    expect(deliverAccountEmailMock).toHaveBeenCalledWith("user@example.com", BUILT_EMAIL, "verify");
+    expect(deliverAccountEmailMock).toHaveBeenCalledWith("user@example.com", BUILT_EMAIL, "verify", {
+      onSkipped: expect.any(Function),
+    });
   });
 
   it("returns 500 (not an unhandled rejection) when issuance throws", async () => {
@@ -231,5 +233,44 @@ describe("POST /api/auth/resend-verification: per network", () => {
     expect(response.headers.get("Retry-After")).toBe("1200");
     expect(deliverAccountEmailMock).not.toHaveBeenCalled();
     expect(store.rows).toEqual([]);
+  });
+});
+
+// R85-A fix round 3: past the address's 3 confirmation emails a day, every
+// retry fails until 00:00 UTC, so "try again in a few minutes" was untrue.
+describe("POST /api/auth/resend-verification: the address's daily cap", () => {
+  it("says the day's emails to this address are used, and what to do instead", async () => {
+    deliverAccountEmailMock.mockImplementation(
+      async (_to: string, _email: unknown, _kind: string, options?: { onSkipped?: (reason: string) => void }) => {
+        options?.onSkipped?.("recipient-day");
+        return false;
+      },
+    );
+    const response = await POST(req());
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error:
+        "We've sent the most confirmation emails we can to this address today. Use the newest one in your inbox, or try again after midnight UTC. If the address is wrong, change it in Settings.",
+    });
+    expect(store.rows).toEqual([]);
+  });
+
+  it("a send that fails for another reason keeps the few-minutes sentence", async () => {
+    deliverAccountEmailMock.mockResolvedValue(false);
+    const response = await POST(req());
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "We couldn't send the verification email just now. Please try again in a few minutes.",
+    });
+  });
+
+  it("the per-15-minutes limit keeps its short-wait 429", async () => {
+    checkRateLimitMock.mockResolvedValue({ allowed: false, retryAfterSeconds: 42 });
+    const response = await POST(req());
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error: "Too many tries. Wait a minute, then try again.",
+      retryAfterSeconds: 42,
+    });
   });
 });
