@@ -6,6 +6,10 @@ import { publishErrorMessage } from "@/lib/publishFailureText";
 import type { UploadSnapshot, UploadStateStore } from "@/server/jobs/uploadState";
 
 import { instagramClient } from "./instagramClient";
+import { INSTAGRAM_SHAPE_READ_BYTES } from "./instagramPhoto";
+
+/** The last byte of the ranged head read. */
+const HEAD_END = INSTAGRAM_SHAPE_READ_BYTES - 1;
 
 vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { update: vi.fn(), findUnique: vi.fn() } } }));
 
@@ -183,7 +187,7 @@ describe("a feed photo Instagram gets cropped", () => {
     const result = await publish();
     expect(result.externalPostId).toBe("media-9");
     expect(result.note).toBe(CROPPED);
-    expect(requests).toEqual(["read /p0.png bytes=0-65535", "container", "status", "publish", "permalink"]);
+    expect(requests).toEqual([`read /p0.png bytes=0-${HEAD_END}`, "container", "status", "publish", "permalink"]);
   });
 
   it("a 4:5 photo: no note", async () => {
@@ -198,9 +202,9 @@ describe("a feed photo Instagram gets cropped", () => {
     const result = await publish(3);
     expect(result.note).toBeUndefined();
     expect(requests.slice(0, 4)).toEqual([
-      "read /p0.png bytes=0-65535",
-      "read /p1.png bytes=0-65535",
-      "read /p2.png bytes=0-65535",
+      `read /p0.png bytes=0-${HEAD_END}`,
+      `read /p1.png bytes=0-${HEAD_END}`,
+      `read /p2.png bytes=0-${HEAD_END}`,
       "container",
     ]);
     expect(requests.filter((r) => r.startsWith("read"))).toHaveLength(3);

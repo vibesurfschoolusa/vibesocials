@@ -166,8 +166,12 @@ export async function toInstagramJpeg(input: Buffer, fit: InstagramPhotoFit = "f
     .toBuffer();
 }
 
-/** R88-P item 3: how much of a stored photo is read for its size: its header is at the start. */
-export const INSTAGRAM_SHAPE_READ_BYTES = 64 * 1024;
+/**
+ * R88-P item 3: how much of a stored photo is read for its size: its header is
+ * at the start. A phone or camera JPEG can put a full EXIF block (up to 64 KB),
+ * an ICC profile and XMP before the size, so 64 KB was not enough (R88 lead).
+ */
+export const INSTAGRAM_SHAPE_READ_BYTES = 256 * 1024;
 
 /**
  * R88-P item 3 (fix round 1): does the feed copy of this stored photo get

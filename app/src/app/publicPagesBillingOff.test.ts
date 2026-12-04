@@ -38,6 +38,9 @@ const BILLING_VARS = [
 
 beforeAll(() => {
   for (const name of BILLING_VARS) vi.stubEnv(name, undefined);
+  // R88-A: Privacy's Pinterest paragraph follows Pinterest's test mode, which
+  // production runs with until Pinterest approves, so "today's page" is that one.
+  vi.stubEnv("PINTEREST_API_ENV", "sandbox");
   // The landing footer prints the year.
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-11-10T12:00:00Z"));
