@@ -407,6 +407,24 @@ describe("SettingsPage — Usage words", () => {
     expect(usageLine(await render("member"))).toContain(SUPPORT);
   });
 
+  // R92-B: an operator's workspace without the flag is billed by hand, so
+  // neither the owner nor a member is pointed to a plan change.
+  it("an unflagged workspace an operator owns: the support sentence for the owner and for a member", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.test");
+    findOwnersMock.mockResolvedValue([{ user: { email: "ops@example.test", emailVerifiedAt: new Date("2026-11-01T09:00:00Z") } }]);
+    // The Plan section still offers its portal (manage), as it does for an operator's workspace with a plan.
+    planActionsMock.mockReturnValue({ choose: [], manage: true });
+    findOwnersMock.mockClear();
+    for (const role of ["owner", "member"] as const) {
+      const line = usageLine(await render(role));
+      expect(line, role).toContain(SUPPORT);
+      expect(line, role).not.toContain("change the plan");
+    }
+    // Read for the member too.
+    expect(findOwnersMock).toHaveBeenCalledTimes(2);
+    findOwnersMock.mockResolvedValue([]);
+  });
+
   it("billing off: the support sentence, whatever the Plan section offers", async () => {
     vi.stubEnv("BILLING_ENABLED", undefined);
     planActionsMock.mockReturnValue({ choose: [], manage: true });

@@ -267,16 +267,14 @@ export default async function SettingsPage({
         })
       : null;
   // R8-new-customer L1 and R92-B: the owners, read before the Plan section
-  // decides: a workspace an operator owns is billed by hand, so it is offered
-  // no plan (exemptFromBilling) and carries no per-person note (usageLog.ts).
-  // Owners only: a member is shown no Plan section.
-  const planOwners =
-    context.role === "owner"
-      ? await prisma.workspaceMember.findMany({
-          where: { workspaceId: context.workspace.id, role: "owner" },
-          select: { user: { select: { email: true, emailVerifiedAt: true } } },
-        })
-      : [];
+  // and the Usage line decide: a workspace an operator owns is billed by hand,
+  // so it is offered no plan (exemptFromBilling), nobody is told to change the
+  // plan, and it carries no per-person note (usageLog.ts). Read for every
+  // viewer, since a member's Usage line asks the same question.
+  const planOwners = await prisma.workspaceMember.findMany({
+    where: { workspaceId: context.workspace.id, role: "owner" },
+    select: { user: { select: { email: true, emailVerifiedAt: true } } },
+  });
   const operatorOwned = planOwners.some((owner) => isOperatorUser(owner.user));
   const planWorkspace = { ...context.workspace, ...(stripeRow ?? {}), operatorOwned };
   // Review of R5-security L2: a member whose card still pays (made a member

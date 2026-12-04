@@ -50,6 +50,8 @@ export const CHECKOUT_MESSAGES = {
   alreadyPaid: "You already have a plan. It appears here within a minute.",
   // R92-B: Stripe does not have the stored customer in this key's account (missingStripeIds.ts).
   linkMissing: `This workspace's billing is linked to a record our payment provider can't find. Nothing was charged. Write to ${SUPPORT_EMAIL} and we'll sort it out.`,
+  // R92-B: the same for Manage plan, where nothing is being charged.
+  portalLinkMissing: `We can't open billing for this workspace: it is linked to a record our payment provider can't find. Write to ${SUPPORT_EMAIL} and we'll sort it out.`,
 } as const;
 
 /**
@@ -90,9 +92,14 @@ export async function operatorOwnsWorkspace(workspaceId: string, env: BillingEnv
 }
 
 /** R92-B: the stored customer is not in this key's account; nothing is cleared (missingStripeIds.ts). */
-function linkMissing(what: string, workspaceId: string, error: unknown): CheckoutResult {
+function linkMissing(
+  what: string,
+  workspaceId: string,
+  error: unknown,
+  sentence: string = CHECKOUT_MESSAGES.linkMissing,
+): CheckoutResult {
   logStripeFailure(`${what} (the stored Stripe customer is not in this account; clear it in /admin if it is a test)`, workspaceId, error);
-  return { ok: false, status: 409, error: CHECKOUT_MESSAGES.linkMissing };
+  return { ok: false, status: 409, error: sentence };
 }
 
 /**
@@ -285,7 +292,9 @@ export async function openPortal(
     return { ok: true, url: session.url };
   } catch (error) {
     if (!(error instanceof StripeApiError)) throw error;
-    if (isResourceMissing(error)) return linkMissing("Opening the customer portal", input.workspaceId, error);
+    if (isResourceMissing(error)) {
+      return linkMissing("Opening the customer portal", input.workspaceId, error, CHECKOUT_MESSAGES.portalLinkMissing);
+    }
     logStripeFailure("Opening the customer portal", input.workspaceId, error);
     return stripeDown();
   }

@@ -581,8 +581,12 @@ describe("openPortal", () => {
     expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toEqual({
       ok: false,
       status: 409,
-      error: CHECKOUT_MESSAGES.linkMissing,
+      error: CHECKOUT_MESSAGES.portalLinkMissing,
     });
+    // R92-B fix round 4: Manage plan has its own sentence; nothing is being charged there.
+    expect(CHECKOUT_MESSAGES.portalLinkMissing).toBe(
+      `We can't open billing for this workspace: it is linked to a record our payment provider can't find. Write to ${SUPPORT_EMAIL} and we'll sort it out.`,
+    );
     expect(m.writes).toEqual([]);
   });
 
@@ -617,7 +621,7 @@ describe("openPortal", () => {
       expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toEqual({
         ok: false,
         status: 409,
-        error: CHECKOUT_MESSAGES.linkMissing,
+        error: CHECKOUT_MESSAGES.portalLinkMissing,
       });
       expect(m.writes).toEqual([]);
       expect(m.row).toEqual(before);
