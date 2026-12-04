@@ -71,6 +71,8 @@ interface MediaItemDto {
   /** Present only on a file sent through the client upload link (lib/mediaDto.ts). */
   clientSenderName?: string | null;
   clientNote?: string | null;
+  /** R77-L: when the retention sweep counts from, or null when it will not remove the file (lib/mediaDto.ts). */
+  removalCountsFrom?: string | null;
 }
 
 interface ListResponse {
@@ -333,9 +335,10 @@ interface MediaCardProps {
 
 export function MediaCard({ item, position, onReuse, onDeleteRequest, selected, canSelect, onToggleSelect }: MediaCardProps) {
   const name = pickerItemName(item, position);
-  // null for a never-posted upload (retention-exempt — see
+  // null for a file the sweep will not remove as things stand (R77-L: no post
+  // refers to it, or one that hasn't gone out uses it; retentionStart in
   // server/jobs/mediaRetention.ts); 0 means "eligible for removal now".
-  const retentionDays = daysUntilRemoval(item.lastUsedAt, RETENTION_DAYS, new Date());
+  const retentionDays = daysUntilRemoval(item.removalCountsFrom ?? null, RETENTION_DAYS, new Date());
 
   return (
     <Card className="relative overflow-hidden">
