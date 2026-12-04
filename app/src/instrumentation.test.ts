@@ -313,4 +313,10 @@ describe("onRequestError tells the operator", () => {
     expect(line).toBe("Error: PrismaClientKnownRequestError, code P2002, digest 1234567890: Invalid `prisma.postJob.create()`");
     expect(JSON.stringify(notifyOperatorMock.mock.calls)).not.toContain("Secret caption");
   });
+
+  it("holds the error's answer at most 1 s: the quick, memory-only notice", async () => {
+    vi.stubEnv("SENTRY_DSN", "");
+    await onRequestError(new Error("x"), { path: "/queue", method: "GET", headers: {} }, CONTEXT);
+    expect(notifyOperatorMock.mock.calls[0][3]).toEqual({ quick: true });
+  });
 });

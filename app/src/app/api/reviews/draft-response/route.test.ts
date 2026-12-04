@@ -10,10 +10,12 @@ const { getWorkspaceContextMock, checkRateLimitMock, memberFindManyMock } = vi.h
 }));
 
 // R82-OP: a provider refusal that is ours tells the operator (operatorNotice.test.ts covers the send).
-const notifyOperatorMock = vi.hoisted(() => vi.fn());
+// notifyOperatorMock is the after-response send (the route must use it); the
+// awaited one would hold the customer's answer up to 5 s and must not be called.
+const { notifyOperatorMock, notifyAwaitedMock } = vi.hoisted(() => ({ notifyOperatorMock: vi.fn(), notifyAwaitedMock: vi.fn() }));
 vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
-  notifyOperator: notifyOperatorMock,
+  notifyOperator: notifyAwaitedMock,
   notifyOperatorAfterResponse: notifyOperatorMock,
 }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
@@ -527,7 +529,8 @@ describe("POST /api/reviews/draft-response - the provider refuses us", () => {
 
   beforeEach(() => {
     notifyOperatorMock.mockReset();
-    notifyOperatorMock.mockResolvedValue(true);
+    notifyOperatorMock.mockResolvedValue(undefined);
+    notifyAwaitedMock.mockReset();
   });
 
   it.each([
@@ -550,6 +553,7 @@ describe("POST /api/reviews/draft-response - the provider refuses us", () => {
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({ error: OURS });
     expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    expect(notifyAwaitedMock).not.toHaveBeenCalled();
     const [kind, , lines] = notifyOperatorMock.mock.calls[0] as [string, string, string[]];
     expect(kind).toBe("ai-provider");
     expect(lines.join(" ")).toContain(String(status));
