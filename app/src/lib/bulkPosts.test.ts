@@ -31,6 +31,7 @@ import {
   rowHoldsNoTime,
   rowsToSend,
   allRowsCreated,
+  everyDaysFromText,
   spreadSchedule,
   tomorrowLocalDate,
   youtubePrivacyShown,
@@ -773,5 +774,21 @@ describe("applySlotSchedule", () => {
   it("leaves the rows as they are with no posting times", () => {
     const start = applySchedule(autoRows(2), CONTROLS);
     expect(applySlotSchedule(start, [], [], now())).toEqual(start);
+  });
+});
+
+// R78-W: "One every N days" took 0, -1 and 2.5 silently while the field kept
+// showing them. Only a whole number of 1 or more is a spacing.
+describe("everyDaysFromText", () => {
+  it.each(["0", "-1", "2.5", "", " "])("%j is not a spacing", (text) => {
+    expect(everyDaysFromText(text)).toBeNull();
+  });
+
+  it.each([
+    ["1", 1],
+    ["3", 3],
+    ["400", 400],
+  ])("%j is %i days", (text, days) => {
+    expect(everyDaysFromText(text)).toBe(days);
   });
 });

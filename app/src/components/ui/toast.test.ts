@@ -22,6 +22,14 @@ describe("a toast is opaque", () => {
   });
 });
 
+// R78-W: a long file name with no spaces made the text as wide as the name,
+// which pushed the dismiss button out of the toast. The text may now shrink.
+describe("a toast's text", () => {
+  it("may shrink below its longest word", () => {
+    expect(source).toContain('<p className="min-w-0 flex-1 text-sm font-medium">{toast.message}</p>');
+  });
+});
+
 // R77-U 5: the dismiss button was 20 px; a target is at least 24 px. The icon stays 16 px.
 describe("the dismiss button", () => {
   it("is at least 24 px and keeps its 16 px icon", () => {

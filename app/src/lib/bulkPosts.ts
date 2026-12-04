@@ -60,6 +60,16 @@ export interface BulkScheduleControls {
 }
 
 /**
+ * The spacing typed into "One every N days", or null when it is not a whole
+ * number of 1 or more (0, -1, 2.5 or nothing), which spreadSchedule refuses.
+ */
+export function everyDaysFromText(text: string): number | null {
+  if (text.trim() === "") return null;
+  const days = Number(text);
+  return Number.isInteger(days) && days >= 1 ? days : null;
+}
+
+/**
  * `count` local date-times (`YYYY-MM-DDTHH:mm`, the datetime-local format),
  * one every `everyDays` days from `firstDay`, each at `timeOfDay`. Built from
  * calendar fields in the browser's zone, so a daylight-saving change keeps the

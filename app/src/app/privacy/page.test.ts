@@ -91,6 +91,11 @@ describe("Privacy: where the numbers show and how long they are kept", () => {
 });
 
 describe("Privacy: what clients send through links", () => {
+  // R78-W: since #328 sending a post also clears its change request.
+  it("says a change request ends when its post is scheduled again, sent or deleted", () => {
+    expect(text()).toContain("A change request stays with its post until the post is scheduled again, sent or deleted.");
+  });
+
   it("names the upload link's name, note and files, and the review link's change requests", () => {
     const page = text();
     expect(page).toContain("the photos and videos they send, and the name and note they add");

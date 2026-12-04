@@ -73,3 +73,33 @@ describe("YouTubeMetricsSummary — the app's number format, whatever the browse
     expect(html).toContain(`>${shown}</dd>`);
   });
 });
+
+// R78-W: three fixed columns left about 82 px each on a 360 px phone, and a
+// 7-digit total in text-2xl ran into the next column. The columns are now at
+// least 8rem wide and wrap onto a new row when three do not fit, and a number
+// never breaks across lines.
+describe("YouTubeMetricsSummary — big totals on a phone", () => {
+  const BIG = [
+    {
+      id: "job",
+      results: [
+        {
+          platform: "youtube",
+          status: "success",
+          externalPostId: "v1",
+          metric: { views: 9_999_999, likes: 9_999_999, comments: 9_999_999 },
+        },
+      ],
+    },
+  ] as unknown as PostJobDTO[];
+  const html = renderToStaticMarkup(createElement(YouTubeMetricsSummary, { jobs: BIG, availablePlatforms: PLATFORM_ORDER }));
+
+  it("wraps the columns instead of fixing three", () => {
+    expect(html).toContain('<dl class="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-4">');
+    expect(html).not.toContain("grid-cols-3");
+  });
+
+  it("keeps each number on one line", () => {
+    expect(html.match(/<dd class="[^"]*\bwhitespace-nowrap\b[^"]*">9,999,999<\/dd>/g)).toHaveLength(3);
+  });
+});
