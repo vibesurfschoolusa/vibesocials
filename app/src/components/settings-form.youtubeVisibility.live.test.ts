@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  */
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
-vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }) }));
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { parseSettingsInput } from "@/app/api/settings/route";
@@ -112,15 +112,31 @@ describe("Settings: saving YouTube visibility for new posts", () => {
     expect(parseSettingsInput(sentBody())).toMatchObject({ ok: true, data: { youtubePrivacyDefault: "unlisted" } });
   });
 
-  it("an owner who doesn't touch it sends what the select shows (Public when nothing is stored)", async () => {
+  // R77-G: Save sends only changed fields, so an untouched select is not sent
+  // and the stored value (null reads as Public) stays as it is.
+  it("an owner who doesn't touch it never sends it", async () => {
     await mount("owner", null);
+    expect(props(selectNode()!).value).toBe("public");
+    await act(async () => {
+      props(find(container, (n) => n.attributes.id === "defaultHashtags")!).onChange({ target: { value: "#surf" } });
+    });
     await save();
-    expect(sentBody().youtubePrivacyDefault).toBe("public");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sentBody()).not.toHaveProperty("youtubePrivacyDefault");
   });
 
   it("a member sees no select, and their save doesn't send the key", async () => {
     await mount("member", "private");
     expect(selectNode()).toBeNull();
+    // R77-G: a save with nothing changed sends nothing, so change an email choice.
+    const emailLabel = find(
+      container,
+      (n) => n.nodeName === "LABEL" && String(n.textContent ?? "").startsWith("Email me when a post finishes"),
+    )!;
+    const emailBox = find(emailLabel, (n) => n.nodeName === "INPUT")!;
+    await act(async () => {
+      props(emailBox).onChange({ target: { checked: false } });
+    });
     await save();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);

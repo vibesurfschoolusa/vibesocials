@@ -1166,3 +1166,60 @@ describe("youtubePrivacyDefault (YouTube visibility for new posts)", () => {
     expect(workspaceUpdateMock.mock.calls[0][0].data).not.toHaveProperty("youtubePrivacyDefault");
   });
 });
+
+// R77-G: Settings now sends only the fields that changed, so a body with one
+// key must write that column (or that pair) and leave every other one alone.
+describe("POST /api/settings — a one-key body writes only that key", () => {
+  async function postAs(context: typeof OWNER_CONTEXT | typeof MEMBER_CONTEXT, body: Record<string, unknown>) {
+    getWorkspaceContextMock.mockResolvedValue(context);
+    workspaceUpdateMock.mockResolvedValue({});
+    userUpdateMock.mockResolvedValue({});
+    return POST(jsonRequest(body));
+  }
+
+  it.each([
+    ["the caption footer", { companyWebsite: "www.example.com" }, { companyWebsite: "www.example.com" }],
+    ["the caption footer", { defaultHashtags: "#surf" }, { defaultHashtags: "#surf" }],
+    ["the approval and tracking switches", { requireApproval: false }, { requireApproval: false }],
+    ["the approval and tracking switches", { trackWebsiteLinks: true }, { trackWebsiteLinks: true }],
+    ["the brand voice", { brandVoice: "Calm." }, { brandVoice: "Calm." }],
+    ["the brand voice", { brandVoiceExamples: "Dawn patrol." }, { brandVoiceExamples: "Dawn patrol." }],
+    ["the YouTube visibility", { youtubePrivacyDefault: "unlisted" }, { youtubePrivacyDefault: "unlisted" }],
+    [
+      "the Google button (one setting of two columns)",
+      { googleButtonType: "BOOK", googleButtonUrl: "https://example.com/book" },
+      { googleButtonType: "BOOK", googleButtonUrl: "https://example.com/book" },
+    ],
+  ])("%s: %o writes exactly %o to the workspace and nothing to the user", async (_group, body, written) => {
+    const response = await postAs(OWNER_CONTEXT, body);
+    expect(response.status).toBe(200);
+    expect(workspaceUpdateMock).toHaveBeenCalledTimes(1);
+    expect(workspaceUpdateMock.mock.calls[0][0]).toEqual({ where: { id: "ws-1" }, data: written });
+    expect(userUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["notifyOnPostComplete", "notifyDailyDigest", "notifyNewReviews", "notifyMonthlyReport"])(
+    "the email choices: %s alone writes only that choice to the caller's row and nothing to the workspace",
+    async (key) => {
+      for (const context of [OWNER_CONTEXT, MEMBER_CONTEXT]) {
+        workspaceUpdateMock.mockReset();
+        userUpdateMock.mockReset();
+        const response = await postAs(context, { [key]: false });
+        expect(response.status).toBe(200);
+        expect(workspaceUpdateMock).not.toHaveBeenCalled();
+        expect(userUpdateMock).toHaveBeenCalledTimes(1);
+        expect(userUpdateMock.mock.calls[0][0]).toEqual({ where: { id: context.user.id }, data: { [key]: false } });
+      }
+    },
+  );
+
+  it("a button link without its type is refused, never read as 'no button'", async () => {
+    const response = await postAs(OWNER_CONTEXT, { googleButtonUrl: "https://example.com/lessons" });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: `Couldn't read "Button link". Reload the page and save again.`,
+    });
+    expect(workspaceUpdateMock).not.toHaveBeenCalled();
+    expect(userUpdateMock).not.toHaveBeenCalled();
+  });
+});

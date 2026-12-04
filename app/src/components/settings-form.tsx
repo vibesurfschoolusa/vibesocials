@@ -34,6 +34,7 @@ import { YOUTUBE_PRIVACY_LABELS } from "@/components/youtube-post-settings";
 import { answerLostText } from "@/lib/answerLost";
 import { WAITING_LOCATIONS_MAX } from "@/lib/needsYou";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
+import { changedSettings, type SettingsValues } from "@/components/settings-form-changes";
 import { readWorkspaceRefusalText, withWorkspaceId } from "@/lib/workspaceChanged";
 
 /** R28 NN2: the settings may have been saved before the answer was lost. */
@@ -215,6 +216,32 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
   const [isFillingExamples, setIsFillingExamples] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
+  // Presence-based split write (design §4, Task 6's route contract): a
+  // member's body must OMIT the owner-only keys entirely, not just leave them
+  // unchanged — POST /api/settings 403s the whole request if a non-owner's
+  // body touches any of them.
+  const values: SettingsValues = isOwner
+    ? {
+        companyWebsite: companyWebsite.trim(),
+        defaultHashtags: defaultHashtags.trim(),
+        trackWebsiteLinks,
+        requireApproval,
+        googleButtonType: googleButtonType || null,
+        googleButtonUrl: googleButtonUrl.trim(),
+        youtubePrivacyDefault,
+        // POST /api/settings cleans both (lib/brandVoice.ts).
+        brandVoice,
+        brandVoiceExamples,
+        notifyOnPostComplete,
+        notifyDailyDigest,
+        notifyNewReviews,
+        notifyMonthlyReport,
+      }
+    : { notifyOnPostComplete, notifyDailyDigest, notifyNewReviews, notifyMonthlyReport };
+  // R77-G: what this page last loaded or saved. Save sends only what differs
+  // from it, so it never puts back a value someone else has changed since.
+  const [baseline, setBaseline] = useState<SettingsValues>(values);
+
   const examplesStatus = exampleBoxStatus(brandVoiceExamples);
 
   // Adds to the box only (never replaces what was typed); the owner edits and
@@ -275,37 +302,14 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
       toast.error(googleButtonError);
       return;
     }
+    const body = changedSettings(values, baseline);
+    if (Object.keys(body).length === 0) {
+      toast.info("Nothing to save.");
+      return;
+    }
     setIsLoading(true);
 
     try {
-      // Presence-based split write (design §4, Task 6's route contract): a
-      // member's body must OMIT companyWebsite/defaultHashtags entirely, not
-      // just leave them unchanged — POST /api/settings 403s the whole
-      // request if a non-owner's body touches either key at all.
-      const body = isOwner
-        ? {
-            companyWebsite: companyWebsite.trim(),
-            defaultHashtags: defaultHashtags.trim(),
-            // Owner-only too (tracking tags on the website link).
-            trackWebsiteLinks,
-            // Owner-only, same class as the footer fields — a member's body
-            // must omit it entirely or the route 403s the whole request.
-            requireApproval,
-            // Owner-only too (the default Google button).
-            googleButtonType: googleButtonType || null,
-            googleButtonUrl: googleButtonUrl.trim(),
-            // Owner-only too (YouTube visibility for new posts).
-            youtubePrivacyDefault,
-            // Owner-only too; POST /api/settings cleans both (lib/brandVoice.ts).
-            brandVoice,
-            brandVoiceExamples,
-            notifyOnPostComplete,
-            notifyDailyDigest,
-            notifyNewReviews,
-            notifyMonthlyReport,
-          }
-        : { notifyOnPostComplete, notifyDailyDigest, notifyNewReviews, notifyMonthlyReport };
-
       const response = await fetchOrNoAnswer("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -324,12 +328,16 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
         brandVoice?: string | null;
         brandVoiceExamples?: string | null;
       };
+      const stored: SettingsValues = { ...body };
       if ("brandVoice" in saved) {
-        setBrandVoice(saved.brandVoice ?? "");
+        stored.brandVoice = saved.brandVoice ?? "";
+        setBrandVoice(stored.brandVoice);
       }
       if ("brandVoiceExamples" in saved) {
-        setBrandVoiceExamples(saved.brandVoiceExamples ?? "");
+        stored.brandVoiceExamples = saved.brandVoiceExamples ?? "";
+        setBrandVoiceExamples(stored.brandVoiceExamples);
       }
+      setBaseline((before) => ({ ...before, ...stored }));
 
       toast.success("Settings saved successfully!");
       router.refresh();
