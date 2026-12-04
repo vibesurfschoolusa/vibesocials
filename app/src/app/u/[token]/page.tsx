@@ -3,8 +3,9 @@ import Link from "next/link";
 
 import { ClientPageShell } from "@/components/client-page-header";
 import { findClientPageLogo } from "@/lib/clientPageLogo";
-import { UPLOAD_LINK_INACTIVE_MESSAGE } from "@/lib/uploadLink";
+import { UPLOAD_LINK_INACTIVE_MESSAGE, UPLOAD_LINK_OWNER_UNCONFIRMED_MESSAGE } from "@/lib/uploadLink";
 import { findActiveUploadLink } from "@/server/uploadLink";
+import { linkTakesFiles } from "@/app/api/upload/uploadBudget";
 
 import { UploadLinkForm } from "./upload-link-form";
 
@@ -50,10 +51,15 @@ export default async function UploadLinkPage({ params }: UploadLinkPageProps) {
     );
   }
 
-  const logoUrl = await findClientPageLogo(link.workspaceId);
+  const [logoUrl, takesFiles] = await Promise.all([findClientPageLogo(link.workspaceId), linkTakesFiles(link.workspaceId)]);
   return (
     <ClientPageShell workspace={{ name: link.workspaceName, logoUrl }} title="Send photos and videos">
-      <UploadLinkForm token={token} />
+      {/* R86-A fix round 1: no form while the link takes no files; "unknown" shows it (the upload decides). */}
+      {takesFiles === false ? (
+        <p className="text-base">{UPLOAD_LINK_OWNER_UNCONFIRMED_MESSAGE}</p>
+      ) : (
+        <UploadLinkForm token={token} />
+      )}
       <LegalLinks />
     </ClientPageShell>
   );

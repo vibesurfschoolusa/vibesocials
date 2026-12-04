@@ -65,6 +65,50 @@ export function declaredUploadSize(
 }
 
 /**
+ * R86-A: the one rule for a workspace's unconfirmed owners. `counted`: the
+ * post pools count the workspace (serviceCapApplies: not the operator's, not
+ * grandfathered, not paying), so the unconfirmed limits apply there.
+ * `confirmedOwner`: at least one owner has confirmed their email. Throws when
+ * it can't be read: each caller decides what that means.
+ */
+export async function unconfirmedRuleFor(
+  workspaceId: string,
+  now: Date = new Date(),
+): Promise<{ counted: boolean; confirmedOwner: boolean }> {
+  const [owners, fields] = await Promise.all([
+    prisma.workspaceMember.findMany({
+      where: { workspaceId, role: "owner" },
+      select: { user: { select: { email: true, emailVerifiedAt: true } } },
+    }),
+    prisma.workspace.findUnique({ where: { id: workspaceId }, select: BILLING_FIELDS_SELECT }),
+  ]);
+  return {
+    counted: serviceCapApplies(fields ?? {}, owners.some((owner) => isOperatorUser(owner.user)), now),
+    confirmedOwner: owners.some((owner) => owner.user.emailVerifiedAt !== null),
+  };
+}
+
+/**
+ * R86-A fix round 1: whether a client upload link of the workspace takes files:
+ * not in a counted workspace with no confirmed owner (unconfirmedRuleFor).
+ * "unknown" when that can't be read. The one answer for the upload route
+ * (which refuses on "unknown"), the Media panel and the /u page (which say
+ * nothing extra on "unknown").
+ */
+export async function linkTakesFiles(workspaceId: string, now: Date = new Date()): Promise<boolean | "unknown"> {
+  try {
+    const rule = await unconfirmedRuleFor(workspaceId, now);
+    return !rule.counted || rule.confirmedOwner;
+  } catch (error) {
+    logger.warn("[upload-link] Couldn't read whether the workspace's link takes files", {
+      error: error instanceof Error ? error.message : String(error),
+      workspaceId,
+    });
+    return "unknown";
+  }
+}
+
+/**
  * R85-A: the person's bytes a day here: while their email is not confirmed,
  * UNCONFIRMED_UPLOAD_BYTES_PER_DAY in a workspace the post pools count; in the
  * operator's, a grandfathered or a paying one (serviceCapApplies) the full
@@ -78,14 +122,7 @@ export async function uploadDayAllowance(
   const full = { limitBytes: UPLOAD_BYTES_PER_DAY, unconfirmed: false };
   if (user.emailVerifiedAt) return full;
   try {
-    const [owners, fields] = await Promise.all([
-      prisma.workspaceMember.findMany({
-        where: { workspaceId, role: "owner" },
-        select: { user: { select: { email: true, emailVerifiedAt: true } } },
-      }),
-      prisma.workspace.findUnique({ where: { id: workspaceId }, select: BILLING_FIELDS_SELECT }),
-    ]);
-    if (!serviceCapApplies(fields ?? {}, owners.some((owner) => isOperatorUser(owner.user)), now)) return full;
+    if (!(await unconfirmedRuleFor(workspaceId, now)).counted) return full;
   } catch (error) {
     logger.warn("[upload] Couldn't read the workspace for an unconfirmed account's upload day; the smaller day applies", {
       error: error instanceof Error ? error.message : String(error),

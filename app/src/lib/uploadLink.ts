@@ -12,6 +12,19 @@ import { truncateGraphemesWithinCodePoints } from "./truncate";
 /** Shown for an unknown AND a revoked link, so the two cannot be told apart. */
 export const UPLOAD_LINK_INACTIVE_MESSAGE = "This link is not active. Ask for a new one.";
 
+/**
+ * R86-A: the link's workspace has no owner with a confirmed email, where the
+ * unconfirmed limits apply (app/api/upload/uploadBudget.ts linkTakesFiles).
+ * The upload route answers it, and /u shows it instead of the form.
+ */
+export const UPLOAD_LINK_OWNER_UNCONFIRMED_MESSAGE =
+  "This upload link can't take files right now. Ask the business that sent it.";
+
+/** R86-A: the Media panel's line when the link takes no files (to anyone; the unconfirmed viewer gets RESEND below too). */
+export const UPLOAD_LINK_NO_FILES_NOTICE =
+  "Your client upload link takes no files until an owner of this workspace confirms their email address.";
+export const UPLOAD_LINK_NO_FILES_RESEND = "Use Resend in the banner at the top of the page.";
+
 export const UPLOAD_LINK_STORAGE_FULL_MESSAGE =
   "This workspace cannot take more files right now. Tell the person who gave you the link.";
 

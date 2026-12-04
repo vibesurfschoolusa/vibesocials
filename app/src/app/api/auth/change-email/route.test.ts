@@ -350,3 +350,49 @@ describe("POST /api/auth/change-email: per network", () => {
     expect(deliverAccountEmailMock).not.toHaveBeenCalled();
   });
 });
+
+// R86-A: a skip for the new address's day (5) or the service's day lasts until
+// 00:00 UTC, so "try again in a few minutes" was untrue.
+describe("POST /api/auth/change-email: a confirmation email a daily cap stopped", () => {
+  function skippedFor(reason: string) {
+    deliverAccountEmailMock.mockImplementation(
+      async (_to: string, _email: unknown, _kind: string, options?: { onSkipped?: (reason: string) => void }) => {
+        options?.onSkipped?.(reason);
+        return false;
+      },
+    );
+  }
+
+  it("the new address's day: 429, try after midnight UTC, email unchanged", async () => {
+    skippedFor("recipient-day");
+    const response = await POST(request(GOOD));
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error: "We've sent the most confirmation emails we can to that address today. Try again after midnight UTC. Your email is unchanged.",
+    });
+    expect(deliverAccountEmailMock).toHaveBeenCalledWith(
+      "new@example.com",
+      expect.anything(),
+      "email-change",
+      { onSkipped: expect.any(Function) },
+    );
+  });
+
+  it("the service's day: 429, try after midnight UTC, email unchanged", async () => {
+    skippedFor("service-day");
+    const response = await POST(request(GOOD));
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error: "We can't send more confirmation emails today. Try again after midnight UTC. Your email is unchanged.",
+    });
+  });
+
+  it("any other failed send keeps the few-minutes sentence", async () => {
+    deliverAccountEmailMock.mockResolvedValue(false);
+    const response = await POST(request(GOOD));
+    expect(response.status).toBe(502);
+    await expect(response.json()).resolves.toEqual({
+      error: "We couldn't send the confirmation email just now. Your email is unchanged. Please try again in a few minutes.",
+    });
+  });
+});

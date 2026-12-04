@@ -7,8 +7,10 @@ const {
   checkStorageLimitMock,
   consumeBytesMock,
   releaseMock,
+  linkTakesFilesMock,
 } =
   vi.hoisted(() => ({
+    linkTakesFilesMock: vi.fn(),
     findActiveUploadLinkMock: vi.fn(),
     checkRateLimitMock: vi.fn(),
     handleUploadMock: vi.fn(),
@@ -21,6 +23,11 @@ vi.mock("@/server/uploadLink", () => ({ findActiveUploadLink: findActiveUploadLi
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 vi.mock("@vercel/blob/client", () => ({ handleUpload: handleUploadMock }));
 vi.mock("@/server/usage/workspaceUsage", () => ({ checkStorageLimit: checkStorageLimitMock }));
+// R86-A: the workspace's unconfirmed-owner rule has its own suite (uploadBudget.test.ts).
+vi.mock("@/app/api/upload/uploadBudget", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/api/upload/uploadBudget")>()),
+  linkTakesFiles: linkTakesFilesMock,
+}));
 vi.mock("./linkBytes", () => ({
   consumeUploadLinkDayBytes: consumeBytesMock,
   releaseUploadLinkReservation: releaseMock,
@@ -98,6 +105,8 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 
   findActiveUploadLinkMock.mockResolvedValue(LINK);
+  linkTakesFilesMock.mockReset();
+  linkTakesFilesMock.mockResolvedValue(true);
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   checkStorageLimitMock.mockResolvedValue(null);
   handleUploadMock.mockImplementation(
@@ -455,5 +464,60 @@ describe("the token log", () => {
     const logged = JSON.stringify(info.mock.calls);
     expect(logged).not.toMatch(/passport|Maria|Gonzalez/);
     expect(logged).toMatch(/ul\/link-1\/[0-9a-f]{16}"/);
+  });
+});
+
+// R86-A: an unconfirmed account could park about 20 GB a day through its own
+// client upload link. A counted workspace with no confirmed owner takes no file.
+describe("a workspace with no confirmed owner", () => {
+  const REFUSED = "This upload link can't take files right now. Ask the business that sent it.";
+
+  it("is refused before any counter or storage token, with a sentence for the client", async () => {
+    linkTakesFilesMock.mockResolvedValue(false);
+    const response = await call(tokenRequest());
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: REFUSED });
+    expect(linkTakesFilesMock).toHaveBeenCalledWith("ws-1");
+    expect(consumeBytesMock).not.toHaveBeenCalled();
+    expect(handleUploadMock).not.toHaveBeenCalled();
+    expect(checkRateLimitMock.mock.calls.map(([opts]) => opts.route)).toEqual(["upload-link/upload"]);
+  });
+
+  it("goes through as soon as one owner confirms", async () => {
+    linkTakesFilesMock.mockResolvedValue(true);
+    const response = await call(tokenRequest());
+    expect(response.status).toBe(200);
+    expect(handleUploadMock).toHaveBeenCalled();
+  });
+
+  it("an exempt, paying or operator-owned workspace is unchanged", async () => {
+    linkTakesFilesMock.mockResolvedValue(true);
+    const response = await call(tokenRequest());
+    expect(response.status).toBe(200);
+  });
+
+  it("a rule that can't be read takes no file (the limits could not be checked)", async () => {
+    linkTakesFilesMock.mockResolvedValue("unknown");
+    const response = await call(tokenRequest());
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({ error: LIMIT_UNCHECKED_MESSAGE });
+    expect(handleUploadMock).not.toHaveBeenCalled();
+  });
+
+  it("the /u page shows the sentence as it is", async () => {
+    linkTakesFilesMock.mockResolvedValue(false);
+    const { sendClientFile } = await import("@/app/u/[token]/send-file");
+    const file = new File(["x"], "IMG_1.jpg", { type: "image/jpeg" });
+    await expect(
+      sendClientFile(
+        { token: TOKEN, file, senderName: "", note: "", onProgress: () => {} },
+        {
+          prepare: async (f: File) => f,
+          fetch: (async (_url: string, init: RequestInit) =>
+            call(new Request(`http://localhost/api/upload-link/${TOKEN}/upload`, { ...init, headers: { "Content-Type": "application/json" } }))) as unknown as typeof fetch,
+          put: (async () => ({ url: "" })) as never,
+        } as never,
+      ),
+    ).rejects.toMatchObject({ kind: "refused", message: REFUSED });
   });
 });

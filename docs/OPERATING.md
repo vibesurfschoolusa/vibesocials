@@ -24,7 +24,7 @@ Resend's daily sending quota is shared with every customer email (password reset
 | `x-access` | X refused the app itself: 402 (credits used up) or 403 `client-not-enrolled`. | Add X API credits, or check the access plan, at console.x.com. No X post goes out until then. |
 | `platform-api` | A platform answered 426 (LinkedIn's retired API version) or 410 (a retired endpoint) to a post. Names the platform, the code and the status. | The platform changed its API under us. Read its changelog and update the client in `app/src/server/platforms`. Customers read "<Platform> isn't taking posts from Vibe Socials right now. This is on our side, not your account". |
 | `email-cap` | The service-wide daily cap on account emails was reached: sign-up and verification emails, change-email confirmations and password resets are being skipped until 00:00 UTC. | Check Resend for a flood from one address or IP. If the traffic is real, raise `LIMIT_ACCOUNT_EMAILS_PER_DAY` in Vercel (default 80), but keep it below what the Resend plan sends a day for all email together (100 on the free plan), or upgrade Resend first. |
-| `ai-new-pool` | New or unconfirmed accounts used up their shared daily AI allowance. | Look in /admin for a burst of new workspaces. |
+| `ai-new-pool` | Accounts whose email is not confirmed used up their shared daily AI allowance. | Look in /admin for a burst of new workspaces. |
 | `self-check` | The daily self-check found something (below). | See each line. |
 
 ## The daily self-check
@@ -42,6 +42,10 @@ The `operator-self-check` Inngest function runs at 07:35 UTC: one step, about 62
 ## What a scheduled post does when it is late
 
 A post is claimed by the scanner every 10 minutes. A post whose time is more than `SEND_GIVE_UP_MS` (2 hours) ago is never sent late: it fails with `gaveUpAt` set, its owner gets the existing email ("This post was not sent. Open it in Activity and use Send again to try once more."), and Activity's Send again sends it (for 7 days). A post late by less than that is sent as usual.
+
+## A client whose upload link takes no files
+
+A client who reads "This upload link can't take files right now" is using a link of a workspace where no owner has confirmed their email (the limits for unconfirmed accounts apply there). Ask the owner to confirm, using Resend in the banner at the top of the page if the email is gone, or mark the workspace Exempt in /admin.
 
 ## A deletion or disconnect request
 
