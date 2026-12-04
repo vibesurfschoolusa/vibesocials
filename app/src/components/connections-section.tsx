@@ -280,6 +280,7 @@ export function ConnectionsSection({
                     <ConnectionActions
                       platform={key}
                       workspaceId={workspaceId}
+                      connectionId={connection.id}
                       isConnected
                       needsReconnect={connection.needsReconnect}
                       reconnectSoon={reconnectSoon.includes(key)}

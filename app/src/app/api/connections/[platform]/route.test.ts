@@ -72,7 +72,18 @@ beforeEach(() => {
   metricDeleteManyMock.mockReturnValue(Promise.resolve({ count: 4 }));
   listingMetricDeleteManyMock.mockReturnValue(Promise.resolve({ count: 30 }));
   pendingDeleteManyMock.mockReturnValue(Promise.resolve({ count: 0 }));
-  transactionMock.mockImplementation(async (ops: Promise<unknown>[]) => Promise.all(ops));
+  // An array runs as one batch; a function (R79-O's pinned disconnect) gets a
+  // client whose methods are the same mocks.
+  transactionMock.mockImplementation(async (arg: Promise<unknown>[] | ((tx: unknown) => Promise<unknown>)) =>
+    typeof arg === "function"
+      ? arg({
+          socialConnection: { deleteMany: connectionDeleteManyMock, findFirst: connectionFindFirstMock },
+          postMetric: { deleteMany: metricDeleteManyMock },
+          locationMetricDaily: { deleteMany: listingMetricDeleteManyMock },
+          pendingConnection: { deleteMany: pendingDeleteManyMock },
+        })
+      : Promise.all(arg),
+  );
 });
 
 describe("DELETE /api/connections/[platform]", () => {
@@ -201,5 +212,48 @@ describe("GET /api/connections/[platform]", () => {
   it("400s a read that sent no id", async () => {
     expect((await read(null)).status).toBe(400);
     expect(connectionFindFirstMock).not.toHaveBeenCalled();
+  });
+});
+
+// R79-O: Disconnect and Switch account deleted whichever account was connected
+// for the platform, so a Settings tab still showing account A removed account
+// B that a client had connected since through /c. The page sends the id of
+// the connection it shows; only that one is deleted.
+describe("DELETE /api/connections/[platform]: only the connection the page shows", () => {
+  const AGAIN =
+    "Instagram was connected again since this page loaded, so nothing was disconnected. Check the account shown now, then disconnect it if you meant to.";
+
+  it("still the connected account: it and its numbers are deleted, as before", async () => {
+    const response = await disconnect("instagram", { workspaceId: "ws-1", connectionId: "conn-a" });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, deletedCount: 1 });
+    expect(connectionDeleteManyMock).toHaveBeenCalledWith({ where: { id: "conn-a", workspaceId: "ws-1", platform: "instagram" } });
+    expect(metricDeleteManyMock).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "instagram" } });
+    expect(pendingDeleteManyMock).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "instagram" } });
+  });
+
+  it("another account connected since: 409, and its numbers and waiting choices stay", async () => {
+    connectionDeleteManyMock.mockReturnValue(Promise.resolve({ count: 0 }));
+    connectionFindFirstMock.mockResolvedValue({ id: "conn-b" });
+    const response = await disconnect("instagram", { workspaceId: "ws-1", connectionId: "conn-a" });
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: AGAIN, code: "CONNECTION_REPLACED" });
+    expect(connectionDeleteManyMock).toHaveBeenCalledTimes(1);
+    expect(metricDeleteManyMock).not.toHaveBeenCalled();
+    expect(pendingDeleteManyMock).not.toHaveBeenCalled();
+    expect(listingMetricDeleteManyMock).not.toHaveBeenCalled();
+  });
+
+  it("already disconnected and nothing connected since: ok", async () => {
+    connectionDeleteManyMock.mockReturnValue(Promise.resolve({ count: 0 }));
+    connectionFindFirstMock.mockResolvedValue(null);
+    const response = await disconnect("instagram", { workspaceId: "ws-1", connectionId: "conn-a" });
+    expect(response.status).toBe(200);
+  });
+
+  it("an id that is not a string is refused, and nothing is deleted", async () => {
+    const response = await disconnect("instagram", { workspaceId: "ws-1", connectionId: 5 });
+    expect(response.status).toBe(400);
+    nothingDeleted();
   });
 });
