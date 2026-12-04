@@ -15,11 +15,15 @@ type Row = {
   updatedAt: Date;
 };
 
-const h = vi.hoisted(() => ({ rows: [] as Row[], findFirst: vi.fn() }));
+const h = vi.hoisted(() => ({ rows: [] as Row[], findFirst: vi.fn(), tiktokReviewing: true }));
 
 // A small stand-in for prisma.postJobResult.findFirst that applies the filter
 // the helper sends, so the cases below test the query, not a canned answer.
 vi.mock("@/lib/db", () => ({ prisma: { postJobResult: { findFirst: h.findFirst } } }));
+// R88-A: the line is about TikTok's open review (lib/platformApproval.ts).
+vi.mock("@/lib/platformApproval", () => ({
+  appReviewOpen: (platform: string) => platform === "tiktok" && h.tiktokReviewing,
+}));
 
 import { lastTikTokPostRefusedForPublicAccount } from "./lastPublicAccountRefusal";
 
@@ -67,6 +71,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   h.rows = [];
+  h.tiktokReviewing = true;
   h.findFirst.mockReset();
   h.findFirst.mockImplementation(fakeFindFirst);
 });
@@ -129,5 +134,20 @@ describe("lastTikTokPostRefusedForPublicAccount", () => {
       select: { errorCode: true },
       take: 1,
     });
+  });
+});
+
+// R88-A: once TikTok approves the app, no refusal from before can bring the line back.
+describe("lastTikTokPostRefusedForPublicAccount after TikTok approves the app", () => {
+  it("TikTok no longer reviewing, a refusal yesterday: false, and nothing is read", async () => {
+    h.tiktokReviewing = false;
+    h.rows = [row({ updatedAt: new Date(NOW - DAY) })];
+    expect(await lastTikTokPostRefusedForPublicAccount("ws-1")).toBe(false);
+    expect(h.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("TikTok still reviewing, the same refusal: true, as today", async () => {
+    h.rows = [row({ updatedAt: new Date(NOW - DAY) })];
+    expect(await lastTikTokPostRefusedForPublicAccount("ws-1")).toBe(true);
   });
 });

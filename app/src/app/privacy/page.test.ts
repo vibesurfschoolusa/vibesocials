@@ -243,13 +243,26 @@ describe("Privacy: the time zone", () => {
 
 // R73-T item 6: in test mode the app may create a board, and reads no Pin numbers;
 // the paragraph is true in both modes.
+// R88-A: the test-area sentence shows only while Pinterest reviews the app
+// (PINTEREST_API_ENV=sandbox, lib/platformApproval.ts).
 describe("Privacy: Pinterest", () => {
-  it("says you approve creating boards, when a board is created, and when Pin numbers are read", () => {
+  it("in test mode: says you approve creating boards, when a board is created, and when Pin numbers are read", () => {
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
     const page = text();
     expect(page).toContain(
       "For Pinterest, you approve on Pinterest's own screen: creating Pins and boards, and reading your boards and your username. We read your list of boards when you connect, so you can choose the board your Pins go on. While Pinterest is reviewing the app, Pins go to Pinterest's test area, and if your account has no board there we can post to, we create one named \"Vibe Socials\". We store your username and that board's ID and name, to show them in Settings and to publish to the board, and the ID of each Pin we create, to link to it. Once Pinterest has approved the app, we also read those Pins' views, saves and clicks.",
     );
     expect(page).not.toContain("For those Pins we also read their views, saves and clicks.");
+  });
+
+  it("once Pinterest approves the app (test mode off): no test area, and the Pins' numbers are read", () => {
+    vi.stubEnv("PINTEREST_API_ENV", undefined);
+    const page = text();
+    expect(page).toContain(
+      "For Pinterest, you approve on Pinterest's own screen: creating Pins and boards, and reading your boards and your username. We read your list of boards when you connect, so you can choose the board your Pins go on. We store your username and that board's ID and name, to show them in Settings and to publish to the board, and the ID of each Pin we create, to link to it and to read its views, saves and clicks. We do not read your other Pins,",
+    );
+    expect(page).not.toContain("While Pinterest is reviewing the app");
+    expect(page).not.toContain("test area");
   });
 });
 
