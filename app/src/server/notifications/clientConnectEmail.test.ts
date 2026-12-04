@@ -218,3 +218,55 @@ describe("notifyOwnersOfClientConnect", () => {
     expect(sendEmailMock).not.toHaveBeenCalled();
   });
 });
+
+// R75: the email must not promise more than the platform allows today. In
+// Pinterest test mode Pins go to the test area (photos only); TikTok refuses
+// public accounts until its review ends. /c, Settings and /help say so already.
+describe("buildClientConnectEmail - a platform whose review is still open", () => {
+  const base = { workspaceId: "ws-1", workspaceName: "Surf Co", appBaseUrl: "https://app.example" };
+
+  it("Pinterest in test mode: says where Pins go, not that posts can go to Pinterest now", () => {
+    const email = buildClientConnectEmail({ ...base, platform: "pinterest", pinterestTestMode: true });
+    expect(email.html).toContain("Your client connected <strong>Pinterest</strong> to <strong>Surf Co</strong> through your connect link.</p>");
+    expect(email.html).toContain("Pins go to Pinterest&#39;s test area, where only the connected account sees them, and only photos can be pinned.");
+    expect(email.html).not.toContain("can go to Pinterest now");
+  });
+
+  it("Pinterest in live mode: the plain sentence", () => {
+    const email = buildClientConnectEmail({ ...base, platform: "pinterest", pinterestTestMode: false });
+    expect(email.html).toContain("Posts in Surf Co can go to Pinterest now.");
+    expect(email.html).not.toContain("test area");
+  });
+
+  it("TikTok while its review is open: private accounts only", () => {
+    const email = buildClientConnectEmail({ ...base, platform: "tiktok", pinterestTestMode: true });
+    expect(email.html).toContain("posts can only go to TikTok accounts that are set to private");
+    expect(email.html).not.toContain("can go to TikTok now");
+  });
+
+  it("LinkedIn, connected: its connect-time note is not repeated; Instagram is unchanged by test mode", () => {
+    const linkedin = buildClientConnectEmail({ ...base, platform: "linkedin", pinterestTestMode: true });
+    expect(linkedin.html).toContain("Posts in Surf Co can go to LinkedIn now.");
+    expect(linkedin.html).not.toContain("reviewing");
+    const instagram = buildClientConnectEmail({ ...base, platform: "instagram", pinterestTestMode: true });
+    expect(instagram.html).toContain("Posts in Surf Co can go to Instagram now.");
+  });
+
+  it("a kept end date still shows its own sentence, with the note after it", () => {
+    const email = buildClientConnectEmail({ ...base, platform: "pinterest", pinterestTestMode: true, keptEndDate: "Dec 20, 2026" });
+    expect(email.html).toContain("kept the end date Dec 20, 2026");
+    expect(email.html).toContain("test area");
+  });
+});
+
+describe("notifyOwnersOfClientConnect - Pinterest test mode", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("reads the mode on the server and passes it to the email", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    workspaceFindUniqueMock.mockResolvedValue({ name: "Surf Co" });
+    memberFindManyMock.mockResolvedValue([{ user: { id: "o1", email: "owner@example.com", timeZone: null } }]);
+    await notifyOwnersOfClientConnect({ workspaceId: "ws-1", platform: "pinterest" });
+    expect(sendEmailMock.mock.calls.at(-1)?.[0].html).toContain("test area");
+  });
+});

@@ -2,6 +2,8 @@ import type { Platform } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { pinterestApiEnv } from "@/lib/pinterestApi";
+import { guideNote } from "@/lib/platformGuides";
 import { platformLabel } from "@/lib/platforms";
 import { sendEmail } from "@/server/notifications/email";
 import { emailDate } from "@/server/notifications/emailTime";
@@ -40,6 +42,8 @@ export function buildClientConnectEmail(params: {
   locationChosen?: boolean;
   /** The sign-in kept the connection's end date: that date, as the recipient reads it. */
   keptEndDate?: string;
+  /** The server's Pinterest mode (pinterestApiEnv() === "sandbox"). */
+  pinterestTestMode?: boolean;
 }): { subject: string; html: string } {
   const label = platformLabel(params.platform);
   const platform = escapeHtml(label);
@@ -47,12 +51,22 @@ export function buildClientConnectEmail(params: {
   const needsLocation = params.platform === "google_business_profile" && !params.locationChosen;
   const base = params.appBaseUrl || null;
 
+  // R75: what the platform allows today, where its review is still open, in
+  // place of "posts can go there now" (the same notes /help shows). LinkedIn's
+  // note is about connecting, which has just worked, so it is not repeated.
+  const openReview =
+    params.platform === "linkedin"
+      ? undefined
+      : guideNote(params.platform, { pinterestTestMode: params.pinterestTestMode === true });
+  const caution = openReview ? `<p>${escapeHtml(openReview)}</p>` : "";
   const connected = `Your client connected <strong>${platform}</strong> to <strong>${workspace}</strong> through your connect link.`;
   const what = needsLocation
     ? `<p>${connected}</p>`
     : params.keptEndDate
       ? `<p>${connected} ${platform} kept the end date ${escapeHtml(params.keptEndDate)}; posts due after it fail until it is reconnected after that date.</p>`
-      : `<p>${connected} Posts in ${workspace} can go to ${platform} now.</p>`;
+      : caution
+        ? `<p>${connected}</p>`
+        : `<p>${connected} Posts in ${workspace} can go to ${platform} now.</p>`;
   const location = needsLocation
     ? "<p>Before posts can go to Google, choose the business location: open Settings, Connections and pick it under Google Business Profile. Until then, posts to Google fail.</p>"
     : "";
@@ -62,7 +76,7 @@ export function buildClientConnectEmail(params: {
 
   return {
     subject: `${params.workspaceName.replace(/[\r\n]+/g, " ").trim()}: your client connected ${label}`,
-    html: [what, location, link, "<p>— Vibe Socials</p>"].filter((part) => part !== "").join("\n"),
+    html: [what, caution, location, link, "<p>— Vibe Socials</p>"].filter((part) => part !== "").join("\n"),
   };
 }
 
@@ -138,6 +152,7 @@ async function sendClientConnectEmails(params: ClientConnectNotice): Promise<voi
         workspaceName: workspace.name,
         appBaseUrl: process.env.NEXTAUTH_URL || null,
         locationChosen,
+        pinterestTestMode: pinterestApiEnv() === "sandbox",
         ...(keptEnd ? { keptEndDate: emailDate(keptEnd, owner.user.timeZone) } : {}),
       });
       await sendEmail({ to: owner.user.email, ...email }, { label: "client-connect" });
