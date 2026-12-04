@@ -30,6 +30,8 @@ import { PLATFORM_LABELS } from "@/lib/platforms";
  */
 
 export type ConnectLinkDto = {
+  /** R78-E: sent back by Turn off; an answer from before it has none. */
+  id?: string;
   url: string | null;
   platforms: Platform[];
   expiresAt: string;
@@ -51,6 +53,14 @@ export const CONNECT_LINK_MAYBE_OFF_MESSAGE = answerLostText(
 );
 
 /**
+ * R78-E: Turn off's body: the id of the link shown, so only that link goes
+ * off (a co-owner's newer one stays on: the route answers LINK_REPLACED).
+ */
+export function connectLinkTurnOffBody(workspaceId: string, link: ConnectLinkDto | null): { workspaceId: string; id?: string } {
+  return link?.id ? { workspaceId, id: link.id } : { workspaceId };
+}
+
+/**
  * Makes, replaces (POST) or turns off (DELETE) the link. On success it is
  * announced (R6 review low 2), so the Team card's "Make new client links"
  * shows or hides without a reload. `notSent`: offline at the press. `lost`: no
@@ -65,7 +75,7 @@ export async function changeConnectLink(
   online?: () => boolean,
 ): Promise<
   | { ok: true; link: ConnectLinkDto | null }
-  | { ok: false; error: string | null; lost?: true; notSent?: true }
+  | { ok: false; error: string | null; code?: string; lost?: true; notSent?: true }
 > {
   const answer = await sendActionRequest(
     "/api/workspaces/connect-link",
@@ -78,7 +88,7 @@ export async function changeConnectLink(
     return { ok: false, error: null, lost: true };
   }
   const { response } = answer;
-  const data = (await response.json().catch(() => null)) as { link?: ConnectLinkDto; error?: string } | null;
+  const data = (await response.json().catch(() => null)) as { link?: ConnectLinkDto; error?: string; code?: unknown } | null;
   // R29 OO1 (client-journey L4): an OK answer to Make whose link can't be read:
   // the link was made and the old one turned off, so it is lost, as on Queue and Media.
   if (response.ok && method === "POST" && !data?.link) {
@@ -86,7 +96,11 @@ export async function changeConnectLink(
     return { ok: false, error: null, lost: true };
   }
   if (!response.ok) {
-    return { ok: false, error: typeof data?.error === "string" ? data.error : null };
+    return {
+      ok: false,
+      error: typeof data?.error === "string" ? data.error : null,
+      ...(typeof data?.code === "string" ? { code: data.code } : {}),
+    };
   }
   announce();
   return { ok: true, link: method === "POST" ? data!.link! : null };
@@ -478,7 +492,14 @@ function ConnectLinkPanel({ workspaceId, pinterestTestMode }: { workspaceId: str
   );
 
   const turnOff = useCallback(async () => {
-    const result = await send("DELETE", { workspaceId });
+    const result = await send("DELETE", connectLinkTurnOffBody(workspaceId, link));
+    if (!result.ok && result.code === "LINK_REPLACED") {
+      // R78-E: a co-owner replaced it meanwhile; that link stays on. The dialog
+      // closes and the panel shows the current link.
+      toast.error(result.error ?? "This link was already replaced. Check the link shown now.");
+      void readLink();
+      return;
+    }
     if (!result.ok) {
       toast.error(result.error ?? "Couldn't turn the link off. Try again.");
       throw new ConfirmFailureShown("REVOKE_FAILED");
@@ -486,7 +507,7 @@ function ConnectLinkPanel({ workspaceId, pinterestTestMode }: { workspaceId: str
     setLink(null);
     setSelected([]);
     toast.success("The link is off. It no longer works.");
-  }, [send, setLink, toast, workspaceId]);
+  }, [link, readLink, send, setLink, toast, workspaceId]);
 
   async function onCreate(event?: MouseEvent<HTMLButtonElement>) {
     const pressed = event?.currentTarget ?? null;

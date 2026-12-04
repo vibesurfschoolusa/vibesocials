@@ -40,6 +40,7 @@ function readMismatch(sent: string | null, activeWorkspaceId: string): Response 
 }
 
 type LinkRow = {
+  id: string;
   tokenSealed: string;
   platforms: Platform[];
   expiresAt: Date;
@@ -56,6 +57,8 @@ function toLinkDto(row: LinkRow, workspaceId: string) {
     logger.error("[connect-link] Couldn't open the sealed link token", { error, workspaceId });
   }
   return {
+    // R78-E: Turn off sends it back, so only the link the panel shows goes off.
+    id: row.id,
     url,
     platforms: row.platforms,
     expiresAt: row.expiresAt.toISOString(),
@@ -152,16 +155,38 @@ export async function POST(request: Request) {
   return NextResponse.json({ link: toLinkDto(link, workspaceId) });
 }
 
-/** Turn the link off. Idempotent: with nothing active it still answers ok. */
+/** R78-E: Turn off pressed on a link a co-owner has since replaced. */
+export const CONNECT_LINK_REPLACED_MESSAGE =
+  "This link was already replaced by a newer one, which still works. Check the link shown now, then turn it off if you meant to.";
+
+/**
+ * Turn the link off. Idempotent: with nothing active it still answers ok.
+ * R78-E: with `id` (the link the panel shows) only that link goes off, so a
+ * panel left open never turns off the one a co-owner just sent a client; if a
+ * newer link is live instead, 409 LINK_REPLACED. Without it: any live link.
+ */
 export async function DELETE(request: Request) {
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
-  const mismatch = renderedWorkspaceRefusal(((await readJsonObject(request)) ?? {}).workspaceId, contextOrError.workspace.id);
+  const body = (await readJsonObject(request)) ?? {};
+  const workspaceId = contextOrError.workspace.id;
+  const mismatch = renderedWorkspaceRefusal(body.workspaceId, workspaceId);
   if (mismatch) return mismatch;
+  if (body.id !== undefined && (typeof body.id !== "string" || body.id === "")) {
+    return NextResponse.json({ error: "Reload this page, then turn the link off again." }, { status: 400 });
+  }
 
-  await prisma.workspaceConnectLink.updateMany({
-    where: { workspaceId: contextOrError.workspace.id, revokedAt: null },
-    data: { revokedAt: new Date() },
+  const now = new Date();
+  const { count } = await prisma.workspaceConnectLink.updateMany({
+    where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId, revokedAt: null },
+    data: { revokedAt: now },
   });
+  if (typeof body.id === "string" && count === 0) {
+    const live = await prisma.workspaceConnectLink.findFirst({
+      where: { workspaceId, revokedAt: null, expiresAt: { gt: now } },
+      select: { id: true },
+    });
+    if (live) return NextResponse.json({ error: CONNECT_LINK_REPLACED_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
+  }
   return NextResponse.json({ ok: true });
 }

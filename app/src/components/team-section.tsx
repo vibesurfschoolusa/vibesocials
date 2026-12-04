@@ -162,8 +162,18 @@ interface RosterEntry {
  * that state.
  */
 interface InviteMeta {
+  /** R78-E: sent back by Revoke; an answer from before it has none. */
+  id?: string;
   expiresAt: string;
   createdAt: string;
+}
+
+/**
+ * R78-E: Revoke's body: the id of the invite link shown, so only that link is
+ * revoked (a co-owner's newer one stays on: the route answers LINK_REPLACED).
+ */
+export function inviteRevokeBody(workspaceId: string, invite: InviteMeta | null): { workspaceId: string; id?: string } {
+  return invite?.id ? { workspaceId, id: invite.id } : { workspaceId };
 }
 
 /** Why the invite link couldn't be read; `retry` when asking again may work. */
@@ -932,7 +942,7 @@ function OwnerView({
         body: JSON.stringify({ workspaceId }),
       });
       const data = (await response.json().catch(() => null)) as
-        | { url?: string; expiresAt?: string; error?: string }
+        | { url?: string; expiresAt?: string; id?: unknown; error?: string }
         | null;
       if (!response.ok || !data?.url || !data.expiresAt) {
         toast.error(inviteFailureText(response.status, data));
@@ -941,7 +951,11 @@ function OwnerView({
       // R27 MM3: "Create invite link" is replaced by the new link; focus goes to its Copy button.
       focusAfterPress(pressed, () => copyInviteRef.current);
       setFreshUrl(data.url);
-      setInvite({ expiresAt: data.expiresAt, createdAt: new Date().toISOString() });
+      setInvite({
+        ...(typeof data.id === "string" ? { id: data.id } : {}),
+        expiresAt: data.expiresAt,
+        createdAt: new Date().toISOString(),
+      });
       setInviteReadFailure(null);
       toast.success(inviteCreatedText(replaced));
     } catch (error) {
@@ -958,11 +972,19 @@ function OwnerView({
     const response = await fetchOrNoAnswer("/api/workspaces/invites", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
+      body: JSON.stringify(inviteRevokeBody(workspaceId, invite)),
     });
     if (!response.ok) {
       // A 409 says another tab switched workspace; show the route's sentence.
-      const data = (await response.json().catch(() => null)) as { error?: string } | null;
+      const data = (await response.json().catch(() => null)) as { error?: string; code?: unknown } | null;
+      if (response.status === 409 && data?.code === "LINK_REPLACED") {
+        // R78-E: a co-owner made a new link meanwhile; it stays on. The dialog
+        // closes and the card reads the link again to show it.
+        toast.error(data.error ?? "This invite link was already replaced. Check the link shown now.");
+        setFreshUrl(null);
+        setInviteAttempt((attempt) => attempt + 1);
+        return;
+      }
       toast.error(answerFailureText(response.status, data, INVITE_MAYBE_REVOKED_MESSAGE, "Couldn't revoke the invite link."));
       throw new ConfirmFailureShown("REVOKE_FAILED");
     }
@@ -970,7 +992,7 @@ function OwnerView({
     setFreshUrl(null);
     setInviteReadFailure(null);
     toast.success("Invite link revoked.");
-  }, [toast, workspaceId]);
+  }, [invite, toast, workspaceId]);
 
   async function copyInviteUrl() {
     if (!freshUrl) return;

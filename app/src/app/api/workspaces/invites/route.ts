@@ -46,6 +46,8 @@ export async function GET(request: Request) {
   return NextResponse.json(
     {
       invite: {
+        // R78-E: Revoke sends it back, so only the link the card shows is revoked.
+        id: invite.id,
         url: null,
         expiresAt: invite.expiresAt.toISOString(),
         createdAt: invite.createdAt.toISOString(),
@@ -148,10 +150,14 @@ export async function POST(request: Request) {
   const url = `${process.env.NEXTAUTH_URL ?? ""}/join/${raw}`;
 
   return NextResponse.json(
-    { url, expiresAt: invite.expiresAt.toISOString() },
+    { url, expiresAt: invite.expiresAt.toISOString(), id: invite.id },
     { status: 200 },
   );
 }
+
+/** R78-E: Revoke pressed on an invite link a co-owner has since replaced. */
+export const INVITE_REPLACED_MESSAGE =
+  "This invite link was already replaced by a newer one, which still works. Check the link shown now, then revoke it if you meant to.";
 
 /**
  * DELETE /api/workspaces/invites
@@ -159,22 +165,40 @@ export async function POST(request: Request) {
  * Revokes the workspace's active invite, if any. Idempotent: revoking when
  * there is nothing active still returns 200 { ok: true } (the resulting
  * state — no active invite — is identical either way).
+ *
+ * R78-E: with `id` (the link the Team card shows) only that link is revoked,
+ * so a card left open never revokes one a co-owner just made; if a newer link
+ * is live instead, 409 LINK_REPLACED. Without it: any live link, as before.
  */
+
 export async function DELETE(request: Request) {
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) {
     return contextOrError;
   }
   const context = contextOrError;
-  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context.workspace.id);
+  const body = (await readJsonObject(request)) ?? {};
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
   if (refusal) {
     return refusal;
   }
+  if (body.id !== undefined && (typeof body.id !== "string" || body.id === "")) {
+    return NextResponse.json({ error: "Reload this page, then revoke the invite link again." }, { status: 400 });
+  }
 
-  await prisma.workspaceInvite.updateMany({
-    where: { workspaceId: context.workspace.id, revokedAt: null },
+  const { count } = await prisma.workspaceInvite.updateMany({
+    where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId: context.workspace.id, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+  if (typeof body.id === "string" && count === 0) {
+    const live = await prisma.workspaceInvite.findFirst({
+      where: { workspaceId: context.workspace.id, revokedAt: null },
+      orderBy: { createdAt: "desc" },
+    });
+    if (live && (await inviteLinkWorks(prisma, live)) === true) {
+      return NextResponse.json({ error: INVITE_REPLACED_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
+    }
+  }
 
   return NextResponse.json({ ok: true }, { status: 200 });
 }
