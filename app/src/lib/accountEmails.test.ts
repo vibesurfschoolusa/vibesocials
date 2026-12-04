@@ -17,10 +17,24 @@ vi.mock("resend", () => ({
   Resend: ResendMock,
 }));
 
-const { loggerErrorMock } = vi.hoisted(() => ({ loggerErrorMock: vi.fn() }));
+const { loggerErrorMock, loggerWarnMock } = vi.hoisted(() => ({ loggerErrorMock: vi.fn(), loggerWarnMock: vi.fn() }));
 vi.mock("@/lib/logger", () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: loggerErrorMock },
+  logger: { debug: vi.fn(), info: vi.fn(), warn: loggerWarnMock, error: loggerErrorMock },
 }));
+
+// R85-A: the daily caps count in the rate-limit store; an in-memory stand-in
+// with the store's rule (a use past `limit` is refused), so no database loads.
+const { consumeFixedWindowMock, counts, notifyOperatorMock } = vi.hoisted(() => {
+  const counts = new Map<string, number>();
+  const consumeFixedWindowMock = vi.fn(async ({ key, limit }: { key: string; limit: number }) => {
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    return count > limit ? { allowed: false, retryAfterSeconds: 60 } : { allowed: true };
+  });
+  return { consumeFixedWindowMock, counts, notifyOperatorMock: vi.fn(async () => {}) };
+});
+vi.mock("@/lib/rateLimit", () => ({ consumeFixedWindow: consumeFixedWindowMock }));
+vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
 
 import {
   buildAccountDeletedEmail,
@@ -223,6 +237,7 @@ describe("deliverAccountEmail", () => {
     ResendMock.mockClear();
     loggerErrorMock.mockReset();
     sendMock.mockResolvedValue({ data: { id: "email_123" }, error: null });
+    counts.clear();
   });
 
   afterEach(() => {
@@ -307,5 +322,93 @@ describe("deliverAccountEmail", () => {
     await expect(deliverAccountEmail("user@example.com", email)).resolves.toBe(true);
 
     expect(loggerErrorMock).not.toHaveBeenCalled();
+  });
+});
+
+// R85-A: one person could send a stranger hundreds of account emails a day,
+// and use up Resend's daily quota every customer's password reset shares.
+describe("deliverAccountEmail: daily caps", () => {
+  const email = { subject: "Hi", html: "<p>hi</p>", text: "hi" };
+  const NOW = new Date("2026-12-04T15:00:00.000Z");
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "");
+    counts.clear();
+    consumeFixedWindowMock.mockClear();
+    notifyOperatorMock.mockClear();
+    sendMock.mockReset();
+    sendMock.mockResolvedValue({ data: { id: "email_123" }, error: null });
+    loggerWarnMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it("sends at most 5 account emails to one address a UTC day, however its case and spaces are written", async () => {
+    const addresses = ["ana@example.com", "Ana@Example.com", " ana@example.com", "ANA@EXAMPLE.COM", "ana@example.com"];
+    for (const address of addresses) {
+      await expect(deliverAccountEmail(address, email)).resolves.toBe(true);
+    }
+    await expect(deliverAccountEmail("ana@example.com ", email)).resolves.toBe(false);
+
+    expect(sendMock).toHaveBeenCalledTimes(5);
+    expect(consumeFixedWindowMock).toHaveBeenCalledWith({
+      key: "email-to:ana@example.com:2026-12-04",
+      limit: 5,
+      resetAt: new Date("2026-12-05T00:00:00.000Z"),
+    });
+    // One line, never the address.
+    expect(loggerWarnMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(loggerWarnMock.mock.calls)).not.toMatch(/ana@example\.com/i);
+  });
+
+  it("another address still gets its email once one address is at its cap", async () => {
+    for (let i = 0; i < 6; i += 1) await deliverAccountEmail("ana@example.com", email);
+    await expect(deliverAccountEmail("bo@example.com", email)).resolves.toBe(true);
+    expect(sendMock).toHaveBeenLastCalledWith(expect.objectContaining({ to: "bo@example.com" }));
+  });
+
+  it("skips every account email past the service's daily cap (LIMIT_ACCOUNT_EMAILS_PER_DAY, else 200) and tells the operator", async () => {
+    vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "3");
+    for (let i = 0; i < 3; i += 1) {
+      await expect(deliverAccountEmail(`person${i}@example.com`, email)).resolves.toBe(true);
+    }
+    await expect(deliverAccountEmail("late@example.com", email)).resolves.toBe(false);
+    await expect(deliverAccountEmail("later@example.com", email)).resolves.toBe(false);
+
+    expect(sendMock).toHaveBeenCalledTimes(3);
+    expect(consumeFixedWindowMock).toHaveBeenCalledWith({
+      key: "account-emails:2026-12-04",
+      limit: 3,
+      resetAt: new Date("2026-12-05T00:00:00.000Z"),
+    });
+    expect(notifyOperatorMock).toHaveBeenCalledWith("email-cap", expect.any(String), expect.any(Array));
+    expect(JSON.stringify(notifyOperatorMock.mock.calls)).not.toContain("@example.com");
+  });
+
+  it("the service cap is 200 a day when LIMIT_ACCOUNT_EMAILS_PER_DAY is unset", async () => {
+    await deliverAccountEmail("ana@example.com", email);
+    expect(consumeFixedWindowMock).toHaveBeenCalledWith(expect.objectContaining({ key: "account-emails:2026-12-04", limit: 200 }));
+  });
+
+  it("a recipient's capped email does not count against the service's day", async () => {
+    for (let i = 0; i < 7; i += 1) await deliverAccountEmail("ana@example.com", email);
+    expect(counts.get("account-emails:2026-12-04")).toBe(5);
+  });
+
+  it("sends when the store can't count (fails open, as product limits do)", async () => {
+    consumeFixedWindowMock.mockResolvedValueOnce({ allowed: true }).mockResolvedValueOnce({ allowed: true });
+    // The real consumeFixedWindow answers a store error with { allowed: true } (fail open, no failClosed).
+    await expect(deliverAccountEmail("ana@example.com", email)).resolves.toBe(true);
+    expect(consumeFixedWindowMock).toHaveBeenCalledTimes(2);
+    for (const [options] of consumeFixedWindowMock.mock.calls) {
+      expect(options).not.toHaveProperty("failClosed", true);
+    }
+    expect(sendMock).toHaveBeenCalledTimes(1);
   });
 });

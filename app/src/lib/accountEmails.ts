@@ -1,7 +1,11 @@
 import { Resend } from "resend";
 
+import { normalizeEmail } from "@/lib/email";
 import { logger } from "@/lib/logger";
+import { consumeFixedWindow } from "@/lib/rateLimit";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
+import { accountEmailsPerDay, utcDayKey, utcDayRange } from "@/lib/usageLimits";
+import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
 
 /**
  * Account lifecycle (scale-readiness spec §A) — password-reset and
@@ -203,6 +207,45 @@ export function buildAccountDeletedEmail(): AccountEmail {
   return { subject, html, text };
 }
 
+/** R85-A: the account emails one address may be sent in a UTC day. */
+export const ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY = 5;
+
+/**
+ * R85-A: whether one more account email may go today: at most
+ * ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY to one address (so nobody can flood a
+ * stranger's inbox through sign-up or password reset), and at most
+ * accountEmailsPerDay() for the whole service (so sign-ups can't use up the
+ * Resend quota every customer's password reset shares). The recipient's cap is
+ * checked first, so a flooded address spends none of the service's day. A
+ * store that can't count lets the email go, as the product limits do.
+ */
+async function accountEmailAllowedToday(to: string): Promise<boolean> {
+  const now = new Date();
+  const day = utcDayKey(now);
+  const resetAt = utcDayRange(now).end;
+  const recipient = await consumeFixedWindow({
+    key: `email-to:${normalizeEmail(to)}:${day}`,
+    limit: ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY,
+    resetAt,
+  });
+  if (!recipient.allowed) {
+    logger.warn("[Account] Account email skipped: this address has had today's account emails");
+    return false;
+  }
+  const serviceLimit = accountEmailsPerDay();
+  const service = await consumeFixedWindow({ key: `account-emails:${day}`, limit: serviceLimit, resetAt });
+  if (!service.allowed) {
+    logger.warn("[Account] Account email skipped: the service has sent today's account emails", { limit: serviceLimit });
+    await notifyOperatorAfterResponse("email-cap", "Account emails stopped for today", [
+      `Vibe Socials has sent ${serviceLimit} account emails today (UTC): sign-up links, password resets and email-change links and notices.`,
+      "Further account emails are skipped until 00:00 UTC. Post results, approvals and digests still go.",
+      "Many sign-ups at once can be abuse: look at the newest accounts in /admin. To allow more, raise LIMIT_ACCOUNT_EMAILS_PER_DAY within Resend's daily quota.",
+    ]);
+    return false;
+  }
+  return true;
+}
+
 /**
  * Fail-safe account-email transport over Resend. Fully env-gated: with no
  * `RESEND_API_KEY` set (the default today) this is a complete no-op that
@@ -222,6 +265,8 @@ export async function deliverAccountEmail(to: string, email: AccountEmail): Prom
     );
     return false;
   }
+
+  if (!(await accountEmailAllowedToday(to))) return false;
 
   const from = process.env.NOTIFICATIONS_FROM || DEFAULT_FROM;
 

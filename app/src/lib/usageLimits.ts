@@ -52,6 +52,18 @@ function envLimit(env: Record<string, string | undefined>, name: string): number
   return Number.isSafeInteger(value) ? value : null;
 }
 
+/**
+ * R85-A: account emails (sign-up links, password resets, email-change links
+ * and notices) the whole service sends in a UTC day. Resend's free plan takes
+ * 100 a day for every email together, so sign-ups alone must not use it up.
+ */
+export const DEFAULT_ACCOUNT_EMAILS_PER_DAY = 200;
+
+/** LIMIT_ACCOUNT_EMAILS_PER_DAY when it is a valid number (zero is a limit), else the default. */
+export function accountEmailsPerDay(env: Record<string, string | undefined> = process.env): number {
+  return envLimit(env, "LIMIT_ACCOUNT_EMAILS_PER_DAY") ?? DEFAULT_ACCOUNT_EMAILS_PER_DAY;
+}
+
 function pick(
   column: number | null | undefined,
   fromPlan: number | null,
