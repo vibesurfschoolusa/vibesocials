@@ -1467,6 +1467,7 @@ exports[`'youtube' callback, signed in: unchanged > success 1`] = `
           "metadata": {
             "channelId": "chan-1",
             "channelTitle": "My Channel",
+            "channelTitleReadAt": "2026-11-11T08:00:00.000Z",
           },
           "needsReconnect": false,
           "platform": "youtube",

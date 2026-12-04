@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { AI_LIMITS } from "@/lib/aiGuards";
-import { UPLOAD_BYTES_PER_DAY } from "@/app/api/upload/uploadBudget";
+import { UNCONFIRMED_UPLOAD_BYTES_PER_DAY, UPLOAD_BYTES_PER_DAY } from "@/app/api/upload/uploadBudget";
 
 /**
  * R85-S item 3: a person's AI calls and upload bytes today, read (never
@@ -25,11 +25,23 @@ export function uploadBytesDayKey(userId: string, now: Date): string {
   return `${userId}:upload/bytes-day:${Math.floor(now.getTime() / DAY_MS)}`;
 }
 
-export type PersonUsageToday = { email: string; aiCalls: number; uploadBytes: number };
+export type PersonUsageToday = {
+  email: string;
+  aiCalls: number;
+  uploadBytes: number;
+  aiLimit: number;
+  uploadLimitBytes: number;
+  /** R85-A: the email is unconfirmed and this workspace counts toward the pools, so the small day applies. */
+  smallAllowance: boolean;
+};
 
-/** One query for every person's two counters; null when the store can't be read. */
+/**
+ * One query for every person's two counters; null when the store can't be read.
+ * `smallAllowance` is the caller's reading of the rule checkWorkspaceAiQuota
+ * and uploadDayAllowance enforce, so the limits shown are the ones refused at.
+ */
 export async function readPeopleUsageToday(
-  people: { id: string; email: string }[],
+  people: { id: string; email: string; smallAllowance: boolean }[],
   now: Date,
 ): Promise<PersonUsageToday[] | null> {
   if (people.length === 0) return [];
@@ -41,6 +53,9 @@ export async function readPeopleUsageToday(
       email: person.email,
       aiCalls: counts.get(aiOwnerDayKey(person.id, now)) ?? 0,
       uploadBytes: (counts.get(uploadBytesDayKey(person.id, now)) ?? 0) * 1024,
+      aiLimit: person.smallAllowance ? AI_LIMITS.unconfirmedOwnerDailyCalls : AI_OWNER_DAILY_LIMIT,
+      uploadLimitBytes: person.smallAllowance ? UNCONFIRMED_UPLOAD_BYTES_PER_DAY : UPLOAD_DAILY_BYTES,
+      smallAllowance: person.smallAllowance,
     }));
   } catch {
     return null;

@@ -4,9 +4,11 @@ import { billingEnabled, planState, type PlanState } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { toConnectionSummary } from "@/lib/connectionSummary";
 import { connectionShownName } from "@/lib/differentAccount";
+import { isOperatorUser } from "@/lib/operator";
 import { PLATFORM_ORDER } from "@/lib/platforms";
 import { resolveWorkspaceLimits, type WorkspaceLimits } from "@/lib/usageLimits";
 import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
+import { serviceCapApplies } from "@/server/usage/usageLog";
 import { getWorkspaceUsageOrNull, type WorkspaceUsage } from "@/server/usage/workspaceUsage";
 
 import { LIMIT_FIELDS, type LimitField } from "./actions";
@@ -266,10 +268,23 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
       limitYoutubeUploadsPerDay: true,
       limitStorageMb: true,
       ...BILLING_SELECT,
-      members: { ...OWNERS_SELECT, select: { user: { select: { id: true, email: true } } } },
+      members: { ...OWNERS_SELECT, select: { user: { select: { id: true, email: true, emailVerifiedAt: true } } } },
     },
   });
   if (!workspace) return null;
+
+  // R85-A's rule, as checkWorkspaceAiQuota and uploadDayAllowance apply it: an
+  // unconfirmed owner gets the small day only where the post pools count.
+  const poolsCount = serviceCapApplies(
+    workspace,
+    workspace.members.some((member) => isOperatorUser(member.user)),
+    now,
+  );
+  const owners = workspace.members.map(({ user }) => ({
+    id: user.id,
+    email: user.email,
+    smallAllowance: poolsCount && !user.emailVerifiedAt,
+  }));
 
   const [counts, usage, actions, failed, peopleUsage, connectionRows, memberRows] = await Promise.all([
     countsFor([workspace.id], now),
@@ -287,10 +302,7 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
       take: ADMIN_FAILURES_SHOWN,
       select: { postJobId: true, platform: true, errorCode: true, updatedAt: true, postJob: { select: { retriedAt: true } } },
     }),
-    readPeopleUsageToday(
-      workspace.members.map((member) => member.user),
-      now,
-    ),
+    readPeopleUsageToday(owners, now),
     // metadata is read only to build the shown name here; it never leaves this function.
     prisma.socialConnection.findMany({
       where: { workspaceId: workspace.id },

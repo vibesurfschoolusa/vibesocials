@@ -135,11 +135,41 @@ describe("the workspace page's recent failures", () => {
 describe("the workspace page's usage per person today", () => {
   it("shows each owner's AI calls and upload bytes against the daily limits", async () => {
     const page = await workspacePage({
-      peopleUsage: [{ email: "owner@example.com", aiCalls: 12, uploadBytes: 3 * 1024 * 1024 * 1024 }],
+      peopleUsage: [
+        {
+          email: "owner@example.com",
+          aiCalls: 12,
+          uploadBytes: 3 * 1024 * 1024 * 1024,
+          aiLimit: 400,
+          uploadLimitBytes: 20 * 1024 * 1024 * 1024,
+          smallAllowance: false,
+        },
+      ],
     });
     expect(page).toContain("owner@example.com");
     expect(page).toContain("AI calls: 12 of 400");
     expect(page).toContain("Uploads: 3.0 GB of 20.0 GB");
+    expect(page).not.toContain("Email not confirmed");
+  });
+
+  // R85 lead: an unconfirmed owner is stopped at the small allowance, so the
+  // page must not say "of 400" while the app refuses at 20.
+  it("shows an unconfirmed owner's small allowance and why", async () => {
+    const page = await workspacePage({
+      peopleUsage: [
+        {
+          email: "new@example.com",
+          aiCalls: 20,
+          uploadBytes: 512 * 1024 * 1024,
+          aiLimit: 20,
+          uploadLimitBytes: 1024 * 1024 * 1024,
+          smallAllowance: true,
+        },
+      ],
+    });
+    expect(page).toContain("AI calls: 20 of 20");
+    expect(page).toContain("Uploads: 0.5 GB of 1.0 GB");
+    expect(page).toContain("Email not confirmed: the small daily allowance applies until they confirm it.");
   });
 
   it("says when the counters could not be read", async () => {

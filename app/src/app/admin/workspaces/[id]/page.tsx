@@ -13,7 +13,6 @@ import { checkAdminRateLimit, getOperator } from "@/lib/operator";
 import { platformLabel } from "@/lib/platforms";
 import { formatStorageGb, type WorkspaceLimits } from "@/lib/usageLimits";
 import { LIMIT_FIELDS, LIMIT_MAX, type LimitField } from "@/server/admin/actions";
-import { AI_OWNER_DAILY_LIMIT, UPLOAD_DAILY_BYTES } from "@/server/admin/personUsage";
 import { getAdminWorkspaceDetail } from "@/server/admin/queries";
 import { periodEndLabel, stripeLinkFlags } from "@/server/billing/adminStripeLinks";
 
@@ -221,9 +220,14 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
                 <li key={person.email} className="py-2 first:pt-0 last:pb-0">
                   <p className="break-all text-foreground">{person.email}</p>
                   <p className="text-xs text-muted-foreground">
-                    AI calls: {person.aiCalls} of {AI_OWNER_DAILY_LIMIT} (across the workspaces they own). Uploads:{" "}
-                    {formatStorageGb(person.uploadBytes)} of {formatStorageGb(UPLOAD_DAILY_BYTES)}.
+                    AI calls: {person.aiCalls} of {person.aiLimit} (across the workspaces they own). Uploads:{" "}
+                    {formatStorageGb(person.uploadBytes)} of {formatStorageGb(person.uploadLimitBytes)}.
                   </p>
+                  {person.smallAllowance && (
+                    <p className="text-xs text-muted-foreground">
+                      Email not confirmed: the small daily allowance applies until they confirm it.
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>

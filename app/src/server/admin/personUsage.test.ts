@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   memberFindMany: vi.fn(),
+  workspaceFindUnique: vi.fn(),
   rateFindMany: vi.fn(),
   rateUpsert: vi.fn(),
   rateUpdate: vi.fn(),
@@ -16,6 +17,8 @@ const db = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({
   prisma: {
     workspaceMember: { findMany: db.memberFindMany },
+    // R85-A: the AI budget reads the plan to decide an unconfirmed owner's allowance.
+    workspace: { findUnique: db.workspaceFindUnique },
     rateLimitEntry: { findMany: db.rateFindMany, upsert: db.rateUpsert, update: db.rateUpdate },
   },
 }));
@@ -41,6 +44,7 @@ describe("the counter keys /admin reads", () => {
     db.memberFindMany.mockResolvedValue([
       { userId: "u-1", user: { email: "owner@example.com", emailVerifiedAt: null, name: null } },
     ]);
+    db.workspaceFindUnique.mockResolvedValue(null);
     // Every budget reads as spent, so the check stops before counting anything.
     db.rateFindMany.mockImplementation(async (args: { where: { key: { in: string[] } } }) =>
       args.where.key.in.map((key) => ({ key, count: 1_000_000 })),

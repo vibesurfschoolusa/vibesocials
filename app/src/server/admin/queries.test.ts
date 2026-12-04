@@ -29,7 +29,9 @@ vi.mock("@/lib/db", () => ({
 }));
 vi.mock("@/server/usage/workspaceUsage", () => ({ getWorkspaceUsageOrNull: db.usage }));
 
+import { AI_LIMITS } from "@/lib/aiGuards";
 import { PLANS } from "@/lib/plans";
+import { UNCONFIRMED_UPLOAD_BYTES_PER_DAY, UPLOAD_BYTES_PER_DAY } from "@/app/api/upload/uploadBudget";
 import { DEFAULT_WORKSPACE_LIMITS } from "@/lib/usageLimits";
 
 import { aiOwnerDayKey, uploadBytesDayKey } from "./personUsage";
@@ -285,7 +287,7 @@ describe("getAdminWorkspaceDetail", () => {
         members: {
           where: { role: "owner" },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-          select: { user: { select: { id: true, email: true } } },
+          select: { user: { select: { id: true, email: true, emailVerifiedAt: true } } },
         },
       },
     });
@@ -452,11 +454,15 @@ describe("getAdminWorkspaceDetail failed results", () => {
 
 // R85-S item 3: each owner's AI calls and upload bytes today, read from the counters.
 describe("getAdminWorkspaceDetail people's usage today", () => {
-  function stubDetail() {
+  function stubDetail(extra: Record<string, unknown> = {}) {
     db.workspaceFindUnique.mockResolvedValue({
       ...workspaceRow("ws-a", CREATED_A, []),
-      members: [{ user: { id: "u-1", email: "a@example.com" } }, { user: { id: "u-2", email: "b@example.com" } }],
+      members: [
+        { user: { id: "u-1", email: "a@example.com", emailVerifiedAt: NOW } },
+        { user: { id: "u-2", email: "b@example.com", emailVerifiedAt: null } },
+      ],
       pausedReason: null,
+      ...extra,
       limitPostsPerDay: null,
       limitXPostsPerMonth: null,
       limitYoutubeUploadsPerDay: null,
@@ -484,9 +490,40 @@ describe("getAdminWorkspaceDetail people's usage today", () => {
       ].sort(),
     );
     expect(detail!.peopleUsage).toEqual([
-      { email: "a@example.com", aiCalls: 12, uploadBytes: 2048 * 1024 },
-      { email: "b@example.com", aiCalls: 0, uploadBytes: 0 },
+      {
+        email: "a@example.com",
+        aiCalls: 12,
+        uploadBytes: 2048 * 1024,
+        aiLimit: AI_LIMITS.ownerDailyCalls,
+        uploadLimitBytes: UPLOAD_BYTES_PER_DAY,
+        smallAllowance: false,
+      },
+      {
+        email: "b@example.com",
+        aiCalls: 0,
+        uploadBytes: 0,
+        aiLimit: AI_LIMITS.unconfirmedOwnerDailyCalls,
+        uploadLimitBytes: UNCONFIRMED_UPLOAD_BYTES_PER_DAY,
+        smallAllowance: true,
+      },
     ]);
+  });
+
+  // R85 lead: the page shows the limit the app enforces here. An unconfirmed
+  // owner gets the small allowance only where the post pools count, so not in
+  // an exempt (or the operator's, or a paying) workspace.
+  it("gives an unconfirmed owner of an exempt workspace the full limits", async () => {
+    stubDetail({ billingExempt: true });
+    db.rateFindMany.mockResolvedValue([]);
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+    expect(detail!.peopleUsage![1]).toEqual({
+      email: "b@example.com",
+      aiCalls: 0,
+      uploadBytes: 0,
+      aiLimit: AI_LIMITS.ownerDailyCalls,
+      uploadLimitBytes: UPLOAD_BYTES_PER_DAY,
+      smallAllowance: false,
+    });
   });
 
   it("is null when the counters can't be read, and the page still gets everything else", async () => {
