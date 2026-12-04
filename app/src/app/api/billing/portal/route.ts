@@ -47,7 +47,7 @@ export async function POST(request: Request) {
   if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
 
   // F3: the workspace the Plan section was rendered for (one cookie for every tab).
-  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context);
   if (refusal) return refusal;
 
   const result = await openPortal({

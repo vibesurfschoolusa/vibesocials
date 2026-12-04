@@ -114,6 +114,16 @@ describe("the workspace list's plan column", () => {
   });
 });
 
+// R88-N item 4: the counts are posts as Needs you counts them, so the label says "had a problem".
+describe("the 30-day post counts", () => {
+  it("are labelled published and had a problem, on the list and the workspace page", async () => {
+    h.list.mockResolvedValue({ rows: [row], hasNextPage: false });
+    const html = text(renderToStaticMarkup((await AdminPage({ searchParams: Promise.resolve({}) })) as ReactElement));
+    expect(html).toContain("Published / had a problem (30 days) 0 / 2");
+    expect(await workspacePage()).toContain("Published / had a problem (30 days)");
+  });
+});
+
 describe("the workspace page's recent failures", () => {
   it("shows each one's time (UTC), platform, error code, post and whether Retry was used", async () => {
     const page = await workspacePage({
@@ -189,7 +199,7 @@ describe("the workspace page's usage per person today", () => {
       ],
     });
     expect(page).toContain("AI calls today: 20 of 20 for calls made here");
-    expect(page).toContain("Uploads today: 0.5 GB of 1.0 GB for uploads made here");
+    expect(page).toContain("Uploads today: 512 MB of 1.0 GB for uploads made here");
     expect(page).toContain("Email not confirmed: the small daily allowance applies until they confirm it.");
   });
 

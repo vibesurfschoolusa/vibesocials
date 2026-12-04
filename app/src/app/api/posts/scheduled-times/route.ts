@@ -30,7 +30,7 @@ export async function GET(request: Request) {
   }
 
   // R32 new-customer L3: the page's workspace, so Create's Next free slot never fills a time from another one's posts.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
 
   const now = new Date();

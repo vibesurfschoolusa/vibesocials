@@ -1,6 +1,6 @@
 import { gbpSignInUrl } from "@/lib/gbpSignIn";
 
-import { isWorkspaceChanged, WORKSPACE_CHANGED_RELOAD_MESSAGE } from "./workspace-changed";
+import { isWorkspaceChanged, workspaceChangedText } from "./workspace-changed";
 
 /**
  * F7 (R1 M5): what the Reviews page shows when a call fails. The routes answer
@@ -46,7 +46,7 @@ export async function readApiError(response: Response, fallback: string): Promis
     | { error?: unknown; reconnect?: unknown; signIn?: unknown; code?: unknown }
     | null;
   // R27: the page's own sentence, which names its Reload control.
-  if (isWorkspaceChanged(body)) return new ReviewsApiError(WORKSPACE_CHANGED_RELOAD_MESSAGE, false, false, false, true);
+  if (isWorkspaceChanged(body)) return new ReviewsApiError(workspaceChangedText(body), false, false, false, true);
   const message = typeof body?.error === "string" && body.error.trim() !== "" ? body.error : fallback;
   // Only the flag is read: a URL in an answer is never followed.
   // Only try-later (a 5xx with no final code, a 429) and no answer at all stay retryable.

@@ -1912,6 +1912,43 @@ describe("POST /api/posts — workspace changed in another tab (2026-11-01 audit
     expectNothingWritten();
   });
 
+  // R88-N: the person was removed from the page's workspace, so the context
+  // fell back to their own. Create and Add many (both POST here) say so.
+  it("a removed member's Create or Add many hears they are no longer a member, nothing written", async () => {
+    getWorkspaceContextMock.mockResolvedValue({ ...makeWorkspaceContext({ workspaceId: "ws-own" }), noLongerMemberOf: "ws-gone" });
+
+    const response = await POST(jsonRequest(blobBody({ workspaceId: "ws-gone" })));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error: "You're no longer a member of that workspace. Reload to continue in your own.",
+      code: "WORKSPACE_LEFT",
+    });
+    expectNothingWritten();
+  });
+
+  it("a removed member's page hears it before their own workspace's pause", async () => {
+    getWorkspaceContextMock.mockResolvedValue({
+      ...makeWorkspaceContext({ workspaceId: "ws-own", pausedAt: new Date("2026-11-01T00:00:00Z"), pausedReason: "owner" }),
+      noLongerMemberOf: "ws-gone",
+    });
+
+    const response = await POST(jsonRequest(blobBody({ workspaceId: "ws-gone" })));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: "WORKSPACE_LEFT" });
+    expectNothingWritten();
+  });
+
+  it("a member who switched in another tab still hears Create's switched sentence", async () => {
+    // A member of both: the cookie's workspace is still theirs, so nothing is lost.
+    getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext({ workspaceId: "ws-1" }));
+
+    const response = await POST(jsonRequest(blobBody({ workspaceId: "ws-2" })));
+
+    await expect(response.json()).resolves.toEqual({ error: MESSAGE, code: "WORKSPACE_CHANGED" });
+  });
+
   it("an empty-string workspaceId is refused as missing (F6 item 5)", async () => {
     const response = await POST(jsonRequest(blobBody({ workspaceId: "" })));
 

@@ -68,7 +68,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   const { postJobId } = await Promise.resolve(context.params);
   const body = await readJsonObject(request);
   // R31 pages L2: the page's workspace, so a tab left on another workspace acts on nothing.
-  const workspaceRefusal = renderedWorkspaceRefusal(body?.workspaceId, workspaceContext.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(body?.workspaceId, workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;
   // Without `includePair: true` this post is cancelled alone.
   const includePair = wantsPair(body);

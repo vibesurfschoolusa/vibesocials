@@ -131,7 +131,7 @@ export async function GET(request: NextRequest, context: PostJobRouteContext) {
   }
 
   // R32 publishing L1: the page's workspace, so the Queue's Edit never reads a post for another one.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), workspaceContext.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;
 
   // Next 16 passes `params` as a promise — it MUST be awaited. Reading it
@@ -209,7 +209,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     return invalidJsonBodyResponse();
   }
   // R31 pages L2: the page's workspace, so a tab left on another workspace acts on nothing.
-  const workspaceRefusal = renderedWorkspaceRefusal(parsedBody.workspaceId, workspaceContext.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(parsedBody.workspaceId, workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;
   const body = parsedBody as PatchBody;
 
@@ -562,7 +562,7 @@ export async function DELETE(request: NextRequest, context: PostJobRouteContext)
   const workspaceId = workspaceContext.workspace.id;
   const body = await readJsonObject(request);
   // R31 pages L2: the page's workspace, so a tab left on another workspace acts on nothing.
-  const workspaceRefusal = renderedWorkspaceRefusal(body?.workspaceId, workspaceId);
+  const workspaceRefusal = renderedWorkspaceRefusal(body?.workspaceId, workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;
   // R79-P: the draft the card showed. A teammate's rewrite since is kept
   // (POST_CHANGED), since a delete cannot be undone.

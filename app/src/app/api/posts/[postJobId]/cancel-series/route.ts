@@ -60,7 +60,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   const { postJobId } = await Promise.resolve(context.params);
   const workspaceId = workspaceContext.workspace.id;
   // R31 pages L2: the page's workspace, so a tab left on another workspace acts on nothing.
-  const workspaceRefusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, workspaceId);
+  const workspaceRefusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;
 
   // R31 publishing L1: what happened to this post (postMovedOnText), and that

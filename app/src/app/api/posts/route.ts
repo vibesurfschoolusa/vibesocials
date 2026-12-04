@@ -17,10 +17,10 @@ import { logger } from "@/lib/logger";
 import { parsePostMediaFields, withStoredMediaFacts, type PostMediaFields } from "@/lib/mediaInput";
 import { MAX_POST_MEDIA, readAltTextField, validatePostMediaList, type PostMediaEntry } from "@/lib/postMedia";
 import {
-  WORKSPACE_CHANGED_CODE,
   WORKSPACE_CHANGED_MESSAGE,
   renderedWorkspaceRefusal,
   sentWorkspaceId,
+  type ActiveWorkspace,
 } from "@/lib/workspaceChanged";
 import { textPostsEnabled } from "@/lib/platformLimits";
 import { xTextEmptyRefusal } from "@/lib/xTextRefusal";
@@ -313,7 +313,7 @@ export async function GET(request: Request) {
   // R32 publishing L1: the page's workspace, so a tab left on another one never
   // fills itself with this workspace's posts (Activity's poll, Load more,
   // Settings' "Use my recent posts").
-  const refusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const refusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (refusal) return refusal;
 
   // Optional `?status=` filter (Roadmap Phase 5) — a comma-separated list of
@@ -751,16 +751,21 @@ function postTargetingErrorResponse(error: PostTargetingError) {
  * 409; an absent id or an unreadable body leaves the refusal as it was, and
  * nothing else is read, throttled or written.
  */
-async function staleTabRefusal(request: Request, workspaceId: string): Promise<NextResponse | null> {
+async function staleTabRefusal(request: Request, context: ActiveWorkspace): Promise<Response | null> {
   if (!(request.headers.get("content-type") || "").includes("application/json")) return null;
   const body = (await readJsonObject(request)) as CreatePostBody | null;
   if (!body) return null;
-  return renderedWorkspaceRefusal(body.workspaceId, workspaceId)?.status === 409 ? workspaceChangedResponse() : null;
+  const refusal = createWorkspaceRefusal(body.workspaceId, context);
+  return refusal?.status === 409 ? refusal : null;
 }
 
-/** Create's own 409 for a tab drawn for another workspace ("before posting"). */
-function workspaceChangedResponse(): NextResponse {
-  return NextResponse.json({ error: WORKSPACE_CHANGED_MESSAGE, code: WORKSPACE_CHANGED_CODE }, { status: 409 });
+/**
+ * Create's workspace refusal: a tab drawn for another workspace hears Create's
+ * own sentence ("before posting"); R88-N: a tab drawn for a workspace the
+ * person was removed from hears that instead (WORKSPACE_LEFT).
+ */
+function createWorkspaceRefusal(sent: unknown, context: ActiveWorkspace): Response | null {
+  return renderedWorkspaceRefusal(sent, context, { changedMessage: WORKSPACE_CHANGED_MESSAGE });
 }
 
 export async function POST(request: Request) {
@@ -772,7 +777,7 @@ export async function POST(request: Request) {
 
   // Pause (2026-11-10): a paused workspace cannot create or move work.
   const blocked = accessBlockResponse(context);
-  if (blocked) return (await staleTabRefusal(request, context.workspace.id)) ?? blocked;
+  if (blocked) return (await staleTabRefusal(request, context)) ?? blocked;
 
   // Roadmap Phase 2 (spec §1.2): POST /api/posts triggers live
   // multi-platform publishing — the heaviest external action in the app —
@@ -817,10 +822,8 @@ export async function POST(request: Request) {
   // 5: the id is required, as for every other owner/member write (an absent or
   // empty one is a 400, not the cookie's workspace); Create and Add many send it.
   // The 409 keeps Create's own sentence ("before posting").
-  const workspaceRefusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
-  if (workspaceRefusal) {
-    return workspaceRefusal.status === 409 ? workspaceChangedResponse() : workspaceRefusal;
-  }
+  const workspaceRefusal = createWorkspaceRefusal(body.workspaceId, context);
+  if (workspaceRefusal) return workspaceRefusal;
 
   // Posts without a photo (2026-11-10). Only `true` turns it on, so every other
   // body takes the file paths below exactly as before.

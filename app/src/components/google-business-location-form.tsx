@@ -15,7 +15,7 @@ import { withWorkspaceId } from "@/lib/workspaceChanged";
 import { WAITING_LOCATIONS_MAX, watchedAmong } from "@/lib/needsYou";
 
 import { SignInAgainLink } from "./gbp-sign-in-link";
-import { isWorkspaceChanged, WORKSPACE_CHANGED_RELOAD_MESSAGE } from "./reviews/workspace-changed";
+import { isWorkspaceChanged, workspaceChangedText } from "./reviews/workspace-changed";
 import { ReloadPageButton } from "./reviews/workspace-changed-notice";
 
 interface Props {
@@ -73,7 +73,7 @@ export function locationFailure(
   workspaceId: string,
 ): { message: string; reconnect: boolean; signInUrl: string | null; reload?: true } {
   if (isWorkspaceChanged(data)) {
-    return { message: WORKSPACE_CHANGED_RELOAD_MESSAGE, reconnect: false, signInUrl: null, reload: true };
+    return { message: workspaceChangedText(data), reconnect: false, signInUrl: null, reload: true };
   }
   const reconnect = data?.code === LOCATION_RECONNECT_CODE;
   return {

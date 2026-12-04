@@ -117,6 +117,20 @@ describe("composerSubmitOutcome — workspace changed in another tab (M3)", () =
     ).toEqual({ kind: "workspace_changed", resetForm: false, toast: WORKSPACE_CHANGED_MESSAGE });
   });
 
+  // R88-N: the person was removed from the page's workspace: the same outcome, its own sentence.
+  it("treats a removed member's 409 WORKSPACE_LEFT the same way, with its own sentence", () => {
+    expect(composerSubmitOutcome({ ok: false, mode: "now", body: { error: "You're no longer a member of that workspace. Reload to continue in your own.", code: "WORKSPACE_LEFT" } })).toEqual({
+      kind: "workspace_changed",
+      resetForm: false,
+      toast: "You're no longer a member of that workspace. Reload to continue in your own.",
+    });
+    expect(composerSubmitOutcome({ ok: false, mode: "now", body: { code: "WORKSPACE_LEFT" } })).toEqual({
+      kind: "workspace_changed",
+      resetForm: false,
+      toast: "You're no longer a member of that workspace. Reload to continue in your own.",
+    });
+  });
+
   it("pins the reload copy the server also sends", () => {
     expect(WORKSPACE_CHANGED_MESSAGE).toBe(
       "You switched workspace in another tab. Reload this page before posting.",

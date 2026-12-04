@@ -216,7 +216,7 @@ export async function GET(request: Request, { params }: PendingRouteContext) {
 
   // R32 publishing L1: the page's workspace, so a Settings tab left on another
   // one never lists this workspace's account choice.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), contextOrError.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), contextOrError);
   if (workspaceRefusal) return workspaceRefusal;
 
   const { id } = await params;
@@ -266,7 +266,7 @@ export async function POST(request: Request, { params }: PendingRouteContext) {
   if (!body) {
     return invalidJsonBodyResponse();
   }
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, contextOrError.workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (refusal) {
     return refusal;
   }
@@ -377,7 +377,7 @@ export async function DELETE(request: Request, { params }: PendingRouteContext) 
   if (contextOrError instanceof NextResponse) {
     return contextOrError;
   }
-  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, contextOrError.workspace.id);
+  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, contextOrError);
   if (refusal) {
     return refusal;
   }

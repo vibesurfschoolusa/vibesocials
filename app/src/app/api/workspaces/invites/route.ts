@@ -30,7 +30,7 @@ export async function GET(request: Request) {
   }
 
   // R32: the page's workspace, so Team never shows another one's invite link.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), contextOrError.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), contextOrError);
   if (workspaceRefusal) return workspaceRefusal;
   const context = contextOrError;
 
@@ -108,7 +108,7 @@ export async function POST(request: Request) {
   }
   const context = contextOrError;
   const body = (await readJsonObject(request)) ?? {};
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (refusal) {
     return refusal;
   }
@@ -204,7 +204,7 @@ export async function DELETE(request: Request) {
   }
   const context = contextOrError;
   const body = (await readJsonObject(request)) ?? {};
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (refusal) {
     return refusal;
   }

@@ -33,7 +33,7 @@ export async function GET(request: NextRequest, context: PlatformRouteContext) {
   }
 
   const sent = request.nextUrl.searchParams.get("workspaceId");
-  const refusal = renderedWorkspaceRefusal(sent ?? undefined, wsContext.workspace.id);
+  const refusal = renderedWorkspaceRefusal(sent ?? undefined, wsContext);
   if (refusal) {
     return refusal;
   }

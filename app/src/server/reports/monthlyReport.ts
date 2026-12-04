@@ -47,6 +47,24 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
 
+/**
+ * Results grouped as posts per platform, in the app's platform order: each
+ * platform's jobs counted once, a Feed and Story pair once (countPostsOnce).
+ */
+function postsPerPlatform(
+  results: { platform: Platform; postJobId: string; postJob: { storyOfPostJobId: string | null } | null }[],
+): { platform: string; count: number }[] {
+  const jobsByPlatform = new Map<Platform, PairableJob[]>();
+  for (const r of results) {
+    const jobs = jobsByPlatform.get(r.platform) ?? [];
+    jobs.push({ id: r.postJobId, storyOfPostJobId: r.postJob?.storyOfPostJobId ?? null });
+    jobsByPlatform.set(r.platform, jobs);
+  }
+  return [...jobsByPlatform.entries()]
+    .sort(([a], [b]) => platformIndex(a) - platformIndex(b))
+    .map(([platform, jobs]) => ({ platform: platformLabel(platform), count: countPostsOnce(jobs) }));
+}
+
 export async function buildMonthlyReport(
   workspaceId: string,
   month: string,
@@ -62,18 +80,15 @@ export async function buildMonthlyReport(
     select: { name: true, logoUrl: true, ...billingFieldsSelect() },
   });
 
-  // Results per platform: one grouped count, served by the [workspaceId,
-  // updatedAt] index publish-health uses.
-  const groups = await prisma.postJobResult.groupBy({
-    by: ["platform", "status"],
-    // The result's own workspace id, as publish-health: no join over PostJob.
+  // R88-N: posts per platform, a Feed and Story pair counted once on each
+  // platform, as "Posts published" beside it counts it once. Rows (platform,
+  // job id, pair link) on the [workspaceId, updatedAt] index publish-health
+  // uses: the result's own workspace id, no join over PostJob to filter.
+  const succeededResults = await prisma.postJobResult.findMany({
     where: { workspaceId, status: "success", updatedAt: inMonth },
-    _count: { _all: true },
+    select: { platform: true, postJobId: true, postJob: { select: { storyOfPostJobId: true } } },
   });
-  const succeeded = groups
-    .filter((g) => g.status === "success" && g._count._all > 0)
-    .sort((a, b) => platformIndex(a.platform) - platformIndex(b.platform))
-    .map((g) => ({ platform: platformLabel(g.platform), count: g._count._all }));
+  const succeeded = postsPerPlatform(succeededResults);
 
   // Posts that did not publish, per platform, a Feed and Story pair counted
   // once (R5-client-journey L2): the report says "posts", so it counts posts,
@@ -82,15 +97,7 @@ export async function buildMonthlyReport(
     where: { workspaceId, status: "failed", updatedAt: inMonth },
     select: { platform: true, postJobId: true, postJob: { select: { storyOfPostJobId: true } } },
   });
-  const failedJobsByPlatform = new Map<Platform, PairableJob[]>();
-  for (const r of failedResults) {
-    const jobs = failedJobsByPlatform.get(r.platform) ?? [];
-    jobs.push({ id: r.postJobId, storyOfPostJobId: r.postJob?.storyOfPostJobId ?? null });
-    failedJobsByPlatform.set(r.platform, jobs);
-  }
-  const failed = [...failedJobsByPlatform.entries()]
-    .sort(([a], [b]) => platformIndex(a) - platformIndex(b))
-    .map(([platform, jobs]) => ({ platform: platformLabel(platform), count: countPostsOnce(jobs) }));
+  const failed = postsPerPlatform(failedResults);
 
   const publishedInMonth = { some: { workspaceId, status: "success" as const, updatedAt: inMonth } };
   const jobCount = await prisma.postJob.count({

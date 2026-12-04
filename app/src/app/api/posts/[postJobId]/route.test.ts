@@ -1382,6 +1382,20 @@ describe("PATCH /api/posts/[postJobId]: the page's workspace id", () => {
 
 // R31 pages L2: a write from a page drawn for another workspace, or from a tab
 // opened before the release (no id), acts on nothing.
+// R88-N: a Queue edit from a page of a workspace the person was removed from.
+describe("PATCH /api/posts/[postJobId]: a removed member", () => {
+  it("hears they are no longer a member, and no post is read", async () => {
+    getWorkspaceContextMock.mockResolvedValue({ ...makeWorkspaceContext({ workspaceId: "ws-own" }), noLongerMemberOf: "ws-gone" });
+    const res = await PATCH(req({ baseCaption: "New", workspaceId: "ws-gone" }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "You're no longer a member of that workspace. Reload to continue in your own.",
+      code: "WORKSPACE_LEFT",
+    });
+    expect(findFirstMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("DELETE /api/posts/[postJobId]: the page's workspace id", () => {
   it("an absent id is the 400 to reload the page, and no post is read", async () => {
     const res = await DELETE({ json: async () => ({}) } as unknown as NextRequest, ctx("job-1"));

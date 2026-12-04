@@ -132,7 +132,7 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
             <dd>{workspace.memberCount}</dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">Published / failed (30 days)</dt>
+            <dt className="text-xs text-muted-foreground">Published / had a problem (30 days)</dt>
             <dd>
               {workspace.published30d} / {workspace.failed30d}
             </dd>

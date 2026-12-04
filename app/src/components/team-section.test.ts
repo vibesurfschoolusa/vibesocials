@@ -43,7 +43,7 @@ describe("readTeamList", () => {
   });
 
   it("a refusal: the switch sentence", async () => {
-    const fetchImpl = asFetch(async () => renderedWorkspaceRefusal("ws-1", "ws-2") as Response);
+    const fetchImpl = asFetch(async () => renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response);
     await expect(readTeamList("/api/workspaces/members", "ws-1", fetchImpl)).resolves.toEqual({ error: WORKSPACE_CHANGED_SAVE_MESSAGE });
   });
 
@@ -89,7 +89,7 @@ describe("readTeamList", () => {
   });
 
   it("a workspace refusal's step is Reload page", async () => {
-    const read = await readTeamList("/api/workspaces/members", "ws-1", asFetch(async () => renderedWorkspaceRefusal("ws-1", "ws-2") as Response));
+    const read = await readTeamList("/api/workspaces/members", "ws-1", asFetch(async () => renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response));
     expect("error" in read && loadErrorAsksReload(read.error)).toBe(true);
   });
 

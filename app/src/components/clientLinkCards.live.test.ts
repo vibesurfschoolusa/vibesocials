@@ -144,7 +144,7 @@ describe.each(cards)("$name card when its read fails", ({ mount, thing, title, r
   });
 
   it("a 409 (switched in another tab): the switch sentence with Reload page, no Retry", async () => {
-    fetchMock.mockResolvedValue(renderedWorkspaceRefusal("ws-1", "ws-2") as Response);
+    fetchMock.mockResolvedValue(renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response);
     await render();
     expect(alertNode()?.textContent).toContain(WORKSPACE_CHANGED_SAVE_MESSAGE);
     expect(button("Reload page")).not.toBeNull();
@@ -152,7 +152,7 @@ describe.each(cards)("$name card when its read fails", ({ mount, thing, title, r
   });
 
   it("a missing workspace id: its sentence with Reload page", async () => {
-    fetchMock.mockResolvedValue(renderedWorkspaceRefusal(undefined, "ws-1") as Response);
+    fetchMock.mockResolvedValue(renderedWorkspaceRefusal(undefined, { workspace: { id: "ws-1" } }) as Response);
     await render();
     expect(alertNode()?.textContent).toContain(MISSING_WORKSPACE_ID_MESSAGE);
     expect(button("Reload page")).not.toBeNull();

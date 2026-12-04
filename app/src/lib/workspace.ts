@@ -40,6 +40,13 @@ export interface WorkspaceContext {
       Pick<Workspace, "billingExempt" | "plan" | "planStatus" | "trialEndsAt" | "currentPeriodEnd" | "planPaidAt">
     >;
   role: WorkspaceRole;
+  /**
+   * R88-N: the active-workspace cookie's workspace, when it is no longer one of
+   * this person's (they were removed, or it was deleted) and the context fell
+   * back to their own. Absent otherwise. renderedWorkspaceRefusal reads it so a
+   * page drawn for that workspace is told so, not "you switched in another tab".
+   */
+  noLongerMemberOf?: string;
 }
 
 /**
@@ -306,6 +313,10 @@ export async function getWorkspaceContext(
     throw new WorkspaceForbiddenError();
   }
 
+  // The cookie named a workspace, and resolveActiveMembershipId did not pick
+  // it, so it is not among this person's memberships (no new query).
+  const noLongerMemberOf = cookieValue && cookieValue !== active.workspaceId ? cookieValue : undefined;
+
   return {
     user,
     workspace: {
@@ -347,6 +358,7 @@ export async function getWorkspaceContext(
         : {}),
     },
     role: active.role,
+    ...(noLongerMemberOf ? { noLongerMemberOf } : {}),
   };
 }
 
@@ -417,10 +429,14 @@ export async function requireOwnerContextForOAuthStart(
   // R67 new-customer L2: compared BEFORE the role, as R28 did for the JSON
   // routes. An owner of A whose other tab switched to B, where they are a
   // member, was told only the owner can connect.
-  if (new URL(request.url).searchParams.get("workspaceId") !== context.workspace.id) {
+  const sent = new URL(request.url).searchParams.get("workspaceId");
+  if (sent !== context.workspace.id) {
     const url = new URL("/settings", request.url);
-    // "<platform>_not_workspace_owner" -> "<platform>_workspace_changed".
-    url.searchParams.set("error", errorCode.replace(/_not_workspace_owner$/, "_workspace_changed"));
+    // "<platform>_not_workspace_owner" -> "<platform>_workspace_changed", or
+    // (R88-N) "_workspace_left" when the tab was for a workspace the person
+    // is no longer a member of: they cannot switch back to it.
+    const suffix = sent !== null && sent === context.noLongerMemberOf ? "_workspace_left" : "_workspace_changed";
+    url.searchParams.set("error", errorCode.replace(/_not_workspace_owner$/, suffix));
     return NextResponse.redirect(url);
   }
   if (context.role !== "owner") {

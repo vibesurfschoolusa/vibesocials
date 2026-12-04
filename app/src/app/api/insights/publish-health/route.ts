@@ -41,7 +41,7 @@ export async function GET(request: Request) {
   }
 
   // R32 publishing L1: the page's workspace, so a dashboard left on another one never shows this one's results.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
 
   const now = new Date();

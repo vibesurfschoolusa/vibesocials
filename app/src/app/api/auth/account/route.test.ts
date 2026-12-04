@@ -155,8 +155,14 @@ beforeEach(() => {
     return inTransaction.value && freshMemberships ? freshMemberships : memberships;
   });
   m.memberCount.mockResolvedValue(0);
-  m.executeRaw.mockImplementation(async (_strings: unknown, key: string) => {
-    m.callLog.push(`lock ${key}`);
+  m.executeRaw.mockImplementation(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    // R88-N item 2: the post handover is a raw UPDATE (so updatedAt stays);
+    // logged with its SQL and values. Every other raw call takes a lock.
+    if (strings.join("?").includes('UPDATE "PostJob"')) {
+      m.callLog.push(`reassign postJob raw ${JSON.stringify({ sql: strings.join("?"), values })}`);
+      return 1;
+    }
+    m.callLog.push(`lock ${values[0]}`);
     return 0;
   });
   m.workspaceFindMany.mockResolvedValue([]);
@@ -200,7 +206,11 @@ beforeEach(() => {
   });
 });
 
+/** R88-N item 2: the handover sets the owner column and nothing else, so updatedAt keeps its time. */
+const HANDOVER_SQL = 'UPDATE "PostJob" SET "userId" = ? WHERE "workspaceId" = ? AND "userId" = ?';
+
 function nothingChanged() {
+  expect(m.callLog.some((line) => line.startsWith("reassign postJob"))).toBe(false);
   for (const mock of [
     m.del,
     m.queueCreate,
@@ -437,6 +447,10 @@ describe("DELETE /api/auth/account", () => {
 
     const reassign = (model: string, workspaceId: string, toUserId: string) =>
       `reassign ${model} ${JSON.stringify({ where: { workspaceId, userId: USER_ID }, data: { userId: toUserId } })}`;
+    // R88-N item 2: the posts move by a raw UPDATE of the owner column alone,
+    // so their updatedAt (read as "when it failed") does not become now.
+    const reassignPosts = (workspaceId: string, toUserId: string) =>
+      `reassign postJob raw ${JSON.stringify({ sql: HANDOVER_SQL, values: [toUserId, workspaceId, USER_ID] })}`;
     expect(m.callLog).toEqual([
       "transaction",
       "lock ws-owners:ws-co",
@@ -448,11 +462,11 @@ describe("DELETE /api/auth/account", () => {
       `queue ${FILE("mine")}`,
       reassign("socialConnection", "ws-co", "u-early"),
       reassign("mediaItem", "ws-co", "u-early"),
-      reassign("postJob", "ws-co", "u-early"),
+      reassignPosts("ws-co", "u-early"),
       reassign("postMetric", "ws-co", "u-early"),
       reassign("socialConnection", "ws-joined", "u-boss"),
       reassign("mediaItem", "ws-joined", "u-boss"),
-      reassign("postJob", "ws-joined", "u-boss"),
+      reassignPosts("ws-joined", "u-boss"),
       reassign("postMetric", "ws-joined", "u-boss"),
       // R5-security M1: in the same transaction, before the rows go.
       `copy usage ${JSON.stringify({ workspaceIds: ["ws-personal"], userId: USER_ID })}`,
@@ -505,10 +519,11 @@ describe("DELETE /api/auth/account", () => {
     expect(m.workspaceFindMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: { in: ["ws-left"] } } }),
     );
-    expect(m.postJobUpdateMany).toHaveBeenCalledWith({
-      where: { workspaceId: "ws-left", userId: USER_ID },
-      data: { userId: "u-boss" },
-    });
+    // R88-N item 2: no updateMany, which would stamp updatedAt = now on every post.
+    expect(m.postJobUpdateMany).not.toHaveBeenCalled();
+    expect(m.callLog).toContain(
+      `reassign postJob raw ${JSON.stringify({ sql: HANDOVER_SQL, values: ["u-boss", "ws-left", USER_ID] })}`,
+    );
     expect(m.workspaceDeleteMany).toHaveBeenCalledWith({ where: { id: { in: ["ws-personal"] } } });
   });
 
@@ -561,6 +576,7 @@ describe("DELETE /api/auth/account", () => {
 
     function nothingWritten() {
       expect(m.callLog.at(-1)).toBe("rollback");
+      expect(m.callLog.some((line) => line.startsWith("reassign postJob"))).toBe(false);
       for (const mock of [
         m.del,
         m.queueCreate,

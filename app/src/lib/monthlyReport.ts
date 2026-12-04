@@ -10,7 +10,7 @@
 
 import type { Platform } from "@prisma/client";
 
-import type { ListingMetricRow, ListingMetricTotals } from "./listingMetrics";
+import { lastCountedListingDay, type ListingMetricRow, type ListingMetricTotals } from "./listingMetrics";
 import { formatNumber } from "./formatNumber";
 import { countWord } from "./plural";
 import { truncateGraphemes } from "./truncate";
@@ -138,7 +138,7 @@ export interface MonthlyReport {
   /** Newest first, at most 200. */
   posts: ReportPost[];
   totals: {
-    /** Results that succeeded in the month, per platform. */
+    /** Posts with a result that succeeded in the month, per platform; a Feed and Story pair counts once (R88-N). */
     resultsByPlatform: { platform: string; count: number }[];
     /** Over the listed posts. */
     numbers: ReportNumberTotal[];
@@ -305,15 +305,15 @@ function zero(): ListingMetricTotals {
   return { views: 0, calls: 0, directionRequests: 0, websiteClicks: 0 };
 }
 
-/** Sum of the rows inside [start, end), and how many distinct days they cover. */
-function sumDays(rows: ListingMetricRow[], start: Date, end: Date) {
+/** Sum of the rows inside [start, end) up to `through`, and how many distinct days they cover. */
+function sumDays(rows: ListingMetricRow[], start: Date, end: Date, through: string) {
   const totals = zero();
   const days = new Set<string>();
   const from = start.toISOString().slice(0, 10);
   const to = end.toISOString().slice(0, 10);
   for (const row of rows) {
     const key = typeof row.day === "string" ? row.day.slice(0, 10) : row.day.toISOString().slice(0, 10);
-    if (key < from || key >= to || days.has(key)) continue;
+    if (key < from || key >= to || key > through || days.has(key)) continue;
     days.add(key);
     totals.views += row.searchViews + row.mapsViews;
     totals.calls += row.calls;
@@ -326,16 +326,20 @@ function sumDays(rows: ListingMetricRow[], start: Date, end: Date) {
 /**
  * The listing's month from the current listing's stored days (this month and
  * the one before). A day Google did not answer has no row: it is missing, and
- * the coverage says so; it is never read as zero. The comparison is like for
- * like: only when this month is over and every day of both months is stored.
+ * the coverage says so; it is never read as zero. R88-N: neither is a stored day
+ * Google has not counted yet (after lastCountedListingDay, the card's rule). The
+ * comparison is like for like: only when this month is over and every day of
+ * both months is counted.
  */
 export function summarizeListingMonth(
   rows: ListingMetricRow[],
   month: string,
   now: Date,
 ): ReportListing | null {
+  const through = lastCountedListingDay(rows);
+  if (!through) return null;
   const { start, end } = monthBounds(month);
-  const current = sumDays(rows, start, end);
+  const current = sumDays(rows, start, end, through);
   if (current.covered === 0) return null;
 
   const partial = monthOf(now) === month;
@@ -343,7 +347,7 @@ export function summarizeListingMonth(
 
   const previousMonth = shiftMonth(month, -1);
   const before = monthBounds(previousMonth);
-  const previous = sumDays(rows, before.start, before.end);
+  const previous = sumDays(rows, before.start, before.end, through);
   const comparable =
     !partial && current.covered === daysInMonth(month) && previous.covered === daysInMonth(previousMonth);
 

@@ -647,6 +647,24 @@ describe("getWorkspaceContext", () => {
     const context = await getWorkspaceContext();
 
     expect(context?.workspace.id).toBe("ws-personal");
+    // R88-N: the cookie's workspace is no longer this person's (removed, or
+    // the workspace deleted): recorded, so a page drawn for it hears the truth.
+    expect(context?.noLongerMemberOf).toBe("ws-not-a-member-of");
+  });
+
+  it("records no lost workspace without a cookie, or when the cookie's workspace is still theirs", async () => {
+    getCurrentUserMock.mockResolvedValue(makeUser());
+    findManyMock.mockResolvedValue([
+      makeMembership({ workspaceId: "ws-personal", role: "owner", createdAt: new Date("2020-01-01T00:00:00Z") }),
+      makeMembership({ workspaceId: "ws-invited", role: "member", createdAt: new Date("2020-06-01T00:00:00Z") }),
+    ]);
+
+    const noCookie = await getWorkspaceContext();
+    expect(noCookie?.workspace.id).toBe("ws-personal");
+    expect(noCookie).not.toHaveProperty("noLongerMemberOf");
+
+    cookiesGetMock.mockReturnValue({ value: "ws-invited" });
+    expect(await getWorkspaceContext()).not.toHaveProperty("noLongerMemberOf");
   });
 
   it("throws WorkspaceForbiddenError when requireRole: owner isn't met, without querying further", async () => {
@@ -840,6 +858,21 @@ describe("requireOwnerContextForOAuthStart", () => {
 
     expect(result).toBeInstanceOf(NextResponse);
     expect((result as NextResponse).headers.get("location")).toBe("http://localhost/settings?error=x_workspace_changed");
+  });
+
+  // R88-N fix round 1: removed from the tab's workspace, so the context fell
+  // back to their own: the start says they are no longer a member.
+  it("a person removed from the tab's workspace gets workspace_left, not workspace_changed", async () => {
+    getCurrentUserMock.mockResolvedValue(makeUser());
+    findManyMock.mockResolvedValue([makeMembership({ workspaceId: "workspace-own", role: "owner" })]);
+    cookiesGetMock.mockReturnValue({ value: "workspace-gone" });
+
+    const result = await requireOwnerContextForOAuthStart(
+      new Request("http://localhost/api/auth/x/start?workspaceId=workspace-gone"),
+      "x_not_workspace_owner",
+    );
+
+    expect((result as NextResponse).headers.get("location")).toBe("http://localhost/settings?error=x_workspace_left");
   });
 
   it("the same owner, once B's tab is back on A, connects as before", async () => {

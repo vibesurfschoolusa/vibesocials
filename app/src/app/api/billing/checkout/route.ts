@@ -43,7 +43,7 @@ export async function POST(request: Request) {
   if (!body) return invalidJsonBodyResponse();
   // F3: the workspace the Plan section was rendered for; the active one is a
   // cookie every tab shares, so a stale tab must not buy a plan for another.
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (refusal) return refusal;
   if (typeof body.plan !== "string" || !isPlanKey(body.plan)) {
     return NextResponse.json({ error: "Choose Starter, Growth or Pro." }, { status: 400 });

@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
 import { qrSvg } from "@/lib/qrSvg";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
-import { isWorkspaceChanged, WORKSPACE_CHANGED_RELOAD_MESSAGE } from "@/components/reviews/workspace-changed";
+import { isWorkspaceChanged, workspaceChangedText } from "@/components/reviews/workspace-changed";
 import { WorkspaceChangedNotice } from "@/components/reviews/workspace-changed-notice";
 import { locationLabels } from "@/components/reviews/location-labels";
 import type { Location } from "@/components/reviews/types";
@@ -94,7 +94,7 @@ export type ReviewLinkState =
   | { status: "ready"; url: string; location?: SavedLinkLocation }
   | { status: "none"; reason: string; signIn?: true }
   /** R27 lead's second review: the route refused a page drawn for another workspace. */
-  | { status: "workspace_changed" };
+  | { status: "workspace_changed"; message: string };
 
 const LOAD_FAILED = "Couldn't load your review link. Reload this page to try again.";
 
@@ -103,7 +103,7 @@ export function reviewLinkStateFrom(
   ok: boolean,
   body: { url?: unknown; reason?: unknown; signIn?: unknown; code?: unknown; location?: unknown; locationId?: unknown } | null,
 ): ReviewLinkState {
-  if (isWorkspaceChanged(body)) return { status: "workspace_changed" };
+  if (isWorkspaceChanged(body)) return { status: "workspace_changed", message: workspaceChangedText(body) };
   if (ok && typeof body?.url === "string") {
     const title = typeof body.location === "string" ? body.location.trim() : "";
     const id = typeof body.locationId === "string" ? body.locationId.trim() : "";
@@ -243,9 +243,9 @@ export function ReviewLinkPanelView({
       ) : state.status === "workspace_changed" ? (
         <div className="mt-2">
           {workspaceNoticeShownAbove ? (
-            <p className="text-sm text-muted-foreground">{WORKSPACE_CHANGED_RELOAD_MESSAGE}</p>
+            <p className="text-sm text-muted-foreground">{state.message}</p>
           ) : (
-            <WorkspaceChangedNotice shown />
+            <WorkspaceChangedNotice shown message={state.message} />
           )}
         </div>
       ) : state.status === "none" ? (

@@ -13,7 +13,7 @@ import { limitUncheckedResponse } from "@/lib/limitUnchecked";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { logoAddressRefusal } from "@/lib/workspaceLogo";
 import { accessBlock, accessBlockResponse } from "@/lib/workspaceStatus";
-import { MISSING_WORKSPACE_ID_CODE, renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
+import { MISSING_WORKSPACE_ID_CODE, WORKSPACE_LEFT_CODE, renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 import { checkStorageLimit } from "@/server/usage/workspaceUsage";
 
 import {
@@ -56,7 +56,7 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   // R32: the page's workspace (every upload path has it through uploadRouteUrl), so a tab left on another one is told to reload, never given this workspace's storage.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
   // Why this person's last token was refused (uploadRefusal.ts): one row read,
   // so it is answered before the throttle below. `storageFull: true` too,
@@ -103,11 +103,14 @@ export async function POST(request: Request): Promise<NextResponse> {
   // check (lead review) and the reset below, which would forget it.
   const workspaceRefusal = renderedWorkspaceRefusal(
     new URL(request.url).searchParams.get("workspaceId") ?? undefined,
-    context.workspace.id,
+    context,
   );
   if (workspaceRefusal) {
     const { code } = (await workspaceRefusal.clone().json()) as { code?: unknown };
-    await recordUploadRefusal(context.user.id, code === MISSING_WORKSPACE_ID_CODE ? "workspace-missing" : "workspace-changed");
+    await recordUploadRefusal(
+      context.user.id,
+      code === MISSING_WORKSPACE_ID_CODE ? "workspace-missing" : code === WORKSPACE_LEFT_CODE ? "workspace-left" : "workspace-changed",
+    );
     return NextResponse.json(await workspaceRefusal.json(), { status: workspaceRefusal.status });
   }
 

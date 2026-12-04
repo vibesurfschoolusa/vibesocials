@@ -1,4 +1,4 @@
-import { WORKSPACE_CHANGED_CODE } from "@/lib/workspaceChanged";
+import { isWorkspaceRefusalCode, WORKSPACE_LEFT_CODE, WORKSPACE_LEFT_MESSAGE } from "@/lib/workspaceChanged";
 
 /**
  * R27: what a page says when a route refused it because the page was drawn for
@@ -9,9 +9,18 @@ import { WORKSPACE_CHANGED_CODE } from "@/lib/workspaceChanged";
 export const WORKSPACE_CHANGED_RELOAD_MESSAGE =
   "This page was opened for another workspace. Reload to see the one you're working in.";
 
-/** Whether an answer's body is that refusal; only the code is read. */
+/**
+ * Whether an answer's body is that refusal; only the code is read. R88-N: a
+ * page of a workspace the person was removed from (WORKSPACE_LEFT) is refused
+ * the same way, and Reload is the step too.
+ */
 export function isWorkspaceChanged(body: { code?: unknown } | null | undefined): boolean {
-  return body?.code === WORKSPACE_CHANGED_CODE;
+  return isWorkspaceRefusalCode(body?.code);
+}
+
+/** R88-N: the sentence for that refusal: the removed member's own, else the switched one. */
+export function workspaceChangedText(body: { code?: unknown } | null | undefined): string {
+  return body?.code === WORKSPACE_LEFT_CODE ? WORKSPACE_LEFT_MESSAGE : WORKSPACE_CHANGED_RELOAD_MESSAGE;
 }
 
 /**

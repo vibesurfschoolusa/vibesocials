@@ -265,8 +265,11 @@ export function ReviewsView({
   const reloadRef = useRef<HTMLButtonElement>(null);
   // Set only by a refusal, so Reload takes focus right after it and never on a later dialog Cancel.
   const [reloadFocusPending, setReloadFocusPending] = useState(false);
-  const refuseForWorkspace = (kind: "load" | "press") => {
+  // R88-N: the refusal's sentence (a removed member hears their own).
+  const [workspaceChangedMessage, setWorkspaceChangedMessage] = useState<string | undefined>(undefined);
+  const refuseForWorkspace = (kind: "load" | "press", message: string) => {
     setWorkspaceChanged((prev) => workspaceChangedAfter(prev, kind));
+    setWorkspaceChangedMessage(message);
     setReloadFocusPending(true);
   };
 
@@ -318,7 +321,7 @@ export function ReviewsView({
     } catch (err: unknown) {
       console.error("Error fetching locations:", err);
       const shown = shownError(err, LOCATIONS_FAILED);
-      if (shown.reload) refuseForWorkspace("load");
+      if (shown.reload) refuseForWorkspace("load", shown.message);
       else setLocationsError(shown);
     } finally {
       setLoadingLocations(false);
@@ -334,7 +337,7 @@ export function ReviewsView({
     await loadReviewsFor(location, workspaceId, nextReviewsRequest(), (outcome) => {
       if ("error" in outcome) {
         if (outcome.error.reload) {
-          refuseForWorkspace("load");
+          refuseForWorkspace("load", outcome.error.message);
           setSelectedLocation(shownLocation.current);
         } else setReviewsError(outcome.error);
       } else {
@@ -490,7 +493,7 @@ export function ReviewsView({
       // The typed reply stays in its box either way. A page drawn for another
       // workspace says so once, in the notice.
       if (shown.reload) {
-        refuseForWorkspace("press");
+        refuseForWorkspace("press", shown.message);
       } else {
         toast.error(shown.message);
         setReplyRefusal(replyRefusalAfterFailure(review.reviewId, shown, isMember));
@@ -550,7 +553,7 @@ export function ReviewsView({
       setBoxFocusAfterDraft({ reviewId: review.reviewId, activeId: document.activeElement?.id ?? "" });
     } catch (err: unknown) {
       console.error("Error generating AI response:", err);
-      if (asksReload(err)) refuseForWorkspace("press");
+      if (asksReload(err)) refuseForWorkspace("press", shownError(err, "").message);
       else toast.error(draftFailureMessage(err));
     } finally {
       setGeneratingAI((prev) => draftingAfterEnd(prev, review.reviewId));
@@ -604,7 +607,7 @@ export function ReviewsView({
       <div className={APP_PAGE_CLASS}>
         <h1 className={cn(HEADING_CLASS, "mb-8")}>Google Reviews</h1>
         <LocationsNotice key="locations-notice" notice={locationsNotice} signInUrl={locationsSignInUrl} />
-        <WorkspaceChangedNotice key="workspace-changed" shown={workspaceChanged !== null} copyHint={refused.copyHint} reloadRef={reloadRef} />
+        <WorkspaceChangedNotice key="workspace-changed" shown={workspaceChanged !== null} copyHint={refused.copyHint} reloadRef={reloadRef} message={workspaceChangedMessage} />
         <ReviewsLoadingList />
       </div>
     );
@@ -657,7 +660,7 @@ export function ReviewsView({
       )}
 
       <LocationsNotice key="locations-notice" notice={locationsNotice} signInUrl={locationsSignInUrl} />
-      <WorkspaceChangedNotice key="workspace-changed" shown={workspaceChanged !== null} copyHint={refused.copyHint} reloadRef={reloadRef} />
+      <WorkspaceChangedNotice key="workspace-changed" shown={workspaceChanged !== null} copyHint={refused.copyHint} reloadRef={reloadRef} message={workspaceChangedMessage} />
 
       {/* Tabs */}
       {selectedLocation && !reviewsError && !listRefused && (

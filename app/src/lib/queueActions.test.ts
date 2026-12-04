@@ -437,6 +437,12 @@ describe("postActionRefusal", () => {
       reload: false,
       text: changed,
     });
+    // R88-N: a removed member's page: its sentence, and no reload into their own workspace.
+    expect(postActionRefusal(409, { error: "You're no longer a member of that workspace. Reload to continue in your own.", code: "WORKSPACE_LEFT" }, FALLBACK)).toEqual({
+      movedOn: true,
+      reload: false,
+      text: "You're no longer a member of that workspace. Reload to continue in your own.",
+    });
     const missing = "This page is out of date. Reload it, then try again.";
     expect(postActionRefusal(400, { error: missing, code: "MISSING_WORKSPACE_ID" }, FALLBACK)).toEqual({
       movedOn: true,

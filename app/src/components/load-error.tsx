@@ -13,6 +13,7 @@ import {
   ROLE_CHANGED_MESSAGE,
   WORKSPACE_CHANGED_CODE,
   WORKSPACE_CHANGED_MESSAGE,
+  WORKSPACE_LEFT_CODE,
 } from "@/lib/workspaceChanged";
 
 // R66: moved to lib/workspaceChanged.ts, which the server routes can read;
@@ -29,6 +30,8 @@ export { ROLE_CHANGED_MESSAGE };
 const RELOAD_SENTENCES: ReadonlySet<string> = new Set(
   [
     pageWorkspaceRefusalText(WORKSPACE_CHANGED_CODE),
+    // R88-N: a page of a workspace the person was removed from.
+    pageWorkspaceRefusalText(WORKSPACE_LEFT_CODE),
     pageWorkspaceRefusalText(MISSING_WORKSPACE_ID_CODE),
     pageWorkspaceRefusalText(INVALID_WORKSPACE_ID_CODE),
     WORKSPACE_CHANGED_MESSAGE,

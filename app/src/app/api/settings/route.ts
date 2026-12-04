@@ -368,7 +368,7 @@ export async function POST(request: Request) {
   // cookie for every tab, so the forms send the workspace their page was
   // rendered for; a form left open on another workspace saves nothing, not
   // even the caller's own email choices sent with it.
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (refusal) {
     return refusal;
   }

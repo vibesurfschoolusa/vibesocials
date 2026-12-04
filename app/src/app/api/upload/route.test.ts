@@ -732,6 +732,20 @@ describe("POST /api/upload: the page's workspace id", () => {
       code: "WORKSPACE_CHANGED",
     });
   });
+
+  // R88-N: Create's upload from a page of a workspace the person was removed from.
+  it("a removed member's page: the 409 WORKSPACE_LEFT, no token, and GET says the same", async () => {
+    getWorkspaceContextMock.mockResolvedValue({ ...makeWorkspaceContext({ workspaceId: "ws-own" }), noLongerMemberOf: "ws-gone" });
+    const res = await tokenAt("?workspaceId=ws-gone");
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("WORKSPACE_LEFT");
+    expect(handleUploadMock).not.toHaveBeenCalled();
+    // The page asks why with its own id: the same answer.
+    await expect((await GET(req("ws-gone"))).json()).resolves.toMatchObject({
+      error: "You're no longer a member of that workspace. Reload to continue in your own.",
+      code: "WORKSPACE_LEFT",
+    });
+  });
 });
 
 // R69 security-billing L1: the signed key ends in the file's name, so the token

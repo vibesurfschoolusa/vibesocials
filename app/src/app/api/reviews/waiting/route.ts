@@ -70,7 +70,7 @@ export async function GET(request: Request) {
     role = context.role;
 
     const sent = new URL(request.url).searchParams.get("workspaceId");
-    const refusal = sent === null ? null : renderedWorkspaceRefusal(sent, context.workspace.id);
+    const refusal = sent === null ? null : renderedWorkspaceRefusal(sent, context);
     if (refusal) return refusal;
 
     const limited = await googleRouteRateLimit(context.user.id, "reviews/waiting");

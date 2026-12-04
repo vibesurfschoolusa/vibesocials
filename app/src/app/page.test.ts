@@ -174,10 +174,13 @@ describe("HomePage — the other-workspace notice from /go", () => {
   const noticeOf = async (query: Record<string, string>) =>
     ((await HomePage({ searchParams: Promise.resolve(query) })) as { props: { notice?: string | null } }).props.notice;
 
-  it("names the signed-in account and says what to do", async () => {
+  // R88-N item 1: the same sentence for a removed member and for another
+  // account's link (/go cannot tell them apart without naming the workspace),
+  // so it gives both next steps.
+  it("names the signed-in account and says what to do, removed or another account's", async () => {
     vi.mocked(getCurrentUser).mockResolvedValueOnce({ id: "u1", email: "owner@example.com" } as never);
     expect(await noticeOf({ notice: "other-workspace" })).toBe(
-      "That link is for another workspace. You are signed in as owner@example.com; sign in with the account that belongs to it.",
+      "That link is for a workspace you're not a member of. If you were removed, ask its owner to invite you again; if it's another account's, sign in with that account. You are signed in as owner@example.com.",
     );
   });
 

@@ -245,7 +245,7 @@ describe("explainUploadFailure and the page's workspace", () => {
     ["another workspace", "ws-2", WORKSPACE_CHANGED_SAVE_MESSAGE],
     ["a page that sent no id", undefined, MISSING_WORKSPACE_ID_MESSAGE],
   ])("%s: the refusal's sentence", async (_name, active, text) => {
-    const refusal = renderedWorkspaceRefusal(active === undefined ? undefined : "ws-1", active ?? "ws-1") as Response;
+    const refusal = renderedWorkspaceRefusal(active === undefined ? undefined : "ws-1", { workspace: { id: active ?? "ws-1" } }) as Response;
     const explained = await explainUploadFailure(new TypeError("Failed to fetch"), "ws-1", vi.fn().mockResolvedValue(refusal));
     expect(explained).toBeInstanceOf(UploadRefusedError);
     expect(explained.message).toBe(text);

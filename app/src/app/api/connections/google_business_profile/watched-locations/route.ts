@@ -39,7 +39,7 @@ const MAX_WATCHED = 500;
 export async function GET(request: Request) {
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
-  const refusal = renderedWorkspaceRefusal(sentWorkspaceId(request), contextOrError.workspace.id);
+  const refusal = renderedWorkspaceRefusal(sentWorkspaceId(request), contextOrError);
   if (refusal) return refusal;
 
   const connection = await prisma.socialConnection.findFirst({
@@ -67,7 +67,7 @@ export async function POST(request: Request) {
 
   const body = await readJsonObject(request);
   if (!body) return invalidJsonBodyResponse();
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (refusal) return refusal;
 
   const sent = body.watchedLocations;

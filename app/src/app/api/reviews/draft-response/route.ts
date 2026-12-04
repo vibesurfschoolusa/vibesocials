@@ -57,7 +57,7 @@ export async function POST(request: Request) {
     // No id is a page open from before the id was sent: as before, until reloaded.
     // R28 client-journey L6: before the pause, which is the cookie's workspace's.
     const refusal =
-      body.workspaceId === undefined ? null : renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
+      body.workspaceId === undefined ? null : renderedWorkspaceRefusal(body.workspaceId, context);
     if (refusal) return refusal;
 
     // Pause (2026-11-10): a paused workspace cannot create or move work.

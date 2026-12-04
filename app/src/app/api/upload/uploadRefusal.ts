@@ -8,6 +8,8 @@ import {
   MISSING_WORKSPACE_ID_MESSAGE,
   WORKSPACE_CHANGED_CODE,
   WORKSPACE_CHANGED_SAVE_MESSAGE,
+  WORKSPACE_LEFT_CODE,
+  WORKSPACE_LEFT_MESSAGE,
 } from "@/lib/workspaceChanged";
 
 /**
@@ -63,6 +65,7 @@ export type UploadRefusalReason =
   | "too-large"
   | "cover-too-large"
   | "workspace-changed"
+  | "workspace-left"
   | "workspace-missing"
   | "limit-unchecked"
   | "rate-limited"
@@ -79,6 +82,8 @@ const REASONS: Record<UploadRefusalReason, { number: number; error: string; code
   "cover-too-large": { number: 5, error: COVER_IMAGE_RULE, code: "UPLOAD_COVER_TOO_LARGE" },
   // R31: the page is for another workspace, or from before the release.
   "workspace-changed": { number: 6, error: WORKSPACE_CHANGED_SAVE_MESSAGE, code: WORKSPACE_CHANGED_CODE },
+  // R88-N: the page is for a workspace the person was removed from.
+  "workspace-left": { number: 12, error: WORKSPACE_LEFT_MESSAGE, code: WORKSPACE_LEFT_CODE },
   "workspace-missing": { number: 7, error: MISSING_WORKSPACE_ID_MESSAGE, code: MISSING_WORKSPACE_ID_CODE },
   // R38: the upload limit's store couldn't answer (lib/limitUnchecked.ts).
   "limit-unchecked": { number: 8, error: LIMIT_UNCHECKED_MESSAGE, code: "UPLOAD_LIMIT_UNCHECKED" },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { summarizePostNumbers, type MonthlyReport, type ReportPost } from "@/lib/monthlyReport";
+import { summarizeListingMonth, summarizePostNumbers, type MonthlyReport, type ReportPost } from "@/lib/monthlyReport";
 
 import { buildMonthlyReportEmail } from "./monthlyReportEmail";
 
@@ -183,6 +183,26 @@ describe("buildMonthlyReportEmail — counted words and thousands separators", (
     expect(build(report({ inProgress: true, listing: listing(10, 11) })).html).toContain(
       "Numbers for 10 of 11 days so far.",
     );
+  });
+
+  // R88-N item 3: Google's trailing days it has not counted yet are stored as
+  // zeros; the email states the days really counted and compares nothing.
+  it("counts only the days Google has counted and makes no comparison", () => {
+    const day = (key: string, n: number) => ({
+      day: new Date(`${key}T00:00:00.000Z`),
+      searchViews: n,
+      mapsViews: n,
+      calls: n,
+      directionRequests: n,
+      websiteClicks: n,
+    });
+    const month = (prefix: string, count: number, n: (i: number) => number) =>
+      Array.from({ length: count }, (_, i) => day(`${prefix}-${String(i + 1).padStart(2, "0")}`, n(i + 1)));
+    const rows = [...month("2026-09", 30, () => 1), ...month("2026-10", 31, (d) => (d <= 27 ? 1 : 0))];
+    const listing = summarizeListingMonth(rows, "2026-10", new Date("2026-11-10T12:00:00Z"));
+    const { html } = build(report({ listing }));
+    expect(html).toContain("Numbers for 27 of 31 days.");
+    expect(html).not.toMatch(/month before|up d|down d/);
   });
 
   it("formats the posts published, the per-platform counts and the listing's numbers", () => {

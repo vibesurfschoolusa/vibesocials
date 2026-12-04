@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { lastCountedListingDay, summarizeListingMetrics } from "./listingMetrics";
 import {
   REPORT_CAPTION_MAX,
   REPORT_MONTH_INVALID_MESSAGE,
@@ -252,6 +253,43 @@ describe("summarizeListingMonth", () => {
     const rows = [...daysOf("2026-10", 31), ...daysOf("2026-11", 7)];
     const listing = summarizeListingMonth(rows, "2026-11", NOW);
     expect(listing).toMatchObject({ daysCovered: 7, daysCounted: 10, partial: true, previous: null });
+  });
+
+  // R88-N item 3: Google sends its newest days first as values it has not
+  // counted yet, which the job stores as zeros. The report reads them as the
+  // card does (lastCountedListingDay): not counted, so not covered.
+  it("does not count Google's trailing zero days, so the month is not covered and not compared", () => {
+    const rows = [...daysOf("2026-09", 30), ...daysOf("2026-10", 27, 2), ...daysOf("2026-10", 31, 0).slice(27)];
+    const listing = summarizeListingMonth(rows, "2026-10", NOW);
+    expect(listing).toEqual({
+      daysCovered: 27,
+      daysCounted: 31,
+      partial: false,
+      totals: { views: 108, calls: 54, directionRequests: 54, websiteClicks: 54 },
+      previous: null,
+    });
+  });
+
+  it("counts a zero day inside the month, before a day with numbers", () => {
+    const rows = [...daysOf("2026-09", 30), ...daysOf("2026-10", 30, 2), ...daysOf("2026-10", 31, 0).slice(30)];
+    const quiet = rows.map((row) => (row.day.toISOString().startsWith("2026-10-05") ? day("2026-10-05", 0) : row));
+    // The 31st is zero and last: not counted. The 5th is zero between counted days: counted.
+    expect(summarizeListingMonth(quiet, "2026-10", NOW)?.daysCovered).toBe(30);
+  });
+
+  it("agrees with the dashboard card on which days are counted", () => {
+    const rows = [...daysOf("2026-10", 31, 1), ...daysOf("2026-11", 7, 1), ...daysOf("2026-11", 9, 0).slice(7)];
+    const card = summarizeListingMetrics(rows, 28);
+    expect(card.endDay).toBe("2026-11-07");
+    expect(lastCountedListingDay(rows)).toBe("2026-11-07");
+    // The report's month in progress covers the same days: the 8th and 9th are not counted yet.
+    expect(summarizeListingMonth(rows, "2026-11", NOW)?.daysCovered).toBe(7);
+  });
+
+  it("counts every stored day when every one is zero, as the card does", () => {
+    const rows = [...daysOf("2026-09", 30, 0), ...daysOf("2026-10", 31, 0)];
+    expect(lastCountedListingDay(rows)).toBe("2026-10-31");
+    expect(summarizeListingMonth(rows, "2026-10", NOW)).toMatchObject({ daysCovered: 31, previous: expect.any(Object) });
   });
 
   it("ignores rows outside the two months", () => {
