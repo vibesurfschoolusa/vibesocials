@@ -360,3 +360,40 @@ describe("BulkYoutubePrivacyOptions", () => {
     );
   });
 });
+
+// R73-C A: a row whose only chosen platform would refuse its file at publish
+// time (Pinterest's test mode, a size limit) is not sent; with the platform
+// able to take it, it goes. The request's platforms come from the same rule.
+describe("Add many: rowLocalBlock and the size and mode rule", () => {
+  const at = new Date(2026, 10, 20, 10, 0);
+  const videoRow = (sizeBytes: number) => ({
+    mimeType: "video/mp4",
+    durationSec: 20,
+    blob: { url: "https://blob.example/a.mp4", filename: "a.mp4", mimeType: "video/mp4", sizeBytes },
+    caption: "Sunday session",
+    when: "2026-11-21T10:00",
+  });
+  const batch = (selected: Platform[], pinterestTestMode: boolean): BulkBatchCheck => ({
+    selectedPlatforms: selected,
+    stories: { instagram: false, facebook: false },
+    googleError: null,
+    pinterestTestMode,
+  });
+
+  it("Pinterest alone in test mode: a video is held; live, it goes", () => {
+    expect(rowLocalBlock(videoRow(1000), "schedule", at, batch(["pinterest"], true))).not.toBeNull();
+    expect(rowLocalBlock(videoRow(1000), "schedule", at, batch(["pinterest"], false))).toBeNull();
+  });
+
+  it("Google alone: an 80 MB video is held, a 70 MB one goes", () => {
+    expect(rowLocalBlock(videoRow(80 * 1024 * 1024), "schedule", at, batch(["google_business_profile"], false))).not.toBeNull();
+    expect(rowLocalBlock(videoRow(70 * 1024 * 1024), "schedule", at, batch(["google_business_profile"], false))).toBeNull();
+  });
+
+  it("the row and the request read the same rule", () => {
+    const source = readFileSync(new URL("./bulk-posts-form.tsx", import.meta.url), "utf8");
+    expect(source).not.toContain("platformsForRow(");
+    expect(source).toContain("limitSkipped={rowTargets(row, batchCheck).limitSkipped}");
+    expect(source).toContain("const platformsOf = (row: BulkRow) => rowTargets(row, batchCheck).platforms;");
+  });
+});

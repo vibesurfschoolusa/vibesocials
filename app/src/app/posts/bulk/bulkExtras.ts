@@ -20,6 +20,9 @@ import { answerLostText } from "@/lib/answerLost";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
 import { tooManyTriesSentence, waitSecondsOf } from "@/lib/tooManyTriesText";
 import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
+import { platformsForRow } from "@/lib/bulkPosts";
+import { platformSizeReason } from "@/lib/platformLimits";
+import { platformLabel } from "@/lib/platforms";
 
 /**
  * Add many's share of what makes Create pleasant (P1 parity): Improve, the
@@ -514,4 +517,40 @@ export function saveAiCaptionsChoice(getStorage: () => ChoiceStorage | null | un
   } catch {
     // Not remembered; the switch still works on this page.
   }
+}
+
+/** A chosen platform a row's file skips for a limit the publish step enforces, and why. */
+export interface RowLimitSkip {
+  platform: Platform;
+  reason: string;
+}
+
+/**
+ * R73-C A: the platforms a row goes to, judged by its kind of file
+ * (platformsForRow) and then by the limits the publish step enforces (a
+ * video's size, Pinterest's test mode: platformSizeReason), the same rule
+ * Create uses. A size not known yet skips nothing; the publish check still holds.
+ */
+export function rowPlatformsWithLimits(
+  selected: readonly Platform[],
+  row: { mimeType: string; sizeBytes: number | null },
+  context: { stories: BulkStories; pinterestTestMode: boolean },
+): { platforms: Platform[]; skipped: Platform[]; limitSkipped: RowLimitSkip[] } {
+  const { platforms: byKind, skipped } = platformsForRow(selected, row.mimeType);
+  const files = [{ mimeType: row.mimeType, sizeBytes: row.sizeBytes }];
+  const sizeContext = { instagramStory: context.stories.instagram !== false, pinterestTestMode: context.pinterestTestMode };
+  const platforms: Platform[] = [];
+  const limitSkipped: RowLimitSkip[] = [];
+  for (const platform of byKind) {
+    const reason = platformSizeReason(platform, files, sizeContext);
+    if (reason === null) platforms.push(platform);
+    else limitSkipped.push({ platform, reason });
+  }
+  return { platforms, skipped, limitSkipped };
+}
+
+/** "Skips Google Business Profile (over Google's 75 MB video limit) for this file.", or null. */
+export function limitSkippedLine(limitSkipped: readonly RowLimitSkip[]): string | null {
+  if (limitSkipped.length === 0) return null;
+  return `Skips ${limitSkipped.map(({ platform, reason }) => `${platformLabel(platform)} (${reason})`).join(", ")} for this file.`;
 }

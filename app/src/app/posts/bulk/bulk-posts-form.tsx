@@ -44,7 +44,6 @@ import {
   minRowTime,
   moveRow,
   nextWork,
-  platformsForRow,
   refreshedFirstDay,
   rowSendBlock,
   rowsToSend,
@@ -103,6 +102,7 @@ import {
   readAiCaptionsChoice,
   readVideoDuration,
   requestImprovedCaption,
+  rowPlatformsWithLimits,
   rowStoryRefusal,
   saveAiCaptionsChoice,
   type BulkStories,
@@ -225,6 +225,21 @@ export interface BulkBatchCheck {
   stories: BulkStories;
   /** bulkGoogleMetadataError while Google is chosen, else null. */
   googleError: string | null;
+  /** GET /api/connections said Pinterest is in test mode (no video Pins). */
+  pinterestTestMode?: boolean;
+}
+
+/**
+ * R73-C A: where a row goes, judged by its kind of file and the limits the
+ * publish step enforces (size by the uploaded file's bytes, Pinterest's test
+ * mode). The row's lines, its checks and its request all read this.
+ */
+function rowTargets(row: Pick<BulkRow, "mimeType" | "blob">, batch: BulkBatchCheck) {
+  return rowPlatformsWithLimits(
+    batch.selectedPlatforms,
+    { mimeType: row.mimeType, sizeBytes: row.blob?.sizeBytes ?? null },
+    { stories: batch.stories, pinterestTestMode: batch.pinterestTestMode ?? false },
+  );
 }
 
 type RowCheck = Pick<BulkRow, "mimeType" | "durationSec" | "caption" | "when" | "blob"> &
@@ -238,7 +253,7 @@ export const BULK_FILE_LEFT_OUT_TEXT = "This file can't be sent, so it was left 
 export function rowLocalBlock(row: RowCheck, mode: BulkFinishMode, at: Date, batch: BulkBatchCheck): string | null {
   // Not "Retry it": a Retry would refuse the same file again.
   if (row.uploadErrorKind === "file") return BULK_FILE_LEFT_OUT_TEXT;
-  const platforms = platformsForRow(batch.selectedPlatforms, row.mimeType).platforms;
+  const platforms = rowTargets(row, batch).platforms;
   return (
     rowSendBlock(
       { id: "", uploaded: row.blob !== null, caption: row.caption, platforms, when: row.when, postId: null, uncertain: false },
@@ -989,7 +1004,8 @@ export function BulkPostsForm({
         ? NO_PLATFORM_SELECTED_MESSAGE
         : null
       : null;
-  const batchCheck: BulkBatchCheck = { selectedPlatforms, stories, googleError };
+  const pinterestTestMode = connections?.some((c) => c.platform === "pinterest" && c.testMode === true) ?? false;
+  const batchCheck: BulkBatchCheck = { selectedPlatforms, stories, googleError, pinterestTestMode };
   // Once a row's check passes its press is over; a later edit that fails a
   // check again waits for the next press (React's set-state-while-rendering).
   const keptPresses = refusedPressesKept(refusedPresses, rows, batchCheck);
@@ -999,7 +1015,7 @@ export function BulkPostsForm({
     if (sendingMode) return;
     setSendingMode(mode);
     try {
-      const platformsOf = (row: BulkRow) => platformsForRow(selectedPlatforms, row.mimeType).platforms;
+      const platformsOf = (row: BulkRow) => rowTargets(row, batchCheck).platforms;
       // Checked first, against the clock at the press, so no row is sent while
       // another one still has a time in the past.
       const pressedAt = new Date();
@@ -1490,13 +1506,14 @@ export function BulkPostsForm({
               index={index}
               count={rows.length}
               aiCaptions={aiCaptions}
-              skipped={platformsForRow(selectedPlatforms, row.mimeType).skipped}
+              skipped={rowTargets(row, batchCheck).skipped}
+              limitSkipped={rowTargets(row, batchCheck).limitSkipped}
               locked={sendingMode !== null}
               minWhen={minRowTime(now ?? new Date())}
               storyRefusal={rowStoryRefusal({
                 mimeType: row.mimeType,
                 durationSec: row.durationSec,
-                platforms: platformsForRow(selectedPlatforms, row.mimeType).platforms,
+                platforms: rowTargets(row, batchCheck).platforms,
                 stories,
               })}
               sendLine={rowSendLine(row, refusedPresses.get(row.id), batchCheck)}

@@ -342,6 +342,9 @@ export const INSTAGRAM_STORY_VIDEO_MAX_BYTES = 100 * MIB;
 /** LinkedIn's Videos API, "Between 75kb and 500MB" (linkedinClient.ts processingFailed). */
 export const LINKEDIN_VIDEO_MAX_BYTES = 500 * MIB;
 
+/** Instagram's reason for a Story video over its limit; Create keeps the Feed or Story choice shown for it. */
+export const INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON = "over Instagram's 100 MB Story video limit";
+
 /** A file as the size rule sees it; `sizeBytes` unknown (null) gives no reason. */
 export interface SizedFile {
   mimeType: string;
@@ -376,7 +379,7 @@ export function platformSizeReason(
     if (typeof size !== "number") continue;
     if (platform === "google_business_profile" && size > GBP_VIDEO_MAX_BYTES) return "over Google's 75 MB video limit";
     if (platform === "instagram" && context.instagramStory && size > INSTAGRAM_STORY_VIDEO_MAX_BYTES) {
-      return "over Instagram's 100 MB Story video limit";
+      return INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON;
     }
     if (platform === "instagram" && size > INSTAGRAM_VIDEO_MAX_BYTES) return "over Instagram's 300 MB video limit";
     if (platform === "linkedin" && size > LINKEDIN_VIDEO_MAX_BYTES) return "over LinkedIn's 500 MB video limit";

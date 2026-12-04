@@ -103,11 +103,18 @@ import {
   removePhoto,
 } from "@/lib/postMedia";
 import { PrepareFileError, preparedTypeOf, prepareUploadFile } from "@/lib/prepareUploadFile";
-import { platformAcceptsTextOnly, textPostsEnabled } from "@/lib/platformLimits";
+import {
+  INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON,
+  platformAcceptsTextOnly,
+  platformSizeReason,
+  type SizeRuleContext,
+  textPostsEnabled,
+} from "@/lib/platformLimits";
 import { shouldTakeSharedFile, takeSharedFile } from "@/lib/sharedFile";
 import { TIKTOK_DISCLOSURE_INCOMPLETE_TEXT, tiktokPublishBlock } from "@/lib/tiktokPostRules";
 import {
   composerPlacements,
+  hasStoryPart,
   initialPlacements,
   queueEditorPlatforms,
   reconcilePlacement,
@@ -458,15 +465,34 @@ export function composerPageView(input: {
   mimeType: string | null;
   /** Every photo's type, in order, for a post with several (R21 platform-clients M1). */
   mimeTypes?: readonly string[];
+  /** The single file's size in bytes; null or absent when unknown or for a photo set (never refused by size). */
+  sizeBytes?: number | null;
+  /** A Story on Instagram, Pinterest's test mode: what the size rule also depends on. */
+  sizeContext?: SizeRuleContext;
   mode: PublishMode;
   loading: boolean;
   triedSend: boolean;
 }) {
   const textPage = input.pageState === "text";
   const media = input.mimeTypes && input.mimeTypes.length > 1 ? input.mimeTypes : input.mimeType;
-  const { choices, selected } = deriveComposerPlatforms(input.connected, input.deselected, media, {
+  const derived = deriveComposerPlatforms(input.connected, input.deselected, media, {
     noFile: textPage,
   });
+  // R73-C: a limit the publish step enforces (a video's size, Pinterest's test
+  // mode) greys the platform with its reason, after any format reason, so the
+  // post is never sent there to be refused.
+  const sizedFiles = textPage
+    ? []
+    : (typeof media === "string" ? [media] : (media ?? [])).map((mimeType, index) => ({
+        mimeType,
+        sizeBytes: index === 0 && typeof media === "string" ? input.sizeBytes : null,
+      }));
+  const choices = derived.choices.map((choice) => {
+    if (choice.disabledReason !== null) return choice;
+    const sizeReason = platformSizeReason(choice.platform, sizedFiles, input.sizeContext);
+    return sizeReason === null ? choice : { ...choice, checked: false, disabledReason: sizeReason };
+  });
+  const selected = choices.filter((choice) => choice.checked).map((choice) => choice.platform);
   const allDisabled = choices.every((choice) => choice.disabledReason !== null);
   return {
     /** No file (switch on): the lost-file notice and the rest keep reading this. */
@@ -475,6 +501,12 @@ export function composerPageView(input: {
     choices,
     selected,
     allDisabled,
+    /** Instagram is greyed only because its Story part is too large: the Feed or Story choice stays, so Feed can lift it. */
+    instagramStoryTooLarge:
+      !input.deselected.has("instagram") &&
+      choices.some(
+        (choice) => choice.platform === "instagram" && choice.disabledReason === INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON,
+      ),
     platformAlert: platformListAlert({
       selectedCount: selected.length,
       allDisabled,
@@ -1609,7 +1641,20 @@ function CreatePostFormInner({
   const photoSetTypeKey = photoSetTypeKeyOf(photoSet);
   const photoSetTypes = useMemo(() => (photoSetTypeKey ? photoSetTypeKey.split(" ") : []), [photoSetTypeKey]);
   // A text value, so upload progress on the photos does not redo the view.
+  // 2026-11-10 — Feed or Story (lib/storyPlacement.ts). A second photo turns a
+  // chosen Story back to Feed; it is adjusted while rendering, so no render, and
+  // no request, ever has a Story with several photos (the server refuses those).
+  const attachedFileCount = photoSet.length > 0 ? photoSet.length : uploadFile || reuseItem ? 1 : 0;
+  const instagramChoice = reconcilePlacement(instagramPlacement, attachedFileCount);
+  if (instagramChoice !== instagramPlacement) setInstagramPlacement(instagramChoice);
+  const facebookChoice = reconcilePlacement(facebookPlacement, attachedFileCount);
+  if (facebookChoice !== facebookPlacement) setFacebookPlacement(facebookChoice);
   const judgedType = judgedMimeType(photoSet, activeMimeType ?? pickJudgment?.mimeType ?? null);
+  // R73-C: the single file's size for the size rule (a fresh pick, or a Media
+  // item by its stored size, so both get the same answer); unknown while a pick prepares.
+  const judgedSizeBytes = photoSet.length > 0 ? null : (uploadFile?.size ?? reuseItem?.sizeBytes ?? null);
+  const instagramStoryChosen = hasStoryPart(instagramChoice.placement);
+  const pinterestTestMode = connections?.some((c) => c.platform === "pinterest" && c.testMode === true) ?? false;
   const pageView = useMemo(
     () =>
       composerPageView({
@@ -1618,14 +1663,35 @@ function CreatePostFormInner({
         deselected,
         mimeType: judgedType,
         mimeTypes: photoSetTypes,
+        sizeBytes: judgedSizeBytes,
+        sizeContext: { instagramStory: instagramStoryChosen, pinterestTestMode },
         mode: publishMode,
         loading: uploadLoading,
         triedSend,
       }),
-    [pageState, connectedPlatforms, deselected, judgedType, photoSetTypes, publishMode, uploadLoading, triedSend],
+    [
+      pageState,
+      connectedPlatforms,
+      deselected,
+      judgedType,
+      photoSetTypes,
+      judgedSizeBytes,
+      instagramStoryChosen,
+      pinterestTestMode,
+      publishMode,
+      uploadLoading,
+      triedSend,
+    ],
   );
-  const { noFile, untouched, choices: platformChoices, selected: selectedPlatforms, platformAlert, textNotice } =
-    pageView;
+  const {
+    noFile,
+    untouched,
+    choices: platformChoices,
+    selected: selectedPlatforms,
+    platformAlert,
+    textNotice,
+    instagramStoryTooLarge,
+  } = pageView;
   // Set by a press on the untouched page; it goes once there is a file or text.
   const [untouchedPressed, setUntouchedPressed] = useState(false);
   if (untouchedPressed && !untouched) setUntouchedPressed(false);
@@ -1655,14 +1721,6 @@ function CreatePostFormInner({
   const googleOptionsShown =
     selectedPlatforms.includes("google_business_profile") &&
     (noFile || Boolean(activeMimeType?.startsWith("image/")));
-  // 2026-11-10 — Feed or Story (lib/storyPlacement.ts). A second photo turns a
-  // chosen Story back to Feed; it is adjusted while rendering, so no render, and
-  // no request, ever has a Story with several photos (the server refuses those).
-  const attachedFileCount = photoSet.length > 0 ? photoSet.length : uploadFile || reuseItem ? 1 : 0;
-  const instagramChoice = reconcilePlacement(instagramPlacement, attachedFileCount);
-  if (instagramChoice !== instagramPlacement) setInstagramPlacement(instagramChoice);
-  const facebookChoice = reconcilePlacement(facebookPlacement, attachedFileCount);
-  if (facebookChoice !== facebookPlacement) setFacebookPlacement(facebookChoice);
   // A Story needs a file: with none, a Story chosen earlier is not sent (it
   // comes back when a file is attached again). Q1: Feed and Story follows
   // every Story rule, but its feed post still publishes the caption.
@@ -3759,7 +3817,7 @@ function CreatePostFormInner({
             disabled={sendLocksFields}
           />
         )}
-        {selectedPlatforms.includes("instagram") && activeMimeType && (
+        {(selectedPlatforms.includes("instagram") || instagramStoryTooLarge) && activeMimeType && (
           <StoryPlacementSettings
             platform="instagram"
             choice={instagramChoice}

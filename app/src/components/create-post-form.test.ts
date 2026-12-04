@@ -2150,3 +2150,56 @@ describe("submittedBanner", () => {
     expect(source).toMatch(/setSubmittedSeriesCount\(/);
   });
 });
+
+// R73-C A: a limit the publish step enforces (size, Pinterest's test mode)
+// greys the platform with its reason and leaves it out of what is sent.
+describe("composerPageView with the size and mode rule", () => {
+  const MiB = 1024 * 1024;
+  const all: Platform[] = ["instagram", "facebook_page", "linkedin", "google_business_profile", "pinterest", "youtube"];
+  const view = (input: { mimeType: string; sizeBytes: number | null; instagramStory?: boolean; pinterestTestMode?: boolean }) =>
+    composerPageView({
+      pageState: "file",
+      connected: all,
+      deselected: new Set(),
+      mimeType: input.mimeType,
+      mimeTypes: [],
+      sizeBytes: input.sizeBytes,
+      sizeContext: { instagramStory: input.instagramStory, pinterestTestMode: input.pinterestTestMode },
+      mode: "now",
+      loading: false,
+      triedSend: false,
+    });
+  const reasonOf = (v: ReturnType<typeof view>, platform: Platform) =>
+    v.choices.find((c) => c.platform === platform)?.disabledReason;
+
+  it("an 80 MB video: Google greyed with its reason and left out; the rest go", () => {
+    const v = view({ mimeType: "video/mp4", sizeBytes: 80 * MiB });
+    expect(reasonOf(v, "google_business_profile")).toBe("over Google's 75 MB video limit");
+    expect(v.selected).toEqual(["instagram", "facebook_page", "linkedin", "pinterest", "youtube"]);
+    expect(v.instagramStoryTooLarge).toBe(false);
+  });
+
+  it("a 150 MB video as an Instagram Story: Instagram left out, and the Feed or Story choice stays on the page", () => {
+    const v = view({ mimeType: "video/mp4", sizeBytes: 150 * MiB, instagramStory: true });
+    expect(reasonOf(v, "instagram")).toBe("over Instagram's 100 MB Story video limit");
+    expect(v.selected).not.toContain("instagram");
+    expect(v.instagramStoryTooLarge).toBe(true);
+    expect(view({ mimeType: "video/mp4", sizeBytes: 150 * MiB }).selected).toContain("instagram");
+  });
+
+  it("Pinterest in test mode: a video leaves it out, a photo does not", () => {
+    const v = view({ mimeType: "video/mp4", sizeBytes: 1000, pinterestTestMode: true });
+    expect(reasonOf(v, "pinterest")).toBe("photos only while Pinterest is in test mode");
+    expect(v.selected).not.toContain("pinterest");
+    expect(view({ mimeType: "image/jpeg", sizeBytes: 1000, pinterestTestMode: true }).selected).toContain("pinterest");
+  });
+
+  it("an unknown size leaves every platform as before", () => {
+    const v = view({ mimeType: "video/mp4", sizeBytes: null, instagramStory: true });
+    expect(v.selected).toEqual(["instagram", "facebook_page", "linkedin", "google_business_profile", "pinterest", "youtube"]);
+  });
+
+  it("a format reason stays first: a WebM on Instagram names the format, not the size", () => {
+    expect(reasonOf(view({ mimeType: "video/webm", sizeBytes: 400 * MiB }), "instagram")).toBe("MP4 or MOV only");
+  });
+});

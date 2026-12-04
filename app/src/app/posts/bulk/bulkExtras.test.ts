@@ -13,6 +13,8 @@ import {
   bulkGoogleMetadataError,
   bulkRowResultText,
   bulkStoryChoice,
+  limitSkippedLine,
+  rowPlatformsWithLimits,
   AI_CAPTIONS_STORAGE_KEY,
   captionThenDescribe,
   describePhotoOnce,
@@ -714,5 +716,56 @@ describe("Add many: avoidCaptions keep whole graphemes (R67)", () => {
     const [caption] = siblingCaptions(rows(["Mine", "🌊".repeat(100_000)]), "r0");
     expect(caption).toBe("🌊".repeat(300));
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+// R73-C A: a row is judged by the limits the publish step enforces too (a
+// video's size, Pinterest's test mode), so it is never sent there to be refused.
+describe("rowPlatformsWithLimits and limitSkippedLine", () => {
+  const MiB = 1024 * 1024;
+  const feed = { instagram: false, facebook: false } as const;
+  const selected = ["instagram", "google_business_profile", "linkedin", "pinterest"] as const;
+
+  it("an 80 MB video skips Google with its reason; the request goes to the rest", () => {
+    const result = rowPlatformsWithLimits(selected, { mimeType: "video/mp4", sizeBytes: 80 * MiB }, {
+      stories: feed,
+      pinterestTestMode: false,
+    });
+    expect(result.platforms).toEqual(["instagram", "linkedin", "pinterest"]);
+    expect(result.skipped).toEqual([]);
+    expect(result.limitSkipped).toEqual([{ platform: "google_business_profile", reason: "over Google's 75 MB video limit" }]);
+    expect(limitSkippedLine(result.limitSkipped)).toBe(
+      "Skips Google Business Profile (over Google's 75 MB video limit) for this file.",
+    );
+  });
+
+  it("a 150 MB video skips Instagram only while the batch posts a Story there", () => {
+    const row = { mimeType: "video/mp4", sizeBytes: 150 * MiB };
+    expect(rowPlatformsWithLimits(selected, row, { stories: feed, pinterestTestMode: false }).platforms).toContain("instagram");
+    for (const instagram of [true, "both"] as const) {
+      const result = rowPlatformsWithLimits(selected, row, { stories: { instagram, facebook: false }, pinterestTestMode: false });
+      expect(result.platforms).not.toContain("instagram");
+      expect(result.limitSkipped).toContainEqual({ platform: "instagram", reason: "over Instagram's 100 MB Story video limit" });
+    }
+  });
+
+  it("Pinterest in test mode: a video skips it, a photo does not", () => {
+    const context = { stories: feed, pinterestTestMode: true };
+    expect(rowPlatformsWithLimits(selected, { mimeType: "video/mp4", sizeBytes: 10 }, context).limitSkipped).toEqual([
+      { platform: "pinterest", reason: "photos only while Pinterest is in test mode" },
+    ]);
+    expect(rowPlatformsWithLimits(selected, { mimeType: "image/jpeg", sizeBytes: 10 }, context).platforms).toEqual([...selected]);
+  });
+
+  it("a size not known yet skips nothing, and a format skip stays a format skip", () => {
+    expect(rowPlatformsWithLimits(selected, { mimeType: "video/mp4", sizeBytes: null }, { stories: feed, pinterestTestMode: false }))
+      .toEqual({ platforms: [...selected], skipped: [], limitSkipped: [] });
+    const webm = rowPlatformsWithLimits(selected, { mimeType: "video/webm", sizeBytes: 900 * MiB }, {
+      stories: feed,
+      pinterestTestMode: false,
+    });
+    expect(webm.skipped).toEqual(["instagram", "linkedin", "pinterest"]);
+    expect(webm.limitSkipped).toEqual([{ platform: "google_business_profile", reason: "over Google's 75 MB video limit" }]);
+    expect(limitSkippedLine([])).toBeNull();
   });
 });
