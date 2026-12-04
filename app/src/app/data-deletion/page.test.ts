@@ -93,3 +93,43 @@ describe("Data deletion: an unsent post kept in a browser", () => {
     );
   });
 });
+
+// R85-S item 6: every person has a route, and the page says what really happens.
+describe("Data deletion: if you cannot sign in", () => {
+  it("says to reset the password, then delete in Settings, Account", () => {
+    // A closing tag reads as a space; the page has none before its punctuation.
+    expect(text().replace(/ ([,.])/g, "$1")).toContain(
+      "Reset your password with Forgot password? on the sign-in page (or use Continue with Google if you signed up with Google), then sign in, open Settings, Account and choose Delete account.",
+    );
+  });
+
+  it("says what happens when that does not work, without a promise nobody keeps", () => {
+    const page = text();
+    expect(page).toContain(
+      "If that does not work, email hello@vibesocials.wtf from the address you registered with. We reply within a few days with the next step.",
+    );
+    expect(page).not.toContain("within 30 days");
+  });
+
+  it("links to the password reset page", () => {
+    expect(renderToStaticMarkup(DataDeletionPage() as ReactElement)).toContain('href="/forgot-password"');
+  });
+});
+
+describe("Data deletion: an account connected through a business's link", () => {
+  it("tells that person how to remove it, with no account of their own", () => {
+    const page = text();
+    expect(page).toContain("If you connected an account through a link a business sent you");
+    expect(page).toContain(
+      "remove Vibe Socials' access in that platform's own settings (step 5), and ask the business to disconnect it in their Settings. Or email hello@vibesocials.wtf with the names of the business and the platform, and we disconnect it and delete the tokens and numbers we stored from it.",
+    );
+  });
+});
+
+describe("Data deletion: revoking from the platform's side", () => {
+  it("names every platform's setting, X included", () => {
+    expect(text()).toContain(
+      "Google Account permissions, Facebook Business Integrations, TikTok security settings, LinkedIn permitted services, Pinterest security settings, or X's connected apps.",
+    );
+  });
+});

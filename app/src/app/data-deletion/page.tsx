@@ -111,31 +111,56 @@ export default function DataDeletionPage() {
 
           <section>
             <h2 className="mb-1 text-sm font-semibold text-foreground">
-              3. If you cannot sign in, email us
+              3. If you cannot sign in
             </h2>
             <p>
-              Email{" "}
+              Reset your password with{" "}
+              <Link className="underline underline-offset-2 hover:text-foreground" href="/forgot-password">
+                Forgot password?
+              </Link>{" "}
+              on the sign-in page (or use Continue with Google if you signed up with Google), then sign
+              in, open <strong>Settings</strong>, <strong>Account</strong> and choose{" "}
+              <strong>Delete account</strong>. If that does not work, email{" "}
               <a
                 className="underline underline-offset-2 hover:text-foreground"
                 href={`mailto:${SUPPORT_EMAIL}?subject=Delete%20my%20Vibe%20Socials%20account`}
               >
                 {SUPPORT_EMAIL}
               </a>{" "}
-              from the address you registered with, asking us to delete your account. We action
-              these within 30 days and confirm by email when it is done.
+              from the address you registered with. We reply within a few days with the next step.
             </p>
           </section>
 
           <section>
             <h2 className="mb-1 text-sm font-semibold text-foreground">
-              4. Revoke access from the platform&apos;s side
+              4. If you connected an account through a link a business sent you
+            </h2>
+            <p>
+              A business that uses Vibe Socials can send you a link to connect your social account to
+              their workspace. You then have no Vibe Socials account to sign in to. To take the
+              connection away, remove Vibe Socials&apos; access in that platform&apos;s own settings
+              (step 5), and ask the business to disconnect it in their Settings. Or email{" "}
+              <a
+                className="underline underline-offset-2 hover:text-foreground"
+                href={`mailto:${SUPPORT_EMAIL}?subject=Disconnect%20my%20account`}
+              >
+                {SUPPORT_EMAIL}
+              </a>{" "}
+              with the names of the business and the platform, and we disconnect it and delete the
+              tokens and numbers we stored from it. We may ask you to show that the account is yours.
+            </p>
+          </section>
+
+          <section>
+            <h2 className="mb-1 text-sm font-semibold text-foreground">
+              5. Revoke access from the platform&apos;s side
             </h2>
             <p>
               Deleting in Vibe Socials removes the tokens we stored, but a platform can still list
               Vibe Socials as allowed until you remove it there — for example in Google Account
               permissions, Facebook Business Integrations, TikTok security settings, LinkedIn
-              permitted services, or Pinterest security settings. Doing so stops Vibe Socials from
-              publishing on your behalf immediately.
+              permitted services, Pinterest security settings, or X&apos;s connected apps. Doing so
+              stops Vibe Socials from publishing on your behalf immediately.
             </p>
           </section>
 

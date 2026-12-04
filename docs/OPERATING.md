@@ -41,6 +41,14 @@ The `operator-self-check` Inngest function runs at 07:35 UTC: one step, about 62
 
 A post is claimed by the scanner every 10 minutes. A post whose time is more than `SEND_GIVE_UP_MS` (2 hours) ago is never sent late: it fails with `gaveUpAt` set, its owner gets the existing email ("This post was not sent. Open it in Activity and use Send again to try once more."), and Activity's Send again sends it (for 7 days). A post late by less than that is sent as usual.
 
+## A deletion or disconnect request
+
+The data deletion page (`/data-deletion`) and the Privacy Policy send people who cannot help themselves to the support address. Answer within a few days.
+
+1. **Verify the sender.** An account holder writes from the address they registered with: check it is an owner's or member's email in /admin (search finds owners). A person who connected an account through a business's connect link has no Vibe Socials account: ask them to show the account is theirs (for example a screenshot of that platform's settings, signed in, listing Vibe Socials), and check the business and the platform they name in /admin. Never act on a request you cannot tie to the account.
+2. **Someone who cannot sign in but has an account.** Guide them: reset the password with Forgot password? on the sign-in page (or Continue with Google), then Settings, Account, Delete account. If their sign-in email itself is gone, reply with what you can confirm and decide case by case; do not delete by hand in the database.
+3. **A connected account to remove.** Open the workspace in /admin, Disconnect a platform: choose the platform and type its name. This deletes what the owner's Disconnect deletes (the connection and its tokens, the post numbers read through it, an unfinished account choice, and for Google Business Profile the listing's numbers), records it under Admin actions, and emails the workspace's owners that it was disconnected at the account holder's request. Tell the person it is done, and that they can also remove Vibe Socials' access in the platform's own settings.
+
 ## What no code here can report
 
 These services email the account owner directly. Keep those emails on and read them:
