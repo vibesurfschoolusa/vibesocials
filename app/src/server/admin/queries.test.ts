@@ -127,7 +127,9 @@ describe("listAdminWorkspaces", () => {
         {
           where: {
             workspaceId: { in: ["ws-a", "ws-b"] },
-            results: { some: { status: "success", updatedAt: { gte: since } } },
+            // R88-N fix round 1: the result's own workspace id too, so the
+            // [workspaceId, updatedAt] index bounds the read, as the report's does.
+            results: { some: { workspaceId: { in: ["ws-a", "ws-b"] }, status: "success", updatedAt: { gte: since } } },
           },
           select: { id: true, workspaceId: true, storyOfPostJobId: true },
         },

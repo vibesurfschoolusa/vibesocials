@@ -109,7 +109,12 @@ async function countsFor(ids: string[], now: Date): Promise<Map<string, Counts>>
     // not cancelled). A partly failed post is in both. The job status alone
     // counted a partly failed post as published only and a pair twice.
     prisma.postJob.findMany({
-      where: { workspaceId: { in: ids }, results: { some: { status: "success", updatedAt: { gte: since } } } },
+      // The result's own workspace id too (R88-N fix round 1), so the
+      // [workspaceId, updatedAt] index on PostJobResult bounds the read.
+      where: {
+        workspaceId: { in: ids },
+        results: { some: { workspaceId: { in: ids }, status: "success", updatedAt: { gte: since } } },
+      },
       select: { id: true, workspaceId: true, storyOfPostJobId: true },
     }),
     prisma.postJob.findMany({
