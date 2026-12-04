@@ -138,7 +138,7 @@ export interface MonthlyReport {
   /** Newest first, at most 200. */
   posts: ReportPost[];
   totals: {
-    /** Results that succeeded in the month, per platform. */
+    /** Posts with a result that succeeded in the month, per platform; a Feed and Story pair counts once (R88-N). */
     resultsByPlatform: { platform: string; count: number }[];
     /** Over the listed posts. */
     numbers: ReportNumberTotal[];

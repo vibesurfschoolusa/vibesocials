@@ -63,6 +63,11 @@ function job(overrides: Record<string, unknown> = {}) {
 type ResultRows = Record<string, unknown>[];
 let recentRows: ResultRows = [];
 let failedRows: ResultRows = [];
+let succeededRows: ResultRows = [];
+/** R88-N: the month's successes with their jobs' pair link, for the per-platform counts. */
+function serveSucceeded(rows: ResultRows) {
+  succeededRows = rows;
+}
 /** The month's successes, newest first (the listed posts). */
 function serveRecent(rows: ResultRows) {
   recentRows = rows;
@@ -72,7 +77,7 @@ function serveFailed(rows: ResultRows) {
   failedRows = rows;
 }
 function recentCall() {
-  const call = m.resultFindMany.mock.calls.find(([args]) => args.where.status === "success");
+  const call = m.resultFindMany.mock.calls.find(([args]) => args.where.status === "success" && !args.select.postJob);
   if (!call) throw new Error("no successes query");
   return call[0];
 }
@@ -82,10 +87,11 @@ function failedResult(platform: string, postJobId: string, storyOfPostJobId: str
 
 beforeEach(() => {
   for (const fn of Object.values(m)) fn.mockReset();
-  m.resultFindMany.mockImplementation(async (args: { where: { status: string } }) =>
-    args.where.status === "failed" ? failedRows : recentRows,
+  m.resultFindMany.mockImplementation(async (args: { where: { status: string }; select: { postJob?: unknown } }) =>
+    args.where.status === "failed" ? failedRows : args.select.postJob ? succeededRows : recentRows,
   );
   serveFailed([]);
+  serveSucceeded([failedResult("instagram", "post-1")]);
   m.workspaceFindUnique.mockResolvedValue({ name: "Surf Co", logoUrl: "https://abc.public.blob.vercel-storage.com/logos/ws-1/0123456789abcdef.png" });
   m.resultGroupBy.mockResolvedValue([{ platform: "instagram", status: "success", _count: { _all: 1 } }]);
   m.postCount.mockResolvedValue(1);
@@ -130,9 +136,13 @@ describe("buildMonthlyReport", () => {
 
     // Every query is scoped to the workspace, and the result queries to the month.
     expect(m.workspaceFindUnique.mock.calls[0][0].where).toEqual({ id: WS });
-    const grouped = m.resultGroupBy.mock.calls[0][0].where;
+    const perPlatform = m.resultFindMany.mock.calls.find(([args]) => args.where.status === "success" && args.select.postJob);
     // The result's own (denormalised) workspace id: no join over PostJob.
-    expect(grouped).toEqual({ workspaceId: WS, status: "success", updatedAt: OCT });
+    expect(perPlatform?.[0]).toEqual({
+      where: { workspaceId: WS, status: "success", updatedAt: OCT },
+      select: { platform: true, postJobId: true, postJob: { select: { storyOfPostJobId: true } } },
+    });
+    expect(m.resultGroupBy).not.toHaveBeenCalled();
     expect(m.postCount.mock.calls[0][0].where).toEqual({
       workspaceId: WS,
       results: { some: { workspaceId: WS, status: "success", updatedAt: OCT } },
@@ -149,7 +159,6 @@ describe("buildMonthlyReport", () => {
 
   it("asks only for results that succeeded or failed in the month (no drafts or scheduled posts)", async () => {
     await buildMonthlyReport(WS, "2026-10", NOW);
-    expect(m.resultGroupBy.mock.calls[0][0].where.status).toBe("success");
     expect(recentCall().where.status).toBe("success");
     const failed = m.resultFindMany.mock.calls.find(([args]) => args.where.status === "failed");
     expect(failed?.[0]).toEqual({
@@ -321,10 +330,13 @@ describe("buildMonthlyReport", () => {
     ]);
   });
 
-  it("counts results per platform and failed posts per platform, with no detail", async () => {
-    m.resultGroupBy.mockResolvedValue([
-      { platform: "instagram", status: "success", _count: { _all: 3 } },
-      { platform: "facebook_page", status: "success", _count: { _all: 2 } },
+  it("counts posts per platform and failed posts per platform, with no detail", async () => {
+    serveSucceeded([
+      failedResult("facebook_page", "p1"),
+      failedResult("instagram", "p1"),
+      failedResult("instagram", "p2"),
+      failedResult("instagram", "p3"),
+      failedResult("facebook_page", "p3"),
     ]);
     serveFailed([failedResult("instagram", "p1"), failedResult("instagram", "p2"), failedResult("x", "p2")]);
     const report = await buildMonthlyReport(WS, "2026-10", NOW);
@@ -336,7 +348,24 @@ describe("buildMonthlyReport", () => {
       { platform: "Instagram", count: 2 },
       { platform: "X", count: 1 },
     ]);
-    expect(m.resultGroupBy.mock.calls[0][0].by).toEqual(["platform", "status"]);
+  });
+
+  // R88-N item 5: "Posts per platform" sits beside "Posts published", so a Feed
+  // and Story post counts once on Instagram, as it counts once there.
+  it("counts a Feed and Story post once per platform", async () => {
+    serveSucceeded([
+      failedResult("instagram", "feed-1"),
+      failedResult("facebook_page", "feed-1"),
+      failedResult("instagram", "story-1", "feed-1"),
+      failedResult("facebook_page", "story-1", "feed-1"),
+      // A Story whose feed post did not go out this month stands alone.
+      failedResult("instagram", "story-2", "feed-2"),
+    ]);
+    const report = await buildMonthlyReport(WS, "2026-10", NOW);
+    expect(report.totals.resultsByPlatform).toEqual([
+      { platform: "Instagram", count: 2 },
+      { platform: "Facebook Page", count: 1 },
+    ]);
   });
 
   it("counts a Feed and Story post that failed on Instagram as one post that did not publish there (R5-client-journey L2)", async () => {
