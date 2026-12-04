@@ -26,6 +26,11 @@ export interface TikTokCreatorInfo {
 
 export interface YouTubePostMetadata {
   privacyStatus: "public" | "unlisted" | "private";
+  /**
+   * R85: the creator's "made for kids" declaration. Absent (a post or a stored
+   * job from before it, or Add many) means not made for kids.
+   */
+  madeForKids?: boolean;
 }
 
 /**

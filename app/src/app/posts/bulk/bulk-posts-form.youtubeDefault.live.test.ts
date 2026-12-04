@@ -31,6 +31,7 @@ vi.mock("@vercel/blob/client", () => ({
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { ToastProvider } from "@/components/ui/toast";
+import { BULK_YOUTUBE_KIDS_NOTE } from "@/components/youtube-post-settings";
 import { YOUTUBE_PRIVACY_HELP } from "@/lib/youtubePrivacy";
 import { BulkPostsForm } from "./bulk-posts-form";
 
@@ -137,5 +138,13 @@ describe("Add many: YouTube privacy's help line", () => {
     const last = box!.childNodes[box!.childNodes.length - 1];
     expect(last?.nodeName).toBe("P");
     expect(last?.textContent).toBe(YOUTUBE_PRIVACY_HELP);
+  }, 10_000);
+});
+
+// R85: Add many has no made-for-kids choice; its YouTube note says every video goes as not made for kids.
+describe("Add many: made for kids", () => {
+  it("says the default under YouTube privacy", async () => {
+    await mountWithAVideo();
+    expect(String(container.textContent)).toContain(BULK_YOUTUBE_KIDS_NOTE);
   }, 10_000);
 });

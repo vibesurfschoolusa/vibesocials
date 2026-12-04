@@ -1029,6 +1029,35 @@ describe("POST /api/posts — per-post privacy persistence + validation (review 
     );
   });
 
+  // R85: made for kids rides with the privacy; absent stays absent (No at publish).
+  it("forwards a made-for-kids choice with the privacy", async () => {
+    await POST(
+      jsonRequest({
+        blobUrl: "https://test.public.blob.vercel-storage.com/x",
+        baseCaption: "hi",
+        scheduledFor: FUTURE,
+        youtubeMetadata: { privacyStatus: "public", madeForKids: true, extra: 1 },
+      }),
+    );
+    expect(createPostJobOnlyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ youtubeMetadata: { privacyStatus: "public", madeForKids: true } }),
+    );
+  });
+
+  it("refuses a made-for-kids value that is not true or false", async () => {
+    const res = await POST(
+      jsonRequest({
+        blobUrl: "https://test.public.blob.vercel-storage.com/x",
+        baseCaption: "hi",
+        scheduledFor: FUTURE,
+        youtubeMetadata: { privacyStatus: "public", madeForKids: "yes" },
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("youtubeMetadata.madeForKids must be true or false");
+    expect(createPostJobOnlyMock).not.toHaveBeenCalled();
+  });
+
   // 2026-11-10: the Google post's options, validated by lib/googlePostOptions.ts.
   const GOOGLE_EVENT = {
     postType: "event",

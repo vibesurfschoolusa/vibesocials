@@ -548,7 +548,7 @@ export async function GET(request: Request) {
         // only asserts the shape we read from — never trusts it beyond that.
         const snapshot = job.publishMetadata as {
           tiktok?: { privacyLevel?: string };
-          youtube?: { privacyStatus?: string };
+          youtube?: { privacyStatus?: string; madeForKids?: unknown };
           targetPlatforms?: string[];
           googleBusinessProfile?: { postType?: string; button?: { type?: string } };
         } | null;
@@ -611,6 +611,7 @@ export async function GET(request: Request) {
             ? {
                 targetPlatforms: (snapshot.targetPlatforms as Platform[] | undefined) ?? null,
                 youtubePrivacy: snapshot.youtube?.privacyStatus ?? null,
+                youtubeMadeForKids: snapshot.youtube ? snapshot.youtube.madeForKids === true : null,
                 tiktokPrivacy: snapshot.tiktok?.privacyLevel ?? null,
                 googlePostType: snapshot.googleBusinessProfile?.postType ?? null,
                 googleButton: snapshot.googleBusinessProfile?.button?.type ?? null,
@@ -708,7 +709,7 @@ interface CreatePostBody {
   // so a request that still sends one is accepted and the field ignored.
   perPlatformOverrides?: unknown;
   tiktokMetadata?: unknown;
-  youtubeMetadata?: { privacyStatus?: unknown };
+  youtubeMetadata?: { privacyStatus?: unknown; madeForKids?: unknown };
   // 2026-11-10 — the Google post's options (lib/googlePostOptions.ts).
   googleMetadata?: unknown;
   // 2026-11-10 — feed or Story, `{ placement }` (lib/storyPlacement.ts).
@@ -1023,8 +1024,14 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    // R85: optional; absent means not made for kids at publish time.
+    const madeForKids = youtubeMetadataRaw.madeForKids;
+    if (madeForKids !== undefined && typeof madeForKids !== "boolean") {
+      return NextResponse.json({ error: "youtubeMetadata.madeForKids must be true or false" }, { status: 400 });
+    }
     youtubeMetadata = {
       privacyStatus: youtubeMetadataRaw.privacyStatus as YouTubePostMetadata["privacyStatus"],
+      ...(madeForKids !== undefined ? { madeForKids } : {}),
     };
   }
 

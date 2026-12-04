@@ -297,7 +297,8 @@ export function buildYouTubeVideoResource(ctx: PublishContext): {
       // User-selected. Without a choice: private, the one rule for scheduled,
       // immediate and retried posts (fix round 1, L9; inngest-functions.ts retry).
       privacyStatus: ctx.youtubeMetadata?.privacyStatus ?? "private",
-      selfDeclaredMadeForKids: false, // Not made for kids
+      // R85: the creator's declaration; without one, not made for kids.
+      selfDeclaredMadeForKids: ctx.youtubeMetadata?.madeForKids === true,
     },
   };
 
@@ -306,7 +307,7 @@ export function buildYouTubeVideoResource(ctx: PublishContext): {
     descriptionLength: description.length,
     tagCount: tags.length,
     privacyStatus: metadata.status.privacyStatus,
-    madeForKids: false,
+    madeForKids: metadata.status.selfDeclaredMadeForKids,
   });
 
   return { metadata, apiParts: "snippet,status" };

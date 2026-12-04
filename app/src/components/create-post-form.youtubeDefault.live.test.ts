@@ -179,9 +179,28 @@ describe("Create: YouTube privacy starts on the workspace's choice (2026-11-30)"
     await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
 
     expect(postBodies).toHaveLength(1);
-    expect(postBodies[0].youtubeMetadata).toEqual({ privacyStatus: "public" });
+    expect(postBodies[0].youtubeMetadata).toEqual({ privacyStatus: "public", madeForKids: false });
     expect(String(body.textContent)).not.toContain("Unexpected error");
     await pickVideo();
     expect(privacy()).toBe("private");
+  }, 15_000);
+});
+
+// R85: the made-for-kids choice reaches the request; No unless chosen.
+describe("Create: made for kids", () => {
+  it("sends Yes when chosen, and is back to No after the post is sent", async () => {
+    await mount();
+    await run(() => props(byId("post-caption")).onChange({ target: { value: "Kids surf camp" } }));
+    await pickVideo();
+    expect(String(props(byId("youtube-made-for-kids")).value)).toBe("no");
+    await run(() => props(byId("youtube-made-for-kids")).onChange({ target: { value: "yes" } }));
+    await run(() => props(button("Schedule")).onClick());
+    await run(() => props(byId("post-schedule")).onChange({ target: { value: tomorrowNoon() } }));
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+
+    expect(postBodies).toHaveLength(1);
+    expect(postBodies[0].youtubeMetadata).toEqual({ privacyStatus: "public", madeForKids: true });
+    await pickVideo();
+    expect(String(props(byId("youtube-made-for-kids")).value)).toBe("no");
   }, 15_000);
 });

@@ -2766,3 +2766,22 @@ describe("youtubeClient: a 401 on a token that ran out on the way", () => {
     expect(flagRejectedTokenMock).toHaveBeenCalledTimes(1);
   });
 });
+
+// R85: "made for kids" is the creator's declaration, sent as chosen; a post or a
+// stored job without the field goes up as not made for kids, as before.
+describe("buildYouTubeVideoResource — made for kids", () => {
+  const statusFor = (overrides: Partial<PublishContext>) => buildYouTubeVideoResource(ytCtx(overrides)).metadata.status;
+
+  it("sends the creator's Yes", () => {
+    expect(statusFor({ youtubeMetadata: { privacyStatus: "public", madeForKids: true } }).selfDeclaredMadeForKids).toBe(true);
+  });
+
+  it("sends No when chosen", () => {
+    expect(statusFor({ youtubeMetadata: { privacyStatus: "public", madeForKids: false } }).selfDeclaredMadeForKids).toBe(false);
+  });
+
+  it("an old job without the field, or no YouTube settings at all, sends No", () => {
+    expect(statusFor({ youtubeMetadata: { privacyStatus: "unlisted" } }).selfDeclaredMadeForKids).toBe(false);
+    expect(statusFor({ youtubeMetadata: undefined }).selfDeclaredMadeForKids).toBe(false);
+  });
+});

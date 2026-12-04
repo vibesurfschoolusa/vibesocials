@@ -167,6 +167,8 @@ export interface PostJobDTO {
   publish: {
     targetPlatforms: Platform[] | null;
     youtubePrivacy: string | null;
+    /** R85: null without a YouTube snapshot; an old snapshot without the field is false. */
+    youtubeMadeForKids?: boolean | null;
     tiktokPrivacy: string | null;
     /**
      * 2026-11-10 — the Google post's own options ("update" / "event" / "offer",

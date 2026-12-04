@@ -1561,8 +1561,10 @@ function CreatePostFormInner({
 
   // 2026-11-30 — starts on the workspace's choice in Settings, Public when unset.
   const initialYoutubePrivacy = youtubePrivacyFromWorkspace(youtubePrivacyDefault);
+  // R85: not made for kids unless the creator says so.
   const [youtubeMetadata, setYoutubeMetadata] = useState<YouTubePostMetadata>({
     privacyStatus: initialYoutubePrivacy,
+    madeForKids: false,
   });
   // 2026-11-10 — a Google photo post's type and button, from the workspace default.
   const initialGoogleMetadata = (): GoogleBusinessPostMetadata =>
@@ -3127,7 +3129,7 @@ function CreatePostFormInner({
         disableStitch: true,
       });
       setTiktokCommercialEnabled(false);
-      setYoutubeMetadata({ privacyStatus: initialYoutubePrivacy });
+      setYoutubeMetadata({ privacyStatus: initialYoutubePrivacy, madeForKids: false });
       setGoogleMetadata(initialGoogleMetadata());
       setGoogleBoxOpen(false);
       setGoogleMemory(initialGoogleMemory());
