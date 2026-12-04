@@ -5,6 +5,7 @@ import { CONNECTION_EXPIRY_SELECT, connectionExpiryState, type ConnectionExpiryS
 import { advertisedPlatforms } from "@/lib/advertisedPlatforms";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { pinterestApiEnv } from "@/lib/pinterestApi";
 import { Platform } from "@prisma/client";
 import type {
   ConnectionStatus,
@@ -57,6 +58,7 @@ export async function GET(request: Request) {
     // credentials are set, lib/advertisedPlatforms.ts) is listed only when the
     // workspace already has that connection.
     const offered = new Set<Platform>(advertisedPlatforms());
+    const pinterestTestMode = pinterestApiEnv() === "sandbox";
     const connections: ConnectionStatus[] = (Object.values(Platform) as Platform[])
       .filter((platform) => offered.has(platform) || reconnectByPlatform.has(platform))
       .map((platform) => ({
@@ -64,6 +66,7 @@ export async function GET(request: Request) {
         connected: reconnectByPlatform.has(platform),
         needsReconnect: reconnectByPlatform.get(platform) ?? false,
         expiry: expiryByPlatform.get(platform) ?? null,
+        ...(platform === "pinterest" && pinterestTestMode ? { testMode: true as const } : {}),
       }));
 
     const payload: ConnectionsResponse = { connections };

@@ -50,7 +50,7 @@ beforeEach(() => {
   getWorkspaceContextMock.mockResolvedValue({ workspace: { id: "ws-1" } });
   findManyMock.mockReset();
   findManyMock.mockResolvedValue([]);
-  for (const key of ["PINTEREST_APP_ID", "PINTEREST_APP_SECRET", "PINTEREST_REDIRECT_URI"]) {
+  for (const key of ["PINTEREST_APP_ID", "PINTEREST_APP_SECRET", "PINTEREST_REDIRECT_URI", "PINTEREST_API_ENV"]) {
     vi.stubEnv(key, "");
   }
 });
@@ -148,6 +148,23 @@ describe("GET /api/connections", () => {
       needsReconnect: true,
       expiry: null,
     });
+  });
+
+  // R73-C: Create and Add many leave a video out of Pinterest while test mode is
+  // on, so the page learns the mode here; nothing else about the deployment is sent.
+  it("marks Pinterest testMode only while Pinterest's test mode is on", async () => {
+    findManyMock.mockResolvedValue([{ platform: "pinterest", needsReconnect: false }]);
+    const pinterestOf = async () =>
+      ((await (await GET(req())).json()) as { connections: Array<Record<string, unknown>> }).connections.find(
+        (c) => c.platform === "pinterest",
+      );
+
+    expect(await pinterestOf()).not.toHaveProperty("testMode");
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    expect(await pinterestOf()).toMatchObject({ platform: "pinterest", testMode: true });
+    findManyMock.mockResolvedValue([{ platform: "linkedin", needsReconnect: false }]);
+    const body = (await (await GET(req())).json()) as { connections: Array<Record<string, unknown>> };
+    expect(body.connections.filter((c) => "testMode" in c)).toEqual([]);
   });
 
   // R7-pages L4 / client-journey L3: the dashboard widget shows the warning window and the end too.

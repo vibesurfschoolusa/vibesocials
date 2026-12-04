@@ -325,3 +325,61 @@ export function platformFilesReason(platform: Platform, types: MediaTypes): stri
 export function platformAcceptsFiles(platform: Platform, types: MediaTypes): boolean {
   return platformFilesReason(platform, types) === null;
 }
+
+/**
+ * R73-C: the byte limits the publish step holds a video to. The clients are
+ * server code the browser must not import, so the numbers live here and
+ * platformLimits.test.ts reads each client's own, so they cannot drift. Read
+ * as MiB, as Google's client does, so a video the platform takes is never held back.
+ */
+const MIB = 1024 * 1024;
+/** googleBusinessProfileClient.ts GBP_VIDEO_MAX_BYTES (GBP_VIDEO_TOO_LARGE). */
+export const GBP_VIDEO_MAX_BYTES = 75 * MIB;
+/** Instagram's Reel limit, "300MB maximum" (instagramClient.ts REEL_ERRORS). */
+export const INSTAGRAM_VIDEO_MAX_BYTES = 300 * MIB;
+/** Instagram's video Story limit, "100MB maximum" (instagramClient.ts STORY_VIDEO_ERRORS). */
+export const INSTAGRAM_STORY_VIDEO_MAX_BYTES = 100 * MIB;
+/** LinkedIn's Videos API, "Between 75kb and 500MB" (linkedinClient.ts processingFailed). */
+export const LINKEDIN_VIDEO_MAX_BYTES = 500 * MIB;
+
+/** A file as the size rule sees it; `sizeBytes` unknown (null) gives no reason. */
+export interface SizedFile {
+  mimeType: string;
+  sizeBytes?: number | null;
+}
+
+/** What else the size rule depends on: a Story on Instagram, and Pinterest's test mode. */
+export interface SizeRuleContext {
+  /** Instagram publishes a Story (Story, or Feed and Story). */
+  instagramStory?: boolean;
+  /** GET /api/connections said Pinterest is in test mode, which takes no video. */
+  pinterestTestMode?: boolean;
+}
+
+/**
+ * Why `platform` would refuse this post's files at publish time for their size
+ * or for Pinterest's test mode, or null. Judged on the files the platform
+ * receives ({@link filesSentTo}); a photo is never refused by size, and an
+ * unknown size gives no reason (the publish check still holds). Shown and used
+ * like {@link platformFilesReason}.
+ */
+export function platformSizeReason(
+  platform: Platform,
+  files: readonly SizedFile[],
+  context: SizeRuleContext = {},
+): string | null {
+  const received = files.slice(0, filesSentTo(platform, files.length));
+  for (const file of received) {
+    if (mediaKindOf(file.mimeType) !== "video") continue;
+    if (platform === "pinterest" && context.pinterestTestMode) return "photos only while Pinterest is in test mode";
+    const size = file.sizeBytes;
+    if (typeof size !== "number") continue;
+    if (platform === "google_business_profile" && size > GBP_VIDEO_MAX_BYTES) return "over Google's 75 MB video limit";
+    if (platform === "instagram" && context.instagramStory && size > INSTAGRAM_STORY_VIDEO_MAX_BYTES) {
+      return "over Instagram's 100 MB Story video limit";
+    }
+    if (platform === "instagram" && size > INSTAGRAM_VIDEO_MAX_BYTES) return "over Instagram's 300 MB video limit";
+    if (platform === "linkedin" && size > LINKEDIN_VIDEO_MAX_BYTES) return "over LinkedIn's 500 MB video limit";
+  }
+  return null;
+}
