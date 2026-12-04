@@ -215,9 +215,9 @@ describe("Privacy: the TikTok permissions are the ones the app asks for", () => 
   });
 
   it("carries the date of this change", () => {
-    // R73-T item 6 moved the date on again (December 3).
-    expect(privacyLastUpdated(false)).toBe("December 4, 2026");
-    expect(text()).toContain("Last updated: December 4, 2026");
+    // R73-T item 6 moved the date on again (December 3); R85-S item 7 to December 5.
+    expect(privacyLastUpdated(false)).toBe("December 5, 2026");
+    expect(text()).toContain("Last updated: December 5, 2026");
   });
 });
 
@@ -235,7 +235,7 @@ describe("Privacy: the time zone", () => {
 
   it("carries the date of this change, from the shared constant", async () => {
     const { PRIVACY_LAST_UPDATED } = await import("@/lib/legalLastUpdated");
-    expect(PRIVACY_LAST_UPDATED).toBe("December 4, 2026");
+    expect(PRIVACY_LAST_UPDATED).toBe("December 5, 2026");
     expect(privacyLastUpdated(false)).toBe(PRIVACY_LAST_UPDATED);
     expect(text()).toContain(`Last updated: ${PRIVACY_LAST_UPDATED}`);
   });
@@ -250,5 +250,57 @@ describe("Privacy: Pinterest", () => {
       "For Pinterest, you approve on Pinterest's own screen: creating Pins and boards, and reading your boards and your username. We read your list of boards when you connect, so you can choose the board your Pins go on. While Pinterest is reviewing the app, Pins go to Pinterest's test area, and if your account has no board there we can post to, we create one named \"Vibe Socials\". We store your username and that board's ID and name, to show them in Settings and to publish to the board, and the ID of each Pin we create, to link to it. Once Pinterest has approved the app, we also read those Pins' views, saves and clicks.",
     );
     expect(page).not.toContain("For those Pins we also read their views, saves and clicks.");
+  });
+});
+
+// R85-S item 7: YouTube's developer policy asks the policy to disclose cookies
+// and what is stored in the browser, what each is for and how to clear them.
+describe("Privacy: cookies and browser storage", () => {
+  function section(page: string, from: string, to: string): string {
+    return page.slice(page.indexOf(from), page.indexOf(to));
+  }
+
+  it("lists every cookie and every browser store in section 1, and that none is for advertising or tracking", () => {
+    const one = section(text(), "1. Information we collect", "2. How we use it");
+    expect(one).toContain(
+      "Cookies and browser storage: we set only the cookies the Service needs to work: a sign-in cookie that keeps you signed in (with short-lived cookies our sign-in library uses to protect signing in), a cookie that remembers which of your workspaces is open, and, while someone connects an account through a connect link, a cookie that ties the connection to that link.",
+    );
+    expect(one).toContain(
+      "In your browser's local storage we keep an unsent post from Create, the time zone last sent to us, your light or dark choice, the Queue view you last used, whether Add many writes captions with AI, the Reviews location you last chose, and a note that tells your other tabs you signed out.",
+    );
+    expect(one).toContain(
+      "In the tab's session storage, which the browser empties when the tab closes, we keep a change note typed on a review link, a LinkedIn page address typed during setup, and which platform an account choice is for.",
+    );
+    expect(one).toContain(
+      "On Android, a photo or video you share to the installed app waits in the browser's cache until Create picks it up.",
+    );
+    expect(one).toContain(
+      "None of this is used for advertising or to track you, and we use no analytics or advertising cookies.",
+    );
+  });
+
+  it("says in section 6 how long each lasts and how to clear them", () => {
+    const six = section(text(), "6. How long we keep it", "7. Your choices and deletion");
+    expect(six).toContain(
+      "The sign-in cookie lasts until you sign out or 30 days without a visit; the workspace cookie up to a year; a connect link's cookie 15 minutes.",
+    );
+    expect(six).toContain(
+      "An unsent post kept by Create is removed when it is sent, or once it is 7 days old and Create is opened.",
+    );
+    expect(six).toContain(
+      "To remove all of these at once, clear this site's cookies and site data in your browser's settings; you will be signed out.",
+    );
+  });
+});
+
+// R85-S item 6: a person who connected through a business's link has a route too.
+describe("Privacy: deletion for an account connected through a link", () => {
+  it("says what that person can do in section 7", () => {
+    const page = text();
+    const seven = page.slice(page.indexOf("7. Your choices and deletion"), page.indexOf("8. Security"));
+    expect(seven).toContain(
+      "If you connected an account through a link a business sent you, remove our access in that platform's settings and ask the business to disconnect it, or email hello@vibesocials.wtf and we disconnect it and delete its tokens and the numbers we read from it; the business's own record of posts it published remains.",
+    );
+    expect(seven).not.toContain("delete what we stored from it");
   });
 });

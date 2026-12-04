@@ -1,17 +1,19 @@
-import type { Prisma } from "@prisma/client";
+import { Platform, type Prisma } from "@prisma/client";
 
 import { MAX_TRIAL_DAYS } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import type { Operator } from "@/lib/operator";
 import { utcDateLabel } from "@/lib/usageLimits";
 import { trialEmailClaimsWhere } from "@/server/billing/reminders";
+import { disconnectDeletes } from "@/server/connections/disconnectDeletes";
 
 /**
  * What the operator can change on /admin (2026-11-10): a workspace's limit
- * overrides, pause / resume, and (21a) exempting it or starting its trial. Each change and its AdminAction record are
+ * overrides, pause / resume, (21a) exempting it or starting its trial, and
+ * (R85-S) disconnecting a platform. Each change and its AdminAction record are
  * written in one transaction that first takes the Workspace row lock, so two
  * operators (or two clicks) cannot both see "not paused" and both record a
- * pause. Nothing here deletes anything.
+ * pause. Only the disconnect deletes anything: what the owner's Disconnect does.
  */
 
 export const LIMIT_FIELDS = [
@@ -86,6 +88,25 @@ export function validatePauseBody(body: unknown): { ok: true; reason: string } |
     return { ok: false, error: `Keep the reason to ${PAUSE_REASON_MAX_LENGTH} characters.` };
   }
   return { ok: true, reason };
+}
+
+const PLATFORMS = new Set<string>(Object.values(Platform));
+
+/**
+ * The disconnect body: `{ platform, connectionId }`, one of the app's
+ * platforms and the connection the page showed (R85-S fix round 1), so only
+ * the account the operator saw can be removed.
+ */
+export function validateDisconnectBody(
+  body: unknown,
+): { ok: true; platform: Platform; connectionId: string } | Invalid {
+  if (!isPlainObject(body) || typeof body.platform !== "string" || !PLATFORMS.has(body.platform)) {
+    return { ok: false, error: "Choose a platform to disconnect." };
+  }
+  if (typeof body.connectionId !== "string" || body.connectionId === "") {
+    return { ok: false, error: "Reload this page, then disconnect again." };
+  }
+  return { ok: true, platform: body.platform as Platform, connectionId: body.connectionId };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -169,7 +190,7 @@ function record(
   tx: Prisma.TransactionClient,
   operator: Operator,
   row: LockedRow,
-  action: "limits" | "pause" | "resume" | "exempt" | "trial",
+  action: "limits" | "pause" | "resume" | "exempt" | "trial" | "disconnect",
   detail: { old: Prisma.InputJsonObject; new: Prisma.InputJsonObject },
 ) {
   return tx.adminAction.create({
@@ -325,5 +346,52 @@ export async function endTrialNow(args: { operator: Operator; workspaceId: strin
       new: { billingExempt: false, trialEndsAt: args.now.toISOString() },
     });
     return { status: "changed" as const };
+  });
+}
+
+/**
+ * R85-S item 4: disconnect a platform for the workspace, deleting what the
+ * owner's Disconnect deletes (the connection with its tokens, the numbers read
+ * through it, an unfinished account choice), so the operator can honour a
+ * deletion request from the person who connected it, who may have no account.
+ * Recorded with the deletes; nothing there to delete records nothing.
+ *
+ * Fix round 1: only the connection the page showed (`connectionId`). Fix
+ * round 2: when that delete removes nothing, nothing else is deleted,
+ * recorded or emailed (a stale page must not wipe a part-way connect):
+ * "unchanged" when the platform has no connection now, "wrong_platform" when
+ * the id is this workspace's connection on another platform, else "replaced"
+ * (an account connected since).
+ */
+export async function disconnectWorkspacePlatform(args: {
+  operator: Operator;
+  workspaceId: string;
+  platform: Platform;
+  connectionId: string;
+}): Promise<PauseChangeResult | { status: "replaced" | "wrong_platform" }> {
+  return withLockedWorkspace(args.workspaceId, async (tx, row) => {
+    const { count } = await tx.socialConnection.deleteMany({
+      where: { id: args.connectionId, workspaceId: row.id, platform: args.platform },
+    });
+    if (count === 0) {
+      const live = await tx.socialConnection.findFirst({
+        where: { workspaceId: row.id, platform: args.platform },
+        select: { id: true },
+      });
+      if (!live) return { status: "unchanged" as const };
+      const elsewhere = await tx.socialConnection.findFirst({
+        where: { id: args.connectionId, workspaceId: row.id },
+        select: { id: true },
+      });
+      return { status: elsewhere ? ("wrong_platform" as const) : ("replaced" as const) };
+    }
+    // One at a time, as the owner's route runs them in its transaction.
+    for (const remove of disconnectDeletes(tx, row.id, args.platform)) await remove;
+
+    const action = await record(tx, args.operator, row, "disconnect", {
+      old: { platform: args.platform, connected: true },
+      new: { platform: args.platform, connected: false },
+    });
+    return { status: "changed" as const, actionId: action.id, workspaceName: row.name };
   });
 }

@@ -1,3 +1,4 @@
+import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -6,7 +7,9 @@ const h = vi.hoisted(() => ({
   setWorkspaceLimits: vi.fn(),
   pauseWorkspace: vi.fn(),
   resumeWorkspace: vi.fn(),
+  disconnectWorkspacePlatform: vi.fn(),
   notify: vi.fn(),
+  notifyDisconnect: vi.fn(),
 }));
 
 vi.mock("@/lib/operator", async (importOriginal) => ({
@@ -22,12 +25,15 @@ vi.mock("@/server/admin/actions", async (importOriginal) => ({
   setWorkspaceLimits: h.setWorkspaceLimits,
   pauseWorkspace: h.pauseWorkspace,
   resumeWorkspace: h.resumeWorkspace,
+  disconnectWorkspacePlatform: h.disconnectWorkspacePlatform,
 }));
 vi.mock("@/server/admin/pauseEmail", () => ({ notifyOwnersOfPauseChange: h.notify }));
+vi.mock("@/server/admin/disconnectEmail", () => ({ notifyOwnersOfOperatorDisconnect: h.notifyDisconnect }));
 
 import { POST as limits } from "./limits/route";
 import { POST as pause } from "./pause/route";
 import { POST as resume } from "./resume/route";
+import { POST as disconnect } from "./disconnect/route";
 
 const OPS = { userId: "op-1", email: "ops@example.com" };
 const ctx = { params: Promise.resolve({ id: "ws-1" }) };
@@ -148,5 +154,89 @@ describe("POST resume", () => {
   it("answers the plain 404 for a workspace that does not exist", async () => {
     h.resumeWorkspace.mockResolvedValue({ status: "not_found" });
     expect((await resume(req({}), ctx)).status).toBe(404);
+  });
+});
+
+// R85-S item 4.
+describe("POST disconnect", () => {
+  it("counts against the operator's change budget", async () => {
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "unchanged" });
+    await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
+    expect(h.requireOperator.mock.calls).toEqual([["change"]]);
+  });
+
+  it("refuses anyone who is not an operator, touching nothing", async () => {
+    h.requireOperator.mockResolvedValue(NextResponse.json({ error: "Not found" }, { status: 404 }));
+    const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
+    expect(response.status).toBe(404);
+    expect(h.disconnectWorkspacePlatform).not.toHaveBeenCalled();
+    expect(h.after).not.toHaveBeenCalled();
+  });
+
+  it("validates the platform before deleting anything", async () => {
+    expect((await disconnect(req({ platform: "myspace" }), ctx)).status).toBe(400);
+    expect((await disconnect(req("not json"), ctx)).status).toBe(400);
+    expect(h.disconnectWorkspacePlatform).not.toHaveBeenCalled();
+  });
+
+  it("disconnects as the operator and tells the owners after the response", async () => {
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "changed", actionId: "act-9", workspaceName: "Surf Co" });
+    const response = await disconnect(req({ platform: "instagram", connectionId: "conn-1" }), ctx);
+    expect(await response.json()).toEqual({ ok: true, changed: true });
+    expect(h.disconnectWorkspacePlatform).toHaveBeenCalledWith({
+      operator: OPS,
+      workspaceId: "ws-1",
+      platform: "instagram",
+      connectionId: "conn-1",
+    });
+    expect(h.notifyDisconnect).not.toHaveBeenCalled();
+    expect(h.after).toHaveBeenCalledTimes(1);
+    await h.after.mock.calls[0][0]();
+    expect(h.notifyDisconnect).toHaveBeenCalledWith({
+      actionId: "act-9",
+      workspaceId: "ws-1",
+      workspaceName: "Surf Co",
+      platform: "instagram",
+    });
+  });
+
+  it("with nothing connected now, says so and tells nobody", async () => {
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "unchanged" });
+    const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "Nothing is connected for that platform now. Reload the page.",
+      code: "NOT_CONNECTED",
+    });
+    expect(h.after).not.toHaveBeenCalled();
+  });
+
+  it("an id that is not the platform's connection says so and tells nobody", async () => {
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "wrong_platform" });
+    const response = await disconnect(req({ platform: "instagram", connectionId: "conn-1" }), ctx);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This account is not the one connected for Instagram now. Reload the page.",
+      code: "CONNECTION_REPLACED",
+    });
+    expect(h.after).not.toHaveBeenCalled();
+  });
+
+  it("refuses an account replaced since the page loaded, telling the operator to reload", async () => {
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "replaced" });
+    const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This account was replaced since the page loaded. Reload to see the one connected now.",
+      code: "CONNECTION_REPLACED",
+    });
+    expect(h.after).not.toHaveBeenCalled();
+  });
+
+  it("answers the plain 404 for a workspace that does not exist", async () => {
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "not_found" });
+    const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Not found" });
   });
 });

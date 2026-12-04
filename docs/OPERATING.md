@@ -23,6 +23,8 @@ Resend's daily sending quota is shared with every customer email (password reset
 | `ai-provider` | The AI provider answered 401 (our key), 403 (our project or region), 402 (our credits), a 429 for the quota or billing, or (xAI) a 400 saying the key is invalid or the credits are used up, on a caption, a photo description, Improve or a review reply. A per-minute rate limit and a 5xx are not this. | Check the key and the credits at the provider (production uses `OPENAI_API_KEY`). Customers read "AI captions aren't available right now. This is on our side." and write their own. |
 | `x-access` | X refused the app itself: 402 (credits used up) or 403 `client-not-enrolled`. | Add X API credits, or check the access plan, at console.x.com. No X post goes out until then. |
 | `platform-api` | A platform answered 426 (LinkedIn's retired API version) or 410 (a retired endpoint) to a post. Names the platform, the code and the status. | The platform changed its API under us. Read its changelog and update the client in `app/src/server/platforms`. Customers read "<Platform> isn't taking posts from Vibe Socials right now. This is on our side, not your account". |
+| `email-cap` | The service-wide daily cap on account emails was reached: sign-up and verification emails, change-email confirmations and password resets are being skipped until 00:00 UTC. | Check Resend for a flood from one address or IP. If the traffic is real, raise `LIMIT_ACCOUNT_EMAILS_PER_DAY` in Vercel. |
+| `ai-new-pool` | New or unconfirmed accounts used up their shared daily AI allowance. | Look in /admin for a burst of new workspaces. |
 | `self-check` | The daily self-check found something (below). | See each line. |
 
 ## The daily self-check
@@ -40,6 +42,14 @@ The `operator-self-check` Inngest function runs at 07:35 UTC: one step, about 62
 ## What a scheduled post does when it is late
 
 A post is claimed by the scanner every 10 minutes. A post whose time is more than `SEND_GIVE_UP_MS` (2 hours) ago is never sent late: it fails with `gaveUpAt` set, its owner gets the existing email ("This post was not sent. Open it in Activity and use Send again to try once more."), and Activity's Send again sends it (for 7 days). A post late by less than that is sent as usual.
+
+## A deletion or disconnect request
+
+The data deletion page (`/data-deletion`) and the Privacy Policy send people who cannot help themselves to the support address. Answer within a few days.
+
+1. **Verify the sender.** An account holder writes from the address they registered with: find the workspace in /admin (the search matches a workspace's name or an owner's email) and check the address in its Members list, which shows every member's email and role. A person who connected an account through a business's connect link has no Vibe Socials account: ask them to show the account is theirs (for example a screenshot of that platform's settings, signed in, listing Vibe Socials), and check the business and the platform they name in /admin. Never act on a request you cannot tie to the account.
+2. **Someone who cannot sign in but has an account.** Guide them: reset the password with Forgot password? on the sign-in page (or Continue with Google), then Settings, Account, Delete account. If their sign-in email itself is gone, reply with what you can confirm and decide case by case; do not delete by hand in the database.
+3. **A connected account to remove.** Open the workspace in /admin. Disconnect a platform lists each connected account by the name Settings shows and when it was connected (whether it came through a connect link is not recorded): match it to the request, then choose the platform and type its name. If the page is out of date (another account connected since, or nothing connected now), nothing is deleted, recorded or emailed and the page asks you to reload. This deletes what the owner's Disconnect deletes (the connection and its tokens, the post numbers read through it, an unfinished account choice, and for Google Business Profile the listing's numbers), records it under Admin actions, and emails the workspace's owners that it was disconnected at the account holder's request. Tell the person it is done, and that they can also remove Vibe Socials' access in the platform's own settings.
 
 ## What no code here can report
 

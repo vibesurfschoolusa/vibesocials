@@ -96,6 +96,21 @@ export default function PrivacyPage() {
             such as IP address and browser type in short-lived server logs, used for security and to
             prevent abuse.
           </li>
+          <li>
+            <strong className="text-foreground">Cookies and browser storage:</strong> we set only the
+            cookies the Service needs to work: a sign-in cookie that keeps you signed in (with
+            short-lived cookies our sign-in library uses to protect signing in), a cookie that
+            remembers which of your workspaces is open, and, while someone connects an account through
+            a connect link, a cookie that ties the connection to that link. In your browser&apos;s local
+            storage we keep an unsent post from Create, the time zone last sent to us, your light or
+            dark choice, the Queue view you last used, whether Add many writes captions with AI, the
+            Reviews location you last chose, and a note that tells your other tabs you signed out. In
+            the tab&apos;s session storage, which the browser empties when the tab closes, we keep a
+            change note typed on a review link, a LinkedIn page address typed during setup, and which
+            platform an account choice is for. On Android, a photo or video you share to the installed
+            app waits in the browser&apos;s cache until Create picks it up. None of this is used for
+            advertising or to track you, and we use no analytics or advertising cookies.
+          </li>
         </ul>
       </LegalSection>
 
@@ -280,6 +295,13 @@ export default function PrivacyPage() {
             deleted.
           </li>
           <li>Server logs are kept for a short time, typically days.</li>
+          <li>
+            The sign-in cookie lasts until you sign out or 30 days without a visit; the workspace
+            cookie up to a year; a connect link&apos;s cookie 15 minutes. An unsent post kept by Create
+            is removed when it is sent, or once it is 7 days old and Create is opened. To remove all of
+            these at once, clear this site&apos;s cookies and site data in your browser&apos;s settings;
+            you will be signed out.
+          </li>
         </ul>
       </LegalSection>
 
@@ -288,7 +310,11 @@ export default function PrivacyPage() {
           You can disconnect any platform in Settings at any time. To delete your account and all
           associated data, follow the steps on our{" "}
           <Link href="/data-deletion" className="underline underline-offset-2">data deletion page</Link>{" "}
-          or email {mail}. You can also ask us for a copy of your information or to correct it.
+          or email {mail}. If you connected an account through a link a business sent you, remove our
+          access in that platform&apos;s settings and ask the business to disconnect it, or email{" "}
+          {mail} and we disconnect it and delete its tokens and the numbers we read from it; the
+          business&apos;s own record of posts it published remains. You can also ask us for a copy of
+          your information or to correct it.
         </p>
       </LegalSection>
 

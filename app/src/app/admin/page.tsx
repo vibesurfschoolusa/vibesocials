@@ -6,15 +6,17 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { buttonVariants } from "@/components/ui/buttonVariants";
-import { PLAN_STATE_LABELS } from "@/lib/billing";
+import { billingEnabled, PLAN_STATE_LABELS } from "@/lib/billing";
 import { LIMIT_UNCHECKED_MESSAGE } from "@/lib/limitUnchecked";
 import { tooManyTriesSentence } from "@/lib/tooManyTriesText";
 import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
 import { checkAdminRateLimit, getOperator } from "@/lib/operator";
-import { countWord } from "@/lib/plural";
 import { platformLabel } from "@/lib/platforms";
 import { formatStorageGb } from "@/lib/usageLimits";
 import { ADMIN_SEARCH_MAX_LENGTH, listAdminWorkspaces, type AdminWorkspaceRow } from "@/server/admin/queries";
+
+import { reconnectNote } from "./reconnectNote";
+import { BILLING_OFF_NOTE } from "./workspaces/[id]/billingSentence";
 
 // No metadata on purpose: a page title would show on the 404 a non-operator gets.
 export const dynamic = "force-dynamic";
@@ -73,7 +75,7 @@ function WorkspaceRowCard({ row }: { row: AdminWorkspaceRow }) {
           <dt className="text-xs text-muted-foreground">Connected</dt>
           <dd>
             {row.platforms.length ? row.platforms.map(platformLabel).join(", ") : "Nothing connected"}
-            {row.reconnectCount > 0 ? ` (${row.reconnectCount} ${countWord(row.reconnectCount, "needs", "need")} reconnecting)` : ""}
+            {reconnectNote(row.reconnectPlatforms)}
           </dd>
         </div>
       </dl>
@@ -121,6 +123,8 @@ export default async function AdminPage({
         <p className="text-sm text-muted-foreground">
           Every customer workspace, newest first. Signed in as {operator.email}.
         </p>
+        {/* R85-S item 5: so a plan state left from a billing test does not read as real. */}
+        {billingEnabled() ? null : <p className="text-sm text-muted-foreground">Plan: {BILLING_OFF_NOTE}</p>}
       </div>
 
       <form method="get" action="/admin" className="flex gap-2">
