@@ -640,6 +640,15 @@ describe("Create: the line asking for the file again", () => {
     await afterSaveWait();
     expect(kept()?.media).toMatchObject({ kind: "file", name: "IMG_0001.HEIC" });
   });
+
+  // R73-C B6: R72 RA-3b kept the picked name for a single pick only.
+  it("a several-photo HEIC pick is kept by the first photo's picked name", async () => {
+    await mount();
+    const heic = (name: string) => new File(["p"], name, { type: "image/heic" });
+    await run(() => props(byId("post-media")).onChange({ target: { files: [heic("IMG_0001.HEIC"), heic("IMG_0002.HEIC")] } }));
+    await afterSaveWait();
+    expect(kept()?.media).toMatchObject({ kind: "file", name: "IMG_0001.HEIC" });
+  });
 });
 
 // R72 RA-4.

@@ -1828,9 +1828,10 @@ function CreatePostFormInner({
   // The single pick being prepared (HEIC to JPEG, shrinking): uploadFile is set
   // only once it is ready, so until then the draft keeps this pick by name.
   const [preparingPickFile, setPreparingPickFile] = useState<{ selection: number; name: string; type: string } | null>(null);
-  // R72 RA-3b: the prepared file and the name and type it was picked under, so
-  // a HEIC photo is asked for again by the name the person knows.
-  const [pickedAs, setPickedAs] = useState<{ file: File; name: string; type: string } | null>(null);
+  // R72 RA-3b: each prepared file and the name and type it was picked under, so
+  // a HEIC photo is asked for again by the name the person knows. R73-C B6: the
+  // photos of a set too, so its first photo is, whichever one comes first.
+  const [pickedAs, setPickedAs] = useState<ReadonlyMap<File, { name: string; type: string }>>(() => new Map());
   useEffect(() => {
     if (!draftKey) return;
     const frame = requestAnimationFrame(() => {
@@ -1848,7 +1849,7 @@ function CreatePostFormInner({
   const pickPreparing = preparingPick !== null;
   const draftPreparingFile =
     pickPreparing && preparingPickFile?.selection === preparingPick ? preparingPickFile : null;
-  const draftPickedFile = firstPickedFile && pickedAs?.file === firstPickedFile ? pickedAs : firstPickedFile;
+  const draftPickedFile = (firstPickedFile && pickedAs.get(firstPickedFile)) || firstPickedFile;
   const draftMedia: DraftMedia | null = reuseItem
     ? { kind: "library", id: reuseItem.id }
     : reuseLoading && reuseMediaItemId
@@ -2394,7 +2395,7 @@ function CreatePostFormInner({
         return;
       }
       setUploadFile(nextFile);
-      setPickedAs({ file: nextFile, name: pickedFile.name, type: pickedFile.type });
+      setPickedAs(new Map([[nextFile, { name: pickedFile.name, type: pickedFile.type }]]));
       settleDroppedUpload("changed");
       fileEvent({ type: "attached" });
       singlePhotoRef.current = nextFile;
@@ -2707,6 +2708,12 @@ function CreatePostFormInner({
       for (const { key, file } of prepared) {
         changePhotoSet((prev) => patchPhoto(prev, key, { file, status: "waiting" }));
       }
+      // Each photo's picked name, for the kept draft (R73-C B6).
+      const pickedNames = prepared.flatMap(({ key, file }) => {
+        const pickedFile = placeholders.find((photo) => photo.key === key)?.file;
+        return pickedFile ? [[file, { name: pickedFile.name, type: pickedFile.type }] as const] : [];
+      });
+      setPickedAs((prev) => new Map([...(replace ? [] : prev), ...pickedNames]));
       fileEvent({ type: "attached" });
       if (replace) settleDroppedUpload("changed");
       queuePhotoUploads(prepared, isStale, replace);
