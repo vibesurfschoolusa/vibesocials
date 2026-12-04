@@ -21,8 +21,10 @@ import {
   consumeUploadDayBytes,
   declaredUploadSize,
   releaseUploadDayBytes,
+  uploadDayAllowance,
 } from "./uploadBudget";
 import {
+  UNCONFIRMED_DAY_LIMIT_MESSAGE,
   clearUploadRefusal,
   dayLimitRefusalMessage,
   readUploadRefusal,
@@ -199,7 +201,9 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (refusal) {
       return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: 403 });
     }
-    const day = await consumeUploadDayBytes(user.id, declared.size);
+    // R85-A: an unconfirmed account's day is 1 GB, not 20 GB.
+    const allowance = await uploadDayAllowance(user, context.workspace.id);
+    const day = await consumeUploadDayBytes(user.id, declared.size, Date.now(), allowance.limitBytes);
     if (!day.allowed && day.unavailable) {
       // The counter blinked; nothing is used up, and the page's "wait a few
       // minutes" fallback is right, so nothing is remembered.
@@ -207,9 +211,14 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     if (!day.allowed) {
       // R62 pages-a-2 L1: worded from what the day had left before this file.
-      await recordDayLimitRefusal(user.id, day.leftBytes);
+      if (allowance.unconfirmed) {
+        await recordUploadRefusal(user.id, "unconfirmed-day-limit");
+      } else {
+        await recordDayLimitRefusal(user.id, day.leftBytes);
+      }
+      const error = allowance.unconfirmed ? UNCONFIRMED_DAY_LIMIT_MESSAGE : dayLimitRefusalMessage(day.leftBytes);
       return NextResponse.json(
-        { error: dayLimitRefusalMessage(day.leftBytes), retryAfterSeconds: day.retryAfterSeconds },
+        { error, retryAfterSeconds: day.retryAfterSeconds },
         { status: 429, headers: { "Retry-After": String(day.retryAfterSeconds ?? 60) } },
       );
     }

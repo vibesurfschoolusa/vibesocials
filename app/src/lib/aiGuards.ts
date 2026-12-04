@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
 
+import { BILLING_FIELDS_SELECT } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { isOperatorUser } from "@/lib/operator";
 import { checkRateLimit } from "@/lib/rateLimit";
+import { PRODUCT_NAME } from "@/lib/siteInfo";
 import { personLabel } from "@/lib/usageLimits";
+import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
+import { serviceCapApplies } from "@/server/usage/usageLog";
 
 /**
  * Shared guards for the three LLM-backed routes (posts/auto-caption,
@@ -40,6 +44,15 @@ export const AI_LIMITS = {
    * stays well under it.
    */
   ownerDailyCalls: 400,
+  /**
+   * R85-A: the owner budget of an account whose email is not confirmed, in a
+   * workspace the post pools count, so a throwaway sign-up can't spend the
+   * operator's AI bill. Fix round 3: confirmed accounts have the full budget
+   * from their first day (an agency's first day is Add many with AI captions).
+   */
+  unconfirmedOwnerDailyCalls: 20,
+  /** R85-A: AI calls a UTC day of all the workspaces whose owners are all unconfirmed, together. */
+  unconfirmedPoolDailyCalls: 300,
 } as const;
 
 /** The provider call is abandoned after this long (-> 504 AI_TIMEOUT). */
@@ -99,15 +112,22 @@ export function aiInputTooLongResponse(overlong: { field: string; max: number })
   );
 }
 
-/** Which budget refused: the workspace's, or one of its owners' across their workspaces. */
-export type AiBudget = "workspace" | "owner";
+/** Which budget refused: the workspace's, one of its owners' across their workspaces, or the unconfirmed accounts' shared pool. */
+export type AiBudget = "workspace" | "owner" | "unconfirmed-accounts";
 
 /**
  * R56 pages-a-4 L3: the owner whose budget refused, read from the workspace's
  * own owners (never the request), and every owner's id, so the sentence can
  * say "You" to them and name them to a co-owner.
  */
-export type AiSpentOwner = { userId: string; name: string | null; email: string; ownerUserIds: string[] };
+export type AiSpentOwner = {
+  userId: string;
+  name: string | null;
+  email: string;
+  ownerUserIds: string[];
+  /** R85-A: the owners whose email is not confirmed (on the small allowance); absent when none is. */
+  unconfirmedOwnerIds?: string[];
+};
 
 /** `unavailable`: a counter store that couldn't answer (fail closed); the caller answers limitUncheckedResponse. */
 export type AiQuotaResult = {
@@ -184,19 +204,58 @@ export async function checkWorkspaceAiQuota(workspaceId: string): Promise<AiQuot
   ];
 
   try {
+    const now = new Date();
     const owners = await prisma.workspaceMember.findMany({
       where: { workspaceId, role: "owner" },
-      select: { userId: true, user: { select: { email: true, emailVerifiedAt: true, name: true } } },
+      select: { userId: true, user: { select: { email: true, emailVerifiedAt: true, name: true, createdAt: true } } },
     });
     if (!owners.some((owner) => isOperatorUser(owner.user))) {
       const ownerUserIds = owners.map((owner) => owner.userId);
+      // R85-A: owners whose email is not confirmed get the small allowance
+      // where the post pools apply, so not in a grandfathered or paying
+      // workspace (serviceCapApplies). A plan that can't be read counts as
+      // none: the smaller allowance, never more.
+      const fields =
+        (await prisma.workspace
+          .findUnique({ where: { id: workspaceId }, select: BILLING_FIELDS_SELECT })
+          .catch((error: unknown) => {
+            logger.warn("[ai] Couldn't read the workspace's plan; unconfirmed owners get the small allowance", {
+              error: error instanceof Error ? error.message : String(error),
+              workspaceId,
+            });
+            return null;
+          })) ?? {};
+      const unconfirmed = new Set(
+        serviceCapApplies(fields, false, now)
+          ? owners.filter((owner) => !owner.user.emailVerifiedAt).map((owner) => owner.userId)
+          : [],
+      );
+      const unconfirmedOwnerIds = unconfirmed.size > 0 ? { unconfirmedOwnerIds: [...unconfirmed] } : {};
+      const spentOwner = (owner: (typeof owners)[number]): AiSpentOwner => ({
+        userId: owner.userId,
+        name: owner.user.name ?? null,
+        email: owner.user.email,
+        ownerUserIds,
+        ...unconfirmedOwnerIds,
+      });
       for (const owner of owners) {
         counters.push({
           userId: `ai:owner:${owner.userId}`,
           route: "ai/owner-daily",
-          limit: AI_LIMITS.ownerDailyCalls,
+          limit: unconfirmed.has(owner.userId) ? AI_LIMITS.unconfirmedOwnerDailyCalls : AI_LIMITS.ownerDailyCalls,
           budget: "owner",
-          owner: { userId: owner.userId, name: owner.user.name ?? null, email: owner.user.email, ownerUserIds },
+          owner: spentOwner(owner),
+        });
+      }
+      // A workspace none of whose owners has confirmed their email draws on
+      // the unconfirmed accounts' shared pool.
+      if (owners.length > 0 && owners.every((owner) => unconfirmed.has(owner.userId))) {
+        counters.push({
+          userId: "ai:unconfirmed-accounts",
+          route: "ai/unconfirmed-pool",
+          limit: AI_LIMITS.unconfirmedPoolDailyCalls,
+          budget: "unconfirmed-accounts",
+          owner: spentOwner(owners[0]),
         });
       }
     }
@@ -208,7 +267,7 @@ export async function checkWorkspaceAiQuota(workspaceId: string): Promise<AiQuot
   }
 
   const spent = await firstSpentBudget(counters, Date.now());
-  if (spent) return spent;
+  if (spent) return await toldOfSpentPool(spent);
 
   for (const counter of counters) {
     const result = await checkRateLimit({
@@ -218,9 +277,24 @@ export async function checkWorkspaceAiQuota(workspaceId: string): Promise<AiQuot
       windowMs: WORKSPACE_QUOTA_WINDOW_MS,
       failClosed: true,
     });
-    if (!result.allowed) return { ...result, ...refusalFor(counter, result.retryAfterSeconds) };
+    if (!result.allowed) return await toldOfSpentPool({ ...result, ...refusalFor(counter, result.retryAfterSeconds) });
   }
   return { allowed: true };
+}
+
+/**
+ * R85-A: a refusal by the unconfirmed accounts' pool tells the operator (at
+ * most once an hour, notifyOperatorAfterResponse): many unconfirmed accounts
+ * using AI at once may be abuse. Never throws.
+ */
+async function toldOfSpentPool(result: AiQuotaResult): Promise<AiQuotaResult> {
+  if (result.budget === "unconfirmed-accounts" && !result.unavailable) {
+    await notifyOperatorAfterResponse("ai-new-pool", "Unconfirmed accounts used up today's shared AI limit", [
+      `Accounts whose email address is not confirmed have made ${AI_LIMITS.unconfirmedPoolDailyCalls} AI calls today together; their AI is refused until 00:00 UTC.`,
+      "Many unconfirmed accounts using AI at once can be abuse: look at the newest accounts in /admin. The numbers are AI_LIMITS in app/src/lib/aiGuards.ts.",
+    ]);
+  }
+  return result;
 }
 
 /**
@@ -246,6 +320,10 @@ function aiLimitResetsText(retryAfterSeconds: number | undefined): string {
  * told the owner is spent.
  */
 function aiLimitReason(budget: AiBudget, spentOwner: AiSpentOwner | undefined, readerUserId: string | undefined): string {
+  if (budget === "unconfirmed-accounts") return unconfirmedPoolReason(spentOwner, readerUserId);
+  if (budget === "owner" && spentOwner?.unconfirmedOwnerIds?.includes(spentOwner.userId)) {
+    return unconfirmedOwnerReason(spentOwner, readerUserId);
+  }
   if (budget !== "owner") return "This workspace has reached today's AI limit.";
   if (spentOwner && readerUserId === spentOwner.userId) {
     return "You have reached today's AI limit across the workspaces you own.";
@@ -256,6 +334,28 @@ function aiLimitReason(budget: AiBudget, spentOwner: AiSpentOwner | undefined, r
     return `${name}, an owner of this workspace, has reached today's AI limit across the workspaces they own.`;
   }
   return "This workspace's owner has reached today's AI limit across all the workspaces they own.";
+}
+
+/** R85-A: what an unconfirmed owner can do to use more AI today. */
+const CONFIRM_FOR_MORE_AI = "Confirm your email address to use more AI today.";
+
+/** R85-A: an unconfirmed owner's budget (AI_LIMITS.unconfirmedOwnerDailyCalls) is spent. */
+function unconfirmedOwnerReason(spentOwner: AiSpentOwner, readerUserId: string | undefined): string {
+  const limit = `today's AI limit for an account whose email address is not confirmed (${AI_LIMITS.unconfirmedOwnerDailyCalls})`;
+  if (readerUserId === spentOwner.userId) return `You have reached ${limit}. ${CONFIRM_FOR_MORE_AI}`;
+  const readerIsOwner = readerUserId !== undefined && spentOwner.ownerUserIds.includes(readerUserId);
+  const who =
+    spentOwner.ownerUserIds.length > 1
+      ? `${personLabel(spentOwner, readerIsOwner)}, an owner of this workspace,`
+      : "This workspace's owner";
+  return `${who} has reached ${limit}. Once they confirm their email address, more AI is available today.`;
+}
+
+/** R85-A: the unconfirmed accounts' shared pool is spent; an unconfirmed owner reading it is told the step. */
+function unconfirmedPoolReason(spentOwner: AiSpentOwner | undefined, readerUserId: string | undefined): string {
+  const pool = `${PRODUCT_NAME} has reached today's AI limit shared by accounts whose email address is not confirmed.`;
+  const readerUnconfirmed = readerUserId !== undefined && spentOwner?.unconfirmedOwnerIds?.includes(readerUserId);
+  return readerUnconfirmed ? `${pool} ${CONFIRM_FOR_MORE_AI}` : pool;
 }
 
 /** `429 { code: "AI_WORKSPACE_DAILY_LIMIT", budget, error, retryAfterSeconds }` + `Retry-After`. */

@@ -9,6 +9,7 @@ const {
   checkStorageLimitMock,
   consumeDayBytesMock,
   releaseDayBytesMock,
+  dayAllowanceMock,
 } = vi.hoisted(() => ({
   getWorkspaceContextMock: vi.fn(),
   checkRateLimitMock: vi.fn(),
@@ -16,6 +17,7 @@ const {
   checkStorageLimitMock: vi.fn(),
   consumeDayBytesMock: vi.fn(),
   releaseDayBytesMock: vi.fn(),
+  dayAllowanceMock: vi.fn(),
 }));
 
 /**
@@ -47,6 +49,7 @@ vi.mock("./uploadBudget", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./uploadBudget")>()),
   consumeUploadDayBytes: consumeDayBytesMock,
   releaseUploadDayBytes: releaseDayBytesMock,
+  uploadDayAllowance: dayAllowanceMock,
 }));
 
 import { COVER_ADDRESS_REFUSED_MESSAGE } from "@/lib/coverBlobPath";
@@ -113,6 +116,8 @@ beforeEach(() => {
   consumeDayBytesMock.mockResolvedValue({ allowed: true });
   refusalRows.clear();
   releaseDayBytesMock.mockResolvedValue(undefined);
+  dayAllowanceMock.mockReset();
+  dayAllowanceMock.mockResolvedValue({ limitBytes: 20 * 1024 * MB, unconfirmed: false });
 });
 
 describe("POST /api/upload — storage limit (usage limits)", () => {
@@ -280,7 +285,7 @@ describe("POST /api/upload — declared size and the day's bytes", () => {
 
     expect(res.status).toBe(200);
     expect(captured.options?.maximumSizeInBytes).toBe(2 * MB);
-    expect(consumeDayBytesMock).toHaveBeenCalledWith("user-1", 2 * MB);
+    expect(consumeDayBytesMock).toHaveBeenCalledWith("user-1", 2 * MB, expect.any(Number), 20 * 1024 * MB);
     expect(releaseDayBytesMock).not.toHaveBeenCalled();
   });
 
@@ -464,6 +469,21 @@ describe("a refused upload's sentence reaches the person", () => {
     checkStorageLimitMock.mockResolvedValue({ error: FULL, code: "WORKSPACE_STORAGE_FULL" });
     expect((await tokenWith({ pathname: SIGNED_IN_KEY, clientPayload: SIZE_PAYLOAD, multipart: false })).status).toBe(403);
     await expect(shown()).resolves.toBe(FULL);
+  });
+
+  // R85-A: an unconfirmed account has 1 GB a day; the sentence says what lets it upload more.
+  it("an unconfirmed account past its 1 GB: the answer and the page say to confirm the email", async () => {
+    const sentence =
+      "An account whose email address is not confirmed can upload 1 GB a day, and this file would take you past it. Confirm your email address to upload more today.";
+    dayAllowanceMock.mockResolvedValue({ limitBytes: 1024 * MB, unconfirmed: true });
+    consumeDayBytesMock.mockResolvedValue({ allowed: false, retryAfterSeconds: 32_400, leftBytes: 0 });
+    const res = await tokenWith({ pathname: SIGNED_IN_KEY, clientPayload: SIZE_PAYLOAD, multipart: false });
+    expect(res.status).toBe(429);
+    await expect(res.json()).resolves.toEqual({ error: sentence, retryAfterSeconds: 32_400 });
+    expect(consumeDayBytesMock).toHaveBeenCalledWith("user-1", 2 * MB, expect.any(Number), 1024 * MB);
+    expect(dayAllowanceMock).toHaveBeenCalledWith(expect.objectContaining({ id: "user-1" }), "ws-1");
+    await expect(shown()).resolves.toBe(sentence);
+    expect(handleUploadMock).not.toHaveBeenCalled();
   });
 
   it("a byte counter that cannot be reached says to try again shortly, not that the day is used up", async () => {

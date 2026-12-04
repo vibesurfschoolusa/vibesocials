@@ -308,3 +308,45 @@ describe("POST /api/auth/change-email", () => {
     ]);
   });
 });
+
+// R85-A: one network making accounts and changing each one's email could send
+// a stranger's address link after link; the network is counted too.
+describe("POST /api/auth/change-email: per network", () => {
+  function fromNetwork(body: unknown, ip: string): Request {
+    return new Request("http://localhost/api/auth/change-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-forwarded-for": `${ip}, 10.0.0.1` },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it("also counts the caller's network: 10 an hour, failing closed", async () => {
+    await POST(fromNetwork(GOOD, "203.0.113.9"));
+    expect(checkRateLimitMock).toHaveBeenCalledWith({
+      userId: "ip:203.0.113.9",
+      route: "auth/change-email-ip",
+      limit: 10,
+      windowMs: 60 * 60 * 1000,
+      failClosed: true,
+    });
+  });
+
+  it("a network at its limit gets 429 and no email", async () => {
+    checkRateLimitMock.mockImplementation(async ({ userId }: { userId: string }) =>
+      userId.startsWith("ip:") ? { allowed: false, retryAfterSeconds: 1200 } : { allowed: true },
+    );
+    const response = await POST(fromNetwork(GOOD, "203.0.113.9"));
+    expect(response.status).toBe(429);
+    expect(requestCreateMock).not.toHaveBeenCalled();
+    expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+  });
+
+  it("a network limit whose store can't answer is refused as unchecked", async () => {
+    checkRateLimitMock.mockImplementation(async ({ userId }: { userId: string }) =>
+      userId.startsWith("ip:") ? { allowed: false, retryAfterSeconds: 60, unavailable: true } : { allowed: true },
+    );
+    const response = await POST(fromNetwork(GOOD, "203.0.113.9"));
+    expect(response.status).toBe(503);
+    expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+  });
+});

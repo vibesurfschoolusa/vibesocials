@@ -1,8 +1,8 @@
 import type { AccountTokenType } from "@prisma/client";
 
 /**
- * Test support only: an in-memory AccountToken table that answers the two
- * calls lib/accountToken.ts makes, so tests can check which links still work
+ * Test support only: an in-memory AccountToken table that answers the
+ * calls lib/accountToken.ts makes (create, deleteMany, count), so tests can check which links still work
  * after a send rather than which calls were made. Each create gets a later
  * createdAt than the one before, as the database default would.
  */
@@ -22,6 +22,8 @@ type Where = {
   type?: AccountTokenType;
   usedAt?: null;
   createdAt?: { lt: Date };
+  expiresAt?: { gt: Date };
+  tokenHash?: { not: string };
 };
 
 function matches(row: FakeTokenRow, where: Where): boolean {
@@ -30,6 +32,8 @@ function matches(row: FakeTokenRow, where: Where): boolean {
   if (where.type !== undefined && row.type !== where.type) return false;
   if (where.usedAt === null && row.usedAt !== null) return false;
   if (where.createdAt && !(row.createdAt.getTime() < where.createdAt.lt.getTime())) return false;
+  if (where.expiresAt && !(row.expiresAt.getTime() > where.expiresAt.gt.getTime())) return false;
+  if (where.tokenHash && row.tokenHash === where.tokenHash.not) return false;
   return true;
 }
 
@@ -47,6 +51,9 @@ export function makeFakeAccountTokenStore(start = new Date("2026-11-20T00:00:00.
       };
       rows.push(row);
       return { ...row };
+    },
+    async count(args: { where: Where }) {
+      return rows.filter((row) => matches(row, args.where)).length;
     },
     async deleteMany(args: { where: Where }) {
       let count = 0;
@@ -73,6 +80,7 @@ export function makeFakeAccountTokenStore(start = new Date("2026-11-20T00:00:00.
       });
     },
     hashes: () => rows.map((row) => row.tokenHash),
-    db: { accountToken } as unknown as import("./accountToken").PrismaClientLike2,
+    db: { accountToken } as unknown as import("./accountToken").PrismaClientLike2 &
+      Parameters<typeof import("./accountToken").hasLiveAccountToken>[0],
   };
 }

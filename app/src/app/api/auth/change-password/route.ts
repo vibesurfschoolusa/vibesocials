@@ -94,6 +94,7 @@ export async function POST(request: Request) {
   await deliverAccountEmail(
     user.email,
     buildPasswordChangedEmail({ baseUrl: process.env.NEXTAUTH_URL ?? "" }),
+    "notice",
   );
 
   return NextResponse.json({ ok: true }, { status: 200 });

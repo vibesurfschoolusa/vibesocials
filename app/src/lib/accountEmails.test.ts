@@ -17,10 +17,44 @@ vi.mock("resend", () => ({
   Resend: ResendMock,
 }));
 
-const { loggerErrorMock } = vi.hoisted(() => ({ loggerErrorMock: vi.fn() }));
+const { loggerErrorMock, loggerWarnMock } = vi.hoisted(() => ({ loggerErrorMock: vi.fn(), loggerWarnMock: vi.fn() }));
 vi.mock("@/lib/logger", () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: loggerErrorMock },
+  logger: { debug: vi.fn(), info: vi.fn(), warn: loggerWarnMock, error: loggerErrorMock },
 }));
+
+// R85-A: the daily caps count in the rate-limit store; an in-memory stand-in
+// with the store's rule (a use past `limit` is refused), so no database loads.
+const { consumeFixedWindowMock, counts, notifyOperatorMock } = vi.hoisted(() => {
+  const counts = new Map<string, number>();
+  const consumeFixedWindowMock = vi.fn(async ({ key, limit }: { key: string; limit: number }) => {
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    return count > limit ? { allowed: false, retryAfterSeconds: 60 } : { allowed: true };
+  });
+  return { consumeFixedWindowMock, counts, notifyOperatorMock: vi.fn(async () => {}) };
+});
+vi.mock("@/lib/rateLimit", () => ({ consumeFixedWindow: consumeFixedWindowMock }));
+
+// R85-A fix round 2: the 2-minute gap is a row holding when the gap ends.
+const { gapRows } = vi.hoisted(() => ({ gapRows: new Map<string, { key: string; count: number; expiresAt: Date }>() }));
+vi.mock("@/lib/db", () => ({
+  prisma: {
+    rateLimitEntry: {
+      updateMany: async ({ where, data }: { where: { key: string; expiresAt: { lte: Date } }; data: { count: number; expiresAt: Date } }) => {
+        const row = gapRows.get(where.key);
+        if (!row || row.expiresAt.getTime() > where.expiresAt.lte.getTime()) return { count: 0 };
+        gapRows.set(where.key, { ...row, ...data });
+        return { count: 1 };
+      },
+      create: async ({ data }: { data: { key: string; count: number; expiresAt: Date } }) => {
+        if (gapRows.has(data.key)) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+        gapRows.set(data.key, data);
+        return data;
+      },
+    },
+  },
+}));
+vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
 
 import {
   buildAccountDeletedEmail,
@@ -223,6 +257,7 @@ describe("deliverAccountEmail", () => {
     ResendMock.mockClear();
     loggerErrorMock.mockReset();
     sendMock.mockResolvedValue({ data: { id: "email_123" }, error: null });
+    counts.clear();
   });
 
   afterEach(() => {
@@ -234,7 +269,7 @@ describe("deliverAccountEmail", () => {
     vi.stubEnv("RESEND_API_KEY", "");
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    await expect(deliverAccountEmail("user@example.com", email)).resolves.toBe(false);
+    await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
 
     expect(ResendMock).not.toHaveBeenCalled();
     expect(sendMock).not.toHaveBeenCalled();
@@ -245,7 +280,7 @@ describe("deliverAccountEmail", () => {
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
     vi.stubEnv("NOTIFICATIONS_FROM", "");
 
-    await expect(deliverAccountEmail("user@example.com", email)).resolves.toBe(true);
+    await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(true);
 
     expect(ResendMock).toHaveBeenCalledWith("re_test_key");
     expect(sendMock).toHaveBeenCalledWith({
@@ -261,7 +296,7 @@ describe("deliverAccountEmail", () => {
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
     vi.stubEnv("NOTIFICATIONS_FROM", "Custom <custom@example.com>");
 
-    await deliverAccountEmail("user@example.com", email);
+    await deliverAccountEmail("user@example.com", email, "notice");
 
     expect(sendMock).toHaveBeenCalledWith(
       expect.objectContaining({ from: "Custom <custom@example.com>" }),
@@ -273,7 +308,7 @@ describe("deliverAccountEmail", () => {
     sendMock.mockRejectedValueOnce(new Error("network down"));
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(deliverAccountEmail("user@example.com", email)).resolves.toBe(false);
+    await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
 
     // R5 pages L1: the failure is logged without the recipient's address.
     const logged = JSON.stringify([consoleSpy.mock.calls, loggerErrorMock.mock.calls]);
@@ -291,7 +326,7 @@ describe("deliverAccountEmail", () => {
       headers: null,
     });
 
-    await expect(deliverAccountEmail("user@example.com", email)).resolves.toBe(false);
+    await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
 
     expect(loggerErrorMock).toHaveBeenCalledTimes(1);
     expect(loggerErrorMock).toHaveBeenCalledWith("[Account] Resend rejected account email", {
@@ -304,8 +339,178 @@ describe("deliverAccountEmail", () => {
   it("does not log an error for a successful send", async () => {
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
 
-    await expect(deliverAccountEmail("user@example.com", email)).resolves.toBe(true);
+    await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(true);
 
     expect(loggerErrorMock).not.toHaveBeenCalled();
+  });
+});
+
+// R85-A, fix round 1: caps by kind. A stranger must not flood an address, and
+// must never stop the account holder reaching their own account.
+describe("deliverAccountEmail: caps by kind", () => {
+  const email = { subject: "Hi", html: "<p>hi</p>", text: "hi" };
+  const START = new Date("2026-12-04T06:00:00.000Z");
+  const MINUTE = 60 * 1000;
+  const SERVICE_KEY = "account-emails:2026-12-04";
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(START);
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "");
+    counts.clear();
+    gapRows.clear();
+    consumeFixedWindowMock.mockClear();
+    notifyOperatorMock.mockClear();
+    sendMock.mockReset();
+    sendMock.mockResolvedValue({ data: { id: "email_123" }, error: null });
+    loggerWarnMock.mockReset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  /** One reset email every `gapMinutes`, from START. */
+  async function resets(times: number, gapMinutes: number, address = "ana@example.com"): Promise<boolean[]> {
+    const sent: boolean[] = [];
+    for (let i = 0; i < times; i += 1) {
+      vi.setSystemTime(new Date(START.getTime() + i * gapMinutes * MINUTE));
+      sent.push(await deliverAccountEmail(address, email, "password-reset"));
+    }
+    return sent;
+  }
+
+  it("password resets 2 minutes apart all go, 20 a UTC day to one address; the 21st does not", async () => {
+    const sent = await resets(21, 2);
+    expect(sent.slice(0, 20)).toEqual(Array(20).fill(true));
+    expect(sent[20]).toBe(false);
+    expect(sendMock).toHaveBeenCalledTimes(20);
+    // One line, never the address.
+    expect(loggerWarnMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(loggerWarnMock.mock.calls)).not.toMatch(/ana@example\.com/i);
+  });
+
+  it("a second password reset to one address within the same 2 minutes does not go, however the address is written", async () => {
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
+    vi.setSystemTime(new Date(START.getTime() + 30 * 1000));
+    await expect(deliverAccountEmail(" Ana@Example.com", email, "password-reset")).resolves.toBe(false);
+    await expect(deliverAccountEmail("bo@example.com", email, "password-reset")).resolves.toBe(true);
+    expect(sendMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("the 2-minute gap is a true gap: counted from the last reset, not from a clock window", async () => {
+    vi.setSystemTime(new Date("2026-12-04T06:01:59.000Z"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
+    vi.setSystemTime(new Date("2026-12-04T06:02:01.000Z"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(false);
+    vi.setSystemTime(new Date("2026-12-04T06:03:58.000Z"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(false);
+    vi.setSystemTime(new Date("2026-12-04T06:04:00.000Z"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
+    expect(sendMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("past the 20 a day, a reset still goes when the holder has no live reset link (the gap still applies)", async () => {
+    await resets(20, 2);
+    const at = (minutes: number) => vi.setSystemTime(new Date(START.getTime() + minutes * MINUTE));
+    at(40);
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => true })).resolves.toBe(false);
+    at(41);
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => false })).resolves.toBe(false);
+    at(42);
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => false })).resolves.toBe(true);
+    // Without a way to look, past the cap nothing goes.
+    at(44);
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(false);
+    // A look that fails sends nothing past the cap.
+    at(46);
+    await expect(
+      deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => Promise.reject(new Error("db down")) }),
+    ).resolves.toBe(false);
+    expect(sendMock).toHaveBeenCalledTimes(21);
+  });
+
+  it("the holder's own security notices always go, even after 30 resets to the address", async () => {
+    await resets(30, 2);
+    for (const notice of ["password changed", "email changed", "account deleted"]) {
+      await expect(deliverAccountEmail("ana@example.com", { ...email, subject: notice }, "notice")).resolves.toBe(true);
+    }
+    expect(sendMock).toHaveBeenLastCalledWith(expect.objectContaining({ subject: "account deleted" }));
+  });
+
+  it("sign-up verification: at most 3 a UTC day to one address", async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await expect(deliverAccountEmail("ana@example.com", email, "verify")).resolves.toBe(true);
+    }
+    await expect(deliverAccountEmail("ANA@example.com", email, "verify")).resolves.toBe(false);
+    await expect(deliverAccountEmail("bo@example.com", email, "verify")).resolves.toBe(true);
+    expect(sendMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("a change-email confirmation: at most 5 a UTC day to one new address", async () => {
+    for (let i = 0; i < 5; i += 1) {
+      await expect(deliverAccountEmail("new@example.com", email, "email-change")).resolves.toBe(true);
+    }
+    await expect(deliverAccountEmail("new@example.com", email, "email-change")).resolves.toBe(false);
+    expect(sendMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("the service's daily cap counts resets, verifications and change confirmations, never notices", async () => {
+    vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "3");
+    await expect(deliverAccountEmail("a@example.com", email, "password-reset")).resolves.toBe(true);
+    await expect(deliverAccountEmail("b@example.com", email, "verify")).resolves.toBe(true);
+    await expect(deliverAccountEmail("c@example.com", email, "notice")).resolves.toBe(true);
+    await expect(deliverAccountEmail("d@example.com", email, "email-change")).resolves.toBe(true);
+    expect(counts.get(SERVICE_KEY)).toBe(3);
+    // Full: the counted kinds stop and the operator is told; notices still go.
+    await expect(deliverAccountEmail("e@example.com", email, "verify")).resolves.toBe(false);
+    await expect(deliverAccountEmail("f@example.com", email, "notice")).resolves.toBe(true);
+    expect(sendMock).toHaveBeenCalledTimes(5);
+    expect(notifyOperatorMock).toHaveBeenCalledWith("email-cap", expect.any(String), expect.any(Array));
+    expect(JSON.stringify(notifyOperatorMock.mock.calls)).not.toContain("@example.com");
+    expect(consumeFixedWindowMock).toHaveBeenCalledWith({
+      key: SERVICE_KEY,
+      limit: 3,
+      resetAt: new Date("2026-12-05T00:00:00.000Z"),
+    });
+  });
+
+  it("the service cap is 80 a day when LIMIT_ACCOUNT_EMAILS_PER_DAY is unset (below Resend's free 100)", async () => {
+    await deliverAccountEmail("ana@example.com", email, "verify");
+    expect(consumeFixedWindowMock).toHaveBeenCalledWith(expect.objectContaining({ key: SERVICE_KEY, limit: 80 }));
+  });
+
+  it("tells the caller why an email was skipped", async () => {
+    const reasons: string[] = [];
+    const onSkipped = (reason: string) => reasons.push(reason);
+    for (let i = 0; i < 4; i += 1) await deliverAccountEmail("ana@example.com", email, "verify", { onSkipped });
+    await deliverAccountEmail("ana@example.com", email, "password-reset", { onSkipped });
+    await deliverAccountEmail("ana@example.com", email, "password-reset", { onSkipped });
+    vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "0");
+    await deliverAccountEmail("bo@example.com", email, "verify", { onSkipped });
+    expect(reasons).toEqual(["recipient-day", "gap", "service-day"]);
+  });
+
+  it("an email its recipient's cap stops does not count in the service's day", async () => {
+    for (let i = 0; i < 5; i += 1) await deliverAccountEmail("ana@example.com", email, "verify");
+    expect(counts.get(SERVICE_KEY)).toBe(3);
+  });
+
+  it("a gap store that fails lets the reset go (fails open)", async () => {
+    const { prisma } = await import("@/lib/db");
+    const spy = vi.spyOn(prisma.rateLimitEntry, "updateMany").mockRejectedValueOnce(new Error("db down"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
+    spy.mockRestore();
+  });
+
+  it("the counters fail open (no failClosed): a store that can't count lets the email go", async () => {
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
+    expect(consumeFixedWindowMock).toHaveBeenCalledTimes(2);
+    expect(gapRows.size).toBe(1);
+    for (const [options] of consumeFixedWindowMock.mock.calls) {
+      expect(options).not.toHaveProperty("failClosed", true);
+    }
   });
 });

@@ -1,7 +1,12 @@
 import { Resend } from "resend";
 
+import { prisma } from "@/lib/db";
+import { normalizeEmail } from "@/lib/email";
 import { logger } from "@/lib/logger";
+import { consumeFixedWindow } from "@/lib/rateLimit";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
+import { accountEmailsPerDay, utcDayKey, utcDayRange } from "@/lib/usageLimits";
+import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
 
 /**
  * Account lifecycle (scale-readiness spec §A) — password-reset and
@@ -204,6 +209,133 @@ export function buildAccountDeletedEmail(): AccountEmail {
 }
 
 /**
+ * R85-A: what an account email is, which decides its caps. The aim is that a
+ * stranger can't flood an address, and never that the account holder can't
+ * reach their own account.
+ *  - "notice": about something the signed-in holder did to their own account
+ *    (password changed, email changed to the old address, account deleted, the
+ *    undo's reset link). Never capped and never counted.
+ *  - "password-reset": one per address per 2 minutes, 20 a UTC day (and the
+ *    route's own per-address and per-network limits). Past the 20 one still
+ *    goes when the holder has no live reset link (fix round 2), so a flood
+ *    never leaves them without a working link for longer than one lifetime.
+ *  - "verify": sign-up verification and resend, 3 a UTC day per address (a
+ *    stranger can register with someone else's address).
+ *  - "email-change": the confirmation link to a new address, 5 a UTC day.
+ * Every kind but "notice" also counts in the service's day, accountEmailsPerDay().
+ */
+export type AccountEmailKind = "notice" | "password-reset" | "verify" | "email-change";
+
+/** R85-A: the account emails of each capped kind one address may be sent in a UTC day. */
+export const ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY: Record<Exclude<AccountEmailKind, "notice">, number> = {
+  "password-reset": 20,
+  verify: 3,
+  "email-change": 5,
+};
+
+/** R85-A: the shortest gap between two password-reset emails to one address. */
+export const PASSWORD_RESET_GAP_MS = 2 * 60 * 1000;
+
+/** R85-A: what the caller can tell deliverAccountEmail. */
+export type DeliverAccountEmailOptions = {
+  /** password-reset: whether the holder has an unused, unexpired reset link besides this one. */
+  hasLiveResetLink?: () => Promise<boolean>;
+  /**
+   * Called when a cap stopped the email: the 2-minute reset gap, the address's
+   * day for this kind, or the service's day. A route whose answer depends on
+   * which (resend-verification) reads it; the others need not.
+   */
+  onSkipped?: (reason: AccountEmailSkipReason) => void;
+};
+
+/** R85-A: which cap stopped an account email. */
+export type AccountEmailSkipReason = "gap" | "recipient-day" | "service-day";
+
+/**
+ * R85-A fix round 2: a true 2-minute gap. One row per address holds when its
+ * gap ends; a request claims it only when that moment has passed (one
+ * conditional update, or a create when there is no row; a unique clash means
+ * another request holds it). A store that fails lets the email go.
+ */
+async function claimResetGap(address: string, now: Date): Promise<boolean> {
+  const key = `email-gap:password-reset:${address}`;
+  const expiresAt = new Date(now.getTime() + PASSWORD_RESET_GAP_MS);
+  try {
+    const claimed = await prisma.rateLimitEntry.updateMany({
+      where: { key, expiresAt: { lte: now } },
+      data: { count: 1, expiresAt },
+    });
+    if (claimed.count > 0) return true;
+    await prisma.rateLimitEntry.create({ data: { key, count: 1, expiresAt } });
+    return true;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "P2002") return false;
+    console.error("[Account] Reset gap store error, failing open", error);
+    return true;
+  }
+}
+
+/** R85-A fix round 2: past the day's resets, whether the holder has no live link (a failed look counts as live). */
+async function holderHasNoLiveResetLink(options: DeliverAccountEmailOptions): Promise<boolean> {
+  if (!options.hasLiveResetLink) return false;
+  try {
+    return !(await options.hasLiveResetLink());
+  } catch (error) {
+    logger.warn("[Account] Couldn't tell whether a reset link is live; past the day's resets nothing goes", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+/**
+ * R85-A: whether one more capped account email may go now. The recipient's
+ * limits are checked first, so a flooded address spends none of the service's
+ * day. A store that can't count lets the email go, as the product limits do.
+ */
+async function accountEmailAllowed(
+  to: string,
+  kind: Exclude<AccountEmailKind, "notice">,
+  options: DeliverAccountEmailOptions,
+): Promise<boolean> {
+  const now = new Date();
+  const day = utcDayKey(now);
+  const resetAt = utcDayRange(now).end;
+  const address = normalizeEmail(to);
+  if (kind === "password-reset") {
+    if (!(await claimResetGap(address, now))) {
+      logger.warn("[Account] Account email skipped: one went to this address within 2 minutes", { kind });
+      options.onSkipped?.("gap");
+      return false;
+    }
+  }
+  const recipient = await consumeFixedWindow({
+    key: `email-to:${kind}:${address}:${day}`,
+    limit: ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY[kind],
+    resetAt,
+  });
+  const pastCapButNoLiveLink = !recipient.allowed && kind === "password-reset" && (await holderHasNoLiveResetLink(options));
+  if (!recipient.allowed && !pastCapButNoLiveLink) {
+    logger.warn("[Account] Account email skipped: this address has had today's emails of this kind", { kind });
+    options.onSkipped?.("recipient-day");
+    return false;
+  }
+  const serviceLimit = accountEmailsPerDay();
+  const service = await consumeFixedWindow({ key: `account-emails:${day}`, limit: serviceLimit, resetAt });
+  if (!service.allowed) {
+    logger.warn("[Account] Account email skipped: the service has sent today's account emails", { kind, limit: serviceLimit });
+    options.onSkipped?.("service-day");
+    await notifyOperatorAfterResponse("email-cap", "Account emails stopped for today", [
+      `Vibe Socials has sent ${serviceLimit} account emails today (UTC): sign-up verifications, password resets and email-change confirmations.`,
+      "Those are skipped until 00:00 UTC. Security notices to account holders, post results, approvals and digests still go.",
+      "Many sign-ups at once can be abuse: look at the newest accounts in /admin. To allow more, raise LIMIT_ACCOUNT_EMAILS_PER_DAY within Resend's daily quota.",
+    ]);
+    return false;
+  }
+  return true;
+}
+
+/**
  * Fail-safe account-email transport over Resend. Fully env-gated: with no
  * `RESEND_API_KEY` set (the default today) this is a complete no-op that
  * constructs no client and makes no network call, returning `false`. Every
@@ -213,7 +345,12 @@ export function buildAccountDeletedEmail(): AccountEmail {
  * callers can log/observe delivery without ever branching their user-facing
  * response on it (SEC-1: no existence oracle).
  */
-export async function deliverAccountEmail(to: string, email: AccountEmail): Promise<boolean> {
+export async function deliverAccountEmail(
+  to: string,
+  email: AccountEmail,
+  kind: AccountEmailKind,
+  options: DeliverAccountEmailOptions = {},
+): Promise<boolean> {
   const apiKey = process.env.RESEND_API_KEY;
 
   if (!apiKey) {
@@ -222,6 +359,8 @@ export async function deliverAccountEmail(to: string, email: AccountEmail): Prom
     );
     return false;
   }
+
+  if (kind !== "notice" && !(await accountEmailAllowed(to, kind, options))) return false;
 
   const from = process.env.NOTIFICATIONS_FROM || DEFAULT_FROM;
 

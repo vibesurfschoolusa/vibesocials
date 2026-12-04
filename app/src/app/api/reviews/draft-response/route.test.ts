@@ -24,7 +24,7 @@ vi.mock("@/lib/workspaceStatus", () => ({ accessBlockResponse: (context: unknown
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 // R5-security M1: the owner budget reads the workspace's owners.
 // aiGuards reads the AI counters before spending any (R6-security L3).
-vi.mock("@/lib/db", () => ({ prisma: { workspaceMember: { findMany: memberFindManyMock }, rateLimitEntry: { findMany: async () => [] } } }));
+vi.mock("@/lib/db", () => ({ prisma: { workspaceMember: { findMany: memberFindManyMock }, workspace: { findUnique: async () => null }, rateLimitEntry: { findMany: async () => [] } } }));
 
 import { aiInputTooLongMessage } from "@/lib/aiGuards";
 
@@ -68,7 +68,7 @@ function sentBody(): Record<string, unknown> {
 
 beforeEach(() => {
   memberFindManyMock.mockReset();
-  memberFindManyMock.mockResolvedValue([{ userId: "owner-1", user: { email: "owner@example.com", emailVerifiedAt: null } }]);
+  memberFindManyMock.mockResolvedValue([{ userId: "owner-1", user: { email: "owner@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z"), createdAt: new Date("2026-10-01T00:00:00Z") } }]);
   vi.clearAllMocks();
   vi.stubEnv("XAI_API_KEY", "xai-key");
   vi.stubEnv("OPENAI_API_KEY", "");
@@ -240,8 +240,8 @@ describe("POST /api/reviews/draft-response", () => {
     // R56 pages-a-4 L3: the signed-in person is the owner whose budget is spent.
     it("tells the signed-in owner it is their own AI budget that is spent", async () => {
       memberFindManyMock.mockResolvedValue([
-        { userId: "user-1", user: { email: "owner@example.com", emailVerifiedAt: null, name: "Owner" } },
-        { userId: "owner-2", user: { email: "two@example.com", emailVerifiedAt: null, name: "Second Owner" } },
+        { userId: "user-1", user: { email: "owner@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z"), createdAt: new Date("2026-10-01T00:00:00Z"), name: "Owner" } },
+        { userId: "owner-2", user: { email: "two@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z"), createdAt: new Date("2026-10-01T00:00:00Z"), name: "Second Owner" } },
       ]);
       checkRateLimitMock.mockImplementation(async (opts: { userId: string }) =>
         opts.userId === "ai:owner:user-1" ? { allowed: false, retryAfterSeconds: 60 } : { allowed: true },

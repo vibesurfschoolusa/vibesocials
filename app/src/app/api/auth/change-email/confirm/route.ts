@@ -169,6 +169,7 @@ export async function POST(request: Request) {
           rawUndoToken: undo.raw,
           baseUrl: process.env.NEXTAUTH_URL ?? "",
         }),
+        "notice",
       );
     }
     // After the answer is sent, never on its path: Stripe can be slow or

@@ -52,6 +52,21 @@ function envLimit(env: Record<string, string | undefined>, name: string): number
   return Number.isSafeInteger(value) ? value : null;
 }
 
+/**
+ * R85-A: the capped account emails (sign-up verifications, password resets and
+ * email-change confirmations; never the holder's security notices) the whole
+ * service sends in a UTC day. Resend's free plan allows 100 emails a day for
+ * ALL email together (these, post results, approvals, digests, operator
+ * notices), so this brake must engage before Resend's own limit does: 80 leaves
+ * 20 for the rest. On a paid Resend plan, raise LIMIT_ACCOUNT_EMAILS_PER_DAY.
+ */
+export const DEFAULT_ACCOUNT_EMAILS_PER_DAY = 80;
+
+/** LIMIT_ACCOUNT_EMAILS_PER_DAY when it is a valid number (zero is a limit), else the default. */
+export function accountEmailsPerDay(env: Record<string, string | undefined> = process.env): number {
+  return envLimit(env, "LIMIT_ACCOUNT_EMAILS_PER_DAY") ?? DEFAULT_ACCOUNT_EMAILS_PER_DAY;
+}
+
 function pick(
   column: number | null | undefined,
   fromPlan: number | null,

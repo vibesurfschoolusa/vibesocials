@@ -34,7 +34,9 @@ export type OperatorNoticeKind =
   | "ai-provider"
   | "x-access"
   | "platform-api"
-  | "self-check";
+  | "self-check"
+  | "email-cap"
+  | "ai-new-pool";
 
 const NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 

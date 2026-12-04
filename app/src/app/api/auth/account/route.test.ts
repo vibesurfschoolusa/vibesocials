@@ -487,6 +487,7 @@ describe("DELETE /api/auth/account", () => {
     expect(m.deliverAccountEmail).toHaveBeenCalledWith(
       "me@example.com",
       expect.objectContaining({ subject: "Your Vibe Socials account was deleted" }),
+      "notice",
     );
   });
 

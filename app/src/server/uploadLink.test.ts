@@ -51,8 +51,8 @@ beforeEach(() => {
 
   consumeFixedWindowMock.mockResolvedValue({ allowed: true });
   memberFindManyMock.mockResolvedValue([
-    { user: { id: "owner-1", email: "a@example.com" } },
-    { user: { id: "owner-2", email: "b@example.com" } },
+    { user: { id: "owner-1", email: "a@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z") } },
+    { user: { id: "owner-2", email: "b@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z") } },
   ]);
   sendEmailMock.mockResolvedValue(true);
   process.env.NEXTAUTH_URL = "https://app.example";
@@ -148,6 +148,24 @@ describe("notifyOwnersOfClientUpload", () => {
     expect(params.html).toContain('href="https://app.example/go?w=ws-1&amp;to=%2Fmedia"');
     // An email went: the hour's claim is kept.
     expect(releaseMock).not.toHaveBeenCalled();
+  });
+
+  // R85-A: an unconfirmed address may be a stranger's, typed at sign-up; the
+  // owner reads the files in Media instead.
+  it("emails only the owners whose email address is confirmed", async () => {
+    memberFindManyMock.mockResolvedValue([
+      { user: { id: "owner-1", email: "a@example.com", emailVerifiedAt: null } },
+      { user: { id: "owner-2", email: "b@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z") } },
+    ]);
+    await notifyOwnersOfClientUpload(args);
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+    expect(sendEmailMock).toHaveBeenCalledWith(expect.objectContaining({ to: "b@example.com" }), expect.anything());
+  });
+
+  it("sends nothing when no owner has confirmed their email address", async () => {
+    memberFindManyMock.mockResolvedValue([{ user: { id: "owner-1", email: "a@example.com", emailVerifiedAt: null } }]);
+    await notifyOwnersOfClientUpload(args);
+    expect(sendEmailMock).not.toHaveBeenCalled();
   });
 
   // R39 client-journey L2: the hour is let go when no email went, through sendOncePer.

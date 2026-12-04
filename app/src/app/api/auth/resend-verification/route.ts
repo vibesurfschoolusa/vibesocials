@@ -25,10 +25,15 @@ import { signedOutResponse } from "@/lib/signedOutResponse";
  */
 
 const RATE_LIMIT = { route: "auth/resend-verify", limit: 3, windowMs: 15 * 60 * 1000 } as const;
+/** R85-A: one network making account after account can't resend without end. */
+const IP_RATE_LIMIT = { route: "auth/resend-verify-ip", limit: 10, windowMs: 60 * 60 * 1000 } as const;
 
 const SEND_FAILED = "We couldn't send the verification email just now. Please try again in a few minutes.";
+/** R85-A fix round 3: the address's 3 a day are used; a retry fails until 00:00 UTC. */
+const ADDRESS_DAY_USED =
+  "We've sent the most confirmation emails we can to this address today. Use the newest one in your inbox, or try again after midnight UTC. If the address is wrong, change it in Settings.";
 
-export async function POST() {
+export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) {
     return signedOutResponse();
@@ -39,6 +44,11 @@ export async function POST() {
   const rateLimit = await checkRateLimit({ userId: user.id, ...RATE_LIMIT });
   if (!rateLimit.allowed) {
     return tooManyTriesResponse(rateLimit);
+  }
+  const ip = (request.headers.get("x-forwarded-for") ?? "unknown").split(",")[0].trim() || "unknown";
+  const ipLimit = await checkRateLimit({ userId: `ip:${ip}`, ...IP_RATE_LIMIT });
+  if (!ipLimit.allowed) {
+    return tooManyTriesResponse(ipLimit);
   }
 
   // Nothing to do — and telling the user so is not an oracle (it's their own
@@ -60,12 +70,18 @@ export async function POST() {
     // inbox working (R56 new-customer L1). deliverAccountEmail never throws;
     // false means the email service did not take the email (R5 new-customer
     // L2), so the person must not read "sent".
+    let addressDayUsed = false;
     const delivered = await issueAccountToken(prisma, user.id, "email_verify", (rawToken) =>
       deliverAccountEmail(
         user.email,
         buildVerifyEmail({ to: user.email, rawToken, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
+        "verify",
+        { onSkipped: (reason) => (addressDayUsed = reason === "recipient-day") },
       ),
     );
+    if (!delivered && addressDayUsed) {
+      return NextResponse.json({ error: ADDRESS_DAY_USED }, { status: 429 });
+    }
     if (!delivered) {
       return NextResponse.json({ error: SEND_FAILED }, { status: 502 });
     }

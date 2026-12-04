@@ -1,6 +1,10 @@
+import { BILLING_FIELDS_SELECT } from "@/lib/billing";
 import { prisma } from "@/lib/db";
+import { logger } from "@/lib/logger";
 import { MAX_MEDIA_BYTES } from "@/lib/mediaInput";
+import { isOperatorUser } from "@/lib/operator";
 import type { RateLimitResult } from "@/lib/rateLimit";
+import { serviceCapApplies } from "@/server/usage/usageLog";
 
 import { UPLOAD_DAY_LIMIT_MESSAGE, UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, type UploadRefusalReason } from "./uploadRefusal";
 
@@ -13,6 +17,13 @@ import { UPLOAD_DAY_LIMIT_MESSAGE, UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, type UploadR
  */
 export const UPLOAD_BYTES_PER_DAY = 20 * 1024 * 1024 * 1024;
 
+/**
+ * R85-A: the bytes a day of an account whose email is not confirmed, so a
+ * throwaway sign-up can't park 20 GB a day in the Blob store. Fix round 3: a
+ * confirmed account has the full day from its first day.
+ */
+export const UNCONFIRMED_UPLOAD_BYTES_PER_DAY = 1024 * 1024 * 1024;
+
 /** A page that sends no size was opened before sizes were sent: it needs a reload. */
 export const UPLOAD_SIZE_MISSING_MESSAGE = UPLOAD_PAGE_OUT_OF_DATE_MESSAGE;
 export const UPLOAD_EMPTY_MESSAGE = "This file is empty.";
@@ -23,7 +34,7 @@ export const UPLOAD_COUNTER_UNAVAILABLE_MESSAGE = "Uploads aren't available righ
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The row's count is a 32-bit Int, so bytes are counted in KiB (20 GB fits easily). */
-const LIMIT_KIB = UPLOAD_BYTES_PER_DAY / 1024;
+const KIB = 1024;
 
 function dayKey(userId: string, now: number): { key: string; resetAt: Date } {
   const bucket = Math.floor(now / DAY_MS);
@@ -54,6 +65,37 @@ export function declaredUploadSize(
 }
 
 /**
+ * R85-A: the person's bytes a day here: while their email is not confirmed,
+ * UNCONFIRMED_UPLOAD_BYTES_PER_DAY in a workspace the post pools count; in the
+ * operator's, a grandfathered or a paying one (serviceCapApplies) the full
+ * day. A workspace that can't be read leaves the smaller day.
+ */
+export async function uploadDayAllowance(
+  user: { email: string; emailVerifiedAt: Date | null },
+  workspaceId: string,
+  now: Date = new Date(),
+): Promise<{ limitBytes: number; unconfirmed: boolean }> {
+  const full = { limitBytes: UPLOAD_BYTES_PER_DAY, unconfirmed: false };
+  if (user.emailVerifiedAt) return full;
+  try {
+    const [owners, fields] = await Promise.all([
+      prisma.workspaceMember.findMany({
+        where: { workspaceId, role: "owner" },
+        select: { user: { select: { email: true, emailVerifiedAt: true } } },
+      }),
+      prisma.workspace.findUnique({ where: { id: workspaceId }, select: BILLING_FIELDS_SELECT }),
+    ]);
+    if (!serviceCapApplies(fields ?? {}, owners.some((owner) => isOperatorUser(owner.user)), now)) return full;
+  } catch (error) {
+    logger.warn("[upload] Couldn't read the workspace for an unconfirmed account's upload day; the smaller day applies", {
+      error: error instanceof Error ? error.message : String(error),
+      workspaceId,
+    });
+  }
+  return { limitBytes: UNCONFIRMED_UPLOAD_BYTES_PER_DAY, unconfirmed: true };
+}
+
+/**
  * Count `bytes` against the person's UTC day, as linkBytes.ts does for a link.
  * A refused file gives its share back, so a smaller one still fits, and
  * `leftBytes` says how much did (R62 pages-a-2 L1). Fails closed: each token
@@ -63,23 +105,25 @@ export async function consumeUploadDayBytes(
   userId: string,
   bytes: number,
   now: number = Date.now(),
+  limitBytes: number = UPLOAD_BYTES_PER_DAY,
 ): Promise<RateLimitResult & { unavailable?: true; leftBytes?: number }> {
   const { key, resetAt } = dayKey(userId, now);
   const kib = toKib(bytes);
+  const limitKib = limitBytes / KIB;
   try {
     const entry = await prisma.rateLimitEntry.upsert({
       where: { key },
       create: { key, count: kib, expiresAt: resetAt },
       update: { count: { increment: kib } },
     });
-    if (entry.count <= LIMIT_KIB) return { allowed: true };
+    if (entry.count <= limitKib) return { allowed: true };
     await prisma.rateLimitEntry
       .update({ where: { key }, data: { count: { decrement: kib } } })
       .catch((error: unknown) => console.error("[upload] Couldn't give back refused bytes (ignored)", error));
     return {
       allowed: false,
       retryAfterSeconds: Math.max(1, Math.ceil((resetAt.getTime() - now) / 1000)),
-      leftBytes: Math.max(0, LIMIT_KIB - (entry.count - kib)) * 1024,
+      leftBytes: Math.max(0, limitKib - (entry.count - kib)) * KIB,
     };
   } catch (error) {
     console.error("[upload] Byte counter store error, failing closed", error);

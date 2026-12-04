@@ -51,6 +51,10 @@ function pastDayLimitMessage(leftMb: number): string {
   return `${PAST_DAY_LIMIT} A file under ${leftMb} MB can still go today; the limit resets at midnight UTC.`;
 }
 
+/** R85-A: the refusal at an unconfirmed account's 1 GB day (uploadBudget.ts uploadDayAllowance). */
+export const UNCONFIRMED_DAY_LIMIT_MESSAGE =
+  "An account whose email address is not confirmed can upload 1 GB a day, and this file would take you past it. Confirm your email address to upload more today.";
+
 export type UploadRefusalReason =
   | "out-of-date"
   | "day-limit"
@@ -61,7 +65,8 @@ export type UploadRefusalReason =
   | "workspace-changed"
   | "workspace-missing"
   | "limit-unchecked"
-  | "rate-limited";
+  | "rate-limited"
+  | "unconfirmed-day-limit";
 
 const REASONS: Record<UploadRefusalReason, { number: number; error: string; code: string }> = {
   "out-of-date": { number: 1, error: UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, code: "UPLOAD_PAGE_OUT_OF_DATE" },
@@ -80,6 +85,8 @@ const REASONS: Record<UploadRefusalReason, { number: number; error: string; code
   // R44 new-customer L5: the upload token limit. Kept only until the limit's
   // window ends (`until`), and its sentence is built from the wait left then.
   "rate-limited": { number: 9, error: tooManyTriesSentence(undefined), code: "UPLOAD_RATE_LIMITED" },
+  // R85-A: an unconfirmed account's 1 GB day.
+  "unconfirmed-day-limit": { number: 11, error: UNCONFIRMED_DAY_LIMIT_MESSAGE, code: "UPLOAD_DAY_LIMIT" },
 };
 
 function refusalKey(userId: string): string {
