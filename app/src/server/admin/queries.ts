@@ -275,15 +275,15 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
 
   // R85-A's rule, as checkWorkspaceAiQuota and uploadDayAllowance apply it: an
   // unconfirmed owner gets the small day only where the post pools count.
-  const poolsCount = serviceCapApplies(
-    workspace,
-    workspace.members.some((member) => isOperatorUser(member.user)),
-    now,
-  );
+  // Where an operator owns the workspace, checkWorkspaceAiQuota keeps no
+  // per-person AI counter, so there is no per-person AI limit to show.
+  const operatorOwned = workspace.members.some((member) => isOperatorUser(member.user));
+  const poolsCount = serviceCapApplies(workspace, operatorOwned, now);
   const owners = workspace.members.map(({ user }) => ({
     id: user.id,
     email: user.email,
     smallAllowance: poolsCount && !user.emailVerifiedAt,
+    aiLimited: !operatorOwned,
   }));
 
   const [counts, usage, actions, failed, peopleUsage, connectionRows, memberRows] = await Promise.all([

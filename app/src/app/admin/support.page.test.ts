@@ -147,9 +147,30 @@ describe("the workspace page's usage per person today", () => {
       ],
     });
     expect(page).toContain("owner@example.com");
-    expect(page).toContain("AI calls: 12 of 400");
-    expect(page).toContain("Uploads: 3.0 GB of 20.0 GB");
+    // The counters run across workspaces; the limit is the one calls made here meet.
+    expect(page).toContain("AI calls today: 12 of 400 for calls made here (the count covers every workspace they own).");
+    expect(page).toContain(
+      "Uploads today: 3.0 GB of 20.0 GB for uploads made here (the count covers every workspace they upload to).",
+    );
     expect(page).not.toContain("Email not confirmed");
+  });
+
+  // R85 lead: checkWorkspaceAiQuota keeps no per-person AI counter where an operator owns the workspace.
+  it("says an operator's workspace has no per-person AI limit instead of a limit nobody meets", async () => {
+    const page = await workspacePage({
+      peopleUsage: [
+        {
+          email: "owner@example.com",
+          aiCalls: 0,
+          uploadBytes: 0,
+          aiLimit: null,
+          uploadLimitBytes: 20 * 1024 * 1024 * 1024,
+          smallAllowance: false,
+        },
+      ],
+    });
+    expect(page).toContain("AI calls made here have no per-person limit: an operator owns this workspace.");
+    expect(page).not.toContain("AI calls today:");
   });
 
   // R85 lead: an unconfirmed owner is stopped at the small allowance, so the
@@ -167,8 +188,8 @@ describe("the workspace page's usage per person today", () => {
         },
       ],
     });
-    expect(page).toContain("AI calls: 20 of 20");
-    expect(page).toContain("Uploads: 0.5 GB of 1.0 GB");
+    expect(page).toContain("AI calls today: 20 of 20 for calls made here");
+    expect(page).toContain("Uploads today: 0.5 GB of 1.0 GB for uploads made here");
     expect(page).toContain("Email not confirmed: the small daily allowance applies until they confirm it.");
   });
 

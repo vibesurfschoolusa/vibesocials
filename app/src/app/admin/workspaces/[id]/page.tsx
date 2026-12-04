@@ -219,9 +219,14 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
               {detail.peopleUsage.map((person) => (
                 <li key={person.email} className="py-2 first:pt-0 last:pb-0">
                   <p className="break-all text-foreground">{person.email}</p>
+                  {/* The counters run across workspaces; the limit is the one calls made here meet. */}
                   <p className="text-xs text-muted-foreground">
-                    AI calls: {person.aiCalls} of {person.aiLimit} (across the workspaces they own). Uploads:{" "}
-                    {formatStorageGb(person.uploadBytes)} of {formatStorageGb(person.uploadLimitBytes)}.
+                    {person.aiLimit === null
+                      ? "AI calls made here have no per-person limit: an operator owns this workspace."
+                      : `AI calls today: ${person.aiCalls} of ${person.aiLimit} for calls made here (the count covers every workspace they own).`}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {`Uploads today: ${formatStorageGb(person.uploadBytes)} of ${formatStorageGb(person.uploadLimitBytes)} for uploads made here (the count covers every workspace they upload to).`}
                   </p>
                   {person.smallAllowance && (
                     <p className="text-xs text-muted-foreground">

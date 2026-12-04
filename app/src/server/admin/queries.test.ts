@@ -512,6 +512,22 @@ describe("getAdminWorkspaceDetail people's usage today", () => {
   // R85 lead: the page shows the limit the app enforces here. An unconfirmed
   // owner gets the small allowance only where the post pools count, so not in
   // an exempt (or the operator's, or a paying) workspace.
+  // R85 lead: where an operator owns the workspace the AI budget keeps no per-person counter.
+  it("gives no per-person AI limit where an operator owns the workspace", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "a@example.com");
+    try {
+      stubDetail();
+      db.rateFindMany.mockResolvedValue([]);
+      const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+      expect(detail!.peopleUsage!.map((person) => [person.aiLimit, person.smallAllowance])).toEqual([
+        [null, false],
+        [null, false],
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("gives an unconfirmed owner of an exempt workspace the full limits", async () => {
     stubDetail({ billingExempt: true });
     db.rateFindMany.mockResolvedValue([]);

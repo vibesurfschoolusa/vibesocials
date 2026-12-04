@@ -29,7 +29,9 @@ export type PersonUsageToday = {
   email: string;
   aiCalls: number;
   uploadBytes: number;
-  aiLimit: number;
+  /** The limit AI calls made in this workspace meet; null where an operator owns it (no per-person counter there). */
+  aiLimit: number | null;
+  /** The limit uploads made in this workspace meet; the counter itself runs across workspaces. */
   uploadLimitBytes: number;
   /** R85-A: the email is unconfirmed and this workspace counts toward the pools, so the small day applies. */
   smallAllowance: boolean;
@@ -41,7 +43,7 @@ export type PersonUsageToday = {
  * and uploadDayAllowance enforce, so the limits shown are the ones refused at.
  */
 export async function readPeopleUsageToday(
-  people: { id: string; email: string; smallAllowance: boolean }[],
+  people: { id: string; email: string; smallAllowance: boolean; aiLimited: boolean }[],
   now: Date,
 ): Promise<PersonUsageToday[] | null> {
   if (people.length === 0) return [];
@@ -53,7 +55,11 @@ export async function readPeopleUsageToday(
       email: person.email,
       aiCalls: counts.get(aiOwnerDayKey(person.id, now)) ?? 0,
       uploadBytes: (counts.get(uploadBytesDayKey(person.id, now)) ?? 0) * 1024,
-      aiLimit: person.smallAllowance ? AI_LIMITS.unconfirmedOwnerDailyCalls : AI_OWNER_DAILY_LIMIT,
+      aiLimit: !person.aiLimited
+        ? null
+        : person.smallAllowance
+          ? AI_LIMITS.unconfirmedOwnerDailyCalls
+          : AI_OWNER_DAILY_LIMIT,
       uploadLimitBytes: person.smallAllowance ? UNCONFIRMED_UPLOAD_BYTES_PER_DAY : UPLOAD_DAILY_BYTES,
       smallAllowance: person.smallAllowance,
     }));
