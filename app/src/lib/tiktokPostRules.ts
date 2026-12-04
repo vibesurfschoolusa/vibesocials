@@ -27,8 +27,9 @@ export const TIKTOK_VIDEO_LENGTH_UNREADABLE_TEXT =
 
 /**
  * 2026-11-30: shown on Create while TikTok is ticked and the workspace's last
- * settled TikTok post was refused because the account is public (the Direct
- * Post audit has not passed). It blocks nothing.
+ * settled TikTok post was refused because the account is public. It blocks
+ * nothing. R88-A: only while TikTok's Direct Post audit is open
+ * (lib/platformApproval.ts, read by server/lastPublicAccountRefusal.ts).
  */
 export const TIKTOK_LAST_POST_PUBLIC_ACCOUNT_TEXT =
   "TikTok refused your last post because your TikTok account is public. Until TikTok approves Vibe Socials for public posting, it only accepts posts from private accounts. Untick TikTok to post everywhere else, or make the TikTok account private.";

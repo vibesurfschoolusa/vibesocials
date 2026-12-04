@@ -1,5 +1,6 @@
 import type { Platform } from "@prisma/client";
 
+import { appReviewOpen } from "@/lib/platformApproval";
 import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 
@@ -17,8 +18,8 @@ export interface PlatformGuide {
   steps: string[];
   tips: string[];
   /**
-   * A platform review that is still open. Kept here so that one edit removes
-   * the note once the review finishes.
+   * A platform review that is still open: set only while lib/platformApproval.ts
+   * lists the platform as reviewing, so the note goes when it approves.
    */
   status?: string;
 }
@@ -84,7 +85,9 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
       "If you administer several pages, it asks which one.",
     ],
     tips: ["Posts go out as the company.", "Personal profiles are not supported."],
-    status: `LinkedIn is reviewing Vibe Socials. If connecting your company page fails before the review finishes, write to ${SUPPORT_EMAIL}.`,
+    status: appReviewOpen("linkedin")
+      ? `LinkedIn is reviewing Vibe Socials. If connecting your company page fails before the review finishes, write to ${SUPPORT_EMAIL}.`
+      : undefined,
   },
   x: {
     anchor: "x",
@@ -102,8 +105,9 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
       "Each time you post, you choose who can see the video and the other TikTok settings shown on the Create page.",
     ],
     tips: ["Videos only."],
-    status:
-      "TikTok is reviewing Vibe Socials. Until the review finishes, posts can only go to TikTok accounts that are set to private.",
+    status: appReviewOpen("tiktok")
+      ? "TikTok is reviewing Vibe Socials. Until the review finishes, posts can only go to TikTok accounts that are set to private."
+      : undefined,
   },
   pinterest: {
     anchor: "pinterest",
@@ -129,8 +133,8 @@ export const PINTEREST_TEST_MODE_NOTE =
  * PLATFORM_GUIDES stays free of the environment and safe in client code.
  */
 export function guideNote(platform: Platform, mode: { pinterestTestMode: boolean }): string | undefined {
-  if (platform === "pinterest" && mode.pinterestTestMode) return PINTEREST_TEST_MODE_NOTE;
-  return PLATFORM_GUIDES[platform].status;
+  if (!appReviewOpen(platform, mode)) return undefined;
+  return platform === "pinterest" ? PINTEREST_TEST_MODE_NOTE : PLATFORM_GUIDES[platform].status;
 }
 
 /** The platform's section of the setup guide. */
@@ -140,17 +144,16 @@ export function platformHelpHref(platform: Platform): string {
 
 /**
  * The dashboard's first step, before its link to the setup guide: which of
- * the offered platforms have no review open, so a newcomer starts with one
- * that works. Null when none does. Pinterest is never named: its app access
- * is still on trial and untested against the live API (it stays on the
- * Connections list where configured).
+ * the offered platforms have no review open (lib/platformApproval.ts), so a
+ * newcomer starts with one that works. Null when none does. Pinterest is
+ * named only when `mode` says test mode is off; without a mode it is not
+ * promised (it stays on the Connections list where configured).
  */
-const NOT_YET_PROMISED: readonly Platform[] = ["pinterest"];
-
-export function readyToConnectSentence(available: readonly Platform[]): string | null {
-  const ready = PLATFORM_ORDER.filter(
-    (platform) => available.includes(platform) && !PLATFORM_GUIDES[platform].status && !NOT_YET_PROMISED.includes(platform),
-  ).map(
+export function readyToConnectSentence(
+  available: readonly Platform[],
+  mode?: { pinterestTestMode: boolean },
+): string | null {
+  const ready = PLATFORM_ORDER.filter((platform) => available.includes(platform) && !appReviewOpen(platform, mode)).map(
     platformLabel,
   );
   if (ready.length === 0) return null;
