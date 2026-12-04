@@ -31,6 +31,13 @@ describe("MediaThumb", () => {
     expect(render(1)).toBe(plain);
   });
 
+  it("loads eagerly when asked (the printed report)", () => {
+    const html = renderToStaticMarkup(createElement(MediaThumb, { media: photo, eager: true }));
+    expect(html).toContain(`src="${photo.url}"`);
+    expect(html).not.toContain('loading="lazy"');
+    expect(html).toContain('width="48" height="48"');
+  });
+
   it("adds a badge with the number for several photos", () => {
     const html = render(5);
     expect(html).toContain(`src="${photo.url}"`);

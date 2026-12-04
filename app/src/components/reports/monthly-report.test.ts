@@ -477,9 +477,13 @@ describe("MonthlyReportView: View post names its post", () => {
   });
 });
 
-// R82-T item 4: up to 200 thumbnails, each loaded near the screen (the Print button loads the rest first).
-describe("the report's thumbnails load lazily", () => {
-  it("each post's thumbnail is lazy", () => {
-    expect(render(report())).toMatch(/<img src="https:\/\/blob\.example\/a\.jpg" alt="" loading="lazy" decoding="async"/);
+// R82-T item 4, fix round 1: the report is the page people print, and a lazy
+// image that never scrolled into view prints blank in some browsers (Ctrl+P
+// gives no time to load it first), so its thumbnails load eagerly.
+describe("the report's thumbnails load eagerly, for printing", () => {
+  it("no thumbnail is lazy", () => {
+    const html = render(report());
+    expect(html).toContain('src="https://blob.example/a.jpg"');
+    expect(html).not.toContain('loading="lazy"');
   });
 });
