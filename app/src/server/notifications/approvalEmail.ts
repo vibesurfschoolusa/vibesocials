@@ -129,14 +129,16 @@ export function buildApprovalRequestedEmail(params: {
   const submitter = escapeHtml(params.submitterName);
   const workspace = escapeHtml(params.workspaceName);
   const base = normalizeBase(params.appBaseUrl);
+  // R73: an owner gets one of these per member per 10 minutes
+  // (approvalRequested.ts), so it says more may be waiting and the Queue has them all.
   const cta = base
-    ? `<p><a href="${escapeHtml(workspaceLink(params.workspaceId, "/queue", base))}">Review it in the Queue</a></p>`
-    : `<p>Review it in the Queue.</p>`;
+    ? `<p><a href="${escapeHtml(workspaceLink(params.workspaceId, "/queue", base))}">Open the Queue</a> to see every post waiting for you.</p>`
+    : `<p>Open the Queue to see every post waiting for you.</p>`;
 
   return {
     subject: `A post needs your approval in ${params.workspaceName}`,
     html: [
-      `<p>${submitter} submitted a post in <strong>${workspace}</strong> and it is waiting for your approval.</p>`,
+      `<p>${submitter} has a post waiting for your approval in <strong>${workspace}</strong>, and may have more.</p>`,
       captionBlock(params.caption),
       platformCaptionsBlock(params.platformCaptions),
       seriesLine(params.series, params.timeZone),
