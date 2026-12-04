@@ -317,9 +317,14 @@ describe("sentences", () => {
     expect(usageResetText("storage", null)).toBe("Frees up when media is deleted on the Media page.");
   });
 
-  it("formats bytes as GB with one decimal", () => {
-    expect(formatStorageGb(0)).toBe("0.0 GB");
-    expect(formatStorageGb(300 * MB)).toBe("0.3 GB");
+  // R88-N item 6: "0.0 GB of 5.0 GB" hid up to 50 MB of files; under 1 GB the count is in MB.
+  it("formats bytes as MB under 1 GB and as GB with one decimal from 1 GB", () => {
+    expect(formatStorageGb(0)).toBe("0 MB");
+    expect(formatStorageGb(45 * MB)).toBe("45 MB");
+    expect(formatStorageGb(300 * MB)).toBe("300 MB");
+    expect(formatStorageGb(1024 * MB)).toBe("1.0 GB");
+    expect(formatStorageGb(1.5 * 1024 * MB)).toBe("1.5 GB");
+    expect(formatStorageGb(5 * 1024 * MB)).toBe("5.0 GB");
   });
 });
 

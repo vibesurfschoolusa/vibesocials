@@ -189,7 +189,7 @@ describe("the workspace page's usage per person today", () => {
       ],
     });
     expect(page).toContain("AI calls today: 20 of 20 for calls made here");
-    expect(page).toContain("Uploads today: 0.5 GB of 1.0 GB for uploads made here");
+    expect(page).toContain("Uploads today: 512 MB of 1.0 GB for uploads made here");
     expect(page).toContain("Email not confirmed: the small daily allowance applies until they confirm it.");
   });
 

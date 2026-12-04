@@ -213,8 +213,12 @@ export function utcResetMoment(at: Date): string {
   return `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())} UTC on ${utcDisplayDate(at)}`;
 }
 
-/** Bytes as GB with one decimal: "5.0 GB". */
+/**
+ * Bytes as GB with one decimal ("5.0 GB"), or as whole MB under 1 GB ("45 MB"):
+ * R88-N, "0.0 GB of 5.0 GB" read as empty with up to 50 MB stored.
+ */
 export function formatStorageGb(bytes: number): string {
+  if (bytes < GB) return `${Math.round(bytes / MB)} MB`;
   return `${(bytes / GB).toFixed(1)} GB`;
 }
 
