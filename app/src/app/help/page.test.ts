@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { signInTo } from "@/lib/differentAccount";
 
@@ -97,5 +97,48 @@ describe("Help: a cancelled sign-in", () => {
       "Nothing new was connected. If you used Switch account, the old account was already disconnected: click Connect. Otherwise, click Connect (or Reconnect, if the platform is already connected) to try again.",
     );
     expect(section).not.toContain("Nothing was connected. Click Connect to try again.");
+  });
+});
+
+// R73-T items 1 and 3: Meta approved the app (26 Nov 2026); Pinterest's test
+// mode says what it means, on Pinterest's own section only.
+describe("Help: review notes", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  const PINTEREST_NOTE =
+    "Pinterest is reviewing Vibe Socials. Until the review finishes, Pins go to Pinterest&#x27;s test area, where only the connected account sees them, and only photos can be pinned.";
+
+  function withPinterest(mode: string | undefined): string {
+    vi.stubEnv("PINTEREST_APP_ID", "1234567");
+    vi.stubEnv("PINTEREST_APP_SECRET", "pin-secret");
+    vi.stubEnv("PINTEREST_REDIRECT_URI", "https://app.example/api/auth/pinterest/callback");
+    vi.stubEnv("PINTEREST_API_ENV", mode);
+    return renderToStaticMarkup(HelpPage());
+  }
+
+  function section(page: string, anchor: string): string {
+    const start = page.indexOf(`id="${anchor}"`);
+    return page.slice(start, page.indexOf("</section>", start));
+  }
+
+  it("Facebook Page and Instagram carry no review note", () => {
+    const page = renderToStaticMarkup(HelpPage());
+    expect(page).not.toContain("Meta is reviewing");
+    expect(section(page, "facebook-page")).not.toContain('role="note"');
+    expect(section(page, "instagram")).not.toContain('role="note"');
+  });
+
+  it("Pinterest's section has the test-mode note in test mode", () => {
+    const page = withPinterest("sandbox");
+    expect(section(page, "pinterest")).toContain(PINTEREST_NOTE);
+    expect(page.split(PINTEREST_NOTE)).toHaveLength(2);
+  });
+
+  it("Pinterest's section has no note in live mode", () => {
+    for (const mode of [undefined, "live"]) {
+      const page = withPinterest(mode);
+      expect(section(page, "pinterest")).toContain("Every Pin goes on that board.");
+      expect(section(page, "pinterest")).not.toContain('role="note"');
+    }
   });
 });

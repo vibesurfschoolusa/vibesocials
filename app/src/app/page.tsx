@@ -1,3 +1,5 @@
+import type { Metadata } from "next";
+
 import { DashboardHome } from "@/components/dashboard/dashboard-home";
 import { Landing } from "@/components/landing";
 import { ServerSignedOutSync } from "@/components/server-signed-out-sync";
@@ -7,14 +9,19 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { workspaceSetupFrom, type WorkspaceSetup } from "@/lib/gettingStarted";
 import { logger } from "@/lib/logger";
+import { platformLabel } from "@/lib/platforms";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { startingPrice } from "@/lib/trialOffer";
 
-export const metadata = {
-  title: "Vibe Socials | Upload once, post everywhere",
-  description:
-    "Vibe Socials lets small businesses and creators publish one photo or video to TikTok, Instagram, Facebook, YouTube, LinkedIn, X and Google Business Profile at once.",
-};
+/** The platforms named are the ones this site offers (Pinterest once it is set up). */
+export async function generateMetadata(): Promise<Metadata> {
+  const names = advertisedPlatforms().map(platformLabel);
+  const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return {
+    title: "Vibe Socials | Upload once, post everywhere",
+    description: `Vibe Socials lets small businesses and creators publish one photo or video to ${list} at once.`,
+  };
+}
 
 /**
  * `/`: the marketing page when signed out, the dashboard when signed in.

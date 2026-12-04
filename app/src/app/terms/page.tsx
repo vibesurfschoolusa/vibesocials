@@ -14,7 +14,7 @@ import {
   TERMS_LIABILITY,
   termsFeesTrial,
 } from "@/lib/billingTerms";
-import { billingOnLastUpdated } from "@/lib/legalLastUpdated";
+import { termsLastUpdated } from "@/lib/legalLastUpdated";
 import { OPERATOR_LOCATION, OPERATOR_NAME, PRODUCT_NAME, SUPPORT_EMAIL } from "@/lib/siteInfo";
 
 export const metadata = {
@@ -45,24 +45,20 @@ export default function TermsPage() {
   return (
     <LegalPage
       title="Terms of Service"
-      // LegalPage prints siteInfo's date; with billing on the Terms show the billing text's own.
-      showUpdated={!billing}
+      // LegalPage prints the shared date; the Terms print their own (termsLastUpdated).
+      showUpdated={false}
       intro={
-        billing ? (
-          <>
-            <p className="mb-4 text-xs text-muted-foreground">Last updated: {billingOnLastUpdated()}</p>
-            {intro}
-          </>
-        ) : (
-          intro
-        )
+        <>
+          <p className="mb-4 text-xs text-muted-foreground">Last updated: {termsLastUpdated(billing)}</p>
+          {intro}
+        </>
       }
     >
       <LegalSection title="1. The Service">
         <p>
           {PRODUCT_NAME} lets businesses and creators upload a photo or video once, write or
           AI-assist a caption, and publish or schedule it to the social media accounts they connect:
-          TikTok, Instagram, Facebook Pages, YouTube, LinkedIn, X and Google Business Profile.
+          TikTok, Instagram, Facebook Pages, YouTube, LinkedIn, X, Google Business Profile and Pinterest.
           Anyone aged 18 or over can create an account; a workspace can be shared with teammates.
         </p>
       </LegalSection>

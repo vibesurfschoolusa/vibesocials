@@ -198,7 +198,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
     return NextResponse.json(
       {
         code: "AWAITING_APPROVAL",
-        error: "This post is waiting for approval — approve or reject it instead.",
+        error: "This post is waiting for approval: approve or reject it instead.",
       },
       { status: 409 },
     );

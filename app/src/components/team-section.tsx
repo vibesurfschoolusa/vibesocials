@@ -1269,8 +1269,7 @@ function OwnerView({
       <div className="flex flex-col gap-2 border-t border-border pt-6">
         <h3 className="text-sm font-medium text-foreground">Invite link</h3>
         <p className="text-sm text-muted-foreground">
-          Share this link so teammates can join and publish to this workspace&apos;s connected
-          accounts.
+          Share this link so teammates can join this workspace.
         </p>
 
         {/* R59 second look L1: one holder keeps the loading line and whichever state shows,

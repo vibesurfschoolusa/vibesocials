@@ -78,6 +78,17 @@ beforeEach(() => {
 });
 
 describe("GET /api/reviews/waiting", () => {
+  // R73-T item 10: Google lists a location with no title; the card reads plain words.
+  it("a location Google lists without a title reads \"Unnamed location\"", async () => {
+    findFirstMock.mockResolvedValue(connection({ locationName: loc(1), watchedLocations: [loc(2)] }));
+    listMock.mockResolvedValue({ ...listing(2), locations: [listed(1), { ...listed(2), title: "" }] });
+
+    const response = await get("?workspaceId=ws-1");
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).locations).toEqual([{ locationName: loc(2), title: "Unnamed location", waiting: 2 }]);
+  });
+
   it("an owner gets the counts of the 3 watched locations, in listing order", async () => {
     findFirstMock.mockResolvedValue(connection({ locationName: loc(1), watchedLocations: [loc(4), loc(2), loc(3)] }));
 

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BILLING_TERMS_LAST_UPDATED } from "@/lib/billingTerms";
-import { billingOnLastUpdated, legalDateValue, privacyLastUpdated } from "@/lib/legalLastUpdated";
+import { billingOnLastUpdated, legalDateValue, privacyLastUpdated, termsLastUpdated } from "@/lib/legalLastUpdated";
 import { LEGAL_LAST_UPDATED } from "@/lib/siteInfo";
 
 import PrivacyPage from "./privacy/page";
@@ -64,9 +64,11 @@ describe("Terms with billing on", () => {
   // the later date.
   it("shows the later of the billing text's date and the rest of the page's, once", () => {
     const page = text(TermsPage());
-    expect(page).toContain(`Last updated: ${billingOnLastUpdated()}`);
+    // R73-T item 5: the Terms now carry their own date as well (termsLastUpdated).
+    expect(page).toContain(`Last updated: ${termsLastUpdated(true)}`);
     expect(page.match(/Last updated:/g)).toHaveLength(1);
-    const shown = legalDateValue(billingOnLastUpdated());
+    const shown = legalDateValue(termsLastUpdated(true));
+    expect(shown).toBeGreaterThanOrEqual(legalDateValue(billingOnLastUpdated()));
     expect(shown).toBeGreaterThanOrEqual(legalDateValue(LEGAL_LAST_UPDATED));
     expect(shown).toBeGreaterThanOrEqual(legalDateValue(BILLING_TERMS_LAST_UPDATED));
   });

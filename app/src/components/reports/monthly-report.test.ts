@@ -331,6 +331,11 @@ describe("MonthlyReportView — totals as cards", () => {
     expect(html.indexOf("Instagram: 1 · X: 1")).toBeGreaterThan(cardsEnd);
   });
 
+  // R73-T item 9: the line says what its numbers count.
+  it("labels the per-platform line", () => {
+    expect(render(report())).toContain("<p>Posts per platform: Instagram: 1 · X: 1</p>");
+  });
+
   it("uses the listing cards' look, two per row on a phone", () => {
     const html = render(report());
     const list = html.match(/<ul[^>]*data-report-totals[^>]*>/)?.[0] ?? "";

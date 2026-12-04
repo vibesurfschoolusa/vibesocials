@@ -36,7 +36,7 @@ export default async function AboutPage() {
       <LegalSection title="Who it's for">
         <p>
           Local businesses, tour and activity operators, shops and creators who don&apos;t have time
-          to post the same thing seven times. Anyone can sign up, connect their own accounts and
+          to post the same thing on every network one by one. Anyone can sign up, connect their own accounts and
           invite their team.
         </p>
       </LegalSection>
@@ -72,7 +72,7 @@ export default async function AboutPage() {
       <LegalSection title="Who runs it">
         <p>
           {PRODUCT_NAME} is built and operated by {OPERATOR_NAME}, {OPERATOR_LOCATION}, for any
-          business or creator who wants to post everywhere without doing it seven times.
+          business or creator who wants to post everywhere without posting to each network one by one.
         </p>
       </LegalSection>
 

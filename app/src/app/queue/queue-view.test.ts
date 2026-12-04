@@ -552,3 +552,16 @@ describe("Cancel series toast", () => {
     expect(queueSource).not.toContain("had already started publishing");
   });
 });
+
+// R73-T item 12: the page is called Create in the app's menu, not "the composer".
+describe("Queue texts name the Create page", () => {
+  const queueSource = readFileSync(fileURLToPath(new URL("./queue-view.tsx", import.meta.url)), "utf8");
+
+  it("the empty Queue and the Cancel dialog say the Create page", () => {
+    expect(queueSource).toContain(
+      'description="Schedule a post or save a draft from the Create page and it\'ll show up here."',
+    );
+    expect(queueSource).toContain("It won&apos;t be published. You can recreate it later from the Create page.");
+    expect(queueSource).not.toMatch(/from the composer/);
+  });
+});

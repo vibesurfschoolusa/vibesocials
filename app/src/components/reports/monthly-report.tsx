@@ -255,7 +255,7 @@ export function MonthlyReportView({
           ))}
         </ul>
         {report.totals.resultsByPlatform.length > 0 ? (
-          <p>{report.totals.resultsByPlatform.map((r) => `${r.platform}: ${formatNumber(r.count)}`).join(" · ")}</p>
+          <p>{`Posts per platform: ${report.totals.resultsByPlatform.map((r) => `${r.platform}: ${formatNumber(r.count)}`).join(" · ")}`}</p>
         ) : null}
         {showing && report.totals.numbers.length > 0 ? (
           <p className="text-muted-foreground">The numbers cover the posts listed below.</p>

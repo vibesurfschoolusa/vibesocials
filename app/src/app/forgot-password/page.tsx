@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 
 import { BrandMark } from "@/components/brand-mark";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
+import { authPageHref, safeCallbackPath } from "@/lib/safeRedirect";
 
 import { ForgotPasswordForm } from "./forgot-password-form";
 
@@ -10,7 +11,14 @@ export const metadata: Metadata = {
   title: "Reset your password | Vibe Socials",
 };
 
-export default function ForgotPasswordPage() {
+export default async function ForgotPasswordPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+} = {}) {
+  // R73-T item 17: Log in goes back with where the login page was taking the person (same site only).
+  const { callbackUrl } = (await searchParams) ?? {};
+  const back = safeCallbackPath(typeof callbackUrl === "string" ? callbackUrl : null);
   return (
     <main className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-background px-4 py-16">
       <div
@@ -48,7 +56,7 @@ export default function ForgotPasswordPage() {
             <p className="mt-6 text-center text-sm text-muted-foreground">
               Remembered your password?{" "}
               <Link
-                href="/login"
+                href={authPageHref("/login", back)}
                 className="font-semibold text-primary outline-none hover:underline focus-visible:underline"
               >
                 Log in

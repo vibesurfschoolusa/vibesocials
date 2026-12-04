@@ -114,7 +114,7 @@ export async function GET(request: Request) {
         omitted = Math.max(0, watched.length - WAITING_LOCATIONS_MAX);
         targets = watched.slice(0, WAITING_LOCATIONS_MAX).map((locationName) => ({
           locationName,
-          title: titles.get(locationName) || "Unknown Location",
+          title: titles.get(locationName) || "Unnamed location",
         }));
       }
 

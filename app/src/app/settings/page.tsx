@@ -429,6 +429,7 @@ export default async function SettingsPage({
                   key={`connect-link-${context.workspace.id}`}
                   workspaceId={context.workspace.id}
                   isOwner={context.role === "owner"}
+                  pinterestTestMode={pinterestApiEnv() === "sandbox"}
                 />
               </RemountOnClientLinksReplaced>
             </div>

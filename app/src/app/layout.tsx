@@ -19,7 +19,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Vibe Socials | Multi-Platform Social Media Management",
-  description: "Upload once, post everywhere. Manage and sync your social media content across TikTok, YouTube, Instagram, Google Business Profile, and more.",
+  description: "Upload once, post everywhere. Publish and schedule one photo or video to all your social media accounts at once.",
   // iPhone ignores most of the manifest: these make "Add to Home Screen" open
   // full screen under the app's name.
   appleWebApp: {

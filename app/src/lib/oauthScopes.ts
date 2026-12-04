@@ -70,7 +70,8 @@ export const GOOGLE_BUSINESS_PROFILE_SCOPES = ["https://www.googleapis.com/auth/
  * Pinterest (API v5): pins:write and pins:read (POST /pins, POST /media and
  * GET /media/{id} for a video's processing status), boards:read (GET /boards,
  * to choose the board at connect), boards:write (Pinterest lists it as required
- * for POST /pins; the app never creates or edits a board) and user_accounts:read
+ * for POST /pins; in test mode only, when the account has no board to post to,
+ * the app creates one named "Vibe Socials"; it never edits or deletes a board) and user_accounts:read
  * (GET /user_account, for the username shown in Settings). No ads or catalogs
  * scopes. Checked against Pinterest's API description 5.28.0 on 2026-11-10.
  */

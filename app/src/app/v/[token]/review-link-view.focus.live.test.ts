@@ -621,3 +621,28 @@ describe("/v: why the first load failed", () => {
     expect(find(container, (n) => n.attributes?.role === "alert")).toBeNull();
   });
 });
+
+// R73-T item 13: a link that is not active stays not active; Try again can't help.
+describe("/v: a link that is not active", () => {
+  it("shows the route's sentence and no button", async () => {
+    fetchMock.mockReturnValueOnce(
+      Promise.resolve(Response.json({ error: "This link is not active. Ask for a new one." }, { status: 404 })),
+    );
+    await act(async () => {
+      root.render(createElement(ReviewLinkView, { token: "tok" }));
+    });
+    await settle();
+    expect(container.textContent).toBe("This link is not active. Ask for a new one.");
+    expect(find(container, (n) => n.nodeName === "BUTTON")).toBeNull();
+  });
+
+  it("a 404 without a sentence still says the link is not active", async () => {
+    fetchMock.mockReturnValueOnce(Promise.resolve(new Response("", { status: 404 })));
+    await act(async () => {
+      root.render(createElement(ReviewLinkView, { token: "tok" }));
+    });
+    await settle();
+    expect(container.textContent).toBe("This link is not active. Ask for a new one.");
+    expect(find(container, (n) => n.nodeName === "BUTTON")).toBeNull();
+  });
+});

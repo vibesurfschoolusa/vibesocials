@@ -117,20 +117,25 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// R73-T item 16: the tints are 10% opacity, so they sit on a layer over the
+// toast's solid bg-card; on their own the page's text showed through.
 const VARIANT_STYLES: Record<
   ToastVariant,
-  { container: string; icon: ReactNode }
+  { border: string; tint: string; icon: ReactNode }
 > = {
   success: {
-    container: "border-success/25 bg-success/10 text-foreground",
+    border: "border-success/25",
+    tint: "bg-success/10",
     icon: <CheckCircle2 className="h-5 w-5 flex-shrink-0 text-success" />,
   },
   error: {
-    container: "border-destructive/25 bg-destructive/10 text-foreground",
+    border: "border-destructive/25",
+    tint: "bg-destructive/10",
     icon: <AlertCircle className="h-5 w-5 flex-shrink-0 text-destructive" />,
   },
   info: {
-    container: "border-primary/25 bg-primary/10 text-foreground",
+    border: "border-primary/25",
+    tint: "bg-primary/10",
     icon: <Info className="h-5 w-5 flex-shrink-0 text-primary" />,
   },
 };
@@ -160,8 +165,9 @@ function Toaster({
             role={toast.variant === "error" ? "alert" : "status"}
             onMouseEnter={() => onPause(toast.id)}
             onMouseLeave={() => onResume(toast.id, toast.variant)}
-            className={`pointer-events-auto flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg ${styles.container}`}
+            className={`pointer-events-auto relative isolate flex items-start gap-3 overflow-hidden rounded-lg border bg-card px-4 py-3 text-foreground shadow-lg ${styles.border}`}
           >
+            <span aria-hidden className={`pointer-events-none absolute inset-0 -z-10 ${styles.tint}`} />
             {styles.icon}
             <p className="flex-1 text-sm font-medium">{toast.message}</p>
             <button

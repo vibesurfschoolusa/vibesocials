@@ -129,7 +129,7 @@ function LoginPageInner() {
                 <div className="flex items-center justify-between">
                   <Label htmlFor="password">Password</Label>
                   <Link
-                    href="/forgot-password"
+                    href={authPageHref("/forgot-password", callbackUrl)}
                     className="text-sm font-medium text-primary outline-none hover:underline focus-visible:underline"
                   >
                     Forgot password?

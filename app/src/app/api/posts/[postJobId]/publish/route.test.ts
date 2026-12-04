@@ -1059,7 +1059,7 @@ describe("POST /api/posts/[postJobId]/publish — held posts (ruling R10)", () =
       expect(res.status).toBe(409);
       await expect(res.json()).resolves.toEqual({
         code: "AWAITING_APPROVAL",
-        error: "This post is waiting for approval — approve or reject it instead.",
+        error: "This post is waiting for approval: approve or reject it instead.",
       });
       expect(updateManyMock).not.toHaveBeenCalled();
       expect(connectionCountMock).not.toHaveBeenCalled();

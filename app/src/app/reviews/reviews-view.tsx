@@ -385,7 +385,7 @@ export function ReviewsView({
     const comment = replyText[review.reviewId]?.trim();
 
     if (!comment) {
-      toast.error("Please enter a reply message");
+      toast.error("Enter a reply first.");
       return;
     }
     // R17 L1: the reply box disables Post too; this is the same rule.
@@ -447,7 +447,7 @@ export function ReviewsView({
       setReplyBoxes((prev) => replyBoxAfterPost(prev, review.reviewId));
       openReply(null);
 
-      toast.success("Reply posted successfully!");
+      toast.success("Reply posted.");
       setPendingFocus({
         reviewId: focusAfterReply(
           needsReplyReviews.map((r) => r.reviewId),

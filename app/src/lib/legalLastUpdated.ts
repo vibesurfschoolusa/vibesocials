@@ -54,8 +54,12 @@ export function billingOnLastUpdated(
  * 2026-11-16 (R36 pages note): a LinkedIn page name is read again regularly, not every day.
  * 2026-11-20 (R46 pages-a L7): TikTok names only video.publish, the scope the app asks for.
  * 2026-11-20 (R52 pages-a L6): section 1 lists the time zone the browser sends, for times in the app and emails.
+ * 2026-12-03 (R73-T item 6): Pinterest's paragraph says when a board is made and when Pin numbers are read.
  */
-export const PRIVACY_LAST_UPDATED = "December 1, 2026";
+export const PRIVACY_LAST_UPDATED = "December 3, 2026";
+
+/** The Terms' own text date. 2026-12-03 (R73-T item 5): section 1 names Pinterest. */
+export const TERMS_LAST_UPDATED = "December 3, 2026";
 
 /**
  * The privacy policy's "Last updated": the latest of its own date, the shared
@@ -80,4 +84,14 @@ export function privacyLastUpdated(
     }
   }
   return latest;
+}
+
+/** The Terms' "Last updated": the same rule as the privacy policy's, with the Terms' own date. */
+export function termsLastUpdated(
+  billing: boolean,
+  terms: string = TERMS_LAST_UPDATED,
+  legal: string = LEGAL_LAST_UPDATED,
+  billingText: string = BILLING_TERMS_LAST_UPDATED,
+): string {
+  return privacyLastUpdated(billing, terms, legal, billingText);
 }

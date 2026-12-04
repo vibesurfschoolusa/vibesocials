@@ -212,6 +212,36 @@ describe("/v report: why the first load failed", () => {
     );
   });
 
+  // R73-T item 13: a link that is not active stays not active; Try again can't help.
+  it("a 404: the not-active sentence, no Try again", async () => {
+    expect(
+      await firstLoad(async () => Response.json({ error: "This link is not active. Ask for a new one." }, { status: 404 })),
+    ).toBe("This link is not active. Ask for a new one.");
+    expect(find(container, (n) => n.nodeName === "BUTTON")).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(container as unknown as HTMLElement);
+    expect(await firstLoad(async () => new Response("", { status: 404 }))).toBe("This link is not active. Ask for a new one.");
+    expect(find(container, (n) => n.nodeName === "BUTTON")).toBeNull();
+  });
+
+  // R73-T fix round 1: the same Terms and Privacy links as the server's not-active page.
+  it("a 404: the Terms and Privacy links", async () => {
+    await firstLoad(async () => Response.json({ error: "This link is not active. Ask for a new one." }, { status: 404 }));
+    const link = (label: string) => find(container, (n) => n.nodeName === "A" && n.textContent === label);
+    expect(link("Terms")?.attributes.href).toBe("/terms");
+    expect(link("Privacy Policy")?.attributes.href).toBe("/privacy");
+  });
+
+  it("another failure: no legal links (the page is not the not-active one)", async () => {
+    await firstLoad(async () => Response.json({ error: UNCHECKED }, { status: 500 }));
+    expect(find(container, (n) => n.nodeName === "A")).toBeNull();
+  });
+
+  it("a 401: Try again stays", async () => {
+    expect(await firstLoad(async () => Response.json({ error: "Signed out." }, { status: 401 }))).toBe("Signed out.");
+    expect(find(container, (n) => n.nodeName === "BUTTON")).not.toBeNull();
+  });
+
   it("a 404 and a 401: the route's own sentence, unchanged", async () => {
     expect(await firstLoad(async () => Response.json({ error: "This link has expired." }, { status: 404 }))).toBe(
       "This link has expired.",
