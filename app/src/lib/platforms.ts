@@ -108,6 +108,16 @@ export function metricsMaturityNote(available: readonly Platform[]): string {
   return `YouTube numbers update every hour. ${list} numbers update once a day and show on each post in Activity.`;
 }
 
+/**
+ * The offered platforms whose post numbers are really read today, for
+ * {@link metricsMaturityNote}. In Pinterest test mode socialMetricsSync.ts
+ * makes no Pinterest call, so the sentence must not promise Pin numbers (R74).
+ * The server passes the mode; client code never reads env.
+ */
+export function platformsWithNumbers(available: readonly Platform[], pinterestTestMode: boolean): readonly Platform[] {
+  return pinterestTestMode ? available.filter((platform) => platform !== "pinterest") : available;
+}
+
 const DAILY_METRIC_NAMES: ReadonlyArray<readonly [Platform, string]> = [
   ["instagram", "Instagram"],
   ["facebook_page", "Facebook"],

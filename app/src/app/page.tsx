@@ -9,7 +9,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { workspaceSetupFrom, type WorkspaceSetup } from "@/lib/gettingStarted";
 import { logger } from "@/lib/logger";
-import { platformLabel } from "@/lib/platforms";
+import { pinterestApiEnv } from "@/lib/pinterestApi";
+import { platformLabel, platformsWithNumbers } from "@/lib/platforms";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { startingPrice } from "@/lib/trialOffer";
 
@@ -41,6 +42,7 @@ export default async function HomePage({
     return (
       <DashboardHome
         availablePlatforms={advertisedPlatforms()}
+        metricPlatforms={platformsWithNumbers(advertisedPlatforms(), pinterestApiEnv() === "sandbox")}
         workspaceId={workspaceId}
         setup={setup}
         notice={homeNotice(notice, user.email)}

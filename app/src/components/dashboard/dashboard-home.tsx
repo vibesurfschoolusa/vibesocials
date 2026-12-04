@@ -42,6 +42,8 @@ import {
  */
 type DashboardProps = {
   availablePlatforms: readonly Platform[];
+  /** The offered platforms whose post numbers are read today (lib/platforms.ts platformsWithNumbers). */
+  metricPlatforms: readonly Platform[];
   /** R32: the workspace the page was drawn for, which every read sends; null when it couldn't be read. */
   workspaceId: string | null;
   /** The page's server read of the active workspace; null when it failed. */
@@ -50,7 +52,7 @@ type DashboardProps = {
   notice?: string | null;
 };
 
-export function DashboardHome({ availablePlatforms, workspaceId, setup, notice }: DashboardProps) {
+export function DashboardHome({ availablePlatforms, metricPlatforms, workspaceId, setup, notice }: DashboardProps) {
   const { status } = useSession();
   const signedIn = useSignedInAccount() !== null;
   const router = useRouter();
@@ -74,7 +76,7 @@ export function DashboardHome({ availablePlatforms, workspaceId, setup, notice }
     <>
       <p role="status" className="sr-only">{signedIn ? "" : "Loading your dashboard…"}</p>
       {signedIn ? (
-        <Dashboard availablePlatforms={availablePlatforms} workspaceId={workspaceId} setup={setup} notice={notice} />
+        <Dashboard availablePlatforms={availablePlatforms} metricPlatforms={metricPlatforms} workspaceId={workspaceId} setup={setup} notice={notice} />
       ) : (
         <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background">
           <h1 className="sr-only">Dashboard</h1>
@@ -90,7 +92,7 @@ export function DashboardHome({ availablePlatforms, workspaceId, setup, notice }
   );
 }
 
-function Dashboard({ availablePlatforms, workspaceId, setup, notice }: DashboardProps) {
+function Dashboard({ availablePlatforms, metricPlatforms, workspaceId, setup, notice }: DashboardProps) {
   // Task 8 — single fetch/poll owner for the dashboard: both widgets below
   // took this over their own `usePostJobs()` call, so the dashboard makes one
   // `/api/posts` request (and one poll timer) instead of two. Same pattern
@@ -209,7 +211,7 @@ function Dashboard({ availablePlatforms, workspaceId, setup, notice }: Dashboard
             availablePlatforms={availablePlatforms}
           />
           {/* Roadmap Phase 8 — renders only once a YouTube post has fetched metrics. */}
-          <YouTubeMetricsSummary jobs={postJobs.jobs} availablePlatforms={availablePlatforms} />
+          <YouTubeMetricsSummary jobs={postJobs.jobs} availablePlatforms={metricPlatforms} />
           {/* While the checklist is up it owns the "create your first post"
               instruction; a second copy of it directly below competes with the
               step the user is actually on. */}
