@@ -334,15 +334,23 @@ export async function syncYouTubeMetricsPage(opts: {
 export interface ChannelTitleResult {
   /** YouTube connections whose title was asked for. */
   connections: number;
-  /** Titles that had changed and were written. */
+  /** Titles read and written back, with when they were read. */
   updated: number;
   /** Calls that failed or answered for another channel: the old title stays. */
   failed: number;
+  /** Connections flagged for over 30 days whose title was replaced by the neutral label. */
+  cleared: number;
   /** channels.list calls made = quota units spent (a refused call counts). */
   unitsUsed: number;
   /** YouTube refused a call for quota or rate: no further call is made. */
   stop: boolean;
 }
+
+/** R85 fix 1: what a connection flagged for over 30 days shows instead of its channel's title. */
+export const YOUTUBE_NEUTRAL_CHANNEL_LABEL = "YouTube channel";
+
+/** A title not read again for this long is gone (YouTube's 30-day rule, youtubeData.ts). */
+const CHANNEL_TITLE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const YOUTUBE_CHANNELS_MINE_URL = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true";
 
@@ -380,23 +388,74 @@ async function readOwnChannel(accessToken: string): Promise<
  * R85: the daily run reads each YouTube connection's channel title again
  * (channels.list mine=true, 1 quota unit), so the stored title (metadata
  * channelTitle and accountIdentifier, see youtubeData.ts) is never more than a
- * day old, as YouTube's 30-day rule asks. Within the run's units and the page
- * time budget. A failed call, a refused token or an answer for another channel
- * leaves the old title and is not an error for the run; a token that is gone
- * is left to the connection-health path (resolveConnection skips it).
+ * day old, as YouTube's 30-day rule asks. The stalest first (metadata
+ * channelTitleReadAt; never read = stalest), so the units left each day reach
+ * every connection in turn. Within the run's units and the page time budget.
+ * A failed call, a refused token or an answer for another channel leaves the
+ * old title and is not an error for the run; a token that is gone is left to
+ * the connection-health path (resolveConnection skips it).
+ *
+ * A connection flagged for reconnect cannot be read. Once flagged for over 30
+ * days (refreshFailedAt; no flag time counts as old), its title is replaced by
+ * YOUTUBE_NEUTRAL_CHANNEL_LABEL, with no call and no unit, so no title is kept
+ * unread for longer than 30 days; a Reconnect writes the real one back.
+ * Every write is guarded on the row's updatedAt, so a reconnect or a token
+ * refresh that wrote the row meanwhile wins.
  */
-export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number }): Promise<ChannelTitleResult> {
-  const result: ChannelTitleResult = { connections: 0, updated: 0, failed: 0, unitsUsed: 0, stop: false };
-  if (opts.unitsLeft <= 0) return result;
-
-  const startedAt = Date.now();
+export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now?: Date }): Promise<ChannelTitleResult> {
+  const result: ChannelTitleResult = { connections: 0, updated: 0, failed: 0, cleared: 0, unitsUsed: 0, stop: false };
+  const now = opts.now ?? new Date();
   const rows = await prisma.socialConnection.findMany({
-    where: { platform: "youtube", needsReconnect: false },
-    select: { workspaceId: true },
+    where: { platform: "youtube" },
+    select: {
+      id: true,
+      workspaceId: true,
+      needsReconnect: true,
+      refreshFailedAt: true,
+      accountIdentifier: true,
+      metadata: true,
+      updatedAt: true,
+    },
     orderBy: { id: "asc" },
   });
+  const metadataOf = (row: { metadata: unknown }) => (row.metadata ?? {}) as Record<string, unknown>;
+
+  for (const row of rows) {
+    if (!row.needsReconnect) continue;
+    const flaggedAt = row.refreshFailedAt?.getTime() ?? 0;
+    if (now.getTime() - flaggedAt <= CHANNEL_TITLE_MAX_AGE_MS) continue;
+    const metadata = metadataOf(row);
+    if (
+      row.accountIdentifier === YOUTUBE_NEUTRAL_CHANNEL_LABEL &&
+      (metadata.channelTitle === undefined || metadata.channelTitle === YOUTUBE_NEUTRAL_CHANNEL_LABEL)
+    ) {
+      continue;
+    }
+    try {
+      const { count } = await prisma.socialConnection.updateMany({
+        where: { id: row.id, platform: "youtube", needsReconnect: true, updatedAt: row.updatedAt },
+        data: {
+          accountIdentifier: YOUTUBE_NEUTRAL_CHANNEL_LABEL,
+          metadata: { ...metadata, channelTitle: YOUTUBE_NEUTRAL_CHANNEL_LABEL },
+        },
+      });
+      if (count > 0) result.cleared += 1;
+    } catch (error) {
+      logger.warn("[Inngest] YouTube channel title: clearing a flagged title failed", { workspaceId: row.workspaceId, error });
+    }
+  }
+
+  if (opts.unitsLeft <= 0) return result;
+  const readAt = (row: { metadata: unknown }) => {
+    const value = metadataOf(row).channelTitleReadAt;
+    const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+    return Number.isNaN(time) ? -Infinity : time;
+  };
+  const due = rows.filter((row) => !row.needsReconnect).sort((a, b) => readAt(a) - readAt(b));
+
+  const startedAt = Date.now();
   const tokens = new Map<string, ResolvedConnection | null>();
-  for (const { workspaceId } of rows) {
+  for (const { workspaceId } of due) {
     if (result.unitsUsed >= opts.unitsLeft || Date.now() - startedAt >= METRICS_PAGE_BUDGET_MS) break;
     try {
       const connection = await resolveConnection(workspaceId, tokens);
@@ -419,17 +478,19 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number }): 
         }
         continue;
       }
-      const metadata = (current.metadata ?? {}) as Record<string, unknown>;
+      const metadata = metadataOf(current);
       // Never write another channel's title onto this connection.
       if (!answer.title || (typeof metadata.channelId === "string" && answer.id !== metadata.channelId)) {
         result.failed += 1;
         continue;
       }
-      if (answer.title === metadata.channelTitle && answer.title === current.accountIdentifier) continue;
-      // Only if nothing (a reconnect, a refresh) wrote the row since it was read.
+      // The read time is written even when the title is the same: it orders tomorrow's reads.
       const { count } = await prisma.socialConnection.updateMany({
         where: { id: connection.id, platform: "youtube", updatedAt: current.updatedAt },
-        data: { accountIdentifier: answer.title, metadata: { ...metadata, channelTitle: answer.title } },
+        data: {
+          accountIdentifier: answer.title,
+          metadata: { ...metadata, channelTitle: answer.title, channelTitleReadAt: now.toISOString() },
+        },
       });
       if (count > 0) result.updated += 1;
     } catch (error) {

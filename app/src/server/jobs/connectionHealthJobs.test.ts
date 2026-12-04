@@ -192,7 +192,7 @@ beforeEach(() => {
   ]) {
     mock.mockReset();
   }
-  titleRefreshMock.mockResolvedValue({ connections: 0, updated: 0, failed: 0, unitsUsed: 0, stop: false });
+  titleRefreshMock.mockResolvedValue({ connections: 0, updated: 0, failed: 0, cleared: 0, unitsUsed: 0, stop: false });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1478,6 +1478,7 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
     connections: 2,
     updated: 1,
     failed: 0,
+    cleared: 0,
     unitsUsed: 2,
     stop: false,
     ...over,
@@ -1506,12 +1507,12 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
     expect(summary).not.toHaveProperty("channelTitles");
   });
 
-  it("a daily run that YouTube's quota stopped does not read channel titles", async () => {
+  it("a daily run that YouTube's quota stopped still runs the step, with no units (old flagged titles are cleared)", async () => {
     syncPageMock.mockResolvedValue(page({ stop: true }));
 
     await runAt(`2026-12-04T${dailyHour}:00:00.000Z`);
 
-    expect(titleRefreshMock).not.toHaveBeenCalled();
+    expect(titleRefreshMock).toHaveBeenCalledWith({ unitsLeft: 0 });
   });
 
   it("the summary and its log line say whether it was the daily run and how many older videos it read", async () => {

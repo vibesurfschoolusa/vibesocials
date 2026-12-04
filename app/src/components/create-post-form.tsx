@@ -4105,6 +4105,10 @@ function CreatePostFormInner({
                 YouTube privacy: {YOUTUBE_PRIVACY_LABELS[youtubeMetadata.privacyStatus] ?? youtubeMetadata.privacyStatus}
               </span>
             ) : null}
+            {/* R85: named only when Yes, the choice that changes what YouTube allows. */}
+            {selectedPlatforms.includes("youtube") && youtubeMetadata.madeForKids === true ? (
+              <span className="block">YouTube: made for kids</span>
+            ) : null}
             {selectedPlatforms.includes("tiktok") && tiktokMetadata.privacyLevel ? (
               <span className="block">TikTok privacy: {TIKTOK_PRIVACY_LABELS[tiktokMetadata.privacyLevel] ?? tiktokMetadata.privacyLevel}</span>
             ) : null}

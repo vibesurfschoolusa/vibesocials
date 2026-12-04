@@ -156,6 +156,13 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       ? new Date(Date.now() + tokenJson.expires_in * 1000)
       : null;
 
+    // R85: when the title was read, which orders the daily title refresh.
+    const channelMetadata = {
+      channelId: channel.id,
+      channelTitle: channel.snippet?.title,
+      channelTitleReadAt: new Date().toISOString(),
+    };
+
     // Upsert social connection (R6 review low 1: only for the same channel)
     const saved = await saveSocialConnection({
       userId,
@@ -168,10 +175,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
         expiresAt,
         accountIdentifier,
         scopes: tokenJson.scope ? tokenJson.scope.split(" ") : undefined,
-        metadata: {
-          channelId: channel.id,
-          channelTitle: channel.snippet?.title,
-        },
+        metadata: channelMetadata,
         // Roadmap Phase 4: a fresh connect always starts in a healthy state.
         needsReconnect: false,
         lastRefreshErrorCode: null,
@@ -183,6 +187,10 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
         expiresAt,
         accountIdentifier,
         scopes: tokenJson.scope ? tokenJson.scope.split(" ") : undefined,
+        // R85 fix 1: a Reconnect reads the title again at once (youtubeData.ts).
+        // The same channel only (saveSocialConnection checks the channel id), and
+        // these are all the keys a YouTube connection's metadata holds.
+        metadata: channelMetadata,
         // Roadmap Phase 4: successful reconnect clears the flag set by a
         // prior refresh failure (see server/platforms/connectionHealth.ts).
         needsReconnect: false,

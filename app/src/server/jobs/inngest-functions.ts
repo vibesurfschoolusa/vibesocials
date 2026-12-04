@@ -2251,10 +2251,11 @@ export const youtubePostMetricsSync = inngest.createFunction(
     }
 
     // R85: the daily run also reads each channel's title, after the videos and
-    // from the units they left (one step a day; youtubeData.ts).
+    // from the units they left (one step a day; youtubeData.ts). It runs even
+    // with no units left: an old flagged title is cleared without a call.
     let channelTitles: ChannelTitleResult | null = null;
-    if (includeOlder && !stopped && unitsLeft > 0) {
-      const budget = unitsLeft;
+    if (includeOlder) {
+      const budget = stopped ? 0 : Math.max(unitsLeft, 0);
       channelTitles = await step.run("refresh-channel-titles", () => refreshYouTubeChannelTitles({ unitsLeft: budget }));
       unitsUsed += channelTitles.unitsUsed;
     }
