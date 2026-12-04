@@ -2864,6 +2864,25 @@ describe("POST /api/posts - repeat (repeatAt)", () => {
     expect(createPostJobOnlyMock.mock.calls[0][0]).not.toHaveProperty("series");
   });
 
+  // R82: the limit sentences now say "That day (UTC)"; the series sentence names the UTC day once.
+  it("a series refusal says (UTC) once", async () => {
+    const repeats = weekly(2);
+    checkDailyPostLimitMock.mockImplementation(({ day }: { day: Date }) =>
+      Promise.resolve(
+        day.getTime() === repeats[0].getTime()
+          ? { error: "That day (UTC) already has 20 posts, which is this workspace's daily limit. Pick another day.", code: "WORKSPACE_DAILY_POST_LIMIT" }
+          : null,
+      ),
+    );
+    const response = await POST(
+      jsonRequest({ ...photo(1), baseCaption: "hi", scheduledFor: FIRST.toISOString(), repeatAt: iso(repeats) }),
+    );
+    const body = (await response.json()) as { error: string };
+    expect(response.status).toBe(429);
+    expect(body.error.match(/\(UTC\)/g)).toHaveLength(1);
+    expect(body.error).toContain("(UTC) can't be scheduled. That day already has 20 posts");
+  });
+
   it("checks every date's daily limit; a limit on the fifth date creates nothing and names the date", async () => {
     const repeats = weekly(5);
     const fifth = repeats[3];
