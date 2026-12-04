@@ -23,7 +23,7 @@ import {
   AI_UNAVAILABLE_MESSAGES,
   aiProviderNotice,
   aiProviderRefusedUs,
-  notifyOperator,
+  notifyOperatorAfterResponse,
 } from "@/server/notifications/operatorNotice";
 
 export const dynamic = "force-dynamic";
@@ -189,9 +189,9 @@ Generate a professional, warm response to this review.`;
     if (!llmResponse.ok) {
       const errorData = await llmResponse.json().catch(() => ({}));
       console.error(`[Draft Response] ${llm.providerLabel} API error:`, errorData);
-      // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears.
+      // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears (after the response).
       if (aiProviderRefusedUs(llmResponse.status, errorData)) {
-        await notifyOperator("ai-provider", ...aiProviderNotice("/api/reviews/draft-response", llm.providerLabel, llmResponse.status));
+        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/reviews/draft-response", llm.providerLabel, llmResponse.status));
         return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGES.reply }, { status: 503 });
       }
       return NextResponse.json({ error: DRAFT_FAILED_MESSAGE }, { status: 500 });

@@ -15,7 +15,7 @@ vi.mock("@/lib/db", () => ({
     socialConnection: { groupBy: connectionGroupByMock },
   },
 }));
-vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperator: notifyOperatorMock }));
+vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperator: notifyOperatorMock, OPERATOR_LINE_MAX: 300 }));
 
 import { platformLabel } from "@/lib/platforms";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
@@ -125,10 +125,30 @@ describe("runSelfCheck", () => {
 
     expect(lines()).toHaveLength(1);
     expect(lines()[0]).toContain("X");
-    expect(lines()[0]).toContain("6 of 10");
+    expect(lines()[0]).toContain("failed 6 of 10");
     expect(lines()[0]).toContain("X_CREDITS_EXHAUSTED 5");
     expect(lines()[0]).toContain("X_TWEET_FAILED 1");
     expect(lines()[0]).not.toContain("Instagram");
+  });
+
+  it("(b) one line per platform, never cut: every failing platform is named, and a long code list counts the rest", async () => {
+    const codes = ["A_ONE", "B_TWO", "C_THREE", "D_FOUR", "E_FIVE", "F_SIX", "G_SEVEN"];
+    resultGroupByMock.mockResolvedValue([
+      ...codes.map((code) => group("instagram", "failed", `INSTAGRAM_CAROUSEL_PROCESSING_ERROR_${code}`, 2)),
+      group("tiktok", "failed", "TIKTOK_FORBIDDEN", 6),
+      group("linkedin", "failed", "LINKEDIN_POST_FAILED", 7),
+      group("pinterest", "failed", "PINTEREST_PIN_FAILED", 8),
+    ]);
+
+    await runSelfCheck(NOW);
+
+    expect(lines()).toHaveLength(4);
+    for (const platform of ["instagram", "tiktok", "linkedin", "pinterest"] as const) {
+      expect(lines().some((line) => line.startsWith(`${platformLabel(platform)} failed`))).toBe(true);
+    }
+    const instagram = lines().find((line) => line.startsWith(platformLabel("instagram")))!;
+    expect(instagram).toMatch(/and \d more codes\)/);
+    expect(instagram.length).toBeLessThanOrEqual(300);
   });
 
   it("(b) the service's own daily limit is not a platform failure", async () => {
@@ -137,6 +157,7 @@ describe("runSelfCheck", () => {
     await runSelfCheck(NOW);
 
     expect(lines().join(" ")).not.toMatch(/X failed/);
+    expect(lines()).toHaveLength(1);
   });
 
   it("(c) 3 or more connections of one platform flagged for reconnect: one line", async () => {

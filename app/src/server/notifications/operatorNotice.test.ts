@@ -1,20 +1,36 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sendEmailMock, loggerErrorMock } = vi.hoisted(() => ({
+const { sendEmailMock, loggerErrorMock, store } = vi.hoisted(() => ({
   sendEmailMock: vi.fn(),
   loggerErrorMock: vi.fn(),
+  /** The database's once-per-window claims (sendOncePer): up, down (answers failed at once) or slow (never answers). */
+  store: { mode: "up" as "up" | "down" | "slow", claimed: new Set<string>() },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
+vi.mock("@/server/notifications/onceADay", () => ({
+  sendOncePer: async (window: { key: string }, send: (started: () => void) => Promise<boolean>) => {
+    if (store.mode === "down") return "failed";
+    if (store.mode === "slow") return new Promise(() => {});
+    if (store.claimed.has(window.key)) return "skipped";
+    store.claimed.add(window.key);
+    if (await send(() => {})) return "sent";
+    store.claimed.delete(window.key);
+    return "failed";
+  },
+}));
 vi.mock("@/lib/logger", () => ({
   logger: { error: loggerErrorMock, warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
 
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import {
+  OPERATOR_LINES_MAX,
+  OPERATOR_NOTICE_CLAIM_BOUND_MS,
   OPERATOR_NOTICE_SEND_BOUND_MS,
   notifyOperator,
   operatorNoticeRecentlySent,
   resetOperatorNoticesForTest,
+  scrubOperatorLine,
 } from "./operatorNotice";
 
 // R82-OP: the one way the operator hears about trouble. It must work with the
@@ -22,6 +38,8 @@ import {
 describe("notifyOperator", () => {
   beforeEach(() => {
     resetOperatorNoticesForTest();
+    store.mode = "up";
+    store.claimed.clear();
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     loggerErrorMock.mockReset();
@@ -93,25 +111,104 @@ describe("notifyOperator", () => {
     expect(loggerErrorMock).toHaveBeenCalledTimes(1);
   }, 8_000);
 
-  it("leaves no secret-looking text in the email: tokens, bearer values and addresses are cut", async () => {
-    await notifyOperator("server-error", "Failed for someone@customer.example", [
-      "Error: Bearer sk-live-abcdefghijklmnopqrstuvwxyz0123456789",
-      "token=ya29.A0ARrdaM-abcdefghijklmnopqrstuvwxyz0123456789 at /api/posts",
-      "mail customer@shop.example about it",
-      "word ".repeat(100),
-    ]);
+  it("hides an address, a bearer value and a key even in the subject", async () => {
+    await notifyOperator("server-error", "Failed for someone@customer.example", ["Error: Bearer sk-live-abcdefghijklmnopqrstuvwxyz0123456789"]);
     const { subject, html } = sendEmailMock.mock.calls[0][0];
-    const all = `${subject}\n${html}`;
-    expect(all).not.toContain("someone@customer.example");
-    expect(all).not.toContain("customer@shop.example");
-    expect(all).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
-    expect(all).toContain("/api/posts");
-    expect(all).toContain("word word");
-    expect(all).not.toContain("word ".repeat(41));
+    expect(`${subject}\n${html}`).not.toContain("someone@customer.example");
+    expect(`${subject}\n${html}`).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+
+  it("cuts each line at a word, and counts the lines past the email's cap instead of dropping them", async () => {
+    const lines = Array.from({ length: OPERATOR_LINES_MAX + 3 }, (_, i) => `line ${i} ${"word ".repeat(100)}`);
+    await notifyOperator("self-check", "Daily self-check", lines);
+    const { html } = sendEmailMock.mock.calls[0][0] as { html: string };
+    expect(html).toContain("line 0 word word");
+    expect(html).not.toContain("word ".repeat(70));
+    expect(html).toContain(`line ${OPERATOR_LINES_MAX - 1} `);
+    expect(html).not.toContain(`line ${OPERATOR_LINES_MAX} `);
+    expect(html).toContain("And 3 more lines.");
   });
 
   it("escapes HTML in a line", async () => {
     await notifyOperator("server-error", "A page failed", ["<script>alert(1)</script>"]);
     expect(sendEmailMock.mock.calls[0][0].html).not.toContain("<script>");
   });
+});
+
+// Fix round 1, item 1: redact what is secret, keep what is structure. Real call-site strings.
+describe("scrubOperatorLine", () => {
+  const CUID = "cmabcdefg0123456789xyzuvw";
+
+  it("keeps a dynamic route path, the admin link and long error codes", () => {
+    expect(scrubOperatorLine(`Route: POST /api/posts/${CUID}/publish`)).toBe(`Route: POST /api/posts/${CUID}/publish`);
+    expect(scrubOperatorLine(`Look at it: /admin/workspaces/${CUID}`)).toBe(`Look at it: /admin/workspaces/${CUID}`);
+    expect(scrubOperatorLine("INSTAGRAM_CAROUSEL_PROCESSING_ERROR 6, X_CREDITS_EXHAUSTED 5")).toBe(
+      "INSTAGRAM_CAROUSEL_PROCESSING_ERROR 6, X_CREDITS_EXHAUSTED 5",
+    );
+    expect(scrubOperatorLine(`Workspace: ${CUID}`)).toBe(`Workspace: ${CUID}`);
+  });
+
+  it("hides a link page's token and a query string, keeping the rest of the path", () => {
+    const out = scrubOperatorLine("Route: GET /v/Ab3dE_fGh1jKlMn0pQrStUvWxYz12345/report?month=2026-11&email=a");
+    expect(out).toContain("/v/[token]/report");
+    expect(out).not.toContain("Ab3dE_fGh1jKlMn0pQrStUvWxYz12345");
+    expect(out).not.toContain("2026-11");
+  });
+
+  it("hides an email address, a JWT and an OpenAI-style key", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    const key = "sk-proj-AbCdEf0123456789GhIjKlMnOpQrStUv";
+    const out = scrubOperatorLine(`owner jane.doe@shop.example sent ${jwt} with ${key}`);
+    expect(out).not.toContain("jane.doe@shop.example");
+    expect(out).not.toContain("eyJhbGci");
+    expect(out).not.toContain("SflKxwRJ");
+    expect(out).not.toContain("AbCdEf0123456789");
+    expect(out).toContain("owner [address] sent [hidden] with [hidden]");
+  });
+
+  it("hides a long mixed-case base64 secret that is not a path", () => {
+    expect(scrubOperatorLine("signature AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+= done")).toBe("signature [hidden] done");
+  });
+});
+
+// Fix round 1, item 3: one email per kind an hour for the whole service, claimed
+// in the database; each process's own hour only when the database can't answer.
+describe("notifyOperator across instances", () => {
+  beforeEach(() => {
+    resetOperatorNoticesForTest();
+    store.mode = "up";
+    store.claimed.clear();
+    sendEmailMock.mockReset();
+    sendEmailMock.mockResolvedValue(true);
+    loggerErrorMock.mockReset();
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("a second instance in the same hour sends nothing when the first claimed it", async () => {
+    await expect(notifyOperator("server-error", "A page failed", ["one"])).resolves.toBe(true);
+    resetOperatorNoticesForTest(); // another process: its memory is empty
+    await expect(notifyOperator("server-error", "A page failed", ["two"])).resolves.toBe(false);
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("the database down: each process's own hour decides", async () => {
+    store.mode = "down";
+    await expect(notifyOperator("server-error", "A page failed", ["one"])).resolves.toBe(true);
+    await expect(notifyOperator("server-error", "A page failed", ["two"])).resolves.toBe(false);
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("the database slow: it sends after the claim bound, within the send bound", async () => {
+    store.mode = "slow";
+    const started = Date.now();
+    await expect(notifyOperator("server-error", "A page failed", ["one"])).resolves.toBe(true);
+    const waited = Date.now() - started;
+    expect(waited).toBeGreaterThanOrEqual(OPERATOR_NOTICE_CLAIM_BOUND_MS - 50);
+    expect(waited).toBeLessThan(OPERATOR_NOTICE_SEND_BOUND_MS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  }, 8_000);
 });

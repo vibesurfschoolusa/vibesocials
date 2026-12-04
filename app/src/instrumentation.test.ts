@@ -280,7 +280,7 @@ describe("onRequestError tells the operator", () => {
     expect(text).toContain("TypeError");
     expect(text).not.toContain("SECRET-COOKIE");
     const message = lines.find((line) => line.includes("Cannot read"))!;
-    expect(message.length).toBeLessThanOrEqual(220);
+    expect(message.length).toBeLessThanOrEqual(140);
     expect(captureRequestErrorMock).not.toHaveBeenCalled();
   });
 
@@ -295,5 +295,22 @@ describe("onRequestError tells the operator", () => {
     vi.stubEnv("SENTRY_DSN", "");
     notifyOperatorMock.mockRejectedValue(new Error("down"));
     await expect(onRequestError(new Error("x"), { path: "/queue", method: "GET", headers: {} }, CONTEXT)).resolves.toBeUndefined();
+  });
+
+  it("a Prisma error: its name, code and digest and the first line before \"invocation\", never the caption it printed", async () => {
+    vi.stubEnv("SENTRY_DSN", "");
+    const error = Object.assign(
+      new Error(
+        '\nInvalid `prisma.postJob.create()` invocation:\n\n{\n  data: {\n    baseCaption: "Secret caption about our new surf camp",\n  }\n}\n\nUnique constraint failed on the fields: (`id`)',
+      ),
+      { name: "PrismaClientKnownRequestError", code: "P2002", digest: "1234567890" },
+    );
+
+    await onRequestError(error, { path: "/api/posts", method: "POST", headers: {} }, CONTEXT);
+
+    const lines = notifyOperatorMock.mock.calls[0][2] as string[];
+    const line = lines.find((entry) => entry.startsWith("Error:"))!;
+    expect(line).toBe("Error: PrismaClientKnownRequestError, code P2002, digest 1234567890: Invalid `prisma.postJob.create()`");
+    expect(JSON.stringify(notifyOperatorMock.mock.calls)).not.toContain("Secret caption");
   });
 });

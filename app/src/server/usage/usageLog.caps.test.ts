@@ -31,7 +31,7 @@ const sendEmailMock = vi.hoisted(() => vi.fn());
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
 // R82-OP: the operator's in-memory notice is its own suite (operatorNotice.test.ts).
 const notifyOperatorMock = vi.hoisted(() => vi.fn());
-vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperator: notifyOperatorMock }));
+vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
 
 function comparable(value: unknown): unknown {
   return value instanceof Date ? value.getTime() : value;

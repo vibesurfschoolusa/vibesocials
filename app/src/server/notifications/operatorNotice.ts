@@ -1,8 +1,12 @@
+import { after } from "next/server";
+
 import { logger } from "@/lib/logger";
 import { parseAdminEmails } from "@/lib/operator";
+import { redactLinkTokens } from "@/lib/sentryRedaction";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import { truncateGraphemesAtWord } from "@/lib/truncate";
 import { sendEmail } from "@/server/notifications/email";
+import { sendOncePer } from "@/server/notifications/onceADay";
 
 /**
  * R82-OP: the one way the operator hears that something is wrong, from where it
@@ -10,13 +14,16 @@ import { sendEmail } from "@/server/notifications/email";
  * of hours on 21-22 Nov and /reports crashed for 19 hours on 15-16 Nov, and
  * nobody was told either time. docs/OPERATING.md lists every kind.
  *
- * Kept in memory, per server process, not in the database: it must still work
- * when the database is the thing that is down (so not sendOncePer). At most
- * one email per kind an hour per process, like xClient's credits alert.
+ * At most one email per kind an hour for the whole service: Vercel runs several
+ * instances, and every email spends Resend's daily quota, which customers'
+ * password resets share. The hour is claimed in the database (sendOncePer, the
+ * rule every once-per-window email uses) when it answers within
+ * OPERATOR_NOTICE_CLAIM_BOUND_MS; when the database is down or slow (often the
+ * very thing being reported) each process falls back to its own in-memory hour.
  * Never throws and never waits longer than OPERATOR_NOTICE_SEND_BOUND_MS.
  * Callers pass workspace ids, platform names, codes, counts and route paths
- * only; every line is still cut and scrubbed here, so a token, a customer's
- * address or a long blob in an error message never reaches the email.
+ * only; every line is still scrubbed here, so a token, a customer's address or
+ * a key in an error message never reaches the email.
  */
 
 export type OperatorNoticeKind =
@@ -33,38 +40,57 @@ const NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 /** The longest a notice may hold its caller. */
 export const OPERATOR_NOTICE_SEND_BOUND_MS = 5_000;
 
-/** Each line, and the subject, is cut to this many characters. */
-const LINE_MAX = 200;
+/** How long the database may take to claim the hour before the in-memory hour is used. */
+export const OPERATOR_NOTICE_CLAIM_BOUND_MS = 1_500;
+
+/** Each line, and the subject, is cut to this many characters (at a word). */
+export const OPERATOR_LINE_MAX = 300;
+
+/** The most lines one email holds; more end with "and N more lines". */
+export const OPERATOR_LINES_MAX = 40;
 
 const sentAt = new Map<OperatorNoticeKind, number>();
 
-/** For tests: forget every notice sent. */
+/** For tests: forget every notice sent in this process. */
 export function resetOperatorNoticesForTest(): void {
   sentAt.clear();
 }
 
-/** Whether a notice of this kind went (or was tried) within the hour, so a caller can skip the work of building one. */
+/** Whether this process sent (or tried) a notice of this kind within the hour, so a caller can skip the work of building one. */
 export function operatorNoticeRecentlySent(kind: OperatorNoticeKind, now: number = Date.now()): boolean {
   const last = sentAt.get(kind);
   return last !== undefined && now - last < NOTICE_INTERVAL_MS;
 }
 
-// An email address, a bearer value, a key=value secret and any long run of
-// token characters (API keys, JWTs, signed URLs' signatures).
-const EMAIL_ADDRESS = /[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+/g;
+// Redact what is secret, keep what is structure: route paths, cuid ids and
+// ALL_CAPS codes are the information. Link tokens (/c/, /u/, /v/, /join/ and
+// their API routes) and query values go by lib/sentryRedaction's rule.
+const EMAIL_ADDRESS = /[^\s@<>"'/]+@[^\s@<>"'/]+\.[^\s@<>"'/]+/g;
 const BEARER = /\bBearer\s+\S+/gi;
 const SECRET_PAIR = /\b(token|secret|password|key|code|signature|sig)=[^\s&]+/gi;
-const LONG_TOKEN = /[A-Za-z0-9_\-.~+/=]{32,}/g;
+const JWT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
+/** API keys by their prefix: OpenAI's sk-/sk-proj-, xAI's xai-, Stripe's, Google's ya29. */
+const PREFIXED_KEY = /\b(?:sk|pk|rk|xai|whsec)[-_][A-Za-z0-9_-]{12,}|\bya29\.[A-Za-z0-9_.-]+/g;
+/**
+ * A long run of base64 characters that mixes upper case, lower case and digits:
+ * a secret. A path's segments are split at "/", a cuid has no upper case and a
+ * code no lower case, so none of them is taken.
+ */
+const MIXED_RUN = /[A-Za-z0-9+=_-]{32,}/g;
+const LONGEST_INPUT = 4_000;
 
-function scrub(text: string): string {
-  const cleaned = text
+/** One line, secrets hidden and cut at a word to OPERATOR_LINE_MAX. Exported for its test. */
+export function scrubOperatorLine(text: string): string {
+  const cleaned = redactLinkTokens(truncateGraphemesAtWord(text, LONGEST_INPUT))
     .replace(EMAIL_ADDRESS, "[address]")
     .replace(BEARER, "Bearer [hidden]")
+    .replace(JWT, "[hidden]")
+    .replace(PREFIXED_KEY, "[hidden]")
     .replace(SECRET_PAIR, "$1=[hidden]")
-    .replace(LONG_TOKEN, "[hidden]")
+    .replace(MIXED_RUN, (run) => (/[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run) ? "[hidden]" : run))
     .replace(/\s+/g, " ")
     .trim();
-  return truncateGraphemesAtWord(cleaned, LINE_MAX);
+  return truncateGraphemesAtWord(cleaned, OPERATOR_LINE_MAX);
 }
 
 function escapeHtml(value: string): string {
@@ -81,40 +107,90 @@ function recipients(): string[] {
   return admins.length > 0 ? admins : [SUPPORT_EMAIL];
 }
 
+/** The email: every line scrubbed; past OPERATOR_LINES_MAX, the rest are counted, never dropped silently. */
+function buildEmail(kind: OperatorNoticeKind, subject: string, lines: readonly string[]): { subject: string; html: string } {
+  const kept = lines.slice(0, OPERATOR_LINES_MAX).map((line) => `<p>${escapeHtml(scrubOperatorLine(line))}</p>`);
+  if (lines.length > OPERATOR_LINES_MAX) kept.push(`<p>And ${lines.length - OPERATOR_LINES_MAX} more lines.</p>`);
+  kept.push(`<p>Notice: ${kind}. What to do: docs/OPERATING.md.</p>`);
+  return { subject: `Vibe Socials: ${scrubOperatorLine(subject)}`, html: kept.join("\n") };
+}
+
+/** The hour's key and end for the database claim. */
+function hourWindow(now: number): { key: string; resetAt: Date } {
+  const start = Math.floor(now / NOTICE_INTERVAL_MS) * NOTICE_INTERVAL_MS;
+  return { key: new Date(start).toISOString().slice(0, 13), resetAt: new Date(start + NOTICE_INTERVAL_MS) };
+}
+
 /**
- * Emails the operator about `kind`, unless one went within the hour. True when
- * every recipient's send went. A send that fails, throws or outlasts the bound
- * is one logger.error (the kind and why, never the error's text) and nothing else.
+ * Emails the operator about `kind`, unless one went within the hour (this
+ * process, or any process by the database's claim). True when every
+ * recipient's send went. A send that fails, throws or outlasts the bound is one
+ * logger.error (the kind and why, never the error's text) and nothing else.
  */
 export async function notifyOperator(
   kind: OperatorNoticeKind,
   subject: string,
   lines: readonly string[],
 ): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const wait = <T>(ms: number, value: T) =>
+    new Promise<T>((resolve) => {
+      timers.push(setTimeout(() => resolve(value), ms));
+    });
   try {
     const now = Date.now();
     if (operatorNoticeRecentlySent(kind, now)) return false;
     sentAt.set(kind, now);
+    const email = buildEmail(kind, subject, lines);
 
-    const email = {
-      subject: `Vibe Socials: ${scrub(subject)}`,
-      html: [...lines.map((line) => `<p>${escapeHtml(scrub(line))}</p>`), `<p>Notice: ${kind}. What to do: docs/OPERATING.md.</p>`].join(
-        "\n",
-      ),
-    };
-    const sends = Promise.all(
-      recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" })),
-      // Settled here, so a send that fails after the bound is never an unhandled rejection.
+    const sendAll = (): Promise<string> =>
+      Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" }))).then(
+        (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
+        // Settled here, so a send that fails after the bound is never an
+        // unhandled rejection; the error is not logged (it could hold an address).
+        () => "threw",
+      );
+
+    // The database's claim, bounded: `claimed` settles when the hour is
+    // claimed (the send starts) or sendOncePer answers without sending.
+    let abandoned = false;
+    let sending: Promise<string> | null = null;
+    let settleClaim!: (value: "claimed" | "not claimed") => void;
+    const claimed = new Promise<"claimed" | "not claimed">((resolve) => (settleClaim = resolve));
+    const { key, resetAt } = hourWindow(now);
+    const once = sendOncePer(
+      { key: `operator-notice:${kind}:${key}`, resetAt, keysFrom: null },
+      async () => {
+        // Too late: this process already fell back to its own hour.
+        if (abandoned) return false;
+        settleClaim("claimed");
+        sending = sendAll();
+        return (await sending) === "sent";
+      },
+      () => {},
     ).then(
-      (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
-      // The error itself is not logged: its message could hold an address.
-      () => "threw",
+      (outcome) => {
+        settleClaim("not claimed");
+        return outcome;
+      },
+      () => {
+        settleClaim("not claimed");
+        return "failed" as const;
+      },
     );
-    const bound = new Promise<string>((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), OPERATOR_NOTICE_SEND_BOUND_MS);
-    });
-    const outcome = await Promise.race([sends, bound]);
+
+    const claim = await Promise.race([claimed, wait(OPERATOR_NOTICE_CLAIM_BOUND_MS, "slow" as const)]);
+    let outcome: string;
+    if (claim === "claimed") {
+      outcome = await Promise.race([sending!, wait(OPERATOR_NOTICE_SEND_BOUND_MS - OPERATOR_NOTICE_CLAIM_BOUND_MS, "timeout")]);
+    } else {
+      const answered = claim === "slow" ? null : await once;
+      // Another process holds or sent this hour's notice.
+      if (answered === "skipped" || answered === "held") return false;
+      // The database is down or slow: this process's own hour decides.
+      abandoned = true;
+      outcome = await Promise.race([sendAll(), wait(OPERATOR_NOTICE_SEND_BOUND_MS - OPERATOR_NOTICE_CLAIM_BOUND_MS, "timeout")]);
+    }
     if (outcome === "sent") return true;
     logger.error("[operator] Couldn't email the operator", { kind, reason: outcome });
     return false;
@@ -122,25 +198,53 @@ export async function notifyOperator(
     logger.error("[operator] Couldn't email the operator", { kind, reason: "threw" });
     return false;
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    for (const timer of timers) clearTimeout(timer);
   }
 }
 
 /**
- * R82-OP, the AI routes: a provider answer that only the operator can fix, our
- * key (401), our credits (402) or our quota (a 429 whose error says
- * insufficient_quota or quota). Any other 429 is the provider's own rate
- * limit, which passes. `body` is the provider's parsed error answer.
+ * notifyOperator without holding a customer's request: after the response
+ * (after(), Next's waitUntil) inside a request; awaited where there is no
+ * request to answer (a script, a test). Never throws.
+ */
+export async function notifyOperatorAfterResponse(
+  kind: OperatorNoticeKind,
+  subject: string,
+  lines: readonly string[],
+): Promise<void> {
+  try {
+    after(() => notifyOperator(kind, subject, lines).then(() => undefined));
+    return;
+  } catch {
+    // Outside a request scope after() throws: send now instead.
+  }
+  await notifyOperator(kind, subject, lines);
+}
+
+/**
+ * R82-OP, the AI routes: a provider answer that only the operator can fix.
+ * Production uses OpenAI; xAI is covered for when its key is set.
+ *  - 401 (our key), 403 (our project or region refused), 402 (our credits);
+ *  - a 429 whose error code is insufficient_quota, or whose message speaks of
+ *    quota, billing or credit (OpenAI's "You exceeded your current quota,
+ *    please check your plan and billing details");
+ *  - xAI's 400 or 403 whose body says the key is invalid or the credits are
+ *    used up.
+ * An ordinary 429 (tokens or requests per minute) and a 5xx are the provider's
+ * own and pass, as does any other 400. `body` is the provider's parsed answer.
  */
 export function aiProviderRefusedUs(status: number, body: unknown): boolean {
-  if (status === 401 || status === 402) return true;
-  if (status !== 429) return false;
-  const error = (body as { error?: unknown } | null)?.error;
+  if (status === 401 || status === 402 || status === 403) return true;
+  if (status !== 429 && status !== 400) return false;
+  const answer = body as { error?: unknown; code?: unknown } | null;
+  const error = answer?.error;
   const fields =
     typeof error === "object" && error !== null
       ? [(error as Record<string, unknown>).code, (error as Record<string, unknown>).type, (error as Record<string, unknown>).message]
-      : [error];
-  return fields.some((field) => typeof field === "string" && /insufficient_quota|quota|credits/i.test(field));
+      : [error, answer?.code];
+  const text = fields.filter((field): field is string => typeof field === "string").join(" ");
+  if (status === 429) return /insufficient_quota|quota|billing|credit/i.test(text);
+  return /incorrect api key|invalid api key|api key (?:is )?invalid|invalid[_ ]?key|credits?\b.*(?:exhausted|used up|run out|insufficient)|(?:no|any|insufficient|exhausted) credits?/i.test(text);
 }
 
 /** What the person reads then, by what they asked the AI for. */

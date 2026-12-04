@@ -14,6 +14,7 @@ const notifyOperatorMock = vi.hoisted(() => vi.fn());
 vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
   notifyOperator: notifyOperatorMock,
+  notifyOperatorAfterResponse: notifyOperatorMock,
 }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
 const { accessBlockMock } = vi.hoisted(() => ({ accessBlockMock: vi.fn<(context: unknown) => Response | null>(() => null) }));
@@ -532,9 +533,17 @@ describe("POST /api/reviews/draft-response - the provider refuses us", () => {
   it.each([
     ["401, our key", 401, { message: "Incorrect API key provided" }],
     ["402, our credits", 402, { message: "Insufficient credits" }],
+    ["403, our project or region", 403, { message: "Project does not have access", code: "unsupported_country_region_territory" }],
     ["429 for the quota", 429, { message: "You exceeded your current quota", type: "insufficient_quota", code: "insufficient_quota" }],
+    ["429 for billing", 429, { message: "You exceeded your current quota, please check your plan and billing details." }],
+    ["xAI's 400 for an invalid key", 400, "Incorrect API key provided: xa***yz. You can obtain an API key from https://console.x.ai."],
+    ["xAI's 400 for used-up credits", 400, "Your team doesn't have any credits. Purchase more credits."],
   ])("%s: the new sentence and a notice to the operator", async (_name, status, error) => {
-    fetchMock.mockResolvedValue(refused(status as number, error as Record<string, unknown>));
+    fetchMock.mockResolvedValue(
+      typeof error === "string"
+        ? new Response(JSON.stringify({ code: "Client specified an invalid argument", error }), { status: status as number })
+        : refused(status as number, error as Record<string, unknown>),
+    );
 
     const response = await post(validBody);
 
@@ -548,7 +557,17 @@ describe("POST /api/reviews/draft-response - the provider refuses us", () => {
   });
 
   it("a 429 rate limit that is not the quota: today's sentence, no notice", async () => {
-    fetchMock.mockResolvedValue(refused(429, { message: "Rate limit reached for requests", type: "requests" }));
+    fetchMock.mockResolvedValue(
+      refused(429, { message: "Rate limit reached for gpt-4o-mini on tokens per min (TPM): Limit 200000", type: "tokens", code: "rate_limit_exceeded" }),
+    );
+    await expect((await post(validBody)).json()).resolves.toEqual({ error: TODAY });
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("a 5xx and an ordinary 400: today's sentence, no notice", async () => {
+    fetchMock.mockResolvedValue(refused(503, { message: "The server is overloaded" }));
+    await expect((await post(validBody)).json()).resolves.toEqual({ error: TODAY });
+    fetchMock.mockResolvedValue(refused(400, { message: "Invalid image URL", code: "invalid_image_url" }));
     await expect((await post(validBody)).json()).resolves.toEqual({ error: TODAY });
     expect(notifyOperatorMock).not.toHaveBeenCalled();
   });

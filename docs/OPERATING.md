@@ -1,6 +1,8 @@
 # Operating Vibe Socials
 
-One person runs the service, on free plans, with no paid monitoring. These emails are how the operator hears that something is wrong. Each is sent by `notifyOperator` (`app/src/server/notifications/operatorNotice.ts`): at most one email of each kind an hour per server process, kept in memory so it still works when the database is down, never waiting more than 5 seconds. They hold workspace ids, platform names, error codes, counts and route paths only, never a token, a caption or a customer's address.
+One person runs the service, on free plans, with no paid monitoring. These emails are how the operator hears that something is wrong. Each is sent by `notifyOperator` (`app/src/server/notifications/operatorNotice.ts`): at most one email of each kind an hour for the whole service, claimed in the database; when the database does not answer within 1.5 seconds (often the very thing that is down), each server instance keeps its own hour in memory instead, so an outage can send one email per instance. It never waits more than 5 seconds, and in a customer's request it sends after the response.
+
+Resend's daily sending quota is shared with every customer email (password resets, sign-in confirmations, post outcomes). The hourly limit keeps the notices to a few a day; if Resend's quota email arrives, customers' resets are at risk first. They hold workspace ids, platform names, error codes, counts and route paths only, never a token, a caption or a customer's address.
 
 ## Who gets them
 
@@ -15,10 +17,10 @@ One person runs the service, on free plans, with no paid monitoring. These email
 
 | Kind | When | What to do |
 | --- | --- | --- |
-| `server-error` | A page, route or server action threw (`instrumentation.ts` onRequestError). Names the method, the path and the error's first 200 characters. | Open the Vercel logs for that route at that time. If it repeats, fix and release, or roll back the last deployment. Customers see "Something went wrong on our side" with Try again. |
+| `server-error` | A page, route or server action threw (`instrumentation.ts` onRequestError). Names the method, the path without its query, and the error's name, Next's digest, a Prisma code (P2002...) and the first line of its message (before "invocation", 120 characters). | Open the Vercel logs for that route at that time. If it repeats, fix and release, or roll back the last deployment. Customers see "Something went wrong on our side" with Try again. |
 | `pool-refused` | The first time on a UTC day that the service's daily limit (the main pool, or the ceiling of all free posts) refuses a free post. Names the workspace, the pool's numbers and its /admin page. | Look at the workspace in /admin. Abuse: pause it. Real customers: the limits are in `app/src/lib/usageLimits.ts`, raised only as the Inngest budget allows. The ceiling has its own daily email as well. |
 | `scanner-overdue` | Someone opened the dashboard while one of their posts was still `scheduled` more than 30 minutes after its time. | The scheduled-post-scanner (every 10 minutes) is not running. Check Inngest: the app is synced, the scanner is not paused, the monthly execution budget is not used up. A post more than 2 hours late is never sent late; it fails and its owner is told (below). |
-| `ai-provider` | The AI provider answered 401 (our key), 402 (our credits) or a 429 for the quota, on a caption, a photo description, Improve or a review reply. | Check the key and the credits at the provider (`XAI_API_KEY` or `OPENAI_API_KEY`). Customers read "AI captions aren't available right now. This is on our side." and write their own. |
+| `ai-provider` | The AI provider answered 401 (our key), 403 (our project or region), 402 (our credits), a 429 for the quota or billing, or (xAI) a 400 saying the key is invalid or the credits are used up, on a caption, a photo description, Improve or a review reply. A per-minute rate limit and a 5xx are not this. | Check the key and the credits at the provider (production uses `OPENAI_API_KEY`). Customers read "AI captions aren't available right now. This is on our side." and write their own. |
 | `x-access` | X refused the app itself: 402 (credits used up) or 403 `client-not-enrolled`. | Add X API credits, or check the access plan, at console.x.com. No X post goes out until then. |
 | `platform-api` | A platform answered 426 (LinkedIn's retired API version) or 410 (a retired endpoint) to a post. Names the platform, the code and the status. | The platform changed its API under us. Read its changelog and update the client in `app/src/server/platforms`. Customers read "<Platform> isn't taking posts from Vibe Socials right now. This is on our side, not your account". |
 | `self-check` | The daily self-check found something (below). | See each line. |
@@ -30,7 +32,7 @@ The `operator-self-check` Inngest function runs at 07:35 UTC: one step, about 62
 | Line | Crossed when | What it usually means |
 | --- | --- | --- |
 | Overdue posts | Any post still `scheduled` more than 30 minutes after its time (count and oldest). | The scanner is not running: Inngest is down, paused or out of executions. |
-| Failing platforms | A platform with at least 5 failed posts in the last 24 hours AND at least half of its attempts failed, with the error codes. | Our app was revoked, credits ran out, an endpoint was retired, or our storage cannot be read. |
+| Failing platforms | A platform with at least 5 failed posts in the last 24 hours AND at least half of its attempts failed, one line per platform with its error codes (biggest first; the rest counted). | Our app was revoked, credits ran out, an endpoint was retired, or our storage cannot be read. |
 | Lost connections | 3 or more connections of one platform flagged for reconnect in the last 24 hours. | The platform revoked our app or changed its sign-in. |
 | Given-up posts | Any scheduled post given up in the last 24 hours (not sent on time; its owner was emailed and can use Send again). | The scanner was stopped for over 2 hours, or posts could not be handed to publishing. |
 | Limit refusals | Any platform post refused by the service's daily limit in the last 24 hours. | Free use is at the limit. See the pool notice above. |

@@ -91,9 +91,11 @@ export const REQUEUE_QUIET_MS = 6 * 60 * 1000;
 /**
  * F1 H3: a scheduled post that still could not be sent this long after the
  * scanner first picked it up fails, with NOT_SENT_MESSAGE in Activity,
- * instead of being put back again; Send again sends it. The clock is
+ * instead of being put back again; Send again sends it. The requeue's clock is
  * `GREATEST(pickedUpAt, scheduledFor)`: the pickup, or the slot when the post was
  * rescheduled or sent with Post now since (or claimed before `pickedUpAt` existed).
+ * R82-OP: the claim's clock is the slot alone: a post whose scheduled time is
+ * more than this ago is never claimed but given up (giveUpLateScheduledJobs).
  */
 export const SEND_GIVE_UP_MS = 2 * 60 * 60 * 1000;
 
@@ -602,10 +604,13 @@ export async function reconcileStuckInProgressJobs(
  * F1 H3 (R1 publishing): a claimed scheduled post (`in_progress`, `scheduledFor`
  * set) with no results after {@link REQUEUE_QUIET_MS} was never sent: no
  * platform was tried. It goes back to `scheduled`, and the claim that follows
- * this reconcile in the same step takes it again. Once its first pickup is more
- * than {@link SEND_GIVE_UP_MS} ago it fails instead (Activity then shows
- * NOT_SENT_MESSAGE and its Send again button sends it), and its media
- * counts as used now (F1 H2), so Send again still finds it.
+ * this reconcile in the same step takes it again while its scheduled time is
+ * less than {@link SEND_GIVE_UP_MS} (2 h) ago. Since R82-OP a requeued post is
+ * therefore given up 2 h after its scheduled time: by
+ * {@link giveUpLateScheduledJobs} in the next tick (the claim no longer takes
+ * it), or here, when its pickup too is more than 2 h ago. Either way it fails
+ * with `gaveUpAt` (Activity shows NOT_SENT_MESSAGE and its Send again button
+ * sends it), and its media counts as used now (F1 H2), so Send again still finds it.
  *
  * Each is ONE statement: the inner SELECT locks the rows (`SKIP LOCKED`) and the
  * UPDATE re-checks `in_progress` with no results, so a post whose results were

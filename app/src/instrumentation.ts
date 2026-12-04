@@ -72,24 +72,45 @@ export const onRequestError: Instrumentation.onRequestError = async (error, requ
 /**
  * R82-OP: Sentry has no DSN in production, so a crashing page (/reports, 15-16
  * Nov, 19 hours) reached nobody. The operator is emailed (at most hourly): the
- * method, the path without its query, and the error's name and message cut to
- * 200 characters. Never the headers or the body. Node only: the notice sends
- * through Resend. Never throws.
+ * method, the path without its query, and what the error is. Never the
+ * headers or the body. Node only: the notice sends through Resend. Never throws.
  */
 async function tellOperator(error: unknown, request: { path: string; method: string }): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   try {
     const { notifyOperator } = await import("@/server/notifications/operatorNotice");
-    const { truncateGraphemes } = await import("@/lib/truncate");
+    const { truncateGraphemesAtWord } = await import("@/lib/truncate");
     const path = request.path.split(/[?#]/, 1)[0];
-    const name = error instanceof Error ? error.name : "Error";
-    const message = error instanceof Error ? error.message : String(error);
     await notifyOperator("server-error", `A server error on ${request.method} ${path}`, [
       `Route: ${request.method} ${path}`,
-      `Error: ${truncateGraphemes(`${name}: ${message}`, 200)}`,
+      `Error: ${describeError(error, truncateGraphemesAtWord)}`,
       "Open the Vercel logs for this route around this time.",
     ]);
   } catch {
     // The notice is best-effort; the error itself is already in the Vercel log.
   }
+}
+
+/**
+ * What the operator reads about an error: its name, Next's digest, a Prisma
+ * error's code (P2002...) and only the first line of its message, with
+ * anything from "invocation" on dropped and cut to 120 characters. A Prisma
+ * error's message goes on to print the query's arguments, captions included.
+ */
+function describeError(error: unknown, cut: (text: string, max: number) => string): string {
+  const fields = (typeof error === "object" && error !== null ? error : {}) as {
+    name?: unknown;
+    message?: unknown;
+    digest?: unknown;
+    code?: unknown;
+  };
+  const name = typeof fields.name === "string" ? fields.name : "Error";
+  const raw = typeof fields.message === "string" ? fields.message : typeof error === "string" ? error : "";
+  const firstLine = raw.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
+  // Prisma's "Invalid `prisma.x.y()` invocation:" is followed by the query's arguments.
+  const message = cut(firstLine.split(/invocation/i)[0].trim(), 120);
+  const parts = [name];
+  if (typeof fields.code === "string" && /^P\d{4}$/.test(fields.code)) parts.push(`code ${fields.code}`);
+  if (typeof fields.digest === "string") parts.push(`digest ${fields.digest}`);
+  return message ? `${parts.join(", ")}: ${message}` : parts.join(", ");
 }

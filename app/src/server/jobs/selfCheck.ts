@@ -3,7 +3,7 @@ import type { Platform } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { platformLabel } from "@/lib/platforms";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
-import { notifyOperator } from "@/server/notifications/operatorNotice";
+import { OPERATOR_LINE_MAX, notifyOperator } from "@/server/notifications/operatorNotice";
 
 /**
  * R82-OP: the operator's daily self-check (the `operator-self-check` cron in
@@ -88,17 +88,24 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
     }
     byPlatform.set(row.platform, entry);
   }
-  const failing = [...byPlatform.entries()]
-    .filter(([, entry]) => entry.failed >= PLATFORM_FAILURES_MIN && entry.failed >= entry.attempts * PLATFORM_FAILURE_SHARE)
-    .map(([platform, entry]) => {
-      const codes = [...entry.codes.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([code, count]) => `${code} ${count}`)
-        .join(", ");
-      return `${platformLabel(platform)} failed ${entry.failed} of ${entry.attempts} (${codes})`;
-    });
-  if (failing.length > 0) {
-    lines.push(`Platforms failing most posts in the last 24 hours: ${failing.join("; ")}. Check the app, credits and API version at that platform.`);
+  // One line per platform, so no platform is cut off another's line. Codes are
+  // named, biggest first, while the line stays within the notice's line cap;
+  // the rest are counted, so a list is never cut without saying so.
+  for (const [platform, entry] of byPlatform) {
+    if (entry.failed < PLATFORM_FAILURES_MIN || entry.failed < entry.attempts * PLATFORM_FAILURE_SHARE) continue;
+    const codes = [...entry.codes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const head = `${platformLabel(platform)} failed ${entry.failed} of ${entry.attempts} posts in the last 24 hours`;
+    const tail = ". Check that platform's app, credits and API version.";
+    const named: string[] = [];
+    for (const [index, [code, count]] of codes.entries()) {
+      const more = codes.length - index - 1;
+      const next = [...named, `${code} ${count}`, ...(more > 0 ? [`and ${more} more codes`] : [])];
+      if (`${head} (${next.join(", ")})${tail}`.length > OPERATOR_LINE_MAX) break;
+      named.push(`${code} ${count}`);
+    }
+    const left = codes.length - named.length;
+    if (left > 0) named.push(`and ${left} more codes`);
+    lines.push(`${head} (${named.join(", ")})${tail}`);
   }
 
   // (c) Many connections of one platform lost at once: the platform revoked our app or changed its sign-in.

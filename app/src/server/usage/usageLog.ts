@@ -7,7 +7,7 @@ import { isOperatorUser } from "@/lib/operator";
 import { isUnconfirmedResult } from "@/lib/postsDto";
 import { retryAllPlan } from "@/lib/retryAll";
 import { notifyOperatorOfFreeRunCeiling, type CeilingOwner } from "@/server/notifications/freeRunCeilingEmail";
-import { notifyOperator } from "@/server/notifications/operatorNotice";
+import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
 import {
   type LimitSteps,
   FREE_RUNS_DAILY_CEILING,
@@ -746,7 +746,9 @@ async function alertPoolRefused(workspaceId: string, refused: PoolRefused): Prom
   if (poolRefusedNoticeDay === day) return;
   poolRefusedNoticeDay = day;
   try {
-    await notifyOperator("pool-refused", `The service's daily limit refused a free post (${day}, UTC)`, [
+    // After the response in a request (Post now, scheduling, a retry), so no
+    // customer waits for the email; awaited where there is no request.
+    await notifyOperatorAfterResponse("pool-refused", `The service's daily limit refused a free post (${day}, UTC)`, [
       `Workspace: ${workspaceId}`,
       `Refused by: ${refused.pool === "ceiling" ? "the daily ceiling of all free posts" : "the main pool"}, for ${refused.size} more`,
       `Free posts already sent today (UTC): main pool ${refused.main} of ${SERVICE_DAILY_POST_LIMIT}; new accounts ${refused.newAccounts} of ${NEW_ACCOUNT_POOL_DAILY_LIMIT}; all ${refused.main + refused.newAccounts} of the ceiling of ${FREE_RUNS_DAILY_CEILING}`,
