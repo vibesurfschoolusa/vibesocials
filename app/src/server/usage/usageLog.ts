@@ -7,6 +7,7 @@ import { isOperatorUser } from "@/lib/operator";
 import { isUnconfirmedResult } from "@/lib/postsDto";
 import { retryAllPlan } from "@/lib/retryAll";
 import { notifyOperatorOfFreeRunCeiling, type CeilingOwner } from "@/server/notifications/freeRunCeilingEmail";
+import { notifyOperator } from "@/server/notifications/operatorNotice";
 import {
   type LimitSteps,
   FREE_RUNS_DAILY_CEILING,
@@ -713,6 +714,56 @@ async function alertCeiling(day: Date): Promise<void> {
   await notifyOperatorOfFreeRunCeiling({ day, topOwners: () => topFreeRunOwners(day) });
 }
 
+/** What the service's limit refused a run with, for the operator's notice (R82-OP). */
+type PoolRefused = { pool: "main" | "ceiling"; main: number; newAccounts: number; size: number };
+
+/**
+ * R82-OP: the UTC day the operator was last told of a pool refusal, in memory
+ * (per server process, like operatorNotice itself), so the notice goes on the
+ * FIRST refusal of a day rather than only at the ceiling.
+ */
+let poolRefusedNoticeDay: string | null = null;
+
+/** For tests: forget the day the operator was told. */
+export function resetPoolRefusedNoticeForTest(): void {
+  poolRefusedNoticeDay = null;
+}
+
+/**
+ * The refusal's notice for the operator, kept beside the refusal object so the
+ * route can send it after its transaction (FreeRunRefusedError is built in
+ * posting.ts from the refusal alone).
+ */
+const poolRefusedOf = new WeakMap<LimitRefusal, PoolRefused & { workspaceId: string }>();
+
+/**
+ * R82-OP: tells the operator the first time on a UTC day that the service's
+ * limit (the main pool or the ceiling) refuses a free post. Workspace id and
+ * counts only. Never throws.
+ */
+async function alertPoolRefused(workspaceId: string, refused: PoolRefused): Promise<void> {
+  const day = utcDayKey(new Date());
+  if (poolRefusedNoticeDay === day) return;
+  poolRefusedNoticeDay = day;
+  try {
+    await notifyOperator("pool-refused", `The service's daily limit refused a free post (${day}, UTC)`, [
+      `Workspace: ${workspaceId}`,
+      `Refused by: ${refused.pool === "ceiling" ? "the daily ceiling of all free posts" : "the main pool"}, for ${refused.size} more`,
+      `Free posts already sent today (UTC): main pool ${refused.main} of ${SERVICE_DAILY_POST_LIMIT}; new accounts ${refused.newAccounts} of ${NEW_ACCOUNT_POOL_DAILY_LIMIT}; all ${refused.main + refused.newAccounts} of the ceiling of ${FREE_RUNS_DAILY_CEILING}`,
+      `Look at it: /admin/workspaces/${workspaceId}`,
+      "Free posts are refused until 00:00 UTC. If this is abuse, pause the workspace; if these are real customers, the limits are in src/lib/usageLimits.ts.",
+    ]);
+  } catch {
+    // notifyOperator never throws; the refusal stands either way.
+  }
+}
+
+/** After a refusal's transaction: the ceiling's daily email and the day's first pool notice. */
+async function alertRefusal(workspaceId: string, verdict: { ceiling: boolean; pool?: PoolRefused }, day: Date): Promise<void> {
+  if (verdict.ceiling) await alertCeiling(day);
+  if (verdict.pool) await alertPoolRefused(workspaceId, verdict.pool);
+}
+
 /**
  * R7-security M1 and R8-security M1: the one rule for the pools, shared by
  * Post now (the routes), the scanner and a retry: whether `size` runs (both
@@ -732,13 +783,14 @@ async function poolRefusal(input: {
   size: number;
   now: Date;
   db: UsageDb;
-}): Promise<"main" | "new" | "ceiling" | null> {
+}): Promise<{ which: "new" } | { which: "main" | "ceiling"; refused: PoolRefused } | null> {
   const { who, day, unit, size, now, db } = input;
   if (who.pool === RUN_POOL.none) return null;
   const used = await poolRunsOnDay(day, unit, now, db);
-  if (used.main + used.newAccounts + size > FREE_RUNS_DAILY_CEILING) return "ceiling";
+  const refused = (pool: PoolRefused["pool"]): PoolRefused => ({ pool, main: used.main, newAccounts: used.newAccounts, size });
+  if (used.main + used.newAccounts + size > FREE_RUNS_DAILY_CEILING) return { which: "ceiling", refused: refused("ceiling") };
   if (who.pool === RUN_POOL.newAccounts) {
-    return used.newAccounts + size > NEW_ACCOUNT_POOL_DAILY_LIMIT ? "new" : null;
+    return used.newAccounts + size > NEW_ACCOUNT_POOL_DAILY_LIMIT ? { which: "new" } : null;
   }
   if (used.main + size <= SERVICE_DAILY_POST_LIMIT) return null;
   for (const owner of who.owners) {
@@ -746,7 +798,7 @@ async function poolRefusal(input: {
     const freeIds = await ownerFreeWorkspaceIds(owner.userId, db);
     if ((await ownerRunsOnDay(owner.userId, day, unit, freeIds, db)) + size <= GUARANTEED_RUNS_PER_PERSON) return null;
   }
-  return "main";
+  return { which: "main", refused: refused("main") };
 }
 
 type CrossWorkspaceCheck = {
@@ -778,7 +830,7 @@ export async function crossWorkspacePostRefusal(
 ): Promise<LimitRefusal | null> {
   const now = new Date();
   const verdict = await refusalFor(await runAttribution(input.workspaceId, now), input, now);
-  if (verdict?.ceiling) await alertCeiling(input.day);
+  if (verdict) await alertRefusal(input.workspaceId, verdict, input.day);
   return verdict ? { error: verdict.error, code: verdict.code } : null;
 }
 
@@ -794,8 +846,11 @@ async function viewerTimeZone(viewerUserId: string | undefined, db: UsageDb = pr
 
 const FIRST_DAY_REASONS: readonly ReducedReason[] = ["first_day", "first_day_unconfirmed"];
 
-/** A refusal, and whether the free-run ceiling was what refused it (the operator is told then). */
-type Verdict = LimitRefusal & { ceiling: boolean };
+/**
+ * A refusal, and whether the free-run ceiling was what refused it (the operator
+ * is told then), and, when the service's limit refused it, its numbers (R82-OP).
+ */
+type Verdict = LimitRefusal & { ceiling: boolean; pool?: PoolRefused };
 
 /**
  * The checks across workspaces, read through `db`: each owner's per-person
@@ -847,7 +902,8 @@ async function refusalFor(
   // A post given a later slot meets the pools when it is sent (the scanner);
   // now it meets only what has gone out on its day already.
   const sending = mode === "schedule" ? 1 : size;
-  const pool = await poolRefusal({ who, day, unit, size: sending, now, db });
+  const verdict = await poolRefusal({ who, day, unit, size: sending, now, db });
+  const pool = verdict?.which ?? null;
   if (pool === "new") {
     return {
       error: atSend ? newAccountPoolAtSendMessage(now) : newAccountPoolMessage(mode, { timeZone: input.timeZone }, input.steps, input.dayIsToday),
@@ -860,6 +916,7 @@ async function refusalFor(
       error: atSend ? serviceDailyPostLimitAtSendMessage(now) : serviceDailyPostLimitMessage(mode, { timeZone: input.timeZone }, input.steps, input.dayIsToday),
       code: SERVICE_DAILY_POST_LIMIT_CODE,
       ceiling: pool === "ceiling",
+      pool: verdict && "refused" in verdict ? verdict.refused : undefined,
     };
   }
   return null;
@@ -936,7 +993,11 @@ export async function reserveFreeRunsIn(tx: ReserveDb, input: ReserveInput): Pro
       tx,
       input.check === "atSend",
     );
-    if (verdict) return { ok: false, refusal: { error: verdict.error, code: verdict.code }, ceiling: verdict.ceiling };
+    if (verdict) {
+      const refusal = { error: verdict.error, code: verdict.code };
+      if (verdict.pool) poolRefusedOf.set(refusal, { workspaceId, ...verdict.pool });
+      return { ok: false, refusal, ceiling: verdict.ceiling };
+    }
   }
   await tx.usageEvent.createMany({
     data: await runRows(
@@ -961,7 +1022,7 @@ export async function reserveFreeRuns(input: ReserveInput): Promise<FreeRunReser
     maxWait: RESERVE_TIMEOUT_MS,
     timeout: RESERVE_TIMEOUT_MS,
   });
-  if (!result.ok && result.ceiling) await alertCeiling(input.at);
+  if (!result.ok) await alertRefusal(input.workspaceId, { ceiling: result.ceiling, pool: poolRefusedOf.get(result.refusal) }, input.at);
   return result;
 }
 
@@ -979,9 +1040,11 @@ export class FreeRunRefusedError extends Error {
     this.name = "FreeRunRefusedError";
   }
 
-  /** The operator's once-a-day email when the ceiling refused it; never throws. */
+  /** The operator's once-a-day emails when the ceiling or the service's pool refused it; never throws. */
   async notifyOperator(): Promise<void> {
     if (this.ceilingAt) await alertCeiling(this.ceilingAt);
+    const pool = poolRefusedOf.get(this.refusal);
+    if (pool) await alertPoolRefused(pool.workspaceId, pool);
   }
 }
 
@@ -1134,7 +1197,7 @@ export async function reserveRetry(input: {
   // The sentence and the operator's email come after the locks are let go.
   if (outcome === "ok") return null;
   if (outcome === "guard") return await retryLimitRefusal(workspaceId, postJobId);
-  if (outcome.ceiling) await alertCeiling(now);
+  await alertRefusal(workspaceId, outcome, now);
   return { error: outcome.error, code: outcome.code };
 }
 
