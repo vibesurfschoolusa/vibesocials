@@ -355,7 +355,8 @@ describe("Create adds nothing around its parts (R65 publishing-flow L2, review L
     const source = readFileSync(path.join(__dirname, "create-post-form.tsx"), "utf8");
     const count = (re: RegExp) => source.match(re)?.length ?? 0;
     // At 0071194 the cover was {coverPicker} straight after the preview, before the file line.
-    expect(count(/\) : null\}\s*\{coverPicker\}\s*<p className="text-xs text-muted-foreground">/g)).toBe(2);
+    // R77-U: the file line now wraps a long name (break-all).
+    expect(count(/\) : null\}\s*\{coverPicker\}\s*<p className="break-all text-xs text-muted-foreground">/g)).toBe(2);
     expect(source).toMatch(/const coverPicker = coverVideo \? \(\s*<VideoCoverPicker[^<]*?disabled=\{sendLocksFields\}[^<]*?\/>\s*\) : null;/);
     expect(count(/&& \(\s*<PhotoDescriptionField[^<]*?disabled=\{sendLocksFields\}[^<]*?\/>\s*\)\}/g)).toBe(2);
     expect(count(/&& \(\s*<YouTubePostSettings[^<]*?disabled=\{sendLocksFields\}[^<]*?\/>\s*\)\}/g)).toBe(1);

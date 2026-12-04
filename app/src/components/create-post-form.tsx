@@ -3595,7 +3595,7 @@ function CreatePostFormInner({
                 />
               ) : null}
               {coverPicker}
-              <p className="text-xs text-muted-foreground">
+              <p className="break-all text-xs text-muted-foreground">
                 {reuseItem.originalFilename} &middot; {formatBytes(reuseItem.sizeBytes)}
               </p>
               {reuseItem.mimeType.startsWith("image/") && (
@@ -3686,7 +3686,7 @@ function CreatePostFormInner({
                     />
                   ) : null}
                   {coverPicker}
-                  <p className="text-xs text-muted-foreground">
+                  <p className="break-all text-xs text-muted-foreground">
                     {uploadFile.name} &middot; {formatBytes(uploadFile.size)}
                   </p>
                   {isImagePreview && (

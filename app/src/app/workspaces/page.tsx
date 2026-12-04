@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/cn";
 import { connectionEndNextStep } from "@/lib/connectionExpiry";
+import { REPORT_UTC_NOTE } from "@/lib/monthlyReport";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import { platformLabel } from "@/lib/platforms";
 import { getWorkspaceContext } from "@/lib/workspace";
@@ -146,6 +147,8 @@ export default async function WorkspacesPage() {
         <p className="mt-1 text-sm text-muted-foreground">
           Every workspace you belong to. Open one to work in it.
         </p>
+        {/* Posts this month counts UTC months, as Reports does, and says so in Reports' words. */}
+        <p className="mt-1 text-xs text-muted-foreground">{REPORT_UTC_NOTE}</p>
       </header>
 
       {anyAttention ? null : (

@@ -2,9 +2,12 @@ import { forwardRef, type ComponentPropsWithoutRef } from "react";
 
 import { cn } from "@/lib/cn";
 
-/** Base field styling shared by Input, Textarea and Select. */
+/**
+ * Base field styling shared by Input, Textarea and Select. 16 px on a phone:
+ * iPhone Safari zooms the page when a smaller field takes the focus.
+ */
 export const fieldBaseClasses =
-  "w-full rounded-[var(--radius)] border border-input bg-background text-sm text-foreground shadow-xs transition-colors placeholder:text-muted-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus-visible:ring-destructive/40";
+  "w-full rounded-[var(--radius)] border border-input bg-background text-base text-foreground shadow-xs transition-colors placeholder:text-muted-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-destructive aria-[invalid=true]:focus-visible:ring-destructive/40 sm:text-sm";
 
 export type InputProps = ComponentPropsWithoutRef<"input">;
 

@@ -21,3 +21,13 @@ describe("a toast is opaque", () => {
     }
   });
 });
+
+// R77-U 5: the dismiss button was 20 px; a target is at least 24 px. The icon stays 16 px.
+describe("the dismiss button", () => {
+  it("is at least 24 px and keeps its 16 px icon", () => {
+    const button = source.slice(source.indexOf('aria-label="Dismiss notification"'), source.indexOf("</button>", source.indexOf('aria-label="Dismiss notification"')));
+    expect(button).toMatch(/className="[^"]*\bh-6 w-6\b[^"]*"/);
+    expect(button).not.toContain("p-0.5");
+    expect(button).toContain('<X className="h-4 w-4" />');
+  });
+});

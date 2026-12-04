@@ -260,7 +260,7 @@ export const DialogDescription = forwardRef<
     <p
       ref={ref}
       id={descriptionId}
-      className={cn("text-sm text-muted-foreground", className)}
+      className={cn("break-words text-sm text-muted-foreground", className)}
       {...props}
     />
   );
