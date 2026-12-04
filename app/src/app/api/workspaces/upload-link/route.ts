@@ -15,6 +15,8 @@ import {
 import { planFeatureResponse } from "@/lib/planFeatureResponse";
 import { clientLinkCreateRefusal, clientLinkPanelStatus } from "@/server/clientLinkPanelStatus";
 import { requireOwnerContext } from "@/lib/workspace";
+import { limitUncheckedResponse } from "@/lib/limitUnchecked";
+import { unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 
 /**
@@ -78,6 +80,10 @@ export async function GET(request: Request) {
   return NextResponse.json({ link: link ? toLinkDto(link, workspaceId) : null, ...clientLinkPanelStatus(contextOrError.workspace) });
 }
 
+/** R86-A: an owner whose email is not confirmed, in a workspace the unconfirmed limits apply to. */
+const UPLOAD_LINK_CONFIRM_EMAIL_MESSAGE =
+  "Confirm your email address to make a client upload link. If the confirmation email is gone, use Resend in the banner at the top of the page.";
+
 /** R79-O: Create or Replace pressed on a panel that does not show the live link. */
 export const UPLOAD_LINK_NEWER_MESSAGE =
   "A newer upload link was made since this page loaded, and it still works. Check the link shown now, then replace it if you meant to.";
@@ -103,6 +109,21 @@ export async function POST(request: Request) {
   if (blocked) return NextResponse.json({ error: blocked, code: "WORKSPACE_BLOCKED" }, { status: 403 });
   const notIncluded = planFeatureResponse(context.workspace, "clientLinks");
   if (notIncluded) return notIncluded;
+  // R86-A: a link made by an unconfirmed owner could park ~20 GB a day (and a
+  // replaced one a fresh day), so making or replacing one waits for the email
+  // where the unconfirmed limits apply (uploadBudget.ts unconfirmedRuleFor).
+  if (!context.user.emailVerifiedAt) {
+    let counted: boolean;
+    try {
+      counted = (await unconfirmedRuleFor(workspaceId)).counted;
+    } catch (error) {
+      logger.error("[upload-link] Couldn't read the workspace for the unconfirmed rule", { error, workspaceId });
+      return limitUncheckedResponse();
+    }
+    if (counted) {
+      return NextResponse.json({ error: UPLOAD_LINK_CONFIRM_EMAIL_MESSAGE, code: "EMAIL_UNCONFIRMED" }, { status: 403 });
+    }
+  }
   const pinned = "replacesId" in body;
   if (pinned && body.replacesId !== null && (typeof body.replacesId !== "string" || body.replacesId === "")) {
     return NextResponse.json({ error: "Reload this page, then make the link again." }, { status: 400 });

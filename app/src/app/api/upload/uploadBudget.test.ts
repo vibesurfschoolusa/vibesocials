@@ -25,6 +25,7 @@ import {
   consumeUploadDayBytes,
   declaredUploadSize,
   releaseUploadDayBytes,
+  unconfirmedRuleFor,
   uploadDayAllowance,
 } from "./uploadBudget";
 
@@ -227,5 +228,47 @@ describe("uploadDayAllowance and an unconfirmed account's 1 GB", () => {
     const refused = await consumeUploadDayBytes("user-1", 100 * MB, NOW, GB);
     expect(refused).toMatchObject({ allowed: false, leftBytes: 24 * MB });
     await expect(consumeUploadDayBytes("user-1", 100 * MB, NOW)).resolves.toEqual({ allowed: true });
+  });
+});
+
+// R86-A: the one rule for a workspace's unconfirmed owners, shared by the
+// signed-in upload day and the client upload link.
+describe("unconfirmedRuleFor", () => {
+  const AT = new Date(NOW);
+  const OLD = new Date("2026-10-01T00:00:00Z");
+
+  beforeEach(() => {
+    memberFindManyMock.mockReset();
+    workspaceFindUniqueMock.mockReset();
+    workspaceFindUniqueMock.mockResolvedValue({ billingExempt: false });
+    vi.unstubAllEnvs();
+  });
+
+  it("a counted workspace whose owners are all unconfirmed: counted, no confirmed owner", async () => {
+    memberFindManyMock.mockResolvedValue([{ user: { email: "a@example.com", emailVerifiedAt: null } }]);
+    await expect(unconfirmedRuleFor("ws-1", AT)).resolves.toEqual({ counted: true, confirmedOwner: false });
+  });
+
+  it("one confirmed owner is enough", async () => {
+    memberFindManyMock.mockResolvedValue([
+      { user: { email: "a@example.com", emailVerifiedAt: null } },
+      { user: { email: "b@example.com", emailVerifiedAt: OLD } },
+    ]);
+    await expect(unconfirmedRuleFor("ws-1", AT)).resolves.toEqual({ counted: true, confirmedOwner: true });
+  });
+
+  it("an exempt workspace and an operator-owned one are not counted", async () => {
+    memberFindManyMock.mockResolvedValue([{ user: { email: "a@example.com", emailVerifiedAt: null } }]);
+    workspaceFindUniqueMock.mockResolvedValue({ billingExempt: true });
+    await expect(unconfirmedRuleFor("ws-1", AT)).resolves.toMatchObject({ counted: false });
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    workspaceFindUniqueMock.mockResolvedValue({ billingExempt: false });
+    memberFindManyMock.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: OLD } }]);
+    await expect(unconfirmedRuleFor("ws-ops", AT)).resolves.toMatchObject({ counted: false });
+  });
+
+  it("a read that fails throws, for the caller to decide", async () => {
+    memberFindManyMock.mockRejectedValue(new Error("db down"));
+    await expect(unconfirmedRuleFor("ws-1", AT)).rejects.toThrow("db down");
   });
 });
