@@ -45,7 +45,13 @@ import {
   type ReplyBoxes,
 } from "@/components/reviews/reply-form";
 import { ReviewCard } from "@/components/reviews/review-card";
-import { replyPinFields, reviewMovedOn, reviewWithMovedOn } from "@/components/reviews/reply-pin";
+import {
+  replyPinFields,
+  reviewMovedOn,
+  reviewWithMovedOn,
+  sentBeforeAfterLost,
+  splitByReply,
+} from "@/components/reviews/reply-pin";
 import {
   focusAfterReply,
   needsReplyEmptyTitle,
@@ -72,7 +78,7 @@ const REPLY_FAILED = "Couldn't post your reply. Try again in a minute.";
  */
 export const REPLY_ANSWER_LOST_MESSAGE = answerLostText(
   "your reply may have been posted",
-  "Then press Post reply again: it replaces any reply already posted, so it won't post twice.",
+  "Then press Post reply again: it replaces the reply you sent, so it won't post twice.",
 );
 
 /**
@@ -233,6 +239,13 @@ export function ReviewsView({
   // JJ3 lead review, R25 pages L4: the review whose reply failed, why, and
   // whether its form offers the owner the in-place sign-in.
   const [replyRefusal, setReplyRefusal] = useState<ReplyRefusal | null>(null);
+  // R79-O fix round 1: per review, the texts sent whose answer never came
+  // back; they go with the next press, so the person's own landed reply is
+  // not refused as someone else's.
+  const sentBefore = useRef<Record<string, string[]>>({});
+  // R79-O fix round 1: the review refused because it was answered since; it
+  // stays under Needs reply with the typed text in its box while that is open.
+  const [keptReply, setKeptReply] = useState<string | null>(null);
   // R25 pages L1: the review the person opened with "Reply to review"; its box takes focus once open.
   const [boxFocusOnOpen, setBoxFocusOnOpen] = useState<string | null>(null);
   // JJ3 lead review: where focus was as a draft landed, decided once its box is
@@ -423,21 +436,20 @@ export function ReviewsView({
           reviewName: review.name, // Pass full review name for API
           workspaceId,
           // R79-O: what the card showed, so a reply posted since is never overwritten.
-          ...replyPinFields(review),
+          ...replyPinFields(review, sentBefore.current[review.reviewId] ?? []),
         }),
       });
 
       const movedOn =
         response.status === 409 ? reviewMovedOn(409, await response.clone().json().catch(() => null)) : null;
       if (movedOn) {
-        // Nothing was sent to Google. The card shows the review as it is now:
-        // a reply posted since moves it under Replied; an edit keeps the box open.
+        // Nothing was sent to Google. The card shows the review as it is now,
+        // and the typed reply stays in its open box with the sentence: read-only
+        // under a reply posted since, still postable after a change.
         setReviews((prev) => prev.map((r) => (r.reviewId === review.reviewId ? reviewWithMovedOn(r, movedOn.review) : r)));
+        if (movedOn.review.reviewReply) setKeptReply(review.reviewId);
         toast.error(movedOn.message);
-        if (movedOn.review.reviewReply) {
-          openReply(null);
-          setPendingFocus({ reviewId: focusAfterReply(needsReplyReviews.map((r) => r.reviewId), review.reviewId) });
-        }
+        setReplyRefusal(replyRefusalAfterFailure(review.reviewId, { message: movedOn.message, settingsLink: false }, isMember));
         return;
       }
 
@@ -460,6 +472,7 @@ export function ReviewsView({
         )
       );
 
+      delete sentBefore.current[review.reviewId];
       // Clear reply text and close reply box
       setReplyBoxes((prev) => replyBoxAfterPost(prev, review.reviewId));
       openReply(null);
@@ -481,6 +494,10 @@ export function ReviewsView({
       } else {
         toast.error(shown.message);
         setReplyRefusal(replyRefusalAfterFailure(review.reviewId, shown, isMember));
+        // No answer, or one a retry may change: Google may have saved it.
+        if (canRetry(shown)) {
+          sentBefore.current[review.reviewId] = sentBeforeAfterLost(sentBefore.current[review.reviewId] ?? [], comment);
+        }
       }
       // A reply a retry can't change (a 403) lets the dialog close; its form keeps the sentence.
       if (canRetry(shown)) throw new ConfirmFailureShown("REPLY_FAILED");
@@ -540,8 +557,11 @@ export function ReviewsView({
     }
   };
 
-  const needsReplyReviews = reviews.filter((r) => !r.reviewReply);
-  const repliedReviews = reviews.filter((r) => r.reviewReply);
+  // A kept reply counts only while its box is open; closed, the review is under Replied.
+  const keptOpen = keptReply !== null && keptReply === replyingTo ? keptReply : null;
+  const tabs = splitByReply(reviews, keptOpen);
+  const needsReplyReviews = tabs.needsReply;
+  const repliedReviews = tabs.replied;
 
   // R60 pages-b L2: `position` is the card's place in the list shown, from 1.
   const renderReviewCard = (review: GoogleReview, needsReply: boolean, position: number) => (
@@ -568,6 +588,7 @@ export function ReviewsView({
       }}
       replySignInUrl={replySignInHref(replyRefusal, review.reviewId, workspaceId)}
       replyRefusal={replyRefusalMessage(replyRefusal, review.reviewId)}
+      replyKept={keptOpen === review.reviewId}
       onUndoDraft={
         replyBoxes.undo[review.reviewId] !== undefined
           ? () => setReplyBoxes((prev) => replyBoxAfterUndo(prev, review.reviewId))

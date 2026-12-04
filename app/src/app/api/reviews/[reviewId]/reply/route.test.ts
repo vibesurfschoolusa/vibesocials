@@ -560,9 +560,9 @@ describe("POST /api/reviews/[reviewId]/reply: pinned to what the card showed", (
   const NAME = "accounts/1/locations/2/reviews/r1";
   const SHOWN_TIME = "2026-12-01T08:00:00Z";
   const REPLIED =
-    `This review already has a reply, posted since this page loaded, so yours wasn't sent: "We fixed it, thanks!" It shows under Replied now.`;
+    "This review already has a reply, posted since this page loaded, so yours wasn't sent. That reply now shows on the review; your text stays in its box for you to copy.";
   const EDITED =
-    "The reviewer changed this review since this page loaded, so your reply wasn't posted. Read the review as it is now, then post your reply again.";
+    "This review changed since this page loaded, so your reply wasn't sent. Read it again below, then post.";
 
   beforeEach(() => {
     getWorkspaceContextMock.mockResolvedValue(OWNER);
@@ -645,5 +645,71 @@ describe("POST /api/reviews/[reviewId]/reply: pinned to what the card showed", (
     expect(response.status).toBe(400);
     expect(fetchReviewMock).not.toHaveBeenCalled();
     expect(replyToReviewMock).not.toHaveBeenCalled();
+  });
+});
+
+// R79-O fix round 1: a person's own reply whose answer was lost is never
+// taken for someone else's. The card sends the texts it sent whose answer it
+// never got (`sentBefore`); only an exact match of Google's current reply
+// lets the write through.
+describe("POST /api/reviews/[reviewId]/reply: the person's own lost replies", () => {
+  const NAME = "accounts/1/locations/2/reviews/r1";
+  const SHOWN_TIME = "2026-12-01T08:00:00Z";
+  const pinned = (comment: string, sentBefore?: unknown) =>
+    post({ comment, reviewName: NAME, shownReply: null, shownUpdateTime: SHOWN_TIME, ...(sentBefore === undefined ? {} : { sentBefore }) });
+
+  beforeEach(() => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER);
+  });
+
+  it("post, lost answer, edit the text, post again: accepted and replaces", async () => {
+    // Google saved the first text, and its save moved the review's time.
+    fetchReviewMock.mockResolvedValue({ updateTime: "2026-12-01T12:00:00Z", reviewReply: { comment: "Thanks for teh visit", updateTime: "2026-12-01T12:00:00Z" } });
+    const response = await pinned("Thanks for the visit", ["Thanks for teh visit"]);
+    expect(response.status).toBe(200);
+    expect(replyToReviewMock).toHaveBeenCalledWith("tok", NAME, "Thanks for the visit");
+  });
+
+  it("post, lost answer, someone else replies: refused", async () => {
+    fetchReviewMock.mockResolvedValue({ updateTime: SHOWN_TIME, reviewReply: { comment: "A teammate's reply", updateTime: "2026-12-01T12:00:00Z" } });
+    const response = await pinned("Thanks for the visit", ["Thanks for teh visit"]);
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("REVIEW_REPLIED");
+    expect(replyToReviewMock).not.toHaveBeenCalled();
+  });
+
+  it("sentBefore lets through only an exact match of the current reply, never an arbitrary one", async () => {
+    fetchReviewMock.mockResolvedValue({ updateTime: SHOWN_TIME, reviewReply: { comment: "A teammate's reply", updateTime: "2026-12-01T12:00:00Z" } });
+    for (const sentBefore of [["A teammate"], ["a teammate's reply"], ["*"], ["A teammate's reply!"]]) {
+      const response = await pinned("Mine", sentBefore);
+      expect(response.status).toBe(409);
+    }
+    expect(replyToReviewMock).not.toHaveBeenCalled();
+  });
+
+  it("the same text pressed again after a lost answer: accepted, one reply (a PUT replaces it)", async () => {
+    fetchReviewMock.mockResolvedValue({ updateTime: "2026-12-01T12:00:00Z", reviewReply: { comment: "Thanks", updateTime: "2026-12-01T12:00:00Z" } });
+    const response = await pinned("Thanks", ["Thanks"]);
+    expect(response.status).toBe(200);
+    expect(replyToReviewMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reviewer edited: REVIEW_CHANGED once; with the new time the next press is accepted", async () => {
+    fetchReviewMock.mockResolvedValue({ updateTime: "2026-12-01T12:00:00Z", comment: "Worse", starRating: "ONE" });
+    expect((await pinned("Sorry")).status).toBe(409);
+    const again = await post({ comment: "Sorry", reviewName: NAME, shownReply: null, shownUpdateTime: "2026-12-01T12:00:00Z" });
+    expect(again.status).toBe(200);
+    expect(replyToReviewMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["not a list", "Thanks"],
+    ["a list with a number", ["Thanks", 5]],
+    ["a list with an empty text", [""]],
+    ["more than five", ["1", "2", "3", "4", "5", "6"]],
+  ])("a sentBefore that is %s is refused before Google is asked", async (_n, sentBefore) => {
+    const response = await pinned("Thanks", sentBefore);
+    expect(response.status).toBe(400);
+    expect(fetchReviewMock).not.toHaveBeenCalled();
   });
 });

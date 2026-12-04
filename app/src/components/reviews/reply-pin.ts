@@ -7,8 +7,35 @@ import { STAR_RATINGS, type GoogleReview } from "./types";
  * 409 (REVIEW_REPLIED, REVIEW_CHANGED) with the review as it is now when it
  * has moved on; the card then shows that.
  */
-export function replyPinFields(review: GoogleReview): { shownReply: string | null; shownUpdateTime: string } {
-  return { shownReply: review.reviewReply?.comment ?? null, shownUpdateTime: review.updateTime };
+export function replyPinFields(
+  review: GoogleReview,
+  sentBefore: readonly string[] = [],
+): { shownReply: string | null; shownUpdateTime: string; sentBefore?: string[] } {
+  const fields = { shownReply: review.reviewReply?.comment ?? null, shownUpdateTime: review.updateTime };
+  return sentBefore.length > 0 ? { ...fields, sentBefore: [...sentBefore] } : fields;
+}
+
+/** The most lost-answer texts kept per review (the route takes as many). */
+const SENT_BEFORE_MAX = 5;
+
+/**
+ * R79-O fix round 1: a reply whose answer never came back may be live, so its
+ * text goes with the next press (`sentBefore`) and the route takes a current
+ * reply equal to it for the person's own. Kept once each, the latest five.
+ */
+export function sentBeforeAfterLost(list: readonly string[], text: string): string[] {
+  const trimmed = text.trim();
+  return [...list.filter((sent) => sent !== trimmed), trimmed].slice(-SENT_BEFORE_MAX);
+}
+
+/**
+ * The two tabs. R79-O fix round 1: the review whose reply was refused because
+ * it was answered since (`keptId`) stays under Needs reply with the typed text
+ * in its box, until the person closes it.
+ */
+export function splitByReply(reviews: GoogleReview[], keptId: string | null): { needsReply: GoogleReview[]; replied: GoogleReview[] } {
+  const needs = (review: GoogleReview) => !review.reviewReply || review.reviewId === keptId;
+  return { needsReply: reviews.filter(needs), replied: reviews.filter((review) => !needs(review)) };
 }
 
 const MOVED_ON_CODES: ReadonlySet<unknown> = new Set(["REVIEW_REPLIED", "REVIEW_CHANGED"]);

@@ -275,7 +275,7 @@ describe("ReviewsView when a reply fails", () => {
     const shown = replyFailureShown(new NoAnswerError(new TypeError("Failed to fetch")));
     expect(shown.message).toBe(REPLY_ANSWER_LOST_MESSAGE);
     expect(REPLY_ANSWER_LOST_MESSAGE).toBe(
-      "Vibe Socials' answer didn't reach you, so your reply may have been posted. If your connection dropped, reconnect first. Then press Post reply again: it replaces any reply already posted, so it won't post twice.",
+      "Vibe Socials' answer didn't reach you, so your reply may have been posted. If your connection dropped, reconnect first. Then press Post reply again: it replaces the reply you sent, so it won't post twice.",
     );
     expect(REPLY_ANSWER_LOST_MESSAGE).not.toMatch(/wasn't posted/);
     // Lead review: a reload would throw away the typed reply.
@@ -447,7 +447,7 @@ describe("ReviewsView when the page was drawn for another workspace", () => {
   it("sends the page's workspaceId on reply and draft", () => {
     const perform = source.slice(at("const performReply"), at("const handleDraftAI"));
     // R79-O: and what the card showed (reply-pin.ts), so a reply posted since is never overwritten.
-    expect(perform).toMatch(/body: JSON\.stringify\(\{\s*comment,\s*reviewName: review\.name,[^}]*workspaceId,\s*\/\/[^\n]*\n\s*\.\.\.replyPinFields\(review\),\s*\}\)/);
+    expect(perform).toMatch(/body: JSON\.stringify\(\{\s*comment,\s*reviewName: review\.name,[^}]*workspaceId,\s*\/\/[^\n]*\n\s*\.\.\.replyPinFields\(review, sentBefore\.current\[review\.reviewId\] \?\? \[\]\),\s*\}\)/);
     const draft = source.slice(at("const handleDraftAI"), at("const needsReplyReviews"));
     expect(draft).toMatch(/body: JSON\.stringify\(\{[^}]*workspaceId,\s*\}\)/);
   });

@@ -52,25 +52,27 @@ function locationNotManagedBody(role: ReviewsReader) {
       };
 }
 
-/** R79-O: a reply posted since the page loaded, which a PUT would overwrite. */
-function repliedSinceMessage(existing: string): string {
-  return `This review already has a reply, posted since this page loaded, so yours wasn't sent: "${existing}" It shows under Replied now.`;
-}
-const REVIEW_CHANGED_MESSAGE =
-  "The reviewer changed this review since this page loaded, so your reply wasn't posted. Read the review as it is now, then post your reply again.";
+/** R79-O: a reply posted since the page loaded, which a PUT would overwrite. The card shows it and keeps the typed text. */
+const REPLIED_SINCE_MESSAGE =
+  "This review already has a reply, posted since this page loaded, so yours wasn't sent. That reply now shows on the review; your text stays in its box for you to copy.";
+/** True whatever moved Google's time (the reviewer, or anything else). */
+const REVIEW_CHANGED_MESSAGE = "This review changed since this page loaded, so your reply wasn't sent. Read it again below, then post.";
+/** The most lost-answer texts a card sends back (reply-pin.ts keeps as many). */
+const SENT_BEFORE_MAX = 5;
 
 /**
  * R79-O: why the review, as Google holds it now, is not the one the card
- * showed, or null to post. A reply that is already this comment is a post
- * again after a lost answer: sent. Otherwise a reply other than the shown one
- * (none, or the reply the card showed) was posted since; with the
- * reply as shown, a later review time is the reviewer's edit.
+ * showed, or null to post. A current reply that is exactly this comment or one
+ * the card sent and never got an answer for (`sentBefore`) is the person's
+ * own: sent, and its save may have moved the review's time, so the time is
+ * not compared. Any other reply than the one shown was posted by someone
+ * else since. With the reply as shown, a later review time is a change.
  */
-function movedOn(now: ReviewNow, comment: string, shownReply: string | null, shownUpdateTime: string | null) {
+function movedOn(now: ReviewNow, comment: string, sentBefore: string[], shownReply: string | null, shownUpdateTime: string | null) {
   const current = now.reviewReply?.comment.trim() ?? null;
-  if (current === comment) return null;
+  if (current !== null && (current === comment || sentBefore.some((text) => text.trim() === current))) return null;
   if (current !== (shownReply?.trim() ?? null)) {
-    return { error: repliedSinceMessage(now.reviewReply?.comment ?? ""), code: "REVIEW_REPLIED", review: now };
+    return { error: REPLIED_SINCE_MESSAGE, code: "REVIEW_REPLIED", review: now };
   }
   const shownAt = shownUpdateTime === null ? NaN : Date.parse(shownUpdateTime);
   const nowAt = Date.parse(now.updateTime);
@@ -87,7 +89,8 @@ function movedOn(now: ReviewNow, comment: string, shownReply: string | null, sho
  * (replies are public and never held for approval); an owner, any listed one.
  *
  * R79-O: `shownReply` (the reply the card showed, null for none) and
- * `shownUpdateTime` (the review's updateTime it showed): the review is read
+ * `shownUpdateTime` (the review's updateTime it showed), and `sentBefore` (up
+ * to 5 texts the card sent whose answer was lost): the review is read
  * once before the PUT, and a reply posted or a review edited since is a 409
  * with the review as it is now; nothing is sent. A failed read refuses as any
  * Google failure does, never posts blind. Without them: as before.
@@ -150,9 +153,13 @@ export async function POST(request: Request) {
     }
 
     const pinned = "shownReply" in body;
+    const sentBefore = body.sentBefore ?? [];
     if (
       (pinned && body.shownReply !== null && typeof body.shownReply !== "string") ||
-      (body.shownUpdateTime !== undefined && typeof body.shownUpdateTime !== "string")
+      (body.shownUpdateTime !== undefined && typeof body.shownUpdateTime !== "string") ||
+      !Array.isArray(sentBefore) ||
+      sentBefore.length > SENT_BEFORE_MAX ||
+      !sentBefore.every((text) => typeof text === "string" && text.trim() !== "")
     ) {
       return NextResponse.json({ error: "Reload this page, then post your reply again." }, { status: 400 });
     }
@@ -227,7 +234,13 @@ export async function POST(request: Request) {
 
       if (pinned) {
         const { fetchReview } = await import("@/server/googleReviews");
-        const moved = movedOn(await fetchReview(accessToken, reviewName), comment.trim(), shownReply, shownUpdateTime);
+        const moved = movedOn(
+          await fetchReview(accessToken, reviewName),
+          comment.trim(),
+          sentBefore as string[],
+          shownReply,
+          shownUpdateTime,
+        );
         if (moved) return NextResponse.json(moved, { status: 409 });
       }
 
