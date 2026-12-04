@@ -218,6 +218,9 @@ describe("Settings, Account: change email when the answer is lost", () => {
     expect(EMAIL_CHANGE_MAYBE_SENT_MESSAGE).not.toMatch(/reload/i);
     expect(emailChangeFailureText(502, null)).toBe(EMAIL_CHANGE_MAYBE_SENT_MESSAGE);
     expect(emailChangeFailureText(400, { error: "That is your current email." })).toBe("That is your current email.");
+    // R86-A: a daily cap's 429 shows the server's sentence as it is.
+    const capped = "We can't send more confirmation emails today. Try again after midnight UTC. Your email is unchanged.";
+    expect(emailChangeFailureText(429, { error: capped })).toBe(capped);
     expect(emailChangeFailureText(400, null)).toBe(
       "We couldn't start the change. Your email is unchanged. Please try again in a minute.",
     );

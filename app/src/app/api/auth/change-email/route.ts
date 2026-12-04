@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
 
-import { buildEmailChangeEmail, deliverAccountEmail } from "@/lib/accountEmails";
+import { buildEmailChangeEmail, deliverAccountEmail, type AccountEmailSkipReason } from "@/lib/accountEmails";
 import { generateAccountToken } from "@/lib/accountToken";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -17,6 +17,16 @@ import { signedOutResponse } from "@/lib/signedOutResponse";
 
 /** How long the confirmation link works. */
 const EMAIL_CHANGE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * R86-A: a daily cap stopped the confirmation email. Each lasts until 00:00
+ * UTC, so neither says "in a few minutes".
+ */
+const DAY_CAP_SENTENCE: Partial<Record<AccountEmailSkipReason, string>> = {
+  "recipient-day":
+    "We've sent the most confirmation emails we can to that address today. Try again after midnight UTC. Your email is unchanged.",
+  "service-day": "We can't send more confirmation emails today. Try again after midnight UTC. Your email is unchanged.",
+};
 
 const RATE_LIMIT = { route: "auth/change-email", limit: 5, windowMs: 60 * 60 * 1000 } as const;
 /** R85-A: one network with many accounts can't send link after link to strangers' addresses. */
@@ -137,6 +147,7 @@ export async function POST(request: Request) {
     // issueAccountToken). Both by createdAt, so two requests at once can't
     // retire each other's.
     let delivered = false;
+    let skippedFor = null as AccountEmailSkipReason | null;
     try {
       await prisma.emailChangeRequest.deleteMany({
         where: { userId: user.id, usedAt: null, newEmail: { not: newEmail }, createdAt: { lt: created.createdAt } },
@@ -145,6 +156,7 @@ export async function POST(request: Request) {
         newEmail,
         buildEmailChangeEmail({ to: newEmail, rawToken: raw, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
         "email-change",
+        { onSkipped: (reason) => (skippedFor = reason) },
       );
     } finally {
       if (!delivered) {
@@ -155,6 +167,10 @@ export async function POST(request: Request) {
       await prisma.emailChangeRequest.deleteMany({
         where: { userId: user.id, usedAt: null, createdAt: { lt: created.createdAt } },
       });
+    }
+    const dayCap = skippedFor ? DAY_CAP_SENTENCE[skippedFor] : undefined;
+    if (!delivered && dayCap) {
+      return NextResponse.json({ error: dayCap }, { status: 429 });
     }
     if (!delivered) {
       return NextResponse.json(
