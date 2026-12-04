@@ -12,6 +12,7 @@ import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
 import { WORKSPACE_PAUSED_CODE } from "@/lib/workspaceStatus";
 import { PUBLISH_STALLED_FAILURE } from "@/server/jobs/failPendingResults";
 import { isRetryableEmailError, sendEmail } from "@/server/notifications/email";
+import { POST_SUCCESS_EMAIL_LABEL } from "@/server/notifications/emailAllowance";
 import { emailSettingsLine, workspaceLink } from "@/server/notifications/links";
 
 /**
@@ -740,12 +741,19 @@ export async function deliverPostOutcomeNotification({
       pair: story !== null,
     });
 
+    // R92-E: an email that reports only successes is routine, so a busy day of
+    // them leaves the day's last emails for failures, resets and notices.
+    const onlySuccesses = rows.length > 0 && rows.every((result) => result.status === "success" && !result.notSent);
     await sendEmail(
       { to: user.email, subject, html },
       // Keyed on the outcome, not on who asked: a replay, a lost ack, or a second
       // notice of the same attempt (or the other half of the pair) is a no-op at
       // Resend, so no outcome is emailed twice; a Retry is a new attempt.
-      { idempotencyKey: claimed.key, throwOnRetryable: true },
+      {
+        idempotencyKey: claimed.key,
+        throwOnRetryable: true,
+        ...(onlySuccesses ? { label: POST_SUCCESS_EMAIL_LABEL } : {}),
+      },
     );
   } catch (error) {
     if (isRetryableEmailError(error)) throw error;

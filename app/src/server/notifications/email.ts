@@ -2,6 +2,7 @@ import { RetryAfterError } from "inngest";
 import { Resend } from "resend";
 
 import { logger } from "@/lib/logger";
+import { countAcceptedEmail, countResendQuotaRefusal, emailAllowed } from "@/server/notifications/emailAllowance";
 import { htmlToPlainText } from "@/server/notifications/plainText";
 
 /**
@@ -23,6 +24,11 @@ import { htmlToPlainText } from "@/server/notifications/plainText";
  * step is retried instead of the email being dropped. Every other caller (auth,
  * approval and invite mail) calls without options and keeps the never-throws
  * contract.
+ *
+ * R92-E: every email the app sends goes through sendEmailOutcome (account
+ * emails included), so the day's allowance (emailAllowance.ts) is checked
+ * here before each send, an email counts only once Resend accepted it (a keyed
+ * one once per key), and a Resend quota refusal is counted here.
  */
 
 const DEFAULT_FROM = "Vibe Socials <onboarding@resend.dev>";
@@ -113,6 +119,8 @@ export interface SendEmailOptions {
    * is logged and dropped. Set ONLY by callers inside a retried Inngest step.
    */
   throwOnRetryable?: boolean;
+  /** Called when the day's email allowance held this email (R92-E): not sent, and not an error. */
+  onHeld?: () => void;
 }
 
 /** A transient delivery failure (5xx or network). The message never carries the recipient. */
@@ -199,8 +207,9 @@ function emailKind(label: string | undefined, idempotencyKey: string | undefined
 
 /**
  * R41 lead review: whether the email went and, when it did not, why.
- * "try_later": a later send can go (a daily or monthly quota 429, or, without
- * throwOnRetryable, a swallowed 5xx, rate limit or network error).
+ * "try_later": a later send can go (the day's email allowance held it, a daily
+ * or monthly quota 429, or, without throwOnRetryable, a swallowed 5xx, rate
+ * limit or network error).
  * "not_configured": no key, a bad key (a constructor error, a 401 or 403) or
  * another error about our request or set-up (RESEND_4XX_NAMES): no send goes
  * until the set-up is fixed, then every one can.
@@ -228,7 +237,7 @@ export async function sendEmail(params: SendEmailParams, options: SendEmailOptio
 /** sendEmail with the reason a send didn't go; throws exactly when sendEmail does. */
 export async function sendEmailOutcome(
   { to, subject, html, text }: SendEmailParams,
-  { label, idempotencyKey, throwOnRetryable = false }: SendEmailOptions = {},
+  { label, idempotencyKey, throwOnRetryable = false, onHeld }: SendEmailOptions = {},
 ): Promise<SendEmailOutcome> {
   const apiKey = process.env.RESEND_API_KEY;
   const kind = emailKind(label, idempotencyKey);
@@ -238,6 +247,12 @@ export async function sendEmailOutcome(
       "[Notifications] RESEND_API_KEY not set — email notifications are disabled; skipping send.",
     );
     return NOT_CONFIGURED;
+  }
+
+  // Held: not sent and not an error. A later day can send it, but nothing retries it.
+  if (!(await emailAllowed(kind))) {
+    onHeld?.();
+    return TRY_LATER;
   }
 
   const from = process.env.NOTIFICATIONS_FROM || DEFAULT_FROM;
@@ -273,9 +288,13 @@ export async function sendEmailOutcome(
   // Resend 6.x reports an API rejection (bad key, unverified sender,
   // quota...) by RESOLVING { data: null, error } — it does not throw.
   const { error } = response;
-  if (!error) return SENT;
+  if (!error) {
+    await countAcceptedEmail(idempotencyKey);
+    return SENT;
+  }
 
   const failure = classifyResendFailure(error);
+  if (failure === "quota_exceeded") await countResendQuotaRefusal();
 
   if (failure === "already_sent") {
     // The key was already used for a send: the email went out on an earlier

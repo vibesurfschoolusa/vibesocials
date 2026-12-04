@@ -29,6 +29,13 @@ const { loggerErrorMock, loggerWarnMock, loggerInfoMock, loggerDebugMock } = vi.
 vi.mock("@/lib/logger", () => ({
   logger: { debug: loggerDebugMock, info: loggerInfoMock, warn: loggerWarnMock, error: loggerErrorMock },
 }));
+// R92-E: the day's email allowance always has room here; it is tested in
+// server/notifications/emailAllowance.test.ts.
+vi.mock("@/server/notifications/emailAllowance", () => ({
+  emailAllowed: vi.fn(async () => true),
+  countAcceptedEmail: vi.fn(async () => {}),
+  countResendQuotaRefusal: vi.fn(async () => {}),
+}));
 
 import { RetryAfterError } from "inngest";
 

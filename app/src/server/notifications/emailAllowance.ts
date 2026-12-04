@@ -1,0 +1,159 @@
+import { prisma } from "@/lib/db";
+import { logger } from "@/lib/logger";
+import { countWord } from "@/lib/plural";
+import { emailDailyLimit, routineEmailCeiling, utcDayKey, utcDayRange } from "@/lib/usageLimits";
+
+/**
+ * R92-E: the service's whole day of email, one counter per UTC day in the
+ * rate-limit store (no table of its own). Every email goes through one Resend
+ * account, and Resend's daily quota covers all of them together, so a busy day
+ * of post-success emails must not use the room a password reset, a failure
+ * email or an operator notice needs. sendEmailOutcome (email.ts), the one
+ * sender, asks emailAllowed before each send and calls countAcceptedEmail
+ * after Resend accepts one: only an accepted email counts, a keyed one once.
+ *
+ * A routine email is held (not sent, never retried: the customer sees the post
+ * in Activity) once the day's count reaches 60% of emailDailyLimit(); every
+ * other email goes while the count is under the limit. A store that fails lets
+ * the email go, as the account-email caps do.
+ */
+
+export type EmailPriority = "routine" | "essential";
+
+/** The label postOutcomeEmail.ts gives an outcome email that reports only successes. */
+export const POST_SUCCESS_EMAIL_LABEL = "post-success";
+
+/**
+ * The email kinds (sendEmail's label, else its idempotency key's first
+ * segment) that are routine: a post that only succeeded, a new Google review
+ * alert (server/jobs/reviewAlerts.ts), a client-upload notice (server/uploadLink.ts).
+ * Every other kind is essential.
+ */
+const ROUTINE_KINDS: ReadonlySet<string> = new Set([POST_SUCCESS_EMAIL_LABEL, "reviews", "client-upload"]);
+
+export function emailPriority(kind: string): EmailPriority {
+  return ROUTINE_KINDS.has(kind) ? "routine" : "essential";
+}
+
+const sentKey = (day: string) => `emails-sent:${day}`;
+const heldKey = (day: string) => `emails-held:${day}`;
+const heldEssentialKey = (day: string) => `emails-held-essential:${day}`;
+const refusedKey = (day: string) => `emails-refused:${day}`;
+/** A keyed email counted once: Resend keeps an idempotency key 24 hours, and so does this mark. */
+const keyMark = (idempotencyKey: string) => `email-key:${idempotencyKey}`;
+const KEY_MARK_MS = 24 * 60 * 60 * 1000;
+
+/** The held and refused counts live past the next morning's self-check (07:35 UTC). */
+const KEEP_COUNTS_MS = 2 * 24 * 60 * 60 * 1000;
+
+const isUniqueClash = (error: unknown) => (error as { code?: unknown } | null)?.code === "P2002";
+
+/** Add one to a held or refused count. Logged, never thrown: the count is for the morning's check. */
+async function addOne(key: string, now: Date): Promise<void> {
+  try {
+    await prisma.rateLimitEntry.upsert({
+      where: { key },
+      create: { key, count: 1, expiresAt: new Date(utcDayRange(now).end.getTime() + KEEP_COUNTS_MS) },
+      update: { count: { increment: 1 } },
+    });
+  } catch (error) {
+    console.error("[Notifications] Email count store error (ignored)", error);
+  }
+}
+
+/**
+ * Whether one more email of `kind` may go now: a read of the day's count, never
+ * a use of it (only an email Resend accepted counts, countAcceptedEmail). Two
+ * sends at once may both pass at the ceiling; that small overshoot is accepted.
+ * A held email is counted for the self-check, routine and essential apart.
+ */
+export async function emailAllowed(kind: string, now: Date = new Date()): Promise<boolean> {
+  const day = utcDayKey(now);
+  const limit = emailDailyLimit();
+  const priority = emailPriority(kind);
+  const ceiling = priority === "routine" ? routineEmailCeiling(limit) : limit;
+  let sent: number;
+  try {
+    sent = (await prisma.rateLimitEntry.findUnique({ where: { key: sentKey(day) }, select: { count: true } }))?.count ?? 0;
+  } catch (error) {
+    console.error("[Notifications] Email count store error, letting the email go", error);
+    return true;
+  }
+  if (sent < ceiling) return true;
+  logger.warn("[Notifications] Email held: the day's email allowance is used", { kind, priority, limit });
+  await addOne(priority === "routine" ? heldKey(day) : heldEssentialKey(day), now);
+  return false;
+}
+
+/**
+ * Resend accepted an email (a fresh acceptance, not its already_sent answer):
+ * count it in the day. A keyed email counts once per key, so a retry after a
+ * lost answer, a replay and the two halves of a Feed and Story pair count once.
+ * Logged, never thrown.
+ */
+export async function countAcceptedEmail(idempotencyKey: string | undefined, now: Date = new Date()): Promise<void> {
+  try {
+    if (idempotencyKey) {
+      const key = keyMark(idempotencyKey);
+      const expiresAt = new Date(now.getTime() + KEY_MARK_MS);
+      try {
+        await prisma.rateLimitEntry.create({ data: { key, count: 1, expiresAt } });
+      } catch (error) {
+        if (!isUniqueClash(error)) throw error;
+        // Counted already, unless that mark outlived Resend's 24 hours (a new send).
+        const renewed = await prisma.rateLimitEntry.updateMany({ where: { key, expiresAt: { lte: now } }, data: { expiresAt } });
+        if (renewed.count === 0) return;
+      }
+    }
+    await prisma.rateLimitEntry.upsert({
+      where: { key: sentKey(utcDayKey(now)) },
+      create: { key: sentKey(utcDayKey(now)), count: 1, expiresAt: utcDayRange(now).end },
+      update: { count: { increment: 1 } },
+    });
+  } catch (error) {
+    console.error("[Notifications] Email count store error (ignored)", error);
+  }
+}
+
+/** Resend refused an email for its daily or monthly quota: counted for the self-check. */
+export async function countResendQuotaRefusal(now: Date = new Date()): Promise<void> {
+  await addOne(refusedKey(utcDayKey(now)), now);
+}
+
+/**
+ * The daily self-check's line about the UTC day before `now`, or null when
+ * nothing was held or refused (or the store can't be read). Parts that are
+ * zero are left out.
+ */
+export async function emailAllowanceSelfCheckLine(now: Date): Promise<string | null> {
+  const day = utcDayKey(new Date(utcDayRange(now).start.getTime() - 1));
+  let rows: Array<{ key: string; count: number }>;
+  try {
+    rows = await prisma.rateLimitEntry.findMany({
+      where: { key: { in: [heldKey(day), heldEssentialKey(day), refusedKey(day)] } },
+      select: { key: true, count: true },
+    });
+  } catch (error) {
+    logger.warn("[Notifications] Couldn't read yesterday's email counts", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+  const countOf = (key: string) => Math.max(0, rows.find((row) => row.key === key)?.count ?? 0);
+  const held = countOf(heldKey(day));
+  const heldEssential = countOf(heldEssentialKey(day));
+  const refused = countOf(refusedKey(day));
+  const was = (n: number) => countWord(n, "was", "were");
+  const parts = [
+    held > 0
+      ? `${held} routine ${countWord(held, "email", "emails")} (post successes, review alerts, upload notices) ${was(held)} held to keep room for important ones`
+      : null,
+    heldEssential > 0
+      ? `${heldEssential} important ${countWord(heldEssential, "email", "emails")} ${was(heldEssential)} held because the day's limit was reached`
+      : null,
+    refused > 0 ? `${refused} ${countWord(refused, "email", "emails")} ${was(refused)} refused by Resend` : null,
+  ].filter((part): part is string => part !== null);
+  if (parts.length === 0) return null;
+  const joined = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
+  return `Yesterday ${joined}. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.`;
+}

@@ -44,6 +44,7 @@ vi.mock("@/server/notifications/email", async (importOriginal) => ({
 import { RetryAfterError } from "inngest";
 
 import { EmailRetryableError } from "@/server/notifications/email";
+import { emailPriority, POST_SUCCESS_EMAIL_LABEL } from "@/server/notifications/emailAllowance";
 import { htmlToPlainText } from "@/server/notifications/plainText";
 import {
   buildPostOutcomeEmail,
@@ -706,7 +707,42 @@ describe("deliverPostOutcomeNotification - retryable delivery", () => {
     expect(sendEmailMock.mock.calls[0][1]).toEqual({
       idempotencyKey: "post-outcome/job-1/first",
       throwOnRetryable: true,
+      // R92-E: it reports only successes, so it is a routine email.
+      label: POST_SUCCESS_EMAIL_LABEL,
     });
+    expect(emailPriority(POST_SUCCESS_EMAIL_LABEL)).toBe("routine");
+  });
+
+  // R92-E: a post-outcome email with any failure is essential: it keeps the
+  // day's room that success emails may not use.
+  it("an outcome with one failure is sent as an essential email", async () => {
+    sendable();
+    findUniquePostJobMock.mockResolvedValue(jobRow({
+      status: "completed",
+      results: [
+        { platform: "tiktok", status: "success", errorMessage: null },
+        { platform: "x", status: "failed", errorCode: "X_TWEET_FAILED", errorMessage: "X refused the post." },
+      ],
+    }));
+
+    await deliverPostOutcomeNotification({ userId: "user-1", postJobId: "job-1" });
+
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+    const options = sendEmailMock.mock.calls[0][1] as { label?: string; idempotencyKey: string };
+    expect(options).toEqual({ idempotencyKey: "post-outcome/job-1/first", throwOnRetryable: true });
+    expect(emailPriority(options.label ?? options.idempotencyKey.split("/")[0])).toBe("essential");
+  });
+
+  it("an outcome that is not confirmed, or never sent, is not a success email", async () => {
+    sendable();
+    findUniquePostJobMock.mockResolvedValue(jobRow({
+      status: "failed",
+      results: [{ platform: "tiktok", status: "failed", errorCode: PUBLISH_UNCONFIRMED_CODE, errorMessage: PUBLISH_UNCONFIRMED_MESSAGE }],
+    }));
+
+    await deliverPostOutcomeNotification({ userId: "user-1", postJobId: "job-1" });
+
+    expect(sendEmailMock.mock.calls[0][1]).not.toHaveProperty("label");
   });
 
   it("two notifications of one attempt (the run's and the reconciler's) share the key: one email", async () => {

@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { aggregateMock, countMock, resultGroupByMock, connectionGroupByMock, notifyOperatorMock } = vi.hoisted(() => ({
+const { aggregateMock, countMock, resultGroupByMock, connectionGroupByMock, rateLimitFindManyMock, notifyOperatorMock } = vi.hoisted(() => ({
   aggregateMock: vi.fn(),
   countMock: vi.fn(),
   resultGroupByMock: vi.fn(),
   connectionGroupByMock: vi.fn(),
+  rateLimitFindManyMock: vi.fn(),
   notifyOperatorMock: vi.fn(),
 }));
 
@@ -13,6 +14,8 @@ vi.mock("@/lib/db", () => ({
     postJob: { aggregate: aggregateMock, count: countMock },
     postJobResult: { groupBy: resultGroupByMock },
     socialConnection: { groupBy: connectionGroupByMock },
+    // R92-E: yesterday's held and refused email counts.
+    rateLimitEntry: { findMany: rateLimitFindManyMock },
   },
 }));
 // Only the send is mocked: the line cap and the scrub are the real ones.
@@ -58,6 +61,7 @@ function quiet() {
     group("x", "failed", "X_TWEET_FAILED", 2),
   ]);
   connectionGroupByMock.mockResolvedValue([{ platform: "linkedin", _count: { _all: 2 } }]);
+  rateLimitFindManyMock.mockResolvedValue([]);
 }
 
 const lines = () => notifyOperatorMock.mock.calls[0][2] as string[];
@@ -67,6 +71,7 @@ beforeEach(() => {
   countMock.mockReset();
   resultGroupByMock.mockReset();
   connectionGroupByMock.mockReset();
+  rateLimitFindManyMock.mockReset();
   notifyOperatorMock.mockReset();
   notifyOperatorMock.mockResolvedValue(true);
   quiet();
@@ -227,6 +232,37 @@ describe("runSelfCheck", () => {
 
     expect(lines()).toHaveLength(1);
     expect(lines()[0]).toContain("3 platform posts were refused by the service's daily limit");
+  });
+
+  // R92-E: emails held to keep room for important ones, or refused by Resend, yesterday (UTC).
+  it("(f) yesterday's held routine emails and Resend refusals: one line", async () => {
+    rateLimitFindManyMock.mockResolvedValue([
+      { key: "emails-held:2026-12-03", count: 7 },
+      { key: "emails-held-essential:2026-12-03", count: 1 },
+      { key: "emails-refused:2026-12-03", count: 2 },
+    ]);
+
+    await runSelfCheck(NOW);
+
+    expect(rateLimitFindManyMock.mock.calls[0][0].where).toEqual({
+      key: { in: ["emails-held:2026-12-03", "emails-held-essential:2026-12-03", "emails-refused:2026-12-03"] },
+    });
+    expect(lines()).toEqual([
+      "Yesterday 7 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, 1 important email was held because the day's limit was reached, and 2 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.",
+    ]);
+    expect(scrubOperatorLine(lines()[0])).toBe(lines()[0]);
+  });
+
+  it("(f) no line when nothing was held or refused yesterday", async () => {
+    rateLimitFindManyMock.mockResolvedValue([
+      { key: "emails-held:2026-12-03", count: 0 },
+      { key: "emails-refused:2026-12-03", count: 0 },
+    ]);
+
+    await runSelfCheck(NOW);
+
+    expect(rateLimitFindManyMock).toHaveBeenCalledTimes(1);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
   });
 
   it("all of them: one email with five lines", async () => {
