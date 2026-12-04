@@ -356,16 +356,19 @@ export async function endTrialNow(args: { operator: Operator; workspaceId: strin
  * deletion request from the person who connected it, who may have no account.
  * Recorded with the deletes; nothing there to delete records nothing.
  *
- * Fix round 1: only the connection the page showed (`connectionId`). If the
- * platform's live connection is another row (an account connected since),
- * nothing is deleted or recorded: "replaced".
+ * Fix round 1: only the connection the page showed (`connectionId`). Fix
+ * round 2: when that delete removes nothing, nothing else is deleted,
+ * recorded or emailed (a stale page must not wipe a part-way connect):
+ * "unchanged" when the platform has no connection now, "wrong_platform" when
+ * the id is this workspace's connection on another platform, else "replaced"
+ * (an account connected since).
  */
 export async function disconnectWorkspacePlatform(args: {
   operator: Operator;
   workspaceId: string;
   platform: Platform;
   connectionId: string;
-}): Promise<PauseChangeResult | { status: "replaced" }> {
+}): Promise<PauseChangeResult | { status: "replaced" | "wrong_platform" }> {
   return withLockedWorkspace(args.workspaceId, async (tx, row) => {
     const { count } = await tx.socialConnection.deleteMany({
       where: { id: args.connectionId, workspaceId: row.id, platform: args.platform },
@@ -375,16 +378,18 @@ export async function disconnectWorkspacePlatform(args: {
         where: { workspaceId: row.id, platform: args.platform },
         select: { id: true },
       });
-      if (live) return { status: "replaced" as const };
+      if (!live) return { status: "unchanged" as const };
+      const elsewhere = await tx.socialConnection.findFirst({
+        where: { id: args.connectionId, workspaceId: row.id },
+        select: { id: true },
+      });
+      return { status: elsewhere ? ("wrong_platform" as const) : ("replaced" as const) };
     }
     // One at a time, as the owner's route runs them in its transaction.
-    const removed: number[] = [];
-    for (const remove of disconnectDeletes(tx, row.id, args.platform)) removed.push((await remove).count);
-    const pendingCount = removed[1];
-    if (count === 0 && pendingCount === 0) return { status: "unchanged" as const };
+    for (const remove of disconnectDeletes(tx, row.id, args.platform)) await remove;
 
     const action = await record(tx, args.operator, row, "disconnect", {
-      old: { platform: args.platform, connected: count > 0 },
+      old: { platform: args.platform, connected: true },
       new: { platform: args.platform, connected: false },
     });
     return { status: "changed" as const, actionId: action.id, workspaceName: row.name };

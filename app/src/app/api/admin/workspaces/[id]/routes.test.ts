@@ -200,10 +200,25 @@ describe("POST disconnect", () => {
     });
   });
 
-  it("tells nobody when nothing was connected", async () => {
+  it("with nothing connected now, says so and tells nobody", async () => {
     h.disconnectWorkspacePlatform.mockResolvedValue({ status: "unchanged" });
     const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
-    expect(await response.json()).toEqual({ ok: true, changed: false });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "Nothing is connected for that platform now. Reload the page.",
+      code: "NOT_CONNECTED",
+    });
+    expect(h.after).not.toHaveBeenCalled();
+  });
+
+  it("an id that is not the platform's connection says so and tells nobody", async () => {
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "wrong_platform" });
+    const response = await disconnect(req({ platform: "instagram", connectionId: "conn-1" }), ctx);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This account is not the one connected for Instagram now. Reload the page.",
+      code: "CONNECTION_REPLACED",
+    });
     expect(h.after).not.toHaveBeenCalled();
   });
 

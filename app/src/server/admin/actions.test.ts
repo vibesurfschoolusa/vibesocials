@@ -333,7 +333,10 @@ describe("disconnectWorkspacePlatform", () => {
 
   it("refuses an account connected since the page loaded, deleting and recording nothing", async () => {
     db.connectionDeleteMany.mockResolvedValue({ count: 0 });
-    db.connectionFindFirst.mockResolvedValue({ id: "conn-2" });
+    // Another account holds the platform now; the page's id is no connection of the workspace.
+    db.connectionFindFirst.mockImplementation(async (args: { where: { id?: string } }) =>
+      args.where.id ? null : { id: "conn-2" },
+    );
     const result = await disconnectWorkspacePlatform({
       operator: OPS,
       workspaceId: "ws-1",
@@ -380,22 +383,35 @@ describe("disconnectWorkspacePlatform", () => {
     expect(db.listingDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1" } });
   });
 
-  it("records an unfinished account choice's tokens going, with nothing connected", async () => {
+  // R85-S fix round 2: a pinned delete that removed nothing changes nothing else.
+  it("with nothing connected now, deletes no numbers or unfinished choice, records nothing", async () => {
     db.connectionDeleteMany.mockResolvedValue({ count: 0 });
     db.pendingDeleteMany.mockResolvedValue({ count: 1 });
     const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "x", connectionId: "conn-1" });
-    expect(result.status).toBe("changed");
-    expect(db.actionCreate.mock.calls[0][0].data.detail).toEqual({
-      old: { platform: "x", connected: false },
-      new: { platform: "x", connected: false },
-    });
+    expect(result).toEqual({ status: "unchanged" });
+    expect(db.metricDeleteMany).not.toHaveBeenCalled();
+    expect(db.pendingDeleteMany).not.toHaveBeenCalled();
+    expect(db.listingDeleteMany).not.toHaveBeenCalled();
+    expect(db.actionCreate).not.toHaveBeenCalled();
   });
 
-  it("records nothing when nothing was there", async () => {
+  it("an id of this workspace's connection on another platform is wrong_platform, changing nothing", async () => {
     db.connectionDeleteMany.mockResolvedValue({ count: 0 });
+    db.connectionFindFirst.mockImplementation(async (args: { where: { id?: string } }) =>
+      args.where.id ? { id: "conn-1" } : { id: "conn-x" },
+    );
     const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "x", connectionId: "conn-1" });
-    expect(result).toEqual({ status: "unchanged" });
+    expect(result).toEqual({ status: "wrong_platform" });
+    expect(db.metricDeleteMany).not.toHaveBeenCalled();
+    expect(db.pendingDeleteMany).not.toHaveBeenCalled();
     expect(db.actionCreate).not.toHaveBeenCalled();
+  });
+
+  it("the normal pinned disconnect still removes the unfinished choice and the numbers", async () => {
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "x", connectionId: "conn-1" });
+    expect(result.status).toBe("changed");
+    expect(db.metricDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "x" } });
+    expect(db.pendingDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "x" } });
   });
 
   it("is not_found for a workspace that does not exist, deleting nothing", async () => {

@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { adminNotFoundResponse, adminOtherMethods, requireOperator } from "@/lib/operator";
+import { platformLabel } from "@/lib/platforms";
 import { disconnectWorkspacePlatform, validateDisconnectBody } from "@/server/admin/actions";
 import { notifyOwnersOfOperatorDisconnect } from "@/server/admin/disconnectEmail";
 
@@ -31,27 +32,31 @@ export async function POST(request: Request, context: AdminWorkspaceRouteContext
     connectionId: parsed.connectionId,
   });
   if (result.status === "not_found") return adminNotFoundResponse();
-  if (result.status === "replaced") {
+  // Fix round 2: a delete that removed nothing changed nothing; the page is out of date.
+  if (result.status === "unchanged") {
+    return NextResponse.json(
+      { error: "Nothing is connected for that platform now. Reload the page.", code: "NOT_CONNECTED" },
+      { status: 409 },
+    );
+  }
+  if (result.status !== "changed") {
     return NextResponse.json(
       {
-        error: "This account was replaced since the page loaded. Reload to see the one connected now.",
+        error:
+          result.status === "replaced"
+            ? "This account was replaced since the page loaded. Reload to see the one connected now."
+            : `This account is not the one connected for ${platformLabel(parsed.platform)} now. Reload the page.`,
         code: "CONNECTION_REPLACED",
       },
       { status: 409 },
     );
   }
 
-  if (result.status === "changed") {
-    after(() =>
-      notifyOwnersOfOperatorDisconnect({
-        actionId: result.actionId,
-        workspaceId: id,
-        workspaceName: result.workspaceName,
-        platform: parsed.platform,
-      }),
-    );
-  }
-  return NextResponse.json({ ok: true, changed: result.status === "changed" });
+  const { actionId, workspaceName } = result;
+  after(() =>
+    notifyOwnersOfOperatorDisconnect({ actionId, workspaceId: id, workspaceName, platform: parsed.platform }),
+  );
+  return NextResponse.json({ ok: true, changed: true });
 }
 
 export const GET = adminOtherMethods.GET;
