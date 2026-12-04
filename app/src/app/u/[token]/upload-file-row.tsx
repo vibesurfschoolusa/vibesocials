@@ -9,6 +9,12 @@ import type { ClientFileFailureKind } from "./send-file";
  * caller (it needs the browser).
  */
 
+/**
+ * R92-U safari polish: a phone that locks its screen stops the upload, which a
+ * big video gives time to do.
+ */
+const KEEP_SCREEN_ON_BYTES = 100 * 1024 * 1024;
+
 function statusText(item: PickedFile, maybe: boolean): string {
   switch (item.status) {
     case "waiting":
@@ -131,6 +137,9 @@ export function UploadFileRow({
           style={{ width: `${progress}%` }}
         />
       </div>
+      {item.status === "sending" && item.file.size > KEEP_SCREEN_ON_BYTES ? (
+        <p className="text-sm text-muted-foreground">Keep this screen on until the upload finishes.</p>
+      ) : null}
       {item.error ? <p className={maybe ? "text-sm text-foreground" : "text-sm text-destructive"}>{item.error}</p> : null}
     </li>
   );

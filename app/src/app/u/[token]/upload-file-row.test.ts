@@ -53,6 +53,16 @@ describe("UploadFileRow", () => {
     expect(html).toContain('data-kind="photo"');
   });
 
+  // R92-U safari polish: an iPhone whose screen locks stops the upload.
+  it("while a file over 100 MB sends: keep the screen on; not for a smaller one, nor once it is sent", () => {
+    const KEEP_ON = "Keep this screen on until the upload finishes.";
+    const big = 100 * 1024 * 1024 + 1;
+    expect(render(item({ name: "clip.mov", type: "video/quicktime", size: big, status: "sending", progress: 3 }))).toContain(KEEP_ON);
+    expect(render(item({ name: "clip.mov", type: "video/quicktime", size: 100 * 1024 * 1024, status: "sending", progress: 3 }))).not.toContain(KEEP_ON);
+    expect(render(item({ name: "clip.mov", type: "video/quicktime", size: big, status: "waiting" }))).not.toContain(KEEP_ON);
+    expect(render(item({ name: "clip.mov", type: "video/quicktime", size: big, status: "sent", progress: 100 }))).not.toContain(KEEP_ON);
+  });
+
   it("shows the sending percentage with a progress bar", () => {
     const html = render(item({ status: "sending", progress: 41.6 }));
     expect(html).toContain("42%");
