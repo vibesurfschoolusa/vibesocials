@@ -36,7 +36,14 @@ import {
 } from "./pairRule";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
-import { lostRaceAnswer, POST_GONE_TEXT, POST_NOW_DRAFT_TEXT, postMovedOnText } from "@/lib/postMovedOn";
+import {
+  lostRaceAnswer,
+  POST_CHANGED_CODE,
+  POST_CHANGED_TEXT,
+  POST_GONE_TEXT,
+  POST_NOW_DRAFT_TEXT,
+  postMovedOnText,
+} from "@/lib/postMovedOn";
 
 interface PostJobRouteContext {
   params: Promise<{ postJobId: string }> | { postJobId: string };
@@ -93,6 +100,12 @@ interface PatchBody {
   baseCaption?: unknown;
   perPlatformOverrides?: unknown;
   scheduledFor?: unknown;
+  /**
+   * R78-E: the `updatedAt` of the version the Queue's Edit dialog showed. The
+   * write is pinned to it, so a page opened before a teammate's change never
+   * writes over that change. Left out (the calendar drag, an older page): unpinned.
+   */
+  shownUpdatedAt?: unknown;
 }
 
 export async function GET(request: NextRequest, context: PostJobRouteContext) {
@@ -185,6 +198,15 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   if (workspaceRefusal) return workspaceRefusal;
   const body = parsedBody as PatchBody;
 
+  let shownVersion: Date | null = null;
+  if (body.shownUpdatedAt !== undefined) {
+    const parsed = typeof body.shownUpdatedAt === "string" ? new Date(body.shownUpdatedAt) : null;
+    if (!parsed || Number.isNaN(parsed.getTime())) {
+      return NextResponse.json({ error: "shownUpdatedAt must be an ISO-8601 timestamp." }, { status: 400 });
+    }
+    shownVersion = parsed;
+  }
+
   const data: Prisma.PostJobUpdateInput = {};
   // The overrides as stored: `null` = explicit clear, `undefined` = not edited.
   let perPlatformOverrides: Partial<Record<Platform, string>> | null | undefined;
@@ -253,6 +275,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
       storyOfPostJobId: true,
       // R56 client-journey-2 L1: whether this edit withdraws a client approval, for the answer.
       clientApprovedAt: true,
+      updatedAt: true,
     },
   });
 
@@ -286,6 +309,14 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
     data.scheduledFor = validation.date;
+  }
+
+  // R78-E: changed since the dialog showed it. Nothing is written; the dialog
+  // asks the person to open Edit again, which reads the newer post. After the
+  // specific refusals above (started publishing, cancelled, now a draft), so a
+  // post a client sent back says what happened to it.
+  if (shownVersion && existing.updatedAt.getTime() !== shownVersion.getTime()) {
+    return NextResponse.json({ error: POST_CHANGED_TEXT, code: POST_CHANGED_CODE }, { status: 409 });
   }
 
   // R62 review low 2: an edit can no more leave X an empty text than POST could
@@ -396,9 +427,17 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     }
   }
 
+  // R78-E: every edit stamps its own new version (Prisma keeps an explicit
+  // value), so the answer hands it to the card and the next Edit there, after
+  // a calendar drag as after a save, is pinned to what was just written. Both
+  // halves of a pair get the same one.
+  const writtenAt = { updatedAt: new Date() };
+
   // Atomic write: still mutable at write time (guards the cron-claim race).
   // A member under approval is pinned to the status the effect was decided
   // on, so e.g. a draft an owner just scheduled can't take an unreviewed edit.
+  // The edited post is pinned to the version the dialog showed; the other half
+  // of a pair follows the pair rule (it takes only the caption and the time).
   const result = await applyToPair({
     main: { id: postJobId, ...existing },
     half,
@@ -409,8 +448,12 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
             id: row.id,
             workspaceId,
             status: memberUnderApproval ? row.status : { in: [...MUTABLE_POST_JOB_STATUSES] },
+            ...(shownVersion && row !== half ? { updatedAt: shownVersion } : {}),
           },
-          data: row === half ? dataFor(row, pairEdits, undefined) : dataFor(row, data, perPlatformOverrides),
+          data: {
+            ...(row === half ? dataFor(row, pairEdits, undefined) : dataFor(row, data, perPlatformOverrides)),
+            ...writtenAt,
+          },
         })
       ).count === 1,
     blocker,
@@ -425,6 +468,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     return NextResponse.json(lostRaceAnswer(now, "edited", { code: "NOT_EDITABLE" }), { status: 409 });
   }
   const pairAnswer = result.pair ? { otherHalf: result.pair } : {};
+  const versionAnswer = { updatedAt: writtenAt.updatedAt.toISOString() };
   // R56 client-journey-2 L1: the write withdrew the client's approval (dataFor)
   // from a post that had one, so the Queue card drops its "Client approved"
   // badge without a reload.
@@ -473,12 +517,12 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
 
   if (approvalEffect !== "none") {
     return NextResponse.json(
-      { ok: true, status: "draft", approvalState: "pending", ...approvalAnswer, ...pairAnswer },
+      { ok: true, status: "draft", approvalState: "pending", ...approvalAnswer, ...versionAnswer, ...pairAnswer },
       { status: 200 },
     );
   }
 
-  return NextResponse.json({ ok: true, ...approvalAnswer, ...pairAnswer }, { status: 200 });
+  return NextResponse.json({ ok: true, ...approvalAnswer, ...versionAnswer, ...pairAnswer }, { status: 200 });
 }
 
 /**

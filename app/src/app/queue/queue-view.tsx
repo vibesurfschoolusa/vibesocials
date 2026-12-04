@@ -60,7 +60,7 @@ import { cn } from "@/lib/cn";
 import { cardName, wasScheduledDraft } from "@/lib/queueLabelName";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
-import { queueOverridesToSend, type PlatformOverrides } from "@/lib/platformOverrides";
+import { platformOverridesEqual, queueEditToSend, type PlatformOverrides } from "@/lib/platformOverrides";
 import {
   PLATFORM_CAPTIONS_HEADING,
   PLATFORM_ORDER,
@@ -74,6 +74,7 @@ import { queueEditorPlatforms, storyChoiceSuffix, storyListing } from "@/lib/sto
 import { appendJobsPage } from "@/lib/postsPagination";
 import {
   applyJobPatch,
+  captionChanged,
   approveHint,
   browserOnline,
   decisionButtonState,
@@ -634,28 +635,34 @@ function QueueEditDialog({
   // Whether the post has a caption of its own. The list's `caption` and
   // `platformCaptions` fall back to the media item's for an older post that
   // has none (resolvePostCaptionSource); only the single-post read says which.
-  // Unknown (still loading, or the read failed) counts as "none", which sends
-  // the shown captions with the caption: the safe side.
-  const [hasOwnCaption, setHasOwnCaption] = useState(false);
+  // R78-E: null while that read has not answered (or failed): then no caption
+  // change is sent (queueEditToSend), since which captions the platforms get
+  // is not known; Save reads it again first.
+  const [hasOwnCaption, setHasOwnCaption] = useState<boolean | null>(null);
+  // R78-E: the version this dialog shows (the list's), sent with each save so
+  // the write is pinned to it; a save moves it to the version it wrote.
+  const [shownUpdatedAt, setShownUpdatedAt] = useState(job.updatedAt);
+  /** The single-post read: whether the post has a caption of its own, or null (no answer). */
+  const readOwnCaption = useCallback(async (): Promise<boolean | null> => {
+    try {
+      const response = await fetch(withWorkspaceId(`/api/posts/${encodeURIComponent(job.id)}`, workspaceId));
+      const data = (await response.json().catch(() => null)) as { postJob?: { baseCaption?: unknown } } | null;
+      return response.ok && data?.postJob && typeof data.postJob === "object"
+        ? typeof data.postJob.baseCaption === "string"
+        : null;
+    } catch {
+      return null;
+    }
+  }, [job.id, workspaceId]);
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const response = await fetch(withWorkspaceId(`/api/posts/${encodeURIComponent(job.id)}`, workspaceId));
-        const data = (await response.json().catch(() => null)) as
-          | { postJob?: { baseCaption?: unknown } }
-          | null;
-        if (!cancelled && response.ok && typeof data?.postJob?.baseCaption === "string") {
-          setHasOwnCaption(true);
-        }
-      } catch {
-        // Stays "none": the shown captions are sent with the caption.
-      }
-    })();
+    void readOwnCaption().then((own) => {
+      if (!cancelled && own !== null) setHasOwnCaption(own);
+    });
     return () => {
       cancelled = true;
     };
-  }, [job.id, workspaceId]);
+  }, [readOwnCaption]);
   // 2026-11-01 scale audit (jobs, event size): over the 10,000-character cap, which
   // PATCH /api/posts/[id] rejects - blocks Save (lib/captionLimits.ts).
   const captionOver = captionCounter(caption).over;
@@ -706,16 +713,34 @@ function QueueEditDialog({
     }
     const scheduledIso = timeCheck.iso;
 
-    // undefined = leave them out; `null` removes the last one (lib/platformOverrides.ts).
-    const overridesToSend = queueOverridesToSend({
+    // R78-E: only what was changed here goes (lib/platformOverrides.ts queueEditToSend).
+    // A caption change before the post's own read answered waits for it: read again now.
+    let ownCaption = hasOwnCaption;
+    if (ownCaption === null && (captionChanged(savedCaption, trimmed) || !platformOverridesEqual(platformOverrides, savedOverrides))) {
+      ownCaption = await readOwnCaption();
+      if (ownCaption !== null) setHasOwnCaption(ownCaption);
+    }
+    const toSend = queueEditToSend({
+      caption: trimmed,
+      savedCaption,
       current: platformOverrides,
       saved: savedOverrides,
-      mainCaption: trimmed,
       platforms: editorPlatforms.sent,
-      hasOwnCaption,
+      hasOwnCaption: ownCaption,
     });
+    if (!toSend.ok) {
+      setRefused(toSend.error);
+      return;
+    }
+    const { edits } = toSend;
+    // undefined = leave them out; `null` removes the last one.
+    const overridesToSend = edits.perPlatformOverrides;
     const overridesEdited = overridesToSend !== undefined;
     const overridesPatch: EditPatch = overridesEdited ? { platformCaptions: overridesToSend } : {};
+    if (scheduledIso === null && Object.keys(edits).length === 0) {
+      toast.info("Nothing to save.");
+      return;
+    }
 
     setSaving(true);
     try {
@@ -724,9 +749,9 @@ function QueueEditDialog({
         const answer = await sendActionRequest(
           `/api/posts/${job.id}`,
           cardRequest(job, "PATCH", workspaceId, {
-            baseCaption: trimmed,
+            ...edits,
             ...(scheduledIso ? { scheduledFor: scheduledIso } : {}),
-            ...(overridesEdited ? { perPlatformOverrides: overridesToSend } : {}),
+            shownUpdatedAt,
           }),
         );
         if (answer.kind === "not_sent") {
@@ -760,6 +785,7 @@ function QueueEditDialog({
           return;
         }
         const data = await response.json().catch(() => null);
+        // R78-E: editOutcome carries the post's new version to the card.
         const outcome = editOutcome(data);
         toast.success(withPairNote(outcome.message, data));
         onSaved(
@@ -788,6 +814,8 @@ function QueueEditDialog({
         jobId: job.id,
         caption: trimmed,
         originalCaption: savedCaption,
+        captionEdited: edits.baseCaption !== undefined,
+        shownUpdatedAt,
         scheduledForIso: scheduledIso,
         submitsForApproval: publishNeedsApproval(job, viewer),
         perPlatformOverrides: overridesToSend,
@@ -805,7 +833,9 @@ function QueueEditDialog({
             setSavedOverrides(overridesToSend);
             setPlatformOverrides(overridesToSend);
           }
-          onPartialSave({ caption: trimmed, ...overridesPatch }, pairFetch.lastAnswer());
+          const written = result.updatedAt ? { updatedAt: result.updatedAt } : {};
+          if (result.updatedAt) setShownUpdatedAt(result.updatedAt);
+          onPartialSave({ caption: trimmed, ...overridesPatch, ...written }, pairFetch.lastAnswer());
         }
         if (result.movedOn) {
           // R31 publishing L3: the same rule as a scheduled post's save, above. Once the

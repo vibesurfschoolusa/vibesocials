@@ -7,15 +7,17 @@ import { Prisma } from "@prisma/client";
 // shared workspace-context resolver) at module scope, so both must be
 // mocked before route.ts is imported below — otherwise importing the route
 // module would try to construct a real Prisma client and throw.
-const { workspaceUpdateMock, userUpdateMock, getWorkspaceContextMock } = vi.hoisted(() => ({
+const { workspaceUpdateMock, workspaceUpdateManyMock, workspaceFindUniqueMock, userUpdateMock, getWorkspaceContextMock } = vi.hoisted(() => ({
   workspaceUpdateMock: vi.fn(),
+  workspaceUpdateManyMock: vi.fn(),
+  workspaceFindUniqueMock: vi.fn(),
   userUpdateMock: vi.fn(),
   getWorkspaceContextMock: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
-    workspace: { update: workspaceUpdateMock },
+    workspace: { update: workspaceUpdateMock, updateMany: workspaceUpdateManyMock, findUnique: workspaceFindUniqueMock },
     user: { update: userUpdateMock },
   },
 }));
@@ -68,6 +70,8 @@ function rawRequest(rawBody: string): Request {
 
 beforeEach(() => {
   workspaceUpdateMock.mockReset();
+  workspaceUpdateManyMock.mockReset();
+  workspaceFindUniqueMock.mockReset();
   userUpdateMock.mockReset();
   getWorkspaceContextMock.mockReset();
 });
@@ -1221,5 +1225,91 @@ describe("POST /api/settings — a one-key body writes only that key", () => {
     });
     expect(workspaceUpdateMock).not.toHaveBeenCalled();
     expect(userUpdateMock).not.toHaveBeenCalled();
+  });
+});
+
+// R78-E: owner B adds Friday 18:00; owner A, on an older tab, adds Monday 09:00
+// and saves: Friday disappeared. The form sends the list it loaded
+// (`basePostingSlots`) and the route writes only over that same list.
+describe("postingSlots: a stale page never overwrites newer times", () => {
+  const MONDAY = { day: 1, time: "09:00" };
+  const FRIDAY = { day: 5, time: "18:00" };
+  const TUESDAY = { day: 2, time: "10:00" };
+  const CHANGED =
+    "Posting times were changed somewhere else. Reload this page to see them, then make your change again.";
+
+  beforeEach(() => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+    workspaceUpdateManyMock.mockResolvedValue({ count: 1 });
+  });
+
+  it("the stored list is the one the page loaded: written over exactly that list", async () => {
+    workspaceFindUniqueMock.mockResolvedValue({ postingSlots: [TUESDAY] });
+
+    const response = await POST(jsonRequest({ postingSlots: [TUESDAY, MONDAY], basePostingSlots: [TUESDAY] }));
+
+    expect(response.status).toBe(200);
+    expect(workspaceUpdateManyMock).toHaveBeenCalledWith({
+      where: { id: "ws-1", postingSlots: { equals: [TUESDAY] } },
+      data: { postingSlots: [MONDAY, TUESDAY] },
+    });
+    expect(workspaceUpdateMock).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({ success: true, postingSlots: [MONDAY, TUESDAY] });
+  });
+
+  it("changed somewhere else since: 409 with the reload sentence, nothing written", async () => {
+    workspaceFindUniqueMock.mockResolvedValue({ postingSlots: [TUESDAY, FRIDAY] });
+
+    const response = await POST(jsonRequest({ postingSlots: [TUESDAY, MONDAY], basePostingSlots: [TUESDAY] }));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: CHANGED });
+    expect(workspaceUpdateManyMock).not.toHaveBeenCalled();
+    expect(workspaceUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it("changed between the read and the write: the guarded write misses, 409", async () => {
+    workspaceFindUniqueMock.mockResolvedValue({ postingSlots: [TUESDAY] });
+    workspaceUpdateManyMock.mockResolvedValue({ count: 0 });
+
+    const response = await POST(jsonRequest({ postingSlots: [MONDAY], basePostingSlots: [TUESDAY] }));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: CHANGED });
+  });
+
+  it("none saved yet (a null column) matches an empty baseline", async () => {
+    workspaceFindUniqueMock.mockResolvedValue({ postingSlots: null });
+
+    const response = await POST(jsonRequest({ postingSlots: [MONDAY], basePostingSlots: [] }));
+
+    expect(response.status).toBe(200);
+    expect(workspaceUpdateManyMock).toHaveBeenCalledWith({
+      where: { id: "ws-1", postingSlots: { equals: Prisma.DbNull } },
+      data: { postingSlots: [MONDAY] },
+    });
+  });
+
+  it("the stored list in another order is the same list", async () => {
+    workspaceFindUniqueMock.mockResolvedValue({ postingSlots: [FRIDAY, TUESDAY] });
+
+    const response = await POST(jsonRequest({ postingSlots: [MONDAY], basePostingSlots: [TUESDAY, FRIDAY] }));
+
+    expect(response.status).toBe(200);
+  });
+
+  it("a baseline that is not a list of times is refused", async () => {
+    const response = await POST(jsonRequest({ postingSlots: [MONDAY], basePostingSlots: "yesterday" }));
+    expect(response.status).toBe(400);
+    expect(workspaceUpdateManyMock).not.toHaveBeenCalled();
+    expect(workspaceUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it("no baseline (an older open page): saved as before", async () => {
+    workspaceUpdateMock.mockResolvedValue({});
+    const response = await POST(jsonRequest({ postingSlots: [MONDAY] }));
+    expect(response.status).toBe(200);
+    expect(workspaceFindUniqueMock).not.toHaveBeenCalled();
+    expect(workspaceUpdateMock).toHaveBeenCalledWith({ where: { id: "ws-1" }, data: { postingSlots: [MONDAY] } });
   });
 });

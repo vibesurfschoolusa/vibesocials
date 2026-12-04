@@ -259,7 +259,8 @@ describe("isDailyFullMetricsRun (R77-Y): from the run's scheduled time, not the 
     expect(isDailyFullMetricsRun(at(`2026-12-04T${after}:00:00.000Z`))).toBe(false);
   });
 
-  it("no event time (a manual run) is an ordinary hourly run", () => {
+  // R78-E: the handler never passes none; it passes the run's start instead.
+  it("no usable time answers false", () => {
     expect(isDailyFullMetricsRun(undefined)).toBe(false);
     expect(isDailyFullMetricsRun(Number.NaN)).toBe(false);
   });

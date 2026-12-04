@@ -220,6 +220,8 @@ describe("GET /api/workspaces/invites", () => {
     expect(response.status).toBe(200);
     expect(body).toEqual({
       invite: {
+        // R78-E: the id Revoke sends back, so only this link is revoked.
+        id: "invite-1",
         url: null,
         expiresAt: "2026-07-19T00:00:00.000Z",
         createdAt: "2026-07-12T00:00:00.000Z",
@@ -343,6 +345,7 @@ describe("POST /api/workspaces/invites", () => {
     expect(body).toEqual({
       url: "https://vibesocials.example/join/RAW_TOKEN_VALUE",
       expiresAt: "2026-07-19T00:00:00.000Z",
+      id: "invite-1",
     });
   });
 
@@ -506,6 +509,49 @@ describe("POST /api/workspaces/invites - the hourly limit", () => {
     await expect(response.json()).resolves.toEqual({
       url: "https://vibesocials.example/join/RAW_TOKEN_VALUE",
       expiresAt: "2026-07-19T00:00:00.000Z",
+      id: "invite-1",
     });
+  });
+});
+
+// R78-E: Revoke sends the id of the invite link it shows; a link a co-owner
+// made since stays on.
+describe("DELETE /api/workspaces/invites: only the link the card shows", () => {
+  const REPLACED =
+    "This invite link was already replaced by a newer one, which still works. Check the link shown now, then revoke it if you meant to.";
+
+  beforeEach(() => {
+    requireOwnerContextMock.mockResolvedValue(OWNER_CONTEXT);
+  });
+
+  it("still the live link: only it is revoked", async () => {
+    updateManyMock.mockResolvedValue({ count: 1 });
+    const response = await DELETE(inviteRequest("DELETE", { workspaceId: "ws-1", id: "invite-1" }));
+    expect(response.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledWith({
+      where: { id: "invite-1", workspaceId: "ws-1", revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+  });
+
+  it("replaced since: 409 with the sentence", async () => {
+    updateManyMock.mockResolvedValue({ count: 0 });
+    findFirstMock.mockResolvedValue(makeInviteRow({ id: "invite-2", expiresAt: new Date(Date.now() + 60_000) }));
+    const response = await DELETE(inviteRequest("DELETE", { workspaceId: "ws-1", id: "invite-1" }));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: REPLACED, code: "LINK_REPLACED" });
+  });
+
+  it("already revoked and nothing live: ok", async () => {
+    updateManyMock.mockResolvedValue({ count: 0 });
+    findFirstMock.mockResolvedValue(null);
+    const response = await DELETE(inviteRequest("DELETE", { workspaceId: "ws-1", id: "invite-1" }));
+    expect(response.status).toBe(200);
+  });
+
+  it("the answer to Create carries the new link's id", async () => {
+    createMock.mockResolvedValue(makeInviteRow({ id: "invite-9" }));
+    const response = await POST(inviteRequest("POST"));
+    expect((await response.json()).id).toBe("invite-9");
   });
 });

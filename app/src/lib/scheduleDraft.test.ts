@@ -284,7 +284,8 @@ describe("scheduleDraft — per-platform captions", () => {
     ]);
   });
 
-  it("PATCHes when only the per-platform captions changed (caption unchanged)", async () => {
+  // R78-E: only what changed is sent, so an unchanged caption stays out.
+  it("PATCHes only the per-platform captions when they alone changed (caption unchanged)", async () => {
     const { calls } = await run([json(200, { ok: true }), SCHEDULED()], {
       originalCaption: "New caption",
       perPlatformOverrides: { linkedin: "For LinkedIn" },
@@ -292,7 +293,7 @@ describe("scheduleDraft — per-platform captions", () => {
     expect(calls[0]).toEqual({
       method: "PATCH",
       url: "/api/posts/job-1",
-      body: { baseCaption: "New caption", perPlatformOverrides: { linkedin: "For LinkedIn" }, workspaceId: "ws-1" },
+      body: { perPlatformOverrides: { linkedin: "For LinkedIn" }, workspaceId: "ws-1" },
     });
     expect(calls).toHaveLength(2);
   });
@@ -302,7 +303,7 @@ describe("scheduleDraft — per-platform captions", () => {
       originalCaption: "New caption",
       perPlatformOverrides: null,
     });
-    expect(calls[0].body).toEqual({ baseCaption: "New caption", perPlatformOverrides: null, workspaceId: "ws-1" });
+    expect(calls[0].body).toEqual({ perPlatformOverrides: null, workspaceId: "ws-1" });
   });
 
   it("leaves the field out when the per-platform captions were not edited", async () => {
@@ -368,5 +369,50 @@ describe("scheduleDraft — the caption was saved, then the post moved on", () =
     const error = "This post is scheduled now (someone else scheduled it), so the new time wasn't saved.";
     const { result } = await run([json(409, { error, code: "NOT_A_DRAFT" })], { originalCaption: "New caption" });
     expect(result).toMatchObject({ error, captionSaved: false, movedOn: { reload: true } });
+  });
+});
+
+// R78-E: a stale page never overwrites newer work. The PATCH carries the
+// version the dialog showed, and the version it wrote comes back for the next save.
+describe("scheduleDraft - the version the dialog showed", () => {
+  const SCHEDULED = () => json(200, { ok: true, status: "scheduled", scheduledFor: SCHEDULED_AT });
+  const SHOWN = "2026-12-01T08:00:00.000Z";
+  const WRITTEN = "2026-12-01T08:05:00.000Z";
+
+  it("the PATCH carries it; the publish does not", async () => {
+    const { calls } = await run([json(200, { ok: true }), SCHEDULED()], { shownUpdatedAt: SHOWN });
+    expect(calls[0]!.body).toEqual({ baseCaption: "New caption", shownUpdatedAt: SHOWN, workspaceId: "ws-1" });
+    expect(calls[1]).toEqual(PUBLISH_CALL);
+  });
+
+  it("an older post with no caption of its own sends its unchanged caption when told to", async () => {
+    const { calls } = await run([json(200, { ok: true }), SCHEDULED()], {
+      originalCaption: "New caption",
+      captionEdited: true,
+      perPlatformOverrides: { x: "For X" },
+    });
+    expect(calls[0]!.body).toEqual({ baseCaption: "New caption", perPlatformOverrides: { x: "For X" }, workspaceId: "ws-1" });
+  });
+
+  it("a changed caption the dialog says not to send stays out (nothing else: no PATCH)", async () => {
+    const { calls } = await run([SCHEDULED()], { captionEdited: false });
+    expect(calls).toEqual([PUBLISH_CALL]);
+  });
+
+  it("the version written comes back, scheduled or not", async () => {
+    const done = await run([json(200, { ok: true, updatedAt: WRITTEN }), SCHEDULED()], { shownUpdatedAt: SHOWN });
+    expect(done.result).toMatchObject({ kind: "scheduled", updatedAt: WRITTEN });
+    const partial = await run([json(200, { ok: true, updatedAt: WRITTEN }), json(400, { error: "Scheduled time must be in the future." })], {
+      shownUpdatedAt: SHOWN,
+    });
+    expect(partial.result).toMatchObject({ kind: "failed", captionSaved: true, updatedAt: WRITTEN });
+  });
+
+  it("changed in the meantime: the PATCH's POST_CHANGED stops it before the publish", async () => {
+    const { result, calls } = await run([json(409, { error: "This post changed in the meantime. Try again.", code: "POST_CHANGED" })], {
+      shownUpdatedAt: SHOWN,
+    });
+    expect(calls).toHaveLength(1);
+    expect(result).toMatchObject({ kind: "failed", reason: "caption_save_failed", captionSaved: false, movedOn: { reload: true } });
   });
 });

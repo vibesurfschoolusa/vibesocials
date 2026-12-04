@@ -136,6 +136,8 @@ describe("GET", () => {
     h.findFirst.mockResolvedValue(linkRow({ lastUsedAt: new Date(NOW.getTime() - DAY) }));
     const res = await GET(new Request(BASE));
     expect((await res.json()).link).toEqual({
+      // R78-E: the id Turn off sends back, so only this link is turned off.
+      id: "link-1",
       url: `${ORIGIN}/c/${RAW}`,
       platforms: ["tiktok"],
       expiresAt: new Date(NOW.getTime() + 14 * DAY).toISOString(),
@@ -329,5 +331,43 @@ describe("the hourly limit names its wait", () => {
       error: "You've made 10 new connect links this hour, counted across all your workspaces. Too many tries. Wait 40 minutes, then try again.",
       retryAfterSeconds: 2400,
     });
+  });
+});
+
+// R78-E: a panel still showing yesterday's link turned off whichever link was
+// live, so the one a co-owner had just sent a client stopped working. Turn off
+// sends the id of the link it shows; only that link goes off, if it is still live.
+describe("DELETE: only the link the panel shows", () => {
+  const REPLACED =
+    "This link was already replaced by a newer one, which still works. Check the link shown now, then turn it off if you meant to.";
+
+  it("still the live link: only it is turned off", async () => {
+    h.updateMany.mockResolvedValue({ count: 1 });
+    const res = await DELETE(body("DELETE", { id: "link-1" }));
+    expect(await res.json()).toEqual({ ok: true });
+    expect(h.updateMany).toHaveBeenCalledWith({ where: { id: "link-1", workspaceId: "ws-1", revokedAt: null }, data: { revokedAt: NOW } });
+  });
+
+  it("replaced since: 409 with the sentence, and the newer link stays on", async () => {
+    h.updateMany.mockResolvedValue({ count: 0 });
+    h.findFirst.mockResolvedValue(linkRow({ id: "link-2" }));
+    const res = await DELETE(body("DELETE", { id: "link-1" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: REPLACED, code: "LINK_REPLACED" });
+    expect(h.updateMany).toHaveBeenCalledTimes(1);
+    expect(h.updateMany.mock.calls[0][0].where).toEqual({ id: "link-1", workspaceId: "ws-1", revokedAt: null });
+  });
+
+  it("already off and nothing live: ok, as before", async () => {
+    h.updateMany.mockResolvedValue({ count: 0 });
+    h.findFirst.mockResolvedValue(null);
+    const res = await DELETE(body("DELETE", { id: "link-1" }));
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
+  it("an id that is not a string is refused", async () => {
+    const res = await DELETE(body("DELETE", { id: 5 }));
+    expect(res.status).toBe(400);
+    expect(h.updateMany).not.toHaveBeenCalled();
   });
 });

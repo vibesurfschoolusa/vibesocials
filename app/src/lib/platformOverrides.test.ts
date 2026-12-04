@@ -12,6 +12,7 @@ import {
   countPlatformOverrides,
   platformCaptionCounter,
   platformOverridesEqual,
+  queueEditToSend,
   queueOverridesToSend,
   setPlatformOverride,
 } from "./platformOverrides";
@@ -596,6 +597,68 @@ describe("platformCaptionCounter: TikTok's count hint", () => {
       max: 2200,
       over: false,
       label: "11 / 2,200",
+    });
+  });
+});
+
+// R78-E: the Queue's Edit sends only what the person changed in the dialog,
+// compared with what it opened with, so a page left open never writes back an
+// older caption beside the one change that was meant.
+describe("queueEditToSend", () => {
+  const PLATFORMS: Platform[] = ["x", "linkedin"];
+  const saved = { x: "For X", linkedin: "For LinkedIn" };
+  const base = {
+    caption: "Main caption",
+    savedCaption: "Main caption",
+    current: { ...saved },
+    saved,
+    platforms: PLATFORMS,
+    hasOwnCaption: true as boolean | null,
+  };
+
+  it("nothing changed: nothing to send", () => {
+    expect(queueEditToSend(base)).toEqual({ ok: true, edits: {} });
+    expect(queueEditToSend({ ...base, caption: "  Main caption " })).toEqual({ ok: true, edits: {} });
+  });
+
+  it("only the caption changed: only the caption", () => {
+    expect(queueEditToSend({ ...base, caption: "New main" })).toEqual({ ok: true, edits: { baseCaption: "New main" } });
+  });
+
+  it("only the X caption changed: only the platform captions, no main caption", () => {
+    expect(queueEditToSend({ ...base, current: { ...saved, x: "Newer X" } })).toEqual({
+      ok: true,
+      edits: { perPlatformOverrides: { x: "Newer X", linkedin: "For LinkedIn" } },
+    });
+  });
+
+  // R78-E fix round 1: unread, the dialog cannot know which captions the
+  // platforms get (a post with no caption of its own uses the media item's),
+  // so a caption change is refused too rather than sent without them.
+  const UNREAD = "This post's captions are still loading, so your changes weren't saved. Try again in a moment.";
+
+  it("the read has not answered: only a time change goes (nothing caption-related is sent)", () => {
+    expect(queueEditToSend({ ...base, hasOwnCaption: null })).toEqual({ ok: true, edits: {} });
+  });
+
+  it("the read has not answered and the caption changed: refused, nothing sent", () => {
+    expect(queueEditToSend({ ...base, hasOwnCaption: null, caption: "New main" })).toEqual({ ok: false, error: UNREAD });
+  });
+
+  it("the read has not answered and a platform caption was changed: refused, nothing sent", () => {
+    expect(queueEditToSend({ ...base, hasOwnCaption: null, current: { ...saved, x: "Newer X" } })).toEqual({ ok: false, error: UNREAD });
+  });
+
+  it("an older post with no caption of its own: any change sends the caption with what the dialog shows", () => {
+    const none = { ...base, hasOwnCaption: false };
+    expect(queueEditToSend(none)).toEqual({ ok: true, edits: {} });
+    expect(queueEditToSend({ ...none, caption: "New main" })).toEqual({
+      ok: true,
+      edits: { baseCaption: "New main", perPlatformOverrides: saved },
+    });
+    expect(queueEditToSend({ ...none, current: { ...saved, x: "Newer X" } })).toEqual({
+      ok: true,
+      edits: { baseCaption: "Main caption", perPlatformOverrides: { x: "Newer X", linkedin: "For LinkedIn" } },
     });
   });
 });

@@ -551,7 +551,7 @@ describe("Google location form: Watch reviews at", () => {
 
   it("saves through the owner-only route, with the page's workspace", () => {
     expect(formSource).toContain('fetchOrNoAnswer("/api/connections/google_business_profile/watched-locations", {');
-    expect(formSource).toContain("JSON.stringify({ watchedLocations: next.watchedLocations, workspaceId })");
+    expect(formSource).toContain("JSON.stringify({ watchedLocations: next.watchedLocations, baseWatchedLocations: saved.value, workspaceId })");
     expect(formSource).toContain('withWorkspaceId("/api/connections/google_business_profile/watched-locations", workspaceId)');
   });
 

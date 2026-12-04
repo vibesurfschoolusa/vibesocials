@@ -279,6 +279,7 @@ describe("POST /api/posts/[postJobId]/approval", () => {
         clientApprovedAt: null,
         clientChangeRequestedAt: null,
         clientNote: null,
+        updatedAt: expect.any(Date),
       },
     });
     expect(inngestSendMock).not.toHaveBeenCalled();
@@ -654,6 +655,7 @@ describe("POST /api/posts/[postJobId]/approval — response contract (2026-11-01
       // R57 client-journey L1: scheduling it cleared the client's approval.
       clientApprovedAt: null,
       authorEmail: "sent",
+      updatedAt: expect.any(String),
     });
   });
 
@@ -794,6 +796,7 @@ describe("POST /api/posts/[postJobId]/approval — a scheduled row still awaitin
       // R57 client-journey L1: scheduling it cleared the client's approval.
       clientApprovedAt: null,
       authorEmail: "sent",
+      updatedAt: expect.any(String),
     });
     expect(updateManyMock).toHaveBeenCalledWith({
       where: CLAIM_WHERE,
@@ -804,6 +807,7 @@ describe("POST /api/posts/[postJobId]/approval — a scheduled row still awaitin
         clientApprovedAt: null,
         clientChangeRequestedAt: null,
         clientNote: null,
+        updatedAt: expect.any(Date),
       },
     });
     expect(prepareDispatchMock).not.toHaveBeenCalled();
@@ -1251,6 +1255,7 @@ describe("POST /api/posts/[postJobId]/approval - a Feed and Story card", () => {
       clientApprovedAt: null,
       clientChangeRequestedAt: null,
       clientNote: null,
+      updatedAt: expect.any(Date),
     };
     expect(updateManyMock.mock.calls).toEqual([
       [{ where: CLAIM_WHERE, data: approved }],
@@ -1259,6 +1264,23 @@ describe("POST /api/posts/[postJobId]/approval - a Feed and Story card", () => {
     expect(inngestSendMock).not.toHaveBeenCalled();
     expect(sendEmailMock).toHaveBeenCalledTimes(1);
     expect(sendEmailMock.mock.calls[0][0].html).toContain("Its Story on Instagram was approved too.");
+  });
+
+  // R78-E fix round 1: approving a kept slot leaves the card on the Queue, so
+  // it gets the post's new version (one for both halves) and its next Edit is
+  // pinned to it.
+  it("approving a kept slot answers the new version both halves carry", async () => {
+    findFirstMock
+      .mockResolvedValueOnce(pendingJob({ storyOfPostJobId: null, scheduledFor: FUTURE }))
+      .mockResolvedValueOnce(storyRow({ scheduledFor: FUTURE }));
+
+    const res = await POST(req({ decision: "approve", includePair: true }), ctx("job-1"));
+
+    const calls = updateManyMock.mock.calls as [{ data: { updatedAt?: Date } }][];
+    const stamp = calls[0]![0].data.updatedAt;
+    expect(stamp).toBeInstanceOf(Date);
+    expect(calls[1]![0].data.updatedAt).toEqual(stamp);
+    expect((await res.json()).updatedAt).toBe(stamp!.toISOString());
   });
 
   it("approving to publish now sends both publish events in one send, each post claimed once", async () => {

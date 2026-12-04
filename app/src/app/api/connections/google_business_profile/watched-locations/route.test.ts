@@ -185,3 +185,54 @@ describe("GET .../watched-locations", () => {
     expect((await get("?workspaceId=ws-other")).status).toBe(409);
   });
 });
+
+// R78-E: the save carries the choice the form last read (`baseWatchedLocations`);
+// a choice another owner saved since is never overwritten unseen.
+describe("POST .../watched-locations: only over the choice the page read", () => {
+  const CHANGED =
+    "The locations to watch were changed somewhere else. Press Fetch locations from Google to see them, then make your change again.";
+
+  it("the stored choice is the one read: saved", async () => {
+    findUniqueMock.mockResolvedValue({ metadata: { ...NOW, watchedLocations: [A, B] } });
+    const res = await post({ watchedLocations: [C], baseWatchedLocations: [B, A] });
+    expect(res.status).toBe(200);
+    expect(updateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("changed since it was read: 409 with the sentence, nothing written", async () => {
+    findUniqueMock.mockResolvedValue({ metadata: { ...NOW, watchedLocations: [A, B] } });
+    const res = await post({ watchedLocations: [C], baseWatchedLocations: [A] });
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ error: CHANGED });
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("all read, all stored (no list, an empty one or a bad one): the same thing", async () => {
+    for (const stored of [undefined, null, [], "all"]) {
+      updateMock.mockClear();
+      findUniqueMock.mockResolvedValue({ metadata: { ...NOW, watchedLocations: stored } });
+      const res = await post({ watchedLocations: [C], baseWatchedLocations: null });
+      expect(res.status).toBe(200);
+      expect(updateMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("all read, a list stored since: 409", async () => {
+    findUniqueMock.mockResolvedValue({ metadata: { ...NOW, watchedLocations: [B] } });
+    const res = await post({ watchedLocations: [C], baseWatchedLocations: null });
+    expect(res.status).toBe(409);
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("a baseline that is not a list or null is refused", async () => {
+    const res = await post({ watchedLocations: [C], baseWatchedLocations: 7 });
+    expect(res.status).toBe(400);
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("no baseline (an older open page): saved as before", async () => {
+    findUniqueMock.mockResolvedValue({ metadata: { ...NOW, watchedLocations: [B] } });
+    const res = await post({ watchedLocations: [C] });
+    expect(res.status).toBe(200);
+  });
+});
