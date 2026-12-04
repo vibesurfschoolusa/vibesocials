@@ -1253,6 +1253,19 @@ export const QUEUE_OFFLINE_TEXT =
   "We couldn't reach Vibe Socials to load your queue. Check your connection and try again.";
 export const QUEUE_FAILED_TEXT = "We couldn't load your queue. Try again in a moment.";
 
+/** Posts per page of GET /api/posts (its POSTS_PAGE_SIZE). */
+const QUEUE_PAGE_SIZE = 50;
+
+/**
+ * R77-Q: the list pages newest-created first while the Queue shows soonest-due
+ * first, and no one database order matches the Queue's groups (client changes,
+ * then awaiting approval, then scheduled by time, then drafts), so a post due
+ * soon can still be on a later page. While one exists, the Queue says so.
+ */
+export function morePagesNote(loadedPages: number): string {
+  return `Showing the ${loadedPages * QUEUE_PAGE_SIZE} most recently created. Load more to see all planned posts.`;
+}
+
 /** Reads the Queue's first page (or the page at `cursor`), or the sentence that says why it couldn't. */
 export async function readQueuePage(
   workspaceId: string | null,
@@ -1332,6 +1345,8 @@ export function QueueView({
   // cancel, a refusal, a lost answer) reads this many again, so the pages
   // pulled in with Load more stay; a full load starts from page 1.
   const loadedPagesRef = useRef(1);
+  // R77-Q: the same count, drawn in the line beside Load more.
+  const [loadedPages, setLoadedPages] = useState(1);
   // R69 pages-a L1: each finished list read bumps the generation, and the
   // cursor it left is mirrored here, so a Load more that started before a
   // newer reload finished can tell whether its page still follows the list.
@@ -1390,6 +1405,7 @@ export function QueueView({
         pages += 1;
       }
       loadedPagesRef.current = pages;
+      setLoadedPages(pages);
       listGenerationRef.current += 1;
       nextCursorRef.current = cursor;
       setJobs(sortQueue(jobsRead));
@@ -1474,6 +1490,7 @@ export function QueueView({
       nextCursorRef.current = data.nextCursor;
       setNextCursor(data.nextCursor);
       loadedPagesRef.current += 1;
+      setLoadedPages(loadedPagesRef.current);
     } catch (error) {
       // Keep the loaded list + cursor for a retry.
       setLoadMoreError(loadMoreFailureText(isNoConnection(error) ? "offline" : 0));
@@ -1828,6 +1845,7 @@ export function QueueView({
                 BOTH views. */}
             {nextCursor !== null ? (
               <div className="mt-4 flex flex-col items-center gap-2">
+                <p className="text-center text-sm text-muted-foreground">{morePagesNote(loadedPages)}</p>
                 <LoadMoreButton error={loadMoreError} loading={loadingMore} onLoadMore={loadMore} />
               </div>
             ) : null}
