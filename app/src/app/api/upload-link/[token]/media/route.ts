@@ -39,7 +39,7 @@ import {
  *
  * Nothing the client says about the file is trusted. The address must be on the
  * app's own store, in exactly the shape this link's upload route writes
- * (`ul/<link id>/<16 hex>-<name>`), and storage itself (`head`) must have the
+ * (`ul/<link id>/<16 hex>-file.<ext>`, or `<16 hex>-<name>` for a file stored before R77-L), and storage itself (`head`) must have the
  * file there; the row takes its size and type from storage. The workspace, the
  * row's owner and the link come from the token, never from the body. The answer
  * carries nothing about the workspace or the row.

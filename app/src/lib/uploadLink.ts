@@ -1,4 +1,3 @@
-import { extensionOf } from "./fileExtension";
 import { truncateGraphemesWithinCodePoints } from "./truncate";
 
 /**
@@ -72,7 +71,11 @@ export function uploadLinkStoragePrefix(linkId: string): string {
 
 /** A link id as it may appear in a path (cuids are lower-case letters and digits). */
 const LINK_ID = /^[A-Za-z0-9_-]+$/;
-/** The rest of the path {@link uploadLinkPathname} writes: 16 hex, a hyphen, a safe name. */
+/**
+ * The rest of the path: 16 hex, a hyphen, a safe name. {@link uploadLinkPathname}
+ * writes "file.<ext>" there; files stored before R77-L have the client's
+ * cleaned file name, and are accepted the same way.
+ */
 const FILE_PART = `[0-9a-f]{16}-[A-Za-z0-9._-]{1,${STORED_NAME_MAX}}`;
 const PATHNAME = new RegExp(`^ul/([A-Za-z0-9_-]+)/${FILE_PART}$`);
 
@@ -109,23 +112,31 @@ export function isUploadLinkBlobPath(url: string, linkId: string, storeId: strin
 }
 
 /**
- * The storage path the upload route signs: this link's prefix, a random part so
- * two files never share a name, and the last part of the browser's file name
- * with anything unusual replaced (as lib/blobKey.ts does), capped at 100.
+ * R77-L: the extension a new file's address ends in, by its type. Only the
+ * types an upload link accepts (UPLOAD_ALLOWED_CONTENT_TYPES) have one.
  */
-export function uploadLinkPathname(linkId: string, fileName: string, random: string): string {
-  const base = fileName.split(/[/\\]/).pop() ?? "";
-  let safe = base.replace(/[^a-zA-Z0-9.\-_]/g, "_");
-  if (/^\.*$/.test(safe)) safe = "file";
-  if (safe.length > STORED_NAME_MAX) {
-    // Only a real extension is kept (lib/fileExtension): a date's ".2026" is part of the name.
-    const extension = extensionOf(safe);
-    const ext = extension !== undefined && safe.length > extension.length + 1 ? safe.slice(-(extension.length + 1)) : "";
-    // R47 review: a cut never leaves the name ending in a dot.
-    const base = safe.slice(0, STORED_NAME_MAX - ext.length).replace(/[. ]+$/, "");
-    safe = base ? base + ext : "file";
-  }
-  return `${uploadLinkStoragePrefix(linkId)}${random}-${safe}`;
+const EXTENSION_BY_TYPE: Readonly<Record<string, string>> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+};
+
+/**
+ * The storage path the upload route signs: this link's prefix, a random part so
+ * two files never share a name, then "file" and the extension of the file's
+ * type. R77-L: no part of the client's file name goes in, because a deleted
+ * file's row keeps its address (the name itself is kept in originalFilename
+ * only while the file exists). The "-file" keeps the shape every check of an
+ * upload link address already reads ({@link isUploadLinkPathname}, the orphan
+ * sweep, the log lead in lib/blobKey.ts), so old and new files pass the same way.
+ */
+export function uploadLinkPathname(linkId: string, contentType: string, random: string): string {
+  const extension = Object.hasOwn(EXTENSION_BY_TYPE, contentType) ? `.${EXTENSION_BY_TYPE[contentType]}` : "";
+  return `${uploadLinkStoragePrefix(linkId)}${random}-file${extension}`;
 }
 
 /**

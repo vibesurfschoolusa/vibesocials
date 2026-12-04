@@ -131,10 +131,34 @@ describe("issuing a token", () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.clientToken).toBe("client-tok");
-    expect(body.pathname).toMatch(/^ul\/link-1\/[0-9a-f]{16}-evil\.jpg$/);
+    expect(body.pathname).toMatch(/^ul\/link-1\/[0-9a-f]{16}-file\.jpg$/);
 
     const passed = handleUploadMock.mock.calls[0][0].body.payload.pathname;
     expect(passed).toBe(body.pathname);
+  });
+
+  // R77-L item 2: a deleted file's row keeps its address, so no part of the
+  // client's file name goes into it; the extension comes from the allowed type.
+  it("puts no part of the client's file name into the address", async () => {
+    const names = [
+      "Maria Lopez passport.jpg",
+      "../ul/link-2/Maria/Lopez/passport.jpg",
+      "C:\Users\Maria\Lopez.passport.2026.jpg",
+      "Marïa Lópéz 写真 📸.jpg",
+      `Maria${"Lopez".repeat(49)}.jpg`,
+    ];
+    expect(names[4]).toHaveLength(254);
+    for (const pathname of names) {
+      handleUploadMock.mockClear();
+      const body = await (await call(tokenRequest({ pathname }))).json();
+      expect(body.pathname, pathname).toMatch(/^ul\/link-1\/[0-9a-f]{16}-file\.jpg$/);
+      expect(body.pathname).not.toMatch(/Maria|Mar|Lopez|L.p.z|passport|2026|写真/i);
+    }
+  });
+
+  it("takes the extension from the type, never from the name", async () => {
+    const body = await (await call(tokenRequest({ pathname: "clip.php", contentType: "video/quicktime" }))).json();
+    expect(body.pathname).toMatch(/^ul\/link-1\/[0-9a-f]{16}-file\.mov$/);
   });
 
   it("allows only the file's own type, from the shared list, and no more than the size it asked for", async () => {
