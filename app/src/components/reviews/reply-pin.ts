@@ -25,7 +25,9 @@ const SENT_BEFORE_MAX = 5;
  */
 export function sentBeforeAfterLost(list: readonly string[], text: string): string[] {
   const trimmed = text.trim();
-  return [...list.filter((sent) => sent !== trimmed), trimmed].slice(-SENT_BEFORE_MAX);
+  // The latest five TEXTS (a list of whole replies, not a cut of one string).
+  const kept = list.filter((sent) => sent !== trimmed).concat(trimmed);
+  return kept.length > SENT_BEFORE_MAX ? kept.filter((_, index) => index >= kept.length - SENT_BEFORE_MAX) : kept;
 }
 
 /**

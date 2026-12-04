@@ -1,3 +1,4 @@
+import { sameTextKey } from "@/lib/sameReplyText";
 import { NextResponse } from "next/server";
 import type { SocialConnection } from "@prisma/client";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
@@ -69,9 +70,10 @@ const SENT_BEFORE_MAX = 5;
  * else since. With the reply as shown, a later review time is a change.
  */
 function movedOn(now: ReviewNow, comment: string, sentBefore: string[], shownReply: string | null, shownUpdateTime: string | null) {
-  const current = now.reviewReply?.comment.trim() ?? null;
-  if (current !== null && (current === comment || sentBefore.some((text) => text.trim() === current))) return null;
-  if (current !== (shownReply?.trim() ?? null)) {
+  const stored = now.reviewReply?.comment ?? null;
+  const current = stored === null ? null : sameTextKey(stored);
+  if (current !== null && (current === sameTextKey(comment) || sentBefore.some((text) => sameTextKey(text) === current))) return null;
+  if (current !== (shownReply === null ? null : sameTextKey(shownReply))) {
     return { error: REPLIED_SINCE_MESSAGE, code: "REVIEW_REPLIED", review: now };
   }
   const shownAt = shownUpdateTime === null ? NaN : Date.parse(shownUpdateTime);
