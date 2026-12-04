@@ -144,6 +144,7 @@ export async function POST(request: Request) {
       delivered = await deliverAccountEmail(
         newEmail,
         buildEmailChangeEmail({ to: newEmail, rawToken: raw, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
+        "email-change",
       );
     } finally {
       if (!delivered) {

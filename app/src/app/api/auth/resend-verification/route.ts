@@ -71,6 +71,7 @@ export async function POST(request: Request) {
       deliverAccountEmail(
         user.email,
         buildVerifyEmail({ to: user.email, rawToken, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
+        "verify",
       ),
     );
     if (!delivered) {

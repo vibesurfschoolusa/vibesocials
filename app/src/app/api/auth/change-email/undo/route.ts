@@ -121,6 +121,8 @@ export async function POST(request: Request) {
     const resetSent = await deliverAccountEmail(
       previousEmail,
       buildPasswordResetEmail({ to: previousEmail, rawToken: resetToken, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
+      // The holder taking their account back: never capped.
+      "notice",
     );
 
     // After the answer is sent: Stripe can be slow, and the undo is made.

@@ -146,7 +146,7 @@ describe("POST /api/auth/resend-verification", () => {
     expect(store.rows[0]).toMatchObject({ userId: "user-1", type: "email_verify" });
     expect(buildVerifyEmailMock).toHaveBeenCalledWith(expect.objectContaining({ to: "user@example.com" }));
     expect(store.rows[0].tokenHash).toBe(hashAccountToken(buildVerifyEmailMock.mock.calls[0][0].rawToken));
-    expect(deliverAccountEmailMock).toHaveBeenCalledWith("user@example.com", BUILT_EMAIL);
+    expect(deliverAccountEmailMock).toHaveBeenCalledWith("user@example.com", BUILT_EMAIL, "verify");
   });
 
   it("returns 500 (not an unhandled rejection) when issuance throws", async () => {

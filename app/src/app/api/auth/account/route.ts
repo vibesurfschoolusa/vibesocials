@@ -170,7 +170,7 @@ export async function DELETE(request: Request) {
   }
 
   // Best-effort: deliverAccountEmail logs and returns false on any failure.
-  await deliverAccountEmail(user.email, buildAccountDeletedEmail());
+  await deliverAccountEmail(user.email, buildAccountDeletedEmail(), "notice");
 
   return NextResponse.json({ deleted: true }, { status: 200 });
 }

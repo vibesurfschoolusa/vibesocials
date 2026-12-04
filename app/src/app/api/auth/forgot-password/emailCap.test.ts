@@ -59,17 +59,20 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("POST /api/auth/forgot-password: the daily cap per address", () => {
-  it("the 6th reset email to one address in a UTC day is not sent, and the answer is still the same 200", async () => {
-    for (let i = 0; i < 5; i += 1) {
-      const response = await POST(req("ana@example.com"));
-      expect(response.status).toBe(200);
-    }
-    expect(sendMock).toHaveBeenCalledTimes(5);
+describe("POST /api/auth/forgot-password: the caps per address", () => {
+  const START = new Date("2026-12-04T06:00:00.000Z");
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
-    const sixth = await POST(req("Ana@Example.com"));
-    expect(sixth.status).toBe(200);
-    await expect(sixth.json()).resolves.toEqual({ ok: true });
-    expect(sendMock).toHaveBeenCalledTimes(5);
+  it("resets 2 minutes apart all go, 20 a UTC day; the 21st is not sent and the answer is still the same 200", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let i = 0; i < 21; i += 1) {
+      vi.setSystemTime(new Date(START.getTime() + i * 2 * 60 * 1000));
+      const response = await POST(req(i % 2 ? "Ana@Example.com" : "ana@example.com"));
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ ok: true });
+      expect(sendMock).toHaveBeenCalledTimes(Math.min(i + 1, 20));
+    }
   });
 });

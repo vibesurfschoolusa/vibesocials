@@ -207,38 +207,70 @@ export function buildAccountDeletedEmail(): AccountEmail {
   return { subject, html, text };
 }
 
-/** R85-A: the account emails one address may be sent in a UTC day. */
-export const ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY = 5;
+/**
+ * R85-A: what an account email is, which decides its caps. The aim is that a
+ * stranger can't flood an address, and never that the account holder can't
+ * reach their own account.
+ *  - "notice": about something the signed-in holder did to their own account
+ *    (password changed, email changed to the old address, account deleted, the
+ *    undo's reset link). Never capped and never counted.
+ *  - "password-reset": one per address per 2 minutes, 20 a UTC day (and the
+ *    route's own per-address and per-network limits).
+ *  - "verify": sign-up verification and resend, 3 a UTC day per address (a
+ *    stranger can register with someone else's address).
+ *  - "email-change": the confirmation link to a new address, 5 a UTC day.
+ * Every kind but "notice" also counts in the service's day, accountEmailsPerDay().
+ */
+export type AccountEmailKind = "notice" | "password-reset" | "verify" | "email-change";
+
+/** R85-A: the account emails of each capped kind one address may be sent in a UTC day. */
+export const ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY: Record<Exclude<AccountEmailKind, "notice">, number> = {
+  "password-reset": 20,
+  verify: 3,
+  "email-change": 5,
+};
+
+/** R85-A: the shortest gap between two password-reset emails to one address (one per 2-minute window). */
+export const PASSWORD_RESET_GAP_MS = 2 * 60 * 1000;
 
 /**
- * R85-A: whether one more account email may go today: at most
- * ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY to one address (so nobody can flood a
- * stranger's inbox through sign-up or password reset), and at most
- * accountEmailsPerDay() for the whole service (so sign-ups can't use up the
- * Resend quota every customer's password reset shares). The recipient's cap is
- * checked first, so a flooded address spends none of the service's day. A
- * store that can't count lets the email go, as the product limits do.
+ * R85-A: whether one more capped account email may go now. The recipient's
+ * limits are checked first, so a flooded address spends none of the service's
+ * day. A store that can't count lets the email go, as the product limits do.
  */
-async function accountEmailAllowedToday(to: string): Promise<boolean> {
+async function accountEmailAllowed(to: string, kind: Exclude<AccountEmailKind, "notice">): Promise<boolean> {
   const now = new Date();
   const day = utcDayKey(now);
   const resetAt = utcDayRange(now).end;
+  const address = normalizeEmail(to);
+  if (kind === "password-reset") {
+    const window = Math.floor(now.getTime() / PASSWORD_RESET_GAP_MS);
+    const gap = await consumeFixedWindow({
+      key: `email-gap:${kind}:${address}:${window}`,
+      limit: 1,
+      resetAt: new Date((window + 1) * PASSWORD_RESET_GAP_MS),
+    });
+    if (!gap.allowed) {
+      logger.warn("[Account] Account email skipped: one went to this address within 2 minutes", { kind });
+      return false;
+    }
+  }
   const recipient = await consumeFixedWindow({
-    key: `email-to:${normalizeEmail(to)}:${day}`,
-    limit: ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY,
+    key: `email-to:${kind}:${address}:${day}`,
+    limit: ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY[kind],
     resetAt,
   });
   if (!recipient.allowed) {
-    logger.warn("[Account] Account email skipped: this address has had today's account emails");
+    logger.warn("[Account] Account email skipped: this address has had today's emails of this kind", { kind });
     return false;
   }
   const serviceLimit = accountEmailsPerDay();
   const service = await consumeFixedWindow({ key: `account-emails:${day}`, limit: serviceLimit, resetAt });
   if (!service.allowed) {
-    logger.warn("[Account] Account email skipped: the service has sent today's account emails", { limit: serviceLimit });
+    logger.warn("[Account] Account email skipped: the service has sent today's account emails", { kind, limit: serviceLimit });
     await notifyOperatorAfterResponse("email-cap", "Account emails stopped for today", [
-      `Vibe Socials has sent ${serviceLimit} account emails today (UTC): sign-up links, password resets and email-change links and notices.`,
-      "Further account emails are skipped until 00:00 UTC. Post results, approvals and digests still go.",
+      `Vibe Socials has sent ${serviceLimit} account emails today (UTC): sign-up verifications, password resets and email-change confirmations.`,
+      "Those are skipped until 00:00 UTC. Security notices to account holders, post results, approvals and digests still go.",
       "Many sign-ups at once can be abuse: look at the newest accounts in /admin. To allow more, raise LIMIT_ACCOUNT_EMAILS_PER_DAY within Resend's daily quota.",
     ]);
     return false;
@@ -256,7 +288,7 @@ async function accountEmailAllowedToday(to: string): Promise<boolean> {
  * callers can log/observe delivery without ever branching their user-facing
  * response on it (SEC-1: no existence oracle).
  */
-export async function deliverAccountEmail(to: string, email: AccountEmail): Promise<boolean> {
+export async function deliverAccountEmail(to: string, email: AccountEmail, kind: AccountEmailKind): Promise<boolean> {
   const apiKey = process.env.RESEND_API_KEY;
 
   if (!apiKey) {
@@ -266,7 +298,7 @@ export async function deliverAccountEmail(to: string, email: AccountEmail): Prom
     return false;
   }
 
-  if (!(await accountEmailAllowedToday(to))) return false;
+  if (kind !== "notice" && !(await accountEmailAllowed(to, kind))) return false;
 
   const from = process.env.NOTIFICATIONS_FROM || DEFAULT_FROM;
 

@@ -179,7 +179,7 @@ describe("POST /api/auth/forgot-password", () => {
     expect(store.rows[0].tokenHash).toBe(hashAccountToken(rawToken));
     // Delivery is best-effort and never branched on (no-oracle), but it IS
     // attempted with the built email for the known user.
-    expect(deliverAccountEmailMock).toHaveBeenCalledWith("known@x.com", BUILT_EMAIL);
+    expect(deliverAccountEmailMock).toHaveBeenCalledWith("known@x.com", BUILT_EMAIL, "password-reset");
   });
 
   it("returns a byte-identical 200 body for known vs unknown email (no existence oracle)", async () => {

@@ -93,6 +93,7 @@ export async function POST(request: Request) {
         deliverAccountEmail(
           user.email,
           buildPasswordResetEmail({ to: user.email, rawToken, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
+          "password-reset",
         ),
       );
     }

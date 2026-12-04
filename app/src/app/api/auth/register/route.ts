@@ -138,7 +138,7 @@ export async function POST(request: Request) {
       if (process.env.RESEND_API_KEY) {
         const baseUrl = process.env.NEXTAUTH_URL ?? "";
         const delivered = await issueAccountToken(prisma, user.id, "email_verify", (rawToken) =>
-          deliverAccountEmail(user.email, buildVerifyEmail({ to: user.email, rawToken, baseUrl })),
+          deliverAccountEmail(user.email, buildVerifyEmail({ to: user.email, rawToken, baseUrl }), "verify"),
         );
         // R53 new-customer L2: false (Resend refused or timed out) went unlogged.
         // No address: it is personal data.

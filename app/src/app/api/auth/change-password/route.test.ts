@@ -185,6 +185,7 @@ describe("POST /api/auth/change-password", () => {
     expect(deliverAccountEmailMock).toHaveBeenCalledWith(
       "owner@example.com",
       expect.objectContaining({ subject: "Your Vibe Socials password was changed" }),
+      "notice",
     );
   });
 
