@@ -262,7 +262,7 @@ export default function PrivacyPage() {
           </li>
           <li>
             A client&apos;s name and note stay with the file they sent, in your Media library, until you
-            delete it there. A change request stays with its post until the post is scheduled again or
+            delete it there. A change request stays with its post until the post is scheduled again, sent or
             deleted.
           </li>
           <li>Your account, posts and publishing history are kept until you delete your account.</li>
