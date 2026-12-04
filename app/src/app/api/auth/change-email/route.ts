@@ -19,6 +19,8 @@ import { signedOutResponse } from "@/lib/signedOutResponse";
 const EMAIL_CHANGE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const RATE_LIMIT = { route: "auth/change-email", limit: 5, windowMs: 60 * 60 * 1000 } as const;
+/** R85-A: one network with many accounts can't send link after link to strangers' addresses. */
+const IP_RATE_LIMIT = { route: "auth/change-email-ip", limit: 10, windowMs: 60 * 60 * 1000 } as const;
 
 /**
  * POST /api/auth/change-email { newEmail, currentPassword } (R5 new-customer L4)
@@ -49,6 +51,10 @@ export async function POST(request: Request) {
   if (rateLimit.unavailable) return limitUncheckedResponse();
   // R43 security L3: a fixed window, so the refusal names the wait it has left.
   if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
+  const ip = (request.headers.get("x-forwarded-for") ?? "unknown").split(",")[0].trim() || "unknown";
+  const ipLimit = await checkRateLimit({ userId: `ip:${ip}`, ...IP_RATE_LIMIT, failClosed: true });
+  if (ipLimit.unavailable) return limitUncheckedResponse();
+  if (!ipLimit.allowed) return tooManyTriesResponse(ipLimit);
 
   const body = await readJsonObject(request);
   if (!body) {

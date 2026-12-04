@@ -47,6 +47,10 @@ let store: ReturnType<typeof makeFakeAccountTokenStore>;
 
 const BUILT_EMAIL = { subject: "Verify your email address", html: "<html>", text: "text" };
 
+function req(headers: Record<string, string> = {}): Request {
+  return new Request("http://localhost/api/auth/resend-verification", { method: "POST", headers });
+}
+
 function unverifiedUser(overrides: Partial<Record<string, unknown>> = {}) {
   return { id: "user-1", email: "user@example.com", emailVerifiedAt: null, ...overrides };
 }
@@ -77,7 +81,7 @@ describe("POST /api/auth/resend-verification", () => {
   it("returns 401 for an anonymous caller and does no rate-limit or issuance work", async () => {
     getCurrentUserMock.mockResolvedValue(null);
 
-    const response = await POST();
+    const response = await POST(req());
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: "You were signed out. Sign in again." });
@@ -86,7 +90,7 @@ describe("POST /api/auth/resend-verification", () => {
   });
 
   it("checks the rate limit keyed by the user id under route auth/resend-verify (3/15min)", async () => {
-    await POST();
+    await POST(req());
 
     expect(checkRateLimitMock).toHaveBeenCalledWith({
       userId: "user-1",
@@ -99,7 +103,7 @@ describe("POST /api/auth/resend-verification", () => {
   it("returns 429 with Retry-After and issues nothing when rate limited", async () => {
     checkRateLimitMock.mockResolvedValue({ allowed: false, retryAfterSeconds: 42 });
 
-    const response = await POST();
+    const response = await POST(req());
 
     expect(response.status).toBe(429);
     expect(response.headers.get("Retry-After")).toBe("42");
@@ -113,7 +117,7 @@ describe("POST /api/auth/resend-verification", () => {
   it("returns 400 when the caller's email is already verified — no token issued, no email sent", async () => {
     getCurrentUserMock.mockResolvedValue(unverifiedUser({ emailVerifiedAt: new Date("2026-01-01T00:00:00Z") }));
 
-    const response = await POST();
+    const response = await POST(req());
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: "Your email is already verified." });
@@ -124,7 +128,7 @@ describe("POST /api/auth/resend-verification", () => {
   it("returns 503 and issues nothing when RESEND_API_KEY is unset", async () => {
     vi.stubEnv("RESEND_API_KEY", "");
 
-    const response = await POST();
+    const response = await POST(req());
 
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({ error: "Email sending is not configured." });
@@ -133,7 +137,7 @@ describe("POST /api/auth/resend-verification", () => {
   });
 
   it("on the happy path issues an email_verify token and delivers the built email — 200 { ok: true }", async () => {
-    const response = await POST();
+    const response = await POST(req());
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
@@ -149,7 +153,7 @@ describe("POST /api/auth/resend-verification", () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     tokenTable.current = { create: vi.fn().mockRejectedValue(new Error("db down")), deleteMany: vi.fn() };
 
-    const response = await POST();
+    const response = await POST(req());
 
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({
@@ -163,7 +167,7 @@ describe("POST /api/auth/resend-verification", () => {
   it("returns 502 with a plain sentence when the email could not be delivered", async () => {
     deliverAccountEmailMock.mockResolvedValue(false);
 
-    const response = await POST();
+    const response = await POST(req());
 
     expect(response.status).toBe(502);
     await expect(response.json()).resolves.toEqual({
@@ -178,29 +182,54 @@ describe("POST /api/auth/resend-verification", () => {
 
     it("delivery accepted: the earlier link is retired and only the new one works", async () => {
       store.seed({ userId: "user-1", type: "email_verify", tokenHash: OLD });
-      expect((await POST()).status).toBe(200);
+      expect((await POST(req())).status).toBe(200);
       expect(store.hashes()).toEqual([hashAccountToken(buildVerifyEmailMock.mock.calls[0][0].rawToken)]);
     });
 
     it("delivery refused: the earlier link keeps working, the new one is removed, and the answer is as before", async () => {
       deliverAccountEmailMock.mockResolvedValue(false);
       store.seed({ userId: "user-1", type: "email_verify", tokenHash: OLD });
-      const response = await POST();
+      const response = await POST(req());
       expect(response.status).toBe(502);
       expect(store.hashes()).toEqual([OLD]);
     });
 
     it("two resends in a row, both accepted: only the newest link works", async () => {
-      await POST();
-      await POST();
+      await POST(req());
+      await POST(req());
       expect(store.hashes()).toEqual([hashAccountToken(buildVerifyEmailMock.mock.calls[1][0].rawToken)]);
     });
 
     it("a used link is never deleted", async () => {
       const usedAt = new Date("2026-11-19T00:00:00.000Z");
       store.seed({ userId: "user-1", type: "email_verify", tokenHash: OLD, usedAt });
-      await POST();
+      await POST(req());
       expect(store.rows.find((row) => row.tokenHash === OLD)?.usedAt).toEqual(usedAt);
     });
+  });
+});
+
+// R85-A: a signed-in person could make account after account and ask each to
+// resend; the network's address is counted too.
+describe("POST /api/auth/resend-verification: per network", () => {
+  it("also counts the caller's network: 10 an hour, keyed by the first x-forwarded-for entry", async () => {
+    await POST(req({ "x-forwarded-for": "203.0.113.9, 10.0.0.1" }));
+    expect(checkRateLimitMock).toHaveBeenCalledWith({
+      userId: "ip:203.0.113.9",
+      route: "auth/resend-verify-ip",
+      limit: 10,
+      windowMs: 60 * 60 * 1000,
+    });
+  });
+
+  it("a network at its limit gets 429 and no email", async () => {
+    checkRateLimitMock.mockImplementation(async ({ userId }: { userId: string }) =>
+      userId.startsWith("ip:") ? { allowed: false, retryAfterSeconds: 1200 } : { allowed: true },
+    );
+    const response = await POST(req({ "x-forwarded-for": "203.0.113.9" }));
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("1200");
+    expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+    expect(store.rows).toEqual([]);
   });
 });
