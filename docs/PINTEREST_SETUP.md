@@ -1,12 +1,11 @@
 # Pinterest setup
 
-Pinterest was added on 2026-11-10 (API v5). The code is deployed but switched off: Settings does not list Pinterest until the three environment variables below are set.
+Pinterest was added on 2026-11-10 (API v5). It is live: Settings, the client connect link and Help list it, because the three environment variables below are set in production.
 
-## Status
+## Status (4 Dec 2026)
 
-- App request ("Connect app") filled in on 2026-11-10 at https://developers.pinterest.com/apps/ under the Pinterest account "Vibe Surf School" (vibesurfschoolftl@gmail.com). App name "Vibe Socials by Vibe Surf School". It asks for Trial access.
-- Pinterest reviews the request and emails the result. Only one request can be open at a time.
-- Nothing has been tested against the live API yet: that needs the app id and secret Pinterest issues on approval.
+- The app ("Vibe Socials by Vibe Surf School", id 1637103, under the Pinterest account "Vibe Surf School") has Trial access. Pinterest refuses Trial apps' Pins in production (403 code 29, seen live on 2 Dec 2026), so production runs in **test mode** (`PINTEREST_API_ENV=sandbox`, see "Test mode" below): Pins go to Pinterest's test area, only photos, no numbers.
+- The upgrade to **Standard access** was submitted on 2 Dec 2026 with a recorded demo. When Pinterest approves it, switch test mode off as described under "Test mode".
 
 ## When Pinterest approves the app (Trial access)
 
@@ -49,7 +48,7 @@ Turn it off (once Pinterest grants Standard access): remove `PINTEREST_API_ENV` 
 - Connect: reads the username (`GET /user_account`) and the boards (`GET /boards`). One board connects straight away; several open the "Choose which Pinterest board to post to" dialog; none gives a message asking to create a board. Secret boards are not listed (the app does not ask for `boards:read_secret`). To post to another board, use Switch account and choose again.
 - Photo: `POST /pins` with the photo's public URL.
 - Video: `POST /media`, upload to the URL Pinterest returns, wait for processing (`GET /media/{id}`, checked every 30 s for up to about 6 minutes), then `POST /pins`. The cover is the frame at second 1.
-- Title: the post's own caption fitted to 100 characters. Description: the full caption cut to 800. Link: the workspace's website from Settings > Captions, when one is saved; if Pinterest refuses the Pin with the link, it is created without it.
+- Title: the post's own caption fitted to 100 characters. Description: the full caption cut to 800. Link: the workspace's website from Settings > Posts and emails, when one is saved; if Pinterest refuses the Pin with the link, it is created without it.
 - Tokens: the access token lasts 30 days and is refreshed by the daily connection-health sweep; each refresh also renews the 60-day refresh token.
 
 ## Not yet confirmed against the live API
