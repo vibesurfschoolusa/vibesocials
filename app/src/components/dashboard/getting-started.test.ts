@@ -39,6 +39,32 @@ describe("GettingStarted", () => {
     }
   });
 
+  // R88-A: Pinterest is named once it no longer reviews the app (lib/platformApproval.ts),
+  // as the connections list says: its Pinterest row carries testMode while test mode is on.
+  describe("Pinterest offered, nothing connected", () => {
+    const offered = [...OFFERED, "pinterest"] as const;
+    const pinterestRow = (testMode: boolean): ConnectionStatus => ({
+      platform: "pinterest",
+      connected: false,
+      needsReconnect: false,
+      ...(testMode ? { testMode: true as const } : {}),
+    });
+    const first = (connections: ConnectionStatus[]) =>
+      renderToStaticMarkup(createElement(GettingStarted, { connections, jobs: [], setup: OWNER, availablePlatforms: offered }));
+
+    it("still reviewing (test mode): the first step leaves Pinterest out, as today", () => {
+      const html = first([pinterestRow(true)]);
+      expect(html).toContain("YouTube, Instagram, X, Facebook Page and Google Business Profile connect right away today");
+      expect(html).not.toContain("Pinterest");
+    });
+
+    it("approved (test mode off): the first step names Pinterest", () => {
+      expect(first([pinterestRow(false)])).toContain(
+        "YouTube, Instagram, X, Facebook Page, Google Business Profile and Pinterest connect right away today",
+      );
+    });
+  });
+
   it("an owner sees four steps in order, the two settings linking to Posts and emails", () => {
     const html = render([], [], OWNER);
     const order = ["Connect a platform", "Set what every post ends with", "Tell the AI how you sound", "Create your first post"];
