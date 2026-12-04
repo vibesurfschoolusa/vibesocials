@@ -326,12 +326,12 @@ export function dailyPostLimitMessage(
 ): string {
   return mode === "now"
     ? `This workspace has reached its limit of ${limit} ${countWord(limit, "post", "posts")} for today. ${limitEnding({ kind: "workspace" }, "now", steps, time)}`
-    : `That day already has ${limit} ${countWord(limit, "post", "posts")}, which is this workspace's daily limit. ${limitEnding({ kind: "workspace" }, dayWhen(dayIsToday), steps, time)}`;
+    : `That day (UTC) already has ${limit} ${countWord(limit, "post", "posts")}, which is this workspace's daily limit. ${limitEnding({ kind: "workspace" }, dayWhen(dayIsToday), steps, time)}`;
 }
 
 export function xMonthlyLimitMessage(limit: number, now: Date): string {
   const next = utcMonthRange(now).end;
-  return `This X account has used its ${limit} ${countWord(limit, "X post", "X posts")} for ${utcMonthName(now)}, counted across every workspace it posts from. X posts start again on ${utcDisplayDate(next)}.`;
+  return `This X account has used its ${limit} ${countWord(limit, "X post", "X posts")} for ${utcMonthName(now)}, counted across every workspace it posts from. The month is counted in UTC, so X posts start again on ${utcDisplayDate(next)}.`;
 }
 
 /** Stored on the upload's result: names the reset `now` leads to (utcResetMoment), Pacific midnight given in UTC. */
@@ -623,8 +623,8 @@ export function ownerDailyPostLimitMessage(
       : mode === "retry"
         ? `${who} has reached the limit of ${posts} a day across ${ownedWorkspaces(env, false)}, and retries count toward it. Retry ${dailyLimitResetText(time)}, or schedule the post again for another day.`
         : named
-          ? `${who} already has ${posts} that day across ${ownedWorkspaces(env, false)}, which is the daily limit for one person (retries count toward it). ${limitEnding(person, dayWhen(dayIsToday), steps, time)}`
-          : `That day already has ${posts} across ${ownedWorkspaces(env, true, "owner")}, which is the daily limit for one person (retries count toward it). ${limitEnding(person, dayWhen(dayIsToday), steps, time)}`;
+          ? `${who} already has ${posts} that day (UTC) across ${ownedWorkspaces(env, false)}, which is the daily limit for one person (retries count toward it). ${limitEnding(person, dayWhen(dayIsToday), steps, time)}`
+          : `That day (UTC) already has ${posts} across ${ownedWorkspaces(env, true, "owner")}, which is the daily limit for one person (retries count toward it). ${limitEnding(person, dayWhen(dayIsToday), steps, time)}`;
   return reduced ? `${sentence} ${reducedNote(reduced, holder, named, time)}` : sentence;
 }
 
@@ -701,7 +701,7 @@ export function serviceDailyPostLimitMessage(
   if (mode === "retry") {
     return `${PRODUCT_NAME} has reached its daily limit of posts for the whole service, and retries count toward it. Retry ${dailyLimitResetText(time)}.`;
   }
-  return `That day is full: ${PRODUCT_NAME} has reached its daily limit of posts for the whole service. ${limitEnding({ kind: "pool" }, dayWhen(dayIsToday), steps, time)}`;
+  return `That day (UTC) is full: ${PRODUCT_NAME} has reached its daily limit of posts for the whole service. ${limitEnding({ kind: "pool" }, dayWhen(dayIsToday), steps, time)}`;
 }
 
 /**
@@ -730,7 +730,7 @@ export function newAccountPoolMessage(
   if (mode === "retry") {
     return `${PRODUCT_NAME} has reached today's limit of ${posts} ${NEW_ACCOUNT_POOL_WHO}, and retries count toward it. Retry ${dailyLimitResetText(time)}. ${LEAVE_NEW_ACCOUNT_POOL}`;
   }
-  return `That day is full: ${PRODUCT_NAME} has reached the limit of ${posts} a day ${NEW_ACCOUNT_POOL_WHO}. ${limitEnding({ kind: "pool" }, dayWhen(dayIsToday), steps, time)} ${LEAVE_NEW_ACCOUNT_POOL}`;
+  return `That day (UTC) is full: ${PRODUCT_NAME} has reached the limit of ${posts} a day ${NEW_ACCOUNT_POOL_WHO}. ${limitEnding({ kind: "pool" }, dayWhen(dayIsToday), steps, time)} ${LEAVE_NEW_ACCOUNT_POOL}`;
 }
 
 /**

@@ -399,7 +399,7 @@ describe("new and unconfirmed accounts have a pool of their own", () => {
         })
       )?.error,
     ).toBe(
-      `That day is full: Vibe Socials has reached the limit of 5 posts a day shared by accounts made today (UTC) or with an unconfirmed email address. Approve it again from 00:00 UTC on November 15, 2026; it then publishes at once. Or reject it and ask the member to schedule it for another day. ${LEAVE_SMALL_POOL}`,
+      `That day (UTC) is full: Vibe Socials has reached the limit of 5 posts a day shared by accounts made today (UTC) or with an unconfirmed email address. Approve it again from 00:00 UTC on November 15, 2026; it then publishes at once. Or reject it and ask the member to schedule it for another day. ${LEAVE_SMALL_POOL}`,
     );
   });
 
@@ -523,7 +523,7 @@ describe("the per-person number", () => {
     ).resolves.toEqual({
       code: "OWNER_DAILY_POST_LIMIT",
       error:
-        "That day already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). If this workspace's owner has another post still scheduled for that day, they can cancel or move it to make room. Or approve it again once that day has room, or reject it and ask the member to submit it for another day.",
+        "That day (UTC) already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). If this workspace's owner has another post still scheduled for that day, they can cancel or move it to make room. Or approve it again once that day has room, or reject it and ask the member to submit it for another day.",
     });
     scheduled("ws-1", 15, NOW);
     expect(
@@ -540,7 +540,7 @@ describe("the per-person number", () => {
     expect(
       (await crossWorkspacePostRefusal({ workspaceId: "ws-1", workspace: {}, day: future, mode: "schedule", steps: "approval" }))?.error,
     ).toBe(
-      "That day already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). If this workspace's owner has another post still scheduled for that day, they can cancel or move it to make room. Or approve it again once that day has room, or reject it and ask the member to submit it for another day.",
+      "That day (UTC) already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). If this workspace's owner has another post still scheduled for that day, they can cancel or move it to make room. Or approve it again once that day has room, or reject it and ask the member to submit it for another day.",
     );
     const later = new Date("2026-11-14T20:00:00Z");
     scheduled("ws-1", 15, later);
@@ -556,7 +556,7 @@ describe("the per-person number", () => {
         })
       )?.error,
     ).toBe(
-      "That day already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). If this workspace's owner has another post still scheduled for that day, they can cancel or move it to make room. Or approve it again from 00:00 UTC on November 15, 2026, when it publishes at once, or reject it and ask the member to schedule it for another day.",
+      "That day (UTC) already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). If this workspace's owner has another post still scheduled for that day, they can cancel or move it to make room. Or approve it again from 00:00 UTC on November 15, 2026, when it publishes at once, or reject it and ask the member to schedule it for another day.",
     );
   });
 
@@ -567,7 +567,7 @@ describe("the per-person number", () => {
     await expect(crossWorkspacePostRefusal({ workspaceId: "ws-1", workspace: {}, day, mode: "schedule" })).resolves.toEqual({
       code: "OWNER_DAILY_POST_LIMIT",
       error:
-        "That day already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). Pick another day.",
+        "That day (UTC) already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). Pick another day.",
     });
   });
 
@@ -643,7 +643,7 @@ describe("the per-person number", () => {
     scheduled("ws-1", 5, NOW);
     scheduled("ws-1", 5, tomorrow);
     expect((await crossWorkspacePostRefusal({ workspaceId: "ws-1", workspace: {}, day: NOW, mode: "schedule" }))?.error).toBe(
-      "That day already has 5 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). Pick another day. The limit is 15 from 00:00 UTC tomorrow.",
+      "That day (UTC) already has 5 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). Pick another day. The limit is 15 from 00:00 UTC tomorrow.",
     );
     // Signed up at 14:00 on the 14th: under a day old on the 15th's morning, but it is a new day.
     await expect(crossWorkspacePostRefusal({ workspaceId: "ws-1", workspace: {}, day: tomorrow, mode: "schedule" })).resolves.toBeNull();

@@ -139,7 +139,7 @@ describe("checkDailyPostLimit", () => {
     expect(approver).toEqual({
       code: plain?.code,
       error:
-        "That day already has 20 posts, which is this workspace's daily limit. If another post here is still scheduled for that day, cancel or move it, then approve again. Or approve it again once that day has room, or reject it and ask the member to submit it for another day.",
+        "That day (UTC) already has 20 posts, which is this workspace's daily limit. If another post here is still scheduled for that day, cancel or move it, then approve again. Or approve it again once that day has room, or reject it and ask the member to submit it for another day.",
     });
   });
 
@@ -169,7 +169,7 @@ describe("checkDailyPostLimit", () => {
       });
       expect(refusal).toEqual({
         code: "WORKSPACE_DAILY_POST_LIMIT",
-        error: `That day already has 20 posts, which is this workspace's daily limit. ${TODAY_STEPS}`,
+        error: `That day (UTC) already has 20 posts, which is this workspace's daily limit. ${TODAY_STEPS}`,
       });
     });
 
@@ -182,7 +182,7 @@ describe("checkDailyPostLimit", () => {
         steps: "approval",
       });
       expect(refusal?.error).toBe(
-        "That day already has 20 posts, which is this workspace's daily limit. If another post here is still scheduled for that day, cancel or move it, then approve again. Or approve it again once that day has room, or reject it and ask the member to submit it for another day.",
+        "That day (UTC) already has 20 posts, which is this workspace's daily limit. If another post here is still scheduled for that day, cancel or move it, then approve again. Or approve it again once that day has room, or reject it and ask the member to submit it for another day.",
       );
     });
 
@@ -217,7 +217,7 @@ describe("checkDailyPostLimit", () => {
     it("the default sentence is unchanged for a slot later today", async () => {
       db.postJobCount.mockResolvedValue(20);
       const refusal = await checkDailyPostLimit({ workspaceId: "ws-1", day: new Date("2026-11-10T21:00:00.000Z"), mode: "schedule" });
-      expect(refusal?.error).toBe("That day already has 20 posts, which is this workspace's daily limit. Pick another day.");
+      expect(refusal?.error).toBe("That day (UTC) already has 20 posts, which is this workspace's daily limit. Pick another day.");
     });
   });
 
@@ -284,7 +284,7 @@ describe("checkDailyPostLimit", () => {
 
     const refusal = await checkDailyPostLimit({ workspaceId: "ws-1", day: NOW, mode: "schedule" });
     expect(refusal?.error).toBe(
-      "That day already has 20 posts, which is this workspace's daily limit. Pick another day.",
+      "That day (UTC) already has 20 posts, which is this workspace's daily limit. Pick another day.",
     );
   });
 
@@ -686,7 +686,7 @@ describe("checkXMonthlyLimit", () => {
     await expect(checkXMonthlyLimit("ws-1", NOW)).resolves.toEqual({
       errorCode: "X_MONTHLY_LIMIT",
       errorMessage:
-        "This X account has used its 30 X posts for November, counted across every workspace it posts from. X posts start again on December 1, 2026.",
+        "This X account has used its 30 X posts for November, counted across every workspace it posts from. The month is counted in UTC, so X posts start again on December 1, 2026.",
       notifyOwners: expect.any(Function),
     });
   });
