@@ -1,7 +1,7 @@
 import { logger } from "@/lib/logger";
 import { parseAdminEmails } from "@/lib/operator";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
-import { truncateGraphemes } from "@/lib/truncate";
+import { truncateGraphemesAtWord } from "@/lib/truncate";
 import { sendEmail } from "@/server/notifications/email";
 
 /**
@@ -64,7 +64,7 @@ function scrub(text: string): string {
     .replace(LONG_TOKEN, "[hidden]")
     .replace(/\s+/g, " ")
     .trim();
-  return truncateGraphemes(cleaned, LINE_MAX);
+  return truncateGraphemesAtWord(cleaned, LINE_MAX);
 }
 
 function escapeHtml(value: string): string {
