@@ -100,7 +100,8 @@ export async function linkTakesFiles(workspaceId: string, now: Date = new Date()
     const rule = await unconfirmedRuleFor(workspaceId, now);
     return !rule.counted || rule.confirmedOwner;
   } catch (error) {
-    logger.warn("[upload-link] Couldn't read whether the workspace's link takes files", {
+    // An error, not a warning: a database that cannot be read here is an outage the logs must show.
+    logger.error("[upload-link] Couldn't read whether the workspace's link takes files", {
       error: error instanceof Error ? error.message : String(error),
       workspaceId,
     });
