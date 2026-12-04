@@ -344,11 +344,14 @@ function describeCode(
     if (error.includes("missing_params") || error.includes("invalid_state")) {
       const failed = signInFailed();
       if (failed) return failed;
+      // R73: the state's 10 minutes running out and a forged state both land
+      // here (the callbacks can't tell them apart), so the sentence is true for
+      // both and gives the step.
       return {
         variant: "danger",
-        message: label
-          ? `The ${label} sign-in couldn't be completed securely. Please try connecting again.`
-          : "The sign-in couldn't be completed securely. Please try connecting again.",
+        message: `The ${label ? `${label} ` : ""}sign-in couldn't be completed, so nothing was connected. This can happen when the sign-in takes more than 10 minutes. ${
+          button ? `Click ${button} and try again.` : "Try connecting again."
+        }`,
       };
     }
     // Team Workspaces (Task 6, design §5): OAuth start/callback routes are
