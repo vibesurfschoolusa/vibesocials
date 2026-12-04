@@ -53,6 +53,7 @@ import {
   nextLostFile,
   nextRefusedFile,
   refusedFileLine,
+  RepeatControls,
   nextPreparingPick,
   nextPickJudgment,
   CHOOSE_FILE_MESSAGE,
@@ -366,14 +367,40 @@ describe("repeatCautionNote", () => {
   const TEXT_NOTE =
     "Platforms may refuse a post whose text is the same as a recent one. Change the text of each repeat in the Queue.";
 
-  it("a repeating text post gets the caution for every platform, in place of the X one", () => {
-    expect(repeatCautionNote({ noFile: true, xSelected: true })).toBe(TEXT_NOTE);
+  it("a repeating text post gets the caution for every platform, and X's line too when X is ticked (R85)", () => {
+    expect(repeatCautionNote({ noFile: true, xSelected: true })).toBe(`${TEXT_NOTE} ${REPEAT_X_NOTE}`);
     expect(repeatCautionNote({ noFile: true, xSelected: false })).toBe(TEXT_NOTE);
   });
 
   it("with a file the X caution stays as it is", () => {
     expect(repeatCautionNote({ noFile: false, xSelected: true })).toBe(REPEAT_X_NOTE);
     expect(repeatCautionNote({ noFile: false, xSelected: false })).toBeNull();
+  });
+});
+
+describe("RepeatControls and X's line (R85)", () => {
+  const props = {
+    onRepeatChange: () => {},
+    count: 4,
+    onCountChange: () => {},
+    storyChosen: false,
+    locked: false,
+    dates: [],
+  };
+  const render = (repeat: "none" | "weekly", xSelected: boolean) =>
+    renderToStaticMarkup(
+      createElement(RepeatControls, {
+        ...props,
+        repeat,
+        cautionNote: repeatCautionNote({ noFile: false, xSelected }),
+      }),
+    ).replace(/&#x27;/g, "'");
+
+  it("shows X's line only with Repeat on and X ticked", () => {
+    expect(render("weekly", true)).toContain(REPEAT_X_NOTE);
+    expect(render("weekly", false)).not.toContain("X's rules");
+    expect(render("none", true)).not.toContain("X's rules");
+    expect(render("none", false)).not.toContain("X's rules");
   });
 });
 
@@ -1186,10 +1213,11 @@ describe("composerPageView: the Repeat caution", () => {
     expect(v.repeatNote).toBe(REPEAT_X_NOTE);
   });
 
-  it("text only: the text-post caution, as now", () => {
+  it("text only: the text-post caution, and X's line with X ticked (R85)", () => {
     const v = view({ caption: "Open today" }, true);
     expect(v).not.toHaveProperty("showLocation");
-    expect(v.repeatNote).toBe(TEXT_NOTE);
+    expect(v.repeatNote).toBe(`${TEXT_NOTE} ${REPEAT_X_NOTE}`);
+    expect(view({ caption: "Open today", deselected: new Set<Platform>(["x"]) }, true).repeatNote).toBe(TEXT_NOTE);
   });
 
   it("with a file: X's note, as now, and no Location", () => {

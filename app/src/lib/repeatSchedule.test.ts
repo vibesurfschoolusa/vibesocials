@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   REPEAT_MAX_COUNT,
   REPEAT_MIN_COUNT,
+  REPEAT_X_NOTE,
   repeatSchedule,
   validateRepeatAt,
 } from "./repeatSchedule";
@@ -147,5 +148,13 @@ describe("validateRepeatAt", () => {
       ok: false,
       error: "Repeat 1 is less than 23 hours after the one before it. Space the repeats at least a day apart.",
     });
+  });
+});
+
+describe("REPEAT_X_NOTE", () => {
+  it("R85: says X's rules forbid the same text again, and what to do", () => {
+    expect(REPEAT_X_NOTE).toBe(
+      "X's rules don't allow posting the same text repeatedly from one account. Change the text for each repeat, or leave X out of repeating posts.",
+    );
   });
 });
