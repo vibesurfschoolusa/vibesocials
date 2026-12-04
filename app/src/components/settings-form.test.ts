@@ -370,7 +370,7 @@ describe("readRecentCaptions", () => {
   });
 
   it("a refusal: the switch sentence, no captions", async () => {
-    const fetchImpl = vi.fn(async () => renderedWorkspaceRefusal("ws-1", "ws-2") as Response);
+    const fetchImpl = vi.fn(async () => renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response);
     await expect(readRecentCaptions("ws-1", fetchImpl as unknown as typeof fetch)).resolves.toEqual({
       ok: false,
       text: WORKSPACE_CHANGED_SAVE_MESSAGE,

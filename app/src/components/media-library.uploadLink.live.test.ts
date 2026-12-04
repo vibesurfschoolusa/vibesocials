@@ -121,7 +121,7 @@ describe("Client upload link card when its read fails", () => {
   });
 
   it("a workspace refusal: the shared sentence, whose step is Reload page", async () => {
-    fetchMock.mockResolvedValue(renderedWorkspaceRefusal(undefined, "ws-1") as Response);
+    fetchMock.mockResolvedValue(renderedWorkspaceRefusal(undefined, { workspace: { id: "ws-1" } }) as Response);
     await mount();
     expect(alertNode()?.textContent).toContain(MISSING_WORKSPACE_ID_MESSAGE);
     expect(button("Reload page")).not.toBeNull();
@@ -129,7 +129,7 @@ describe("Client upload link card when its read fails", () => {
 
   // R41 second look L2: another tab switched workspace; only reloading helps.
   it("a 409 (switched in another tab): the switch sentence with Reload page", async () => {
-    fetchMock.mockResolvedValue(renderedWorkspaceRefusal("ws-1", "ws-2") as Response);
+    fetchMock.mockResolvedValue(renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response);
     await mount();
     expect(container.textContent).toContain(WORKSPACE_CHANGED_SAVE_MESSAGE);
     expect(button("Reload page")).not.toBeNull();

@@ -46,7 +46,7 @@ export async function GET(request: Request) {
   }
 
   // R32 publishing L1: the page's workspace, so a dashboard left on another one never shows this listing.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
   const workspaceId = context.workspace.id;
   const empty: ListingMetricsResponse = { listing: null };

@@ -33,7 +33,7 @@ export async function GET(request: Request) {
 
   // R32 publishing L1: the page's workspace, so a page left on another one never
   // shows this one's connections; a missing id is the reload sentence, as for the writes.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
 
   try {

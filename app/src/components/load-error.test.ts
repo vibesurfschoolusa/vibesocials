@@ -45,6 +45,8 @@ describe("loadErrorAsksReload", () => {
     expect(loadErrorAsksReload(WORKSPACE_CHANGED_SAVE_MESSAGE)).toBe(true);
     expect(loadErrorAsksReload(WORKSPACE_CHANGED_MESSAGE)).toBe(true);
     expect(loadErrorAsksReload(MISSING_WORKSPACE_ID_MESSAGE)).toBe(true);
+    // R88-N: a page of a workspace the person was removed from.
+    expect(loadErrorAsksReload("You're no longer a member of that workspace. Reload to continue in your own.")).toBe(true);
   });
 
   it("is false for any other failure", () => {

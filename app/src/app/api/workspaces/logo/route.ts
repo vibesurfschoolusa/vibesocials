@@ -48,7 +48,7 @@ async function gate(request: Request, upload = false): Promise<WorkspaceContext 
   // F3: required, so a page that does not send it is told to reload.
   const refusal = renderedWorkspaceRefusal(
     new URL(request.url).searchParams.get("workspaceId") ?? undefined,
-    contextOrError.workspace.id,
+    contextOrError,
   );
   if (refusal) return refusal;
   // P1: a new logo needs the plan feature, checked before the rate limit counts the attempt.

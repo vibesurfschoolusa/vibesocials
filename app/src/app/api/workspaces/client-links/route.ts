@@ -66,7 +66,7 @@ export async function GET(request: Request) {
   if (contextOrError instanceof NextResponse) return contextOrError;
   const workspace = contextOrError.workspace;
   const sent = new URL(request.url).searchParams.get("workspaceId");
-  const mismatch = sent === null ? null : renderedWorkspaceRefusal(sent, workspace.id);
+  const mismatch = sent === null ? null : renderedWorkspaceRefusal(sent, contextOrError);
   if (mismatch) return mismatch;
 
   const active = { workspaceId: workspace.id, revokedAt: null };
@@ -99,7 +99,7 @@ export async function POST(request: Request) {
   if (contextOrError instanceof NextResponse) return contextOrError;
   const context = contextOrError;
   const workspaceId = context.workspace.id;
-  const mismatch = renderedWorkspaceRefusal(((await readJsonObject(request)) ?? {}).workspaceId, workspaceId);
+  const mismatch = renderedWorkspaceRefusal(((await readJsonObject(request)) ?? {}).workspaceId, context);
   if (mismatch) return mismatch;
   const blocked = clientLinkCreateRefusal(context.workspace);
   if (blocked) return NextResponse.json({ error: blocked, code: "WORKSPACE_BLOCKED" }, { status: 403 });
@@ -201,7 +201,7 @@ export async function DELETE(request: Request) {
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
   const workspaceId = contextOrError.workspace.id;
-  const mismatch = renderedWorkspaceRefusal(((await readJsonObject(request)) ?? {}).workspaceId, workspaceId);
+  const mismatch = renderedWorkspaceRefusal(((await readJsonObject(request)) ?? {}).workspaceId, contextOrError);
   if (mismatch) return mismatch;
 
   try {

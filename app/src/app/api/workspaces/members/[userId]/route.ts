@@ -90,7 +90,7 @@ export async function DELETE(request: Request, { params }: MemberRouteContext) {
     return contextOrError;
   }
   const context = contextOrError;
-  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context);
   if (refusal) {
     return refusal;
   }
@@ -202,7 +202,7 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
   if (!body) {
     return invalidJsonBodyResponse();
   }
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (refusal) {
     return refusal;
   }

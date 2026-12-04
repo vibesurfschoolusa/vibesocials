@@ -121,6 +121,12 @@ describe("a page drawn for another workspace", () => {
     expect(canRetry(shown)).toBe(false);
   });
 
+  // R88-N: a removed member's page: the same Reload, their own sentence.
+  it("a page of a workspace the person was removed from: its own sentence, Reload", async () => {
+    const error = await readApiError(new Response(JSON.stringify({ code: "WORKSPACE_LEFT" }), { status: 409 }), "F.");
+    expect(shownError(error, "Other.")).toEqual({ message: "You're no longer a member of that workspace. Reload to continue in your own.", settingsLink: false, retry: false, reload: true });
+  });
+
   it("any other 409 is as today", async () => {
     const shown = shownError(
       await readApiError(new Response(JSON.stringify({ error: "Busy." }), { status: 409 }), "F."),

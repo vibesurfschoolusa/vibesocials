@@ -68,7 +68,7 @@ export async function POST(request: Request) {
     return signedOutResponse();
   }
 
-  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context);
   if (refusal) {
     return refusal;
   }

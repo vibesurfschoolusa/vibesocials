@@ -252,7 +252,7 @@ describe("the banner and the tab's workspace", () => {
 
   it("a refusal: the switch sentence, as the banner's line", async () => {
     const onStatus = vi.fn();
-    readWorkspaceStatusOnce(onStatus, WS, (async () => renderedWorkspaceRefusal("ws-1", "ws-2") as Response) as unknown as typeof fetch);
+    readWorkspaceStatusOnce(onStatus, WS, (async () => renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response) as unknown as typeof fetch);
     await vi.waitFor(() => expect(onStatus).toHaveBeenCalled());
     expect(onStatus.mock.calls[0][0].message).toBe(WORKSPACE_CHANGED_SAVE_MESSAGE);
   });
@@ -303,7 +303,7 @@ describe("the banner and the tab's workspace", () => {
         ? list(active)
         : url === `/api/workspaces/status?workspaceId=${active}`
           ? Response.json({ blockedMessage: "Paused: unpaid invoice." })
-          : (renderedWorkspaceRefusal("ws-1", active) as Response),
+          : (renderedWorkspaceRefusal("ws-1", { workspace: { id: active } }) as Response),
     );
     const workspaceOf = tabWorkspace(fetchImpl as unknown as typeof fetch);
     await workspaceOf(true);

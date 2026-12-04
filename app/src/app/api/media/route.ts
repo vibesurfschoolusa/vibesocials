@@ -34,7 +34,7 @@ export async function GET(request: Request) {
   }
 
   // R32 publishing L1: the page's workspace, so Media and Add many's picker never list another one's files.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
 
   const url = new URL(request.url);
@@ -175,7 +175,7 @@ export async function POST(request: Request) {
   // below may run for a request meant for another workspace. F6 item 5: the id
   // is required, as for every other owner/member write (an absent or empty one
   // is a 400); the media library sends it (buildMediaCreateBody).
-  const workspaceRefusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (workspaceRefusal) return workspaceRefusal;
 
   // Pause (2026-11-10): a paused workspace cannot create or move work. R32

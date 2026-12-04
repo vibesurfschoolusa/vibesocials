@@ -33,7 +33,7 @@ export async function GET(request: Request) {
   }
 
   // R32: the workspace the shell's page was drawn for, so a tab left on it never shows another one's pause or trial line.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
   const block = accessBlock(context);
   const trialNotice = block ? null : trialEndingNotice(context.workspace, context.role, new Date(), context.user.timeZone ?? null);

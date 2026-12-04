@@ -19,7 +19,7 @@ import { clientLinkCreateRefusal, clientLinkPanelStatus } from "@/server/clientL
 import { requireOwnerContext } from "@/lib/workspace";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
 import { linkTakesFiles, unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
-import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
+import { renderedWorkspaceRefusal, type ActiveWorkspace } from "@/lib/workspaceChanged";
 
 /**
  * The workspace's client upload link (2026-11-10), for its owners only. The raw
@@ -38,8 +38,8 @@ import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
  * GET's check: a read without the id is answered as before. POST and DELETE
  * require it (F3, lib/workspaceChanged.ts renderedWorkspaceRefusal).
  */
-function readMismatch(sent: string | null, activeWorkspaceId: string): Response | null {
-  return sent === null ? null : renderedWorkspaceRefusal(sent, activeWorkspaceId);
+function readMismatch(sent: string | null, context: ActiveWorkspace): Response | null {
+  return sent === null ? null : renderedWorkspaceRefusal(sent, context);
 }
 
 type LinkRow = {
@@ -72,7 +72,7 @@ export async function GET(request: Request) {
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
   const workspaceId = contextOrError.workspace.id;
-  const mismatch = readMismatch(new URL(request.url).searchParams.get("workspaceId"), workspaceId);
+  const mismatch = readMismatch(new URL(request.url).searchParams.get("workspaceId"), contextOrError);
   if (mismatch) return mismatch;
 
   const link = await prisma.workspaceUploadLink.findFirst({
@@ -116,7 +116,7 @@ export async function POST(request: Request) {
   const context = contextOrError;
   const workspaceId = context.workspace.id;
   const body = (await readJsonObject(request)) ?? {};
-  const mismatch = renderedWorkspaceRefusal(body.workspaceId, workspaceId);
+  const mismatch = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (mismatch) return mismatch;
   // GG2 review: no new link while the workspace is blocked (it would answer "not active").
   const blocked = clientLinkCreateRefusal(context.workspace);
@@ -208,7 +208,7 @@ export async function DELETE(request: Request) {
   if (contextOrError instanceof NextResponse) return contextOrError;
   const workspaceId = contextOrError.workspace.id;
   const body = (await readJsonObject(request)) ?? {};
-  const mismatch = renderedWorkspaceRefusal(body.workspaceId, workspaceId);
+  const mismatch = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (mismatch) return mismatch;
   if (body.id !== undefined && (typeof body.id !== "string" || body.id === "")) {
     return NextResponse.json({ error: "Reload this page, then turn the link off again." }, { status: 400 });

@@ -40,6 +40,13 @@ export interface WorkspaceContext {
       Pick<Workspace, "billingExempt" | "plan" | "planStatus" | "trialEndsAt" | "currentPeriodEnd" | "planPaidAt">
     >;
   role: WorkspaceRole;
+  /**
+   * R88-N: the active-workspace cookie's workspace, when it is no longer one of
+   * this person's (they were removed, or it was deleted) and the context fell
+   * back to their own. Absent otherwise. renderedWorkspaceRefusal reads it so a
+   * page drawn for that workspace is told so, not "you switched in another tab".
+   */
+  noLongerMemberOf?: string;
 }
 
 /**
@@ -306,6 +313,10 @@ export async function getWorkspaceContext(
     throw new WorkspaceForbiddenError();
   }
 
+  // The cookie named a workspace, and resolveActiveMembershipId did not pick
+  // it, so it is not among this person's memberships (no new query).
+  const noLongerMemberOf = cookieValue && cookieValue !== active.workspaceId ? cookieValue : undefined;
+
   return {
     user,
     workspace: {
@@ -347,6 +358,7 @@ export async function getWorkspaceContext(
         : {}),
     },
     role: active.role,
+    ...(noLongerMemberOf ? { noLongerMemberOf } : {}),
   };
 }
 

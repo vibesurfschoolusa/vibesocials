@@ -29,7 +29,7 @@ export async function GET(request: NextRequest, context: PlatformRouteContext) {
   }
 
   // R32 publishing L1: the page's workspace, never the one another tab switched to.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), wsContext.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), wsContext);
   if (workspaceRefusal) return workspaceRefusal;
 
   // In Next.js 15+, params might be a Promise
@@ -98,7 +98,7 @@ export async function DELETE(request: NextRequest, context: PlatformRouteContext
   const { workspace } = contextOrError;
 
   const body = (await readJsonObject(request)) ?? {};
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (refusal) {
     return refusal;
   }

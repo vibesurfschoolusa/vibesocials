@@ -8,7 +8,7 @@ import type { PostJobDTO } from "./postsDto";
 import { POST_GONE_TEXT } from "./postMovedOn";
 import { storyChoiceSuffix, storyPlatformLabel } from "./storyPlacement";
 import { localDateTimeToUtcIso, SCHEDULED_TIME_TOO_SOON_MESSAGE, toDateTimeLocalValue } from "./scheduling";
-import { INVALID_WORKSPACE_ID_CODE, MISSING_WORKSPACE_ID_CODE, WORKSPACE_CHANGED_CODE } from "./workspaceChanged";
+import { INVALID_WORKSPACE_ID_CODE, MISSING_WORKSPACE_ID_CODE, WORKSPACE_CHANGED_CODE, WORKSPACE_LEFT_CODE } from "./workspaceChanged";
 
 /**
  * Queue action / label rules (2026-11-01 audit, Task 2).
@@ -323,7 +323,13 @@ export interface PostActionRefusal {
   text: string;
 }
 
-const OTHER_WORKSPACE_CODES = new Set<unknown>([WORKSPACE_CHANGED_CODE, MISSING_WORKSPACE_ID_CODE, INVALID_WORKSPACE_ID_CODE]);
+// R88-N: WORKSPACE_LEFT too (the person was removed from the page's workspace).
+const OTHER_WORKSPACE_CODES = new Set<unknown>([
+  WORKSPACE_CHANGED_CODE,
+  WORKSPACE_LEFT_CODE,
+  MISSING_WORKSPACE_ID_CODE,
+  INVALID_WORKSPACE_ID_CODE,
+]);
 
 export function postActionRefusal(
   httpStatus: number,

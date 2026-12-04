@@ -118,7 +118,7 @@ describe("useConnections and the page's workspace", () => {
   });
 
   it("a refusal: the switch sentence, no list", async () => {
-    fetchMock.mockResolvedValue(renderedWorkspaceRefusal("ws-1", "ws-2"));
+    fetchMock.mockResolvedValue(renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }));
     await mount();
     expect(latest.error).toBe(WORKSPACE_CHANGED_SAVE_MESSAGE);
     expect(latest.connections).toBeNull();

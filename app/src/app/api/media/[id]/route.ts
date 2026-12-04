@@ -52,7 +52,7 @@ export async function GET(request: NextRequest, context: MediaItemRouteContext) 
   }
 
   // R32: the page's workspace, so Create's reuse-a-file read never opens another one's file.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), workspaceContext.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;
 
   const { id } = await Promise.resolve(context.params);
@@ -114,7 +114,7 @@ export async function DELETE(request: NextRequest, context: MediaItemRouteContex
   // so a library left open on another workspace deletes nothing.
   const workspaceRefusal = renderedWorkspaceRefusal(
     new URL(request.url).searchParams.get("workspaceId") ?? undefined,
-    workspaceContext.workspace.id,
+    workspaceContext,
   );
   if (workspaceRefusal) return workspaceRefusal;
 

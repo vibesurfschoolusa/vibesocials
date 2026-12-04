@@ -51,7 +51,7 @@ export async function POST(request: Request) {
     locationNameRaw = form.get("locationName");
     workspaceIdRaw = form.get("workspaceId");
   }
-  const refusal = renderedWorkspaceRefusal(workspaceIdRaw, workspace.id);
+  const refusal = renderedWorkspaceRefusal(workspaceIdRaw, contextOrError);
   if (refusal) {
     return refusal;
   }

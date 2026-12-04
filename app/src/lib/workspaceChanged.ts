@@ -45,21 +45,61 @@ export const WORKSPACE_CHANGED_SAVE_MESSAGE =
   "You switched workspace in another tab. Reload this page, then try again.";
 
 /**
+ * R88-N: 409 `code` when the page was drawn for a workspace the person is no
+ * longer a member of (removed, or the workspace deleted): getWorkspaceContext
+ * fell back from the cookie's workspace to their own. Same reload step as
+ * WORKSPACE_CHANGED, its own sentence: they did not switch anything.
+ */
+export const WORKSPACE_LEFT_CODE = "WORKSPACE_LEFT";
+
+export const WORKSPACE_LEFT_MESSAGE = "You're no longer a member of that workspace. Reload to continue in your own.";
+
+/**
+ * R88-N: the one test pages use for "drawn for a workspace that is not the
+ * active one" (switched in another tab, or no longer theirs): both 409 codes.
+ */
+export function isWorkspaceRefusalCode(code: unknown): boolean {
+  return code === WORKSPACE_CHANGED_CODE || code === WORKSPACE_LEFT_CODE;
+}
+
+/**
+ * What renderedWorkspaceRefusal needs of the request's workspace context: the
+ * active workspace, and (R88-N) the cookie's workspace this person lost, if any.
+ */
+export interface ActiveWorkspace {
+  workspace: { id: string };
+  noLongerMemberOf?: string;
+}
+
+/**
  * The refusal for a write whose `sent` workspace id is not the active
  * workspace, or null when it may go on: 400 when it is absent or not text
  * (JSON null counts as not text, as in POST /api/posts),
- * 409 WORKSPACE_CHANGED when it names another workspace. A plain `Response`,
- * so this file stays importable from client code.
+ * 409 WORKSPACE_CHANGED when it names another workspace (with `changedMessage`
+ * when the route words it its own way, as Create does), and R88-N 409
+ * WORKSPACE_LEFT when it names the workspace the person is no longer a member
+ * of. A plain `Response`, so this file stays importable from client code.
  */
-export function renderedWorkspaceRefusal(sent: unknown, activeWorkspaceId: string): Response | null {
+export function renderedWorkspaceRefusal(
+  sent: unknown,
+  context: ActiveWorkspace,
+  options: { changedMessage?: string } = {},
+): Response | null {
+  const activeWorkspaceId = context.workspace.id;
   if (sent === undefined || sent === "") {
     return Response.json({ error: MISSING_WORKSPACE_ID_MESSAGE, code: MISSING_WORKSPACE_ID_CODE }, { status: 400 });
   }
   if (typeof sent !== "string") {
     return Response.json({ error: INVALID_WORKSPACE_ID_MESSAGE, code: INVALID_WORKSPACE_ID_CODE }, { status: 400 });
   }
+  if (sent !== activeWorkspaceId && sent === context.noLongerMemberOf) {
+    return Response.json({ error: WORKSPACE_LEFT_MESSAGE, code: WORKSPACE_LEFT_CODE }, { status: 409 });
+  }
   if (sent !== activeWorkspaceId) {
-    return Response.json({ error: WORKSPACE_CHANGED_SAVE_MESSAGE, code: WORKSPACE_CHANGED_CODE }, { status: 409 });
+    return Response.json(
+      { error: options.changedMessage ?? WORKSPACE_CHANGED_SAVE_MESSAGE, code: WORKSPACE_CHANGED_CODE },
+      { status: 409 },
+    );
   }
   return null;
 }
@@ -71,6 +111,7 @@ export function renderedWorkspaceRefusal(sent: unknown, activeWorkspaceId: strin
  */
 export function pageWorkspaceRefusalText(code: unknown): string | null {
   if (code === WORKSPACE_CHANGED_CODE) return WORKSPACE_CHANGED_SAVE_MESSAGE;
+  if (code === WORKSPACE_LEFT_CODE) return WORKSPACE_LEFT_MESSAGE;
   if (code === MISSING_WORKSPACE_ID_CODE || code === INVALID_WORKSPACE_ID_CODE) return MISSING_WORKSPACE_ID_MESSAGE;
   return null;
 }

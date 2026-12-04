@@ -647,6 +647,24 @@ describe("getWorkspaceContext", () => {
     const context = await getWorkspaceContext();
 
     expect(context?.workspace.id).toBe("ws-personal");
+    // R88-N: the cookie's workspace is no longer this person's (removed, or
+    // the workspace deleted): recorded, so a page drawn for it hears the truth.
+    expect(context?.noLongerMemberOf).toBe("ws-not-a-member-of");
+  });
+
+  it("records no lost workspace without a cookie, or when the cookie's workspace is still theirs", async () => {
+    getCurrentUserMock.mockResolvedValue(makeUser());
+    findManyMock.mockResolvedValue([
+      makeMembership({ workspaceId: "ws-personal", role: "owner", createdAt: new Date("2020-01-01T00:00:00Z") }),
+      makeMembership({ workspaceId: "ws-invited", role: "member", createdAt: new Date("2020-06-01T00:00:00Z") }),
+    ]);
+
+    const noCookie = await getWorkspaceContext();
+    expect(noCookie?.workspace.id).toBe("ws-personal");
+    expect(noCookie).not.toHaveProperty("noLongerMemberOf");
+
+    cookiesGetMock.mockReturnValue({ value: "ws-invited" });
+    expect(await getWorkspaceContext()).not.toHaveProperty("noLongerMemberOf");
   });
 
   it("throws WorkspaceForbiddenError when requireRole: owner isn't met, without querying further", async () => {

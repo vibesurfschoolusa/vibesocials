@@ -606,7 +606,7 @@ describe("usePostJobs Load more failure", () => {
 // with the other workspace's posts.
 describe("usePostJobs and the page's workspace", () => {
   const urls = () => fetchMock.mock.calls.map((call) => String(call[0]));
-  const refused = async () => renderedWorkspaceRefusal("ws-1", "ws-2") as Response;
+  const refused = async () => renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response;
 
   it("sends the page's id on the first load, the poll and Load more, and reports it before any answer", async () => {
     fetchMock.mockImplementation(async () => ({
@@ -728,7 +728,7 @@ describe("usePostJobs first load and Retry failures", () => {
   });
 
   it("a workspace refusal: the switch sentence, whose step is Reload page", async () => {
-    fetchMock.mockImplementation(async () => renderedWorkspaceRefusal("ws-1", "ws-2") as Response);
+    fetchMock.mockImplementation(async () => renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response);
     await mount();
     await settle();
     expect(latest.error).toBe(WORKSPACE_CHANGED_SAVE_MESSAGE);

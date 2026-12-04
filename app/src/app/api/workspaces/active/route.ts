@@ -55,7 +55,7 @@ export async function PATCH(request: Request) {
     return invalidJsonBodyResponse();
   }
   // F3: the workspace the Team card was rendered for (one cookie for every tab).
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (refusal) {
     return refusal;
   }
@@ -127,7 +127,7 @@ export async function DELETE(request: Request) {
   // F3 (R1 client journey L9): the typed name alone is not enough, as two
   // workspaces can share a name and the active one is a cookie every tab
   // shares; the id the page was rendered for must match too.
-  const refusal = renderedWorkspaceRefusal(body.workspaceId, workspaceId);
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (refusal) {
     return refusal;
   }

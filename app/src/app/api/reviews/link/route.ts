@@ -73,7 +73,7 @@ export async function GET(request?: Request) {
   // not the active one, so a stale tab never shows another client's link. No
   // id is a page drawn before the id was sent: it reads the active workspace.
   const sent = request ? new URL(request.url).searchParams.get("workspaceId") : null;
-  const refusal = sent === null ? null : renderedWorkspaceRefusal(sent, context.workspace.id);
+  const refusal = sent === null ? null : renderedWorkspaceRefusal(sent, context);
   if (refusal) return refusal;
 
   const rateLimit = await checkRateLimit({

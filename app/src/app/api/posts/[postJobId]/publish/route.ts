@@ -115,7 +115,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   // R31 pages L2: the page's workspace first (lead review: before the pause and plan
   // checks), so a tab left on another workspace acts on nothing and never gets that
   // workspace's pause sentence.
-  const workspaceRefusal = renderedWorkspaceRefusal(parsedBody?.workspaceId, workspaceContext.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(parsedBody?.workspaceId, workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;
 
   // Pause (2026-11-10): a paused workspace cannot create or move work.

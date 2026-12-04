@@ -158,12 +158,20 @@ describe("the review link and the page's workspace", () => {
     expect(reviewLinkStateFrom(true, { url: null, reason: "Connect first." })).toEqual({ status: "none", reason: "Connect first." });
     expect(reviewLinkStateFrom(true, { url: null, reason: "Sign in.", signIn: true })).toEqual({ status: "none", reason: "Sign in.", signIn: true });
     expect(reviewLinkStateFrom(false, null)).toEqual({ status: "none", reason: LOAD_FAILED });
-    expect(reviewLinkStateFrom(false, { code: "WORKSPACE_CHANGED", reason: "x" })).toEqual({ status: "workspace_changed" });
+    expect(reviewLinkStateFrom(false, { code: "WORKSPACE_CHANGED", reason: "x" })).toEqual({
+      status: "workspace_changed",
+      message: WORKSPACE_CHANGED_RELOAD_MESSAGE,
+    });
+    // R88-N: a page of a workspace the person was removed from: its own sentence.
+    expect(reviewLinkStateFrom(false, { code: "WORKSPACE_LEFT" })).toEqual({
+      status: "workspace_changed",
+      message: "You're no longer a member of that workspace. Reload to continue in your own.",
+    });
   });
 
   it("shows the notice with Reload, and no link", () => {
     const html = renderToStaticMarkup(
-      createElement(ReviewLinkPanelView, { state: { status: "workspace_changed" }, workspaceId: "ws-A", isMember: false }),
+      createElement(ReviewLinkPanelView, { state: { status: "workspace_changed", message: WORKSPACE_CHANGED_RELOAD_MESSAGE }, workspaceId: "ws-A", isMember: false }),
     );
     expect(html).toContain(WORKSPACE_CHANGED_RELOAD_MESSAGE.replace("'", "&#x27;"));
     expect(html).toMatch(/<button[^>]*>Reload<\/button>/);
@@ -173,7 +181,7 @@ describe("the review link and the page's workspace", () => {
   it("with the page's notice above: the sentence only, one Reload per page", () => {
     const html = renderToStaticMarkup(
       createElement(ReviewLinkPanelView, {
-        state: { status: "workspace_changed" },
+        state: { status: "workspace_changed", message: WORKSPACE_CHANGED_RELOAD_MESSAGE },
         workspaceId: "ws-A",
         isMember: false,
         workspaceNoticeShownAbove: true,

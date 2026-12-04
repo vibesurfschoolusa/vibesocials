@@ -25,7 +25,7 @@ export async function GET(request: Request) {
   }
 
   // R32: the page's workspace, so Team never lists another one's people.
-  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context.workspace.id);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
 
   const memberships = await prisma.workspaceMember.findMany({

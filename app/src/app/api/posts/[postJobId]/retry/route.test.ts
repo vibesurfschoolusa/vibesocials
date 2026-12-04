@@ -1236,6 +1236,18 @@ describe("POST /api/posts/[postJobId]/retry: the page's workspace id", () => {
     expect(postJobFindFirstMock).not.toHaveBeenCalled();
   });
 
+  // R88-N: Retry from a page of a workspace the person was removed from.
+  it("a removed member's Retry hears they are no longer a member, and no post is read", async () => {
+    getWorkspaceContextMock.mockResolvedValue({ ...makeWorkspaceContext({ workspaceId: "ws-own" }), noLongerMemberOf: "ws-gone" });
+    const res = await POST(req({ platform: "instagram", workspaceId: "ws-gone" }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "You're no longer a member of that workspace. Reload to continue in your own.",
+      code: "WORKSPACE_LEFT",
+    });
+    expect(postJobFindFirstMock).not.toHaveBeenCalled();
+  });
+
   it("another workspace's id is the 409 WORKSPACE_CHANGED, and no post is read", async () => {
     const res = await POST(req({ platform: "instagram", workspaceId: "ws-2" }), ctx("job-1"));
     expect(res.status).toBe(409);

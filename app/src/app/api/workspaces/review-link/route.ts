@@ -15,7 +15,7 @@ import { openSecret, sealSecret } from "@/lib/tokenCrypto";
 import { planFeatureResponse } from "@/lib/planFeatureResponse";
 import { clientLinkCreateRefusal, clientLinkPanelStatus } from "@/server/clientLinkPanelStatus";
 import { requireOwnerContext } from "@/lib/workspace";
-import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
+import { renderedWorkspaceRefusal, type ActiveWorkspace } from "@/lib/workspaceChanged";
 
 /**
  * The workspace's client review link (2026-11-10), for its owners only. Built
@@ -35,8 +35,8 @@ import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
  * GET's check: a read without the id is answered as before. POST and DELETE
  * require it (F3, lib/workspaceChanged.ts renderedWorkspaceRefusal).
  */
-function readMismatch(sent: string | null, activeWorkspaceId: string): Response | null {
-  return sent === null ? null : renderedWorkspaceRefusal(sent, activeWorkspaceId);
+function readMismatch(sent: string | null, context: ActiveWorkspace): Response | null {
+  return sent === null ? null : renderedWorkspaceRefusal(sent, context);
 }
 
 /** A POST or DELETE body; an empty or non-JSON body carries nothing. */
@@ -83,7 +83,7 @@ export async function GET(request: Request) {
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
   const workspaceId = contextOrError.workspace.id;
-  const mismatch = readMismatch(new URL(request.url).searchParams.get("workspaceId"), workspaceId);
+  const mismatch = readMismatch(new URL(request.url).searchParams.get("workspaceId"), contextOrError);
   if (mismatch) return mismatch;
 
   const link = await prisma.workspaceReviewLink.findFirst({
@@ -106,7 +106,7 @@ export async function POST(request: Request) {
   const context = contextOrError;
   const workspaceId = context.workspace.id;
   const body = await readBody(request);
-  const mismatch = renderedWorkspaceRefusal(body.workspaceId, workspaceId);
+  const mismatch = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (mismatch) return mismatch;
   const replacesId = body.replacesId;
   if (replacesId !== undefined && replacesId !== null && (typeof replacesId !== "string" || replacesId === "")) {
@@ -177,7 +177,7 @@ export async function DELETE(request: Request) {
   if (contextOrError instanceof NextResponse) return contextOrError;
   const workspaceId = contextOrError.workspace.id;
   const body = await readBody(request);
-  const mismatch = renderedWorkspaceRefusal(body.workspaceId, workspaceId);
+  const mismatch = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (mismatch) return mismatch;
   if (body.id !== undefined && (typeof body.id !== "string" || body.id === "")) {
     return NextResponse.json({ error: RELOAD_TO_CHANGE_TEXT }, { status: 400 });

@@ -54,7 +54,7 @@ export async function GET(request: Request) {
     // agency login lists every client's locations). No id is a page drawn
     // before the id was sent: it reads the active workspace until reloaded.
     const sent = new URL(request.url).searchParams.get("workspaceId");
-    const refusal = sent === null ? null : renderedWorkspaceRefusal(sent, context.workspace.id);
+    const refusal = sent === null ? null : renderedWorkspaceRefusal(sent, context);
     if (refusal) return refusal;
 
     // R25 security-billing L1: before any Google call.

@@ -61,7 +61,7 @@ describe("readClientLinkCard", () => {
   });
 
   it("a 409 (switched in another tab): changed, with the switch sentence", async () => {
-    expect(await read(renderedWorkspaceRefusal("ws-1", "ws-2") as Response)).toEqual({
+    expect(await read(renderedWorkspaceRefusal("ws-1", { workspace: { id: "ws-2" } }) as Response)).toEqual({
       kind: "changed",
       message: WORKSPACE_CHANGED_SAVE_MESSAGE,
     });
@@ -75,7 +75,7 @@ describe("readClientLinkCard", () => {
   });
 
   it("a missing workspace id: changed, with its sentence", async () => {
-    expect(await read(renderedWorkspaceRefusal(undefined, "ws-1") as Response)).toEqual({
+    expect(await read(renderedWorkspaceRefusal(undefined, { workspace: { id: "ws-1" } }) as Response)).toEqual({
       kind: "changed",
       message: MISSING_WORKSPACE_ID_MESSAGE,
     });

@@ -108,7 +108,7 @@ export async function POST(request: Request) {
     // R31: the page's workspace, whose AI allowance, brand voice and recent
     // captions this uses; a tab left on another workspace uses none of them.
     // Before the pause check, so such a tab never gets that workspace's pause.
-    const workspaceRefusal = renderedWorkspaceRefusal(parsedBody.workspaceId, context.workspace.id);
+    const workspaceRefusal = renderedWorkspaceRefusal(parsedBody.workspaceId, context);
     if (workspaceRefusal) return workspaceRefusal;
 
     // Pause (2026-11-10): a paused workspace cannot create or move work.

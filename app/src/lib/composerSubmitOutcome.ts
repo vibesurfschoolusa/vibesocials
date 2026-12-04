@@ -16,12 +16,14 @@
  *   before writing anything. Nothing was created and the form is kept (the
  *   user's file and caption survive), but resending can never succeed until the
  *   page is reloaded, so the composer pins the message instead of only toasting.
+ *   R88-N: 409 WORKSPACE_LEFT (the person was removed from the page's
+ *   workspace) is the same outcome with its own sentence.
  * - `error` — nothing was created: keep the form so the user can fix and resend.
  */
 
 import { PLATFORM_ORDER } from "./platforms";
 import { notSentSentence, type NotSentPlatform } from "./publishFailureText";
-import { WORKSPACE_CHANGED_CODE, WORKSPACE_CHANGED_MESSAGE } from "./workspaceChanged";
+import { isWorkspaceRefusalCode, pageWorkspaceRefusalText, WORKSPACE_CHANGED_CODE, WORKSPACE_CHANGED_MESSAGE } from "./workspaceChanged";
 
 /** How the composer was asked to publish (mirrors create-post-form.tsx). */
 export type ComposerPublishMode = "now" | "schedule" | "draft";
@@ -225,11 +227,13 @@ export function composerSubmitOutcome(input: {
         ? error
         : null;
 
-  if (field(body, "code") === WORKSPACE_CHANGED_CODE) {
+  const code = field(body, "code");
+  if (isWorkspaceRefusalCode(code)) {
     return {
       kind: "workspace_changed",
       resetForm: false,
-      toast: serverText ?? WORKSPACE_CHANGED_MESSAGE,
+      // Create words the switch its own way ("before posting").
+      toast: serverText ?? (code === WORKSPACE_CHANGED_CODE ? WORKSPACE_CHANGED_MESSAGE : pageWorkspaceRefusalText(code)) ?? WORKSPACE_CHANGED_MESSAGE,
     };
   }
 

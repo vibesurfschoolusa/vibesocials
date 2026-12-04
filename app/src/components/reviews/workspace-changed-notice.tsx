@@ -21,22 +21,25 @@ export function ReloadPageButton({ buttonRef }: { buttonRef?: Ref<HTMLButtonElem
 /**
  * A status region on the page from the first render; shown, it says the
  * sentence and offers Reload. `copyHint`: after a refused press, where typed
- * text is still on the page.
+ * text is still on the page. `message` (R88-N): the refusal's own sentence,
+ * for a removed member; the switched sentence when absent.
  */
 export function WorkspaceChangedNotice({
   shown,
   copyHint = false,
   reloadRef,
+  message = WORKSPACE_CHANGED_RELOAD_MESSAGE,
 }: {
   shown: boolean;
   copyHint?: boolean;
   reloadRef?: Ref<HTMLButtonElement>;
+  message?: string;
 }) {
   return (
     <div role="status" className="mb-6 flex flex-col items-start gap-3 empty:mb-0 empty:sr-only">
       {shown ? (
         <>
-          <p className="text-sm text-foreground">{WORKSPACE_CHANGED_RELOAD_MESSAGE}</p>
+          <p className="text-sm text-foreground">{message}</p>
           {copyHint ? <p className="text-sm text-muted-foreground">{COPY_BEFORE_RELOAD}</p> : null}
           <ReloadPageButton buttonRef={reloadRef} />
         </>
