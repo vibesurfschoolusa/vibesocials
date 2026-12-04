@@ -8,7 +8,7 @@ import { pinterestApiEnv } from "@/lib/pinterestApi";
  * link's note, the dashboard's first step, the Privacy page's Pinterest
  * paragraph, Create's TikTok private-account line and the TikTok Switch
  * account dialog's private-account steps). When a platform
- * approves the app (or refuses again), make the one change docs/OPERATING.md
+ * approves the app (or refuses again), make the changes docs/OPERATING.md
  * names under "When a platform approves Vibe Socials (or refuses again)".
  * Safe in client code: it reads no environment.
  */
