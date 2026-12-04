@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { buildVerifyEmail, deliverAccountEmail } from "@/lib/accountEmails";
+import { buildVerifyEmail, deliverAccountEmail, type AccountEmailSkipReason } from "@/lib/accountEmails";
 import { issueAccountToken } from "@/lib/accountToken";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -32,6 +32,9 @@ const SEND_FAILED = "We couldn't send the verification email just now. Please tr
 /** R85-A fix round 3: the address's 3 a day are used; a retry fails until 00:00 UTC. */
 const ADDRESS_DAY_USED =
   "We've sent the most confirmation emails we can to this address today. Use the newest one in your inbox, or try again after midnight UTC. If the address is wrong, change it in Settings.";
+/** R85 lead: the service-wide daily cap also lasts until 00:00 UTC, so "a few minutes" would be untrue. */
+const SERVICE_DAY_USED =
+  "We can't send more confirmation emails today. Use the newest one in your inbox, or try again after midnight UTC.";
 
 export async function POST(request: Request) {
   const user = await getCurrentUser();
@@ -70,17 +73,21 @@ export async function POST(request: Request) {
     // inbox working (R56 new-customer L1). deliverAccountEmail never throws;
     // false means the email service did not take the email (R5 new-customer
     // L2), so the person must not read "sent".
-    let addressDayUsed = false;
+    // Set inside the callback; the cast keeps TypeScript from narrowing it to null.
+    let skippedFor = null as AccountEmailSkipReason | null;
     const delivered = await issueAccountToken(prisma, user.id, "email_verify", (rawToken) =>
       deliverAccountEmail(
         user.email,
         buildVerifyEmail({ to: user.email, rawToken, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
         "verify",
-        { onSkipped: (reason) => (addressDayUsed = reason === "recipient-day") },
+        { onSkipped: (reason) => (skippedFor = reason) },
       ),
     );
-    if (!delivered && addressDayUsed) {
+    if (!delivered && skippedFor === "recipient-day") {
       return NextResponse.json({ error: ADDRESS_DAY_USED }, { status: 429 });
+    }
+    if (!delivered && skippedFor === "service-day") {
+      return NextResponse.json({ error: SERVICE_DAY_USED }, { status: 429 });
     }
     if (!delivered) {
       return NextResponse.json({ error: SEND_FAILED }, { status: 502 });

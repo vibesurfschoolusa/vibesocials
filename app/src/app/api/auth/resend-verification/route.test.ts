@@ -255,6 +255,23 @@ describe("POST /api/auth/resend-verification: the address's daily cap", () => {
     expect(store.rows).toEqual([]);
   });
 
+  // R85 lead: the service-wide daily cap also lasts until 00:00 UTC.
+  it("says the service's emails for today are used when the service-wide cap stopped it", async () => {
+    deliverAccountEmailMock.mockImplementation(
+      async (_to: string, _email: unknown, _kind: string, options?: { onSkipped?: (reason: string) => void }) => {
+        options?.onSkipped?.("service-day");
+        return false;
+      },
+    );
+    const response = await POST(req());
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error:
+        "We can't send more confirmation emails today. Use the newest one in your inbox, or try again after midnight UTC.",
+    });
+    expect(store.rows).toEqual([]);
+  });
+
   it("a send that fails for another reason keeps the few-minutes sentence", async () => {
     deliverAccountEmailMock.mockResolvedValue(false);
     const response = await POST(req());
