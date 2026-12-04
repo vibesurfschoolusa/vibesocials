@@ -468,6 +468,8 @@ export function UploadLinkPanel({ workspaceId }: { workspaceId: string }) {
   const [changedMessage, setChangedMessage] = useState("");
   const [pausedByPlan, setPausedByPlan] = useState(false);
   const [workspaceBlocked, setWorkspaceBlocked] = useState<string | null>(null);
+  // R86-A fix round 1: the owner GET's sentence when the link takes no files.
+  const [noFilesNotice, setNoFilesNotice] = useState<string | null>(null);
   const [link, setLink] = useState<UploadLinkDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<"replace" | "off" | null>(null);
@@ -481,7 +483,14 @@ export function UploadLinkPanel({ workspaceId }: { workspaceId: string }) {
           `/api/workspaces/upload-link?workspaceId=${encodeURIComponent(workspaceId)}`,
         );
         const data = (await response.json().catch(() => null)) as
-          | { link?: UploadLinkDto | null; error?: string; code?: unknown; pausedByPlan?: boolean; workspaceBlocked?: string }
+          | {
+              link?: UploadLinkDto | null;
+              error?: string;
+              code?: unknown;
+              pausedByPlan?: boolean;
+              workspaceBlocked?: string;
+              noFilesNotice?: string;
+            }
           | null;
         if (cancelled) return;
         if (response.status === 409) {
@@ -508,6 +517,7 @@ export function UploadLinkPanel({ workspaceId }: { workspaceId: string }) {
         setLink(data.link ?? null);
         setPausedByPlan(data?.pausedByPlan === true);
         setWorkspaceBlocked(typeof data?.workspaceBlocked === "string" ? data.workspaceBlocked : null);
+        setNoFilesNotice(typeof data?.noFilesNotice === "string" ? data.noFilesNotice : null);
         setState("ready");
       } catch (error) {
         if (cancelled) return;
@@ -670,6 +680,7 @@ export function UploadLinkPanel({ workspaceId }: { workspaceId: string }) {
       onTurnOff={() => setConfirm("off")}
       pausedByPlan={pausedByPlan}
       workspaceBlocked={workspaceBlocked}
+      noFilesNotice={noFilesNotice}
       dialog={
         <ConfirmDialog
           open={confirm !== null}
@@ -707,6 +718,8 @@ export interface UploadLinkPanelViewProps {
   pausedByPlan?: boolean;
   /** R21: the owner GET's sentence when the workspace is paused or its plan has ended. */
   workspaceBlocked?: string | null;
+  /** R86-A fix round 1: the owner GET's sentence when the link takes no files (no owner has confirmed). */
+  noFilesNotice?: string | null;
 }
 
 /** The panel as it renders, from its state (P1 fix round 1: testable without a browser). */
@@ -721,6 +734,7 @@ export function UploadLinkPanelView({
   dialog = null,
   pausedByPlan = false,
   workspaceBlocked = null,
+  noFilesNotice = null,
 }: UploadLinkPanelViewProps) {
   return (
     <Card>
@@ -767,6 +781,7 @@ export function UploadLinkPanelView({
                 This link can&apos;t be shown again. Replace it to get a new one.
               </p>
             )}
+            {noFilesNotice ? <p className="text-sm text-foreground">{noFilesNotice}</p> : null}
             <p className="text-sm text-muted-foreground">
               {link.uploadCount === 1
                 ? "1 file has come through this link."

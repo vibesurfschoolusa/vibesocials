@@ -25,6 +25,7 @@ import {
   consumeUploadDayBytes,
   declaredUploadSize,
   releaseUploadDayBytes,
+  linkTakesFiles,
   unconfirmedRuleFor,
   uploadDayAllowance,
 } from "./uploadBudget";
@@ -270,5 +271,38 @@ describe("unconfirmedRuleFor", () => {
   it("a read that fails throws, for the caller to decide", async () => {
     memberFindManyMock.mockRejectedValue(new Error("db down"));
     await expect(unconfirmedRuleFor("ws-1", AT)).rejects.toThrow("db down");
+  });
+});
+
+// R86-A fix round 1: the one answer the upload route, the Media panel and the
+// /u page give about a client upload link.
+describe("linkTakesFiles", () => {
+  const AT = new Date(NOW);
+  const OLD = new Date("2026-10-01T00:00:00Z");
+
+  beforeEach(() => {
+    memberFindManyMock.mockReset();
+    workspaceFindUniqueMock.mockReset();
+    workspaceFindUniqueMock.mockResolvedValue({ billingExempt: false });
+    vi.unstubAllEnvs();
+  });
+
+  it("no: a counted workspace with no confirmed owner", async () => {
+    memberFindManyMock.mockResolvedValue([{ user: { email: "a@example.com", emailVerifiedAt: null } }]);
+    await expect(linkTakesFiles("ws-1", AT)).resolves.toBe(false);
+  });
+
+  it("yes: one owner confirmed, or a workspace that isn't counted", async () => {
+    memberFindManyMock.mockResolvedValue([{ user: { email: "a@example.com", emailVerifiedAt: OLD } }]);
+    await expect(linkTakesFiles("ws-1", AT)).resolves.toBe(true);
+    memberFindManyMock.mockResolvedValue([{ user: { email: "a@example.com", emailVerifiedAt: null } }]);
+    workspaceFindUniqueMock.mockResolvedValue({ billingExempt: true });
+    await expect(linkTakesFiles("ws-1", AT)).resolves.toBe(true);
+  });
+
+  it("unknown when it can't be read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    memberFindManyMock.mockRejectedValue(new Error("db down"));
+    await expect(linkTakesFiles("ws-1", AT)).resolves.toBe("unknown");
   });
 });

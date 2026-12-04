@@ -2,7 +2,8 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { findActiveUploadLinkMock, formPropsMock, findLogoMock } = vi.hoisted(() => ({
+const { findActiveUploadLinkMock, formPropsMock, findLogoMock, linkTakesFilesMock } = vi.hoisted(() => ({
+  linkTakesFilesMock: vi.fn(),
   findLogoMock: vi.fn(),
   findActiveUploadLinkMock: vi.fn(),
   formPropsMock: vi.fn(),
@@ -10,6 +11,7 @@ const { findActiveUploadLinkMock, formPropsMock, findLogoMock } = vi.hoisted(() 
 
 vi.mock("@/lib/clientPageLogo", () => ({ findClientPageLogo: findLogoMock }));
 vi.mock("@/server/uploadLink", () => ({ findActiveUploadLink: findActiveUploadLinkMock }));
+vi.mock("@/app/api/upload/uploadBudget", () => ({ linkTakesFiles: linkTakesFilesMock }));
 // The form is a client component; what the page hands it is what matters here.
 vi.mock("./upload-link-form", () => ({
   UploadLinkForm: (props: Record<string, unknown>) => {
@@ -35,6 +37,8 @@ beforeEach(() => {
   formPropsMock.mockReset();
   findLogoMock.mockReset();
   findLogoMock.mockResolvedValue(null);
+  linkTakesFilesMock.mockReset();
+  linkTakesFilesMock.mockResolvedValue(true);
 });
 
 describe("the upload link page", () => {
@@ -101,5 +105,34 @@ describe("the upload link page: Terms and Privacy", () => {
     const html = await render("unknown");
     expect(html).toContain('href="/terms"');
     expect(html).toContain('href="/privacy"');
+  });
+});
+
+// R86-A fix round 1: a link of a workspace with no confirmed owner takes no
+// files, so the client is told before filling in the form.
+describe("the upload link page when the link takes no files", () => {
+  const LINK_ROW = { id: "link-1", workspaceId: "ws-1", createdById: "owner-1", workspaceName: "Surf Co" };
+  const REFUSED = "This upload link can&#x27;t take files right now. Ask the business that sent it.";
+
+  it("shows the sentence and no form", async () => {
+    findActiveUploadLinkMock.mockResolvedValue(LINK_ROW);
+    linkTakesFilesMock.mockResolvedValue(false);
+    const html = await render();
+    expect(html).toContain(REFUSED);
+    expect(html).toContain("Surf Co");
+    expect(html).not.toContain("<form");
+    expect(formPropsMock).not.toHaveBeenCalled();
+    expect(linkTakesFilesMock).toHaveBeenCalledWith("ws-1");
+  });
+
+  it("shows the form when it takes files, or when that can't be read (the upload still decides)", async () => {
+    findActiveUploadLinkMock.mockResolvedValue(LINK_ROW);
+    for (const answer of [true, "unknown"]) {
+      formPropsMock.mockReset();
+      linkTakesFilesMock.mockResolvedValue(answer);
+      const html = await render();
+      expect(html).toContain("<form");
+      expect(html).not.toContain("can&#x27;t take files");
+    }
   });
 });

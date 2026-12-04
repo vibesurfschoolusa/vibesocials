@@ -43,6 +43,10 @@ The `operator-self-check` Inngest function runs at 07:35 UTC: one step, about 62
 
 A post is claimed by the scanner every 10 minutes. A post whose time is more than `SEND_GIVE_UP_MS` (2 hours) ago is never sent late: it fails with `gaveUpAt` set, its owner gets the existing email ("This post was not sent. Open it in Activity and use Send again to try once more."), and Activity's Send again sends it (for 7 days). A post late by less than that is sent as usual.
 
+## A client whose upload link takes no files
+
+A client who reads "This upload link can't take files right now" is using a link of a workspace where no owner has confirmed their email (the limits for unconfirmed accounts apply there). Ask the owner to confirm, using Resend in the banner at the top of the page if the email is gone, or mark the workspace Exempt in /admin.
+
 ## A deletion or disconnect request
 
 The data deletion page (`/data-deletion`) and the Privacy Policy send people who cannot help themselves to the support address. Answer within a few days.

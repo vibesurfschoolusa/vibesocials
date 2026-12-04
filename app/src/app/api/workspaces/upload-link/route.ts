@@ -10,13 +10,15 @@ import { openSecret, sealSecret } from "@/lib/tokenCrypto";
 import {
   UPLOAD_LINK_CREATE_LIMIT_REASON,
   UPLOAD_LINK_CREATES_PER_HOUR,
+  UPLOAD_LINK_NO_FILES_NOTICE,
+  UPLOAD_LINK_NO_FILES_RESEND,
   uploadLinkUrl,
 } from "@/lib/uploadLink";
 import { planFeatureResponse } from "@/lib/planFeatureResponse";
 import { clientLinkCreateRefusal, clientLinkPanelStatus } from "@/server/clientLinkPanelStatus";
 import { requireOwnerContext } from "@/lib/workspace";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
-import { unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
+import { linkTakesFiles, unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 
 /**
@@ -77,7 +79,19 @@ export async function GET(request: Request) {
     where: { workspaceId, revokedAt: null },
     orderBy: { createdAt: "desc" },
   });
-  return NextResponse.json({ link: link ? toLinkDto(link, workspaceId) : null, ...clientLinkPanelStatus(contextOrError.workspace) });
+  // R86-A fix round 1: say when the link takes no files (linkTakesFiles), so
+  // it is not handed out for nothing; nothing extra when that can't be read.
+  const noFilesNotice =
+    link && (await linkTakesFiles(workspaceId)) === false
+      ? contextOrError.user.emailVerifiedAt
+        ? UPLOAD_LINK_NO_FILES_NOTICE
+        : `${UPLOAD_LINK_NO_FILES_NOTICE} ${UPLOAD_LINK_NO_FILES_RESEND}`
+      : null;
+  return NextResponse.json({
+    link: link ? toLinkDto(link, workspaceId) : null,
+    ...(noFilesNotice ? { noFilesNotice } : {}),
+    ...clientLinkPanelStatus(contextOrError.workspace),
+  });
 }
 
 /** R86-A: an owner whose email is not confirmed, in a workspace the unconfirmed limits apply to. */

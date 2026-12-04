@@ -7,10 +7,10 @@ const {
   checkStorageLimitMock,
   consumeBytesMock,
   releaseMock,
-  unconfirmedRuleMock,
+  linkTakesFilesMock,
 } =
   vi.hoisted(() => ({
-    unconfirmedRuleMock: vi.fn(),
+    linkTakesFilesMock: vi.fn(),
     findActiveUploadLinkMock: vi.fn(),
     checkRateLimitMock: vi.fn(),
     handleUploadMock: vi.fn(),
@@ -26,7 +26,7 @@ vi.mock("@/server/usage/workspaceUsage", () => ({ checkStorageLimit: checkStorag
 // R86-A: the workspace's unconfirmed-owner rule has its own suite (uploadBudget.test.ts).
 vi.mock("@/app/api/upload/uploadBudget", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/app/api/upload/uploadBudget")>()),
-  unconfirmedRuleFor: unconfirmedRuleMock,
+  linkTakesFiles: linkTakesFilesMock,
 }));
 vi.mock("./linkBytes", () => ({
   consumeUploadLinkDayBytes: consumeBytesMock,
@@ -105,8 +105,8 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 
   findActiveUploadLinkMock.mockResolvedValue(LINK);
-  unconfirmedRuleMock.mockReset();
-  unconfirmedRuleMock.mockResolvedValue({ counted: true, confirmedOwner: true });
+  linkTakesFilesMock.mockReset();
+  linkTakesFilesMock.mockResolvedValue(true);
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   checkStorageLimitMock.mockResolvedValue(null);
   handleUploadMock.mockImplementation(
@@ -473,31 +473,31 @@ describe("a workspace with no confirmed owner", () => {
   const REFUSED = "This upload link can't take files right now. Ask the business that sent it.";
 
   it("is refused before any counter or storage token, with a sentence for the client", async () => {
-    unconfirmedRuleMock.mockResolvedValue({ counted: true, confirmedOwner: false });
+    linkTakesFilesMock.mockResolvedValue(false);
     const response = await call(tokenRequest());
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: REFUSED });
-    expect(unconfirmedRuleMock).toHaveBeenCalledWith("ws-1");
+    expect(linkTakesFilesMock).toHaveBeenCalledWith("ws-1");
     expect(consumeBytesMock).not.toHaveBeenCalled();
     expect(handleUploadMock).not.toHaveBeenCalled();
     expect(checkRateLimitMock.mock.calls.map(([opts]) => opts.route)).toEqual(["upload-link/upload"]);
   });
 
   it("goes through as soon as one owner confirms", async () => {
-    unconfirmedRuleMock.mockResolvedValue({ counted: true, confirmedOwner: true });
+    linkTakesFilesMock.mockResolvedValue(true);
     const response = await call(tokenRequest());
     expect(response.status).toBe(200);
     expect(handleUploadMock).toHaveBeenCalled();
   });
 
   it("an exempt, paying or operator-owned workspace is unchanged", async () => {
-    unconfirmedRuleMock.mockResolvedValue({ counted: false, confirmedOwner: false });
+    linkTakesFilesMock.mockResolvedValue(true);
     const response = await call(tokenRequest());
     expect(response.status).toBe(200);
   });
 
   it("a rule that can't be read takes no file (the limits could not be checked)", async () => {
-    unconfirmedRuleMock.mockRejectedValue(new Error("db down"));
+    linkTakesFilesMock.mockResolvedValue("unknown");
     const response = await call(tokenRequest());
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toMatchObject({ error: LIMIT_UNCHECKED_MESSAGE });
@@ -505,7 +505,7 @@ describe("a workspace with no confirmed owner", () => {
   });
 
   it("the /u page shows the sentence as it is", async () => {
-    unconfirmedRuleMock.mockResolvedValue({ counted: true, confirmedOwner: false });
+    linkTakesFilesMock.mockResolvedValue(false);
     const { sendClientFile } = await import("@/app/u/[token]/send-file");
     const file = new File(["x"], "IMG_1.jpg", { type: "image/jpeg" });
     await expect(

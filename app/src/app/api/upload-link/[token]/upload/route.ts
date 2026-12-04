@@ -15,6 +15,7 @@ import {
   UPLOAD_LINK_INACTIVE_MESSAGE,
   UPLOAD_LINK_IP_LIMIT_MESSAGE,
   UPLOAD_LINK_IP_PER_HOUR,
+  UPLOAD_LINK_OWNER_UNCONFIRMED_MESSAGE,
   UPLOAD_LINK_STORAGE_FULL_MESSAGE,
   requestIp,
   uploadLinkBytesLimitMessage,
@@ -24,7 +25,7 @@ import {
 import { findActiveUploadLink } from "@/server/uploadLink";
 import { checkStorageLimit } from "@/server/usage/workspaceUsage";
 
-import { UPLOAD_EMPTY_MESSAGE, unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
+import { UPLOAD_EMPTY_MESSAGE, linkTakesFiles } from "@/app/api/upload/uploadBudget";
 
 import { consumeUploadLinkDayBytes, releaseUploadLinkReservation } from "./linkBytes";
 
@@ -44,9 +45,6 @@ import { consumeUploadLinkDayBytes, releaseUploadLinkReservation } from "./linkB
 
 type RouteContext = { params: Promise<{ token: string }> };
 
-/** R86-A: the workspace has no owner with a confirmed email, where the unconfirmed limits apply. */
-const UPLOAD_LINK_OWNER_UNCONFIRMED_MESSAGE =
-  "This upload link can't take files right now. Ask the business that sent it.";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -92,14 +90,9 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
   // R86-A: a link of a counted workspace none of whose owners has confirmed
   // their email takes no file (it could park ~20 GB a day per link). Before
   // any counter or storage token; it works again once one owner confirms.
-  let rule;
-  try {
-    rule = await unconfirmedRuleFor(link.workspaceId);
-  } catch (error) {
-    logger.error("[upload-link] Couldn't read the workspace's owners for the unconfirmed rule", { error, linkId: link.id });
-    return limitUncheckedResponse();
-  }
-  if (rule.counted && !rule.confirmedOwner) {
+  const takesFiles = await linkTakesFiles(link.workspaceId);
+  if (takesFiles === "unknown") return limitUncheckedResponse();
+  if (!takesFiles) {
     return NextResponse.json({ error: UPLOAD_LINK_OWNER_UNCONFIRMED_MESSAGE }, { status: 403 });
   }
 

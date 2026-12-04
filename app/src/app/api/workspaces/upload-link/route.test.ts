@@ -12,8 +12,10 @@ const {
   checkRateLimitMock,
   generateInviteTokenMock,
   unconfirmedRuleMock,
+  linkTakesFilesMock,
 } = vi.hoisted(() => ({
   unconfirmedRuleMock: vi.fn(),
+  linkTakesFilesMock: vi.fn(),
   findFirstMock: vi.fn(),
   updateManyMock: vi.fn(),
   createMock: vi.fn(),
@@ -31,7 +33,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/lib/workspace", () => ({ requireOwnerContext: requireOwnerContextMock }));
-vi.mock("@/app/api/upload/uploadBudget", () => ({ unconfirmedRuleFor: unconfirmedRuleMock }));
+vi.mock("@/app/api/upload/uploadBudget", () => ({ unconfirmedRuleFor: unconfirmedRuleMock, linkTakesFiles: linkTakesFilesMock }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 vi.mock("@/lib/inviteToken", async () => {
   const actual = await vi.importActual<typeof import("@/lib/inviteToken")>("@/lib/inviteToken");
@@ -111,6 +113,8 @@ beforeEach(() => {
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   unconfirmedRuleMock.mockReset();
   unconfirmedRuleMock.mockResolvedValue({ counted: true, confirmedOwner: false });
+  linkTakesFilesMock.mockReset();
+  linkTakesFilesMock.mockResolvedValue(true);
   updateManyMock.mockResolvedValue({ count: 0 });
   generateInviteTokenMock.mockReturnValue({ raw: RAW, hash: hashInviteToken(RAW) });
   transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
@@ -482,5 +486,47 @@ describe("POST by an owner whose email is not confirmed", () => {
     const response = await POST(bodyRequest("POST"));
     expect(response.status).toBe(503);
     expect(createMock).not.toHaveBeenCalled();
+  });
+});
+
+// R86-A fix round 1: the panel says when the link takes no files, so an owner
+// does not hand out a link their client can't use.
+describe("GET: whether the link takes files", () => {
+  const UNCONFIRMED_CONTEXT = { ...OWNER_CONTEXT, user: { ...OWNER_CONTEXT.user, emailVerifiedAt: null } };
+
+  it("to an unconfirmed owner: no files until an owner confirms, and where Resend is", async () => {
+    requireOwnerContextMock.mockResolvedValue(UNCONFIRMED_CONTEXT);
+    findFirstMock.mockResolvedValue(linkRow());
+    linkTakesFilesMock.mockResolvedValue(false);
+    const body = await (await GET(getRequest())).json();
+    expect(body.noFilesNotice).toBe(
+      "Your client upload link takes no files until an owner of this workspace confirms their email address. Use Resend in the banner at the top of the page.",
+    );
+    expect(linkTakesFilesMock).toHaveBeenCalledWith("ws-1");
+  });
+
+  it("to a confirmed viewer of a workspace whose owners are all unconfirmed: the first sentence only", async () => {
+    findFirstMock.mockResolvedValue(linkRow());
+    linkTakesFilesMock.mockResolvedValue(false);
+    const body = await (await GET(getRequest())).json();
+    expect(body.noFilesNotice).toBe(
+      "Your client upload link takes no files until an owner of this workspace confirms their email address.",
+    );
+  });
+
+  it("nothing when the link takes files (an exempt workspace, a confirmed owner) or the rule can't be read", async () => {
+    requireOwnerContextMock.mockResolvedValue(UNCONFIRMED_CONTEXT);
+    findFirstMock.mockResolvedValue(linkRow());
+    for (const answer of [true, "unknown"]) {
+      linkTakesFilesMock.mockResolvedValue(answer);
+      const body = await (await GET(getRequest())).json();
+      expect(body).not.toHaveProperty("noFilesNotice");
+    }
+  });
+
+  it("no link: nothing to say, and the rule is not read", async () => {
+    findFirstMock.mockResolvedValue(null);
+    await expect((await GET(getRequest())).json()).resolves.toEqual({ link: null });
+    expect(linkTakesFilesMock).not.toHaveBeenCalled();
   });
 });
