@@ -1818,6 +1818,8 @@ function CreatePostFormInner({
   const [draftFileAgain, setDraftFileAgain] = useState<{
     media: Extract<DraftMedia, { kind: "file" }>;
     captionBack: boolean;
+    /** R73-C B7: the line was dismissed; the kept draft still names the file. */
+    dismissed?: boolean;
   } | null>(null);
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // R72 RA-5: the save waiting out its 500 ms, run at once when the page goes away.
@@ -3480,8 +3482,15 @@ function CreatePostFormInner({
             onRestore={() => restoreDraft(draftOffer.draft)}
             onDiscard={discardDraft}
           />
-        ) : draftFileAgain ? (
-          <DraftOffer text={draftFileAgainText(draftFileAgain.media.name, draftFileAgain.captionBack)} />
+        ) : draftFileAgain && !draftFileAgain.dismissed ? (
+          <DraftOffer
+            text={draftFileAgainText(draftFileAgain.media.name, draftFileAgain.captionBack)}
+            onDismiss={(event) => {
+              // The button goes with the line: focus moves to the caption, which came back with it.
+              focusAfterPress(event.currentTarget, () => document.getElementById("post-caption"));
+              setDraftFileAgain((current) => (current ? { ...current, dismissed: true } : current));
+            }}
+          />
         ) : null}
         {showSuccess && dispatchFailed && (
           <div ref={successRef} className="scroll-mt-24">

@@ -641,6 +641,19 @@ describe("Create: the line asking for the file again", () => {
     expect(kept()?.media).toMatchObject({ kind: "file", name: "IMG_0001.HEIC" });
   });
 
+  // R73-C B7: the line can be dismissed; the kept draft still names the file.
+  it("Dismiss hides the line, and the kept draft still asks for the file next time", async () => {
+    keep({ caption: "With a video", media: { kind: "file", name: "lesson.mp4", type: "video/mp4" } });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(pageSays("Choose lesson.mp4 again to attach it.")).toBe(true);
+    await run(() => props(button("Dismiss")).onClick({ currentTarget: null }));
+    expect(pageSays("Choose lesson.mp4 again to attach it.")).toBe(false);
+    expect(captionValue()).toBe("With a video");
+    await afterSaveWait();
+    expect(kept()?.media).toEqual({ kind: "file", name: "lesson.mp4", type: "video/mp4" });
+  });
+
   // R73-C B6: R72 RA-3b kept the picked name for a single pick only.
   it("a several-photo HEIC pick is kept by the first photo's picked name", async () => {
     await mount();

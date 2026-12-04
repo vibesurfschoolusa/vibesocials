@@ -25,4 +25,14 @@ describe("DraftOffer", () => {
     expect(html).toContain("Your caption is back.");
     expect(html).not.toContain("<button");
   });
+
+  // R73-C B7: the line asking for the file again can be dismissed.
+  it("with onDismiss: a Dismiss button with its own name, and no Restore or Discard", () => {
+    const html = renderToStaticMarkup(
+      createElement(DraftOffer, { text: "Choose lesson.mp4 again to attach it.", onDismiss() {} }),
+    );
+    expect(html).toContain('aria-label="Dismiss this reminder"');
+    expect(html).toContain(">Dismiss</button>");
+    expect(html).not.toContain(">Restore</button>");
+  });
 });
