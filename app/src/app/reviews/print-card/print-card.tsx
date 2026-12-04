@@ -23,7 +23,7 @@ export function PrintCard({ businessName, url }: { businessName: string; url: st
       <div className="mx-auto max-w-xl px-4 py-8">
         <h1 className="text-2xl font-bold tracking-tight text-foreground">Review card</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          There is no review link to print yet.{" "}
+          There is no Google review link to print yet.{" "}
           <Link href="/reviews" className="font-medium text-primary underline-offset-4 hover:underline">
             Open the Reviews page
           </Link>{" "}

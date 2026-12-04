@@ -96,7 +96,7 @@ export async function GET(request: Request) {
 
 /** R86-A: an owner whose email is not confirmed, in a workspace the unconfirmed limits apply to. */
 const UPLOAD_LINK_CONFIRM_EMAIL_MESSAGE =
-  "Confirm your email address to make a client upload link. If the confirmation email is gone, use Resend in the banner at the top of the page.";
+  "Confirm your email address to make a client upload link. If the confirmation email is gone, use Resend email in the banner at the top of the page.";
 
 /** R79-O: Create or Replace pressed on a panel that does not show the live link. */
 export const UPLOAD_LINK_NEWER_MESSAGE =

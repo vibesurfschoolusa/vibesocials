@@ -451,7 +451,7 @@ describe("only the link the panel shows", () => {
 // a client upload link and park files through it.
 describe("POST by an owner whose email is not confirmed", () => {
   const CONFIRM_FIRST =
-    "Confirm your email address to make a client upload link. If the confirmation email is gone, use Resend in the banner at the top of the page.";
+    "Confirm your email address to make a client upload link. If the confirmation email is gone, use Resend email in the banner at the top of the page.";
   const UNCONFIRMED_CONTEXT = { ...OWNER_CONTEXT, user: { ...OWNER_CONTEXT.user, emailVerifiedAt: null } };
 
   it("cannot make or replace a link in a counted workspace", async () => {
@@ -500,7 +500,7 @@ describe("GET: whether the link takes files", () => {
     linkTakesFilesMock.mockResolvedValue(false);
     const body = await (await GET(getRequest())).json();
     expect(body.noFilesNotice).toBe(
-      "Your client upload link takes no files until an owner of this workspace confirms their email address. Use Resend in the banner at the top of the page.",
+      "Your client upload link takes no files until an owner of this workspace confirms their email address. Use Resend email in the banner at the top of the page.",
     );
     expect(linkTakesFilesMock).toHaveBeenCalledWith("ws-1");
   });

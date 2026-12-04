@@ -96,7 +96,7 @@ export type ReviewLinkState =
   /** R27 lead's second review: the route refused a page drawn for another workspace. */
   | { status: "workspace_changed"; message: string };
 
-const LOAD_FAILED = "Couldn't load your review link. Reload this page to try again.";
+const LOAD_FAILED = "Couldn't load your Google review link. Reload this page to try again.";
 
 /** What an answer from GET /api/reviews/link shows. Only flags and the code are read: a URL elsewhere is never followed. */
 export function reviewLinkStateFrom(
