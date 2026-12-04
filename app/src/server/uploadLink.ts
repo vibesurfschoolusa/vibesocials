@@ -96,10 +96,14 @@ async function sendClientUploadEmails(args: ClientUploadNotice): Promise<void> {
       perRecipientKeys: true,
     },
     async (sendStarted) => {
-      const owners = await prisma.workspaceMember.findMany({
-        where: { workspaceId, role: "owner" },
-        select: { user: { select: { id: true, email: true } } },
-      });
+      // R85-A: only confirmed addresses. An unconfirmed one may be a
+      // stranger's, typed at sign-up; that owner finds the files in Media.
+      const owners = (
+        await prisma.workspaceMember.findMany({
+          where: { workspaceId, role: "owner" },
+          select: { user: { select: { id: true, email: true, emailVerifiedAt: true } } },
+        })
+      ).filter((owner) => owner.user.emailVerifiedAt !== null);
       const email = buildClientUploadEmail({
         senderName: args.senderName,
         workspaceId,
