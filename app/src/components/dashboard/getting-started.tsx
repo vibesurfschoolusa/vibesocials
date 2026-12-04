@@ -44,7 +44,14 @@ export function GettingStarted({
 }) {
   const state = deriveGettingStarted(connections, jobs, setup);
   if (!state.show) return null;
-  const readySentence = readyToConnectSentence(availablePlatforms);
+  // R88-A: Pinterest's test mode comes with its row in the connections list
+  // (the page cannot read the server's env); lib/platformApproval.ts decides
+  // from it. No Pinterest row: mode unknown, so Pinterest is not promised.
+  const pinterestRow = connections?.find((connection) => connection.platform === "pinterest");
+  const readySentence = readyToConnectSentence(
+    availablePlatforms,
+    pinterestRow ? { pinterestTestMode: pinterestRow.testMode === true } : undefined,
+  );
   const number = (step: GettingStartedStep) => state.steps.indexOf(step) + 1;
   const sees = (step: GettingStartedStep) => state.steps.includes(step);
 
