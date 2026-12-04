@@ -182,6 +182,51 @@ interface ReadOptions {
   locationsFilter?: string;
   /** The failure to sort: the picker sorts a 401 after a failed refresh by what the refresh said. */
   effective?: (failure: unknown) => unknown;
+  /**
+   * R82-T: how many accounts' location lists are read at once (default 1, one
+   * after another). Only for a `get` without its own state: the picker's
+   * refreshes the token on a 401, and lists already sent with the old token
+   * would come back refused.
+   */
+  concurrency?: number;
+}
+
+/** One account's location list as read, with what the one-by-one reading judged right after it. */
+type AccountRead =
+  | { thrown: unknown }
+  | { locations: PageResult<GbpLocation>; failure: unknown; usedThen: ReturnType<ReadOptions["used"]> };
+
+/**
+ * `read(i)` for each index, `limit` at a time, kept by index. As in the
+ * one-by-one reading, no read starts once one has ended the listing (`ends`,
+ * or a throw); the earliest such index decides, and every index before it
+ * was started before it, so has a result.
+ */
+async function readInTurn(
+  count: number,
+  limit: number,
+  read: (index: number) => Promise<AccountRead>,
+  ends: (result: AccountRead) => boolean,
+): Promise<(AccountRead | undefined)[]> {
+  const results: (AccountRead | undefined)[] = new Array(count);
+  let next = 0;
+  let stop = false;
+  const worker = async () => {
+    while (!stop && next < count) {
+      const index = next;
+      next += 1;
+      let result: AccountRead;
+      try {
+        result = await read(index);
+      } catch (thrown) {
+        result = { thrown };
+      }
+      results[index] = result;
+      if (ends(result)) stop = true;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, count)) }, worker));
+  return results;
 }
 
 /**
@@ -194,14 +239,15 @@ export async function readGbpLocations(options: ReadOptions): Promise<GbpListing
   const { where, get, used } = options;
   const effective = options.effective ?? ((failure: unknown) => failure);
   const rethrow = options.rethrow ?? (() => false);
-  const wholeListFailed = async (failure: unknown): Promise<GbpListing> => {
-    const settled = await flagIfTokenRejected(effective(failure), used());
+  // `sorted` is effective(failure) and `usedThen` the tokens, both taken right after that request.
+  const wholeListFailed = async (sorted: unknown, usedThen: ReturnType<ReadOptions["used"]>): Promise<GbpListing> => {
+    const settled = await flagIfTokenRejected(sorted, usedThen);
     return { ok: false, kind: classifyGoogleFailure(settled, where), failure: settled };
   };
 
   // 1. Every account the login has access to.
   const accounts = await readAllPages<GbpAccount>(new URL(`${ACCOUNT_MANAGEMENT_BASE}/accounts`), "accounts", get, rethrow);
-  if (!accounts.ok) return wholeListFailed(accounts.failure);
+  if (!accounts.ok) return wholeListFailed(effective(accounts.failure), used());
 
   let complete = accounts.complete;
   const unread: UnreadAccounts = { access: false, failed: false };
@@ -213,24 +259,37 @@ export async function readGbpLocations(options: ReadOptions): Promise<GbpListing
   let skippedFailure: unknown = null;
   const allLocations: ListedGbpLocation[] = [];
 
-  // 2. Every location of each account.
-  for (const account of accounts.items) {
-    const accountName = account.name ?? undefined; // "accounts/{accountId}"
-    if (!accountName) continue;
+  // 2. Every location of each account (R82-T: `concurrency` at once), then
+  // taken in the accounts' order, so the result is the one-by-one reading's.
+  const named = accounts.items.filter((account): account is GbpAccount & { name: string } => Boolean(account.name));
+  const reads = await readInTurn(
+    named.length,
+    options.concurrency ?? 1,
+    async (index) => {
+      const url = new URL(`${BUSINESS_INFO_BASE}/${named[index].name}/locations`);
+      url.searchParams.set("readMask", "name,title,storeCode,storefrontAddress");
+      url.searchParams.set("pageSize", String(LOCATIONS_PAGE_SIZE));
+      if (options.locationsFilter) url.searchParams.set("filter", options.locationsFilter);
+      const locations = await readAllPages<GbpLocation>(url, "locations", get, rethrow);
+      return { locations, failure: locations.ok ? null : effective(locations.failure), usedThen: used() };
+    },
+    // The token itself was refused: the whole list ends with that step.
+    (read) => "thrown" in read || (!read.locations.ok && googleFailureKind(read.failure) === "reconnect"),
+  );
+
+  for (const [index, account] of named.entries()) {
+    const accountName = account.name; // "accounts/{accountId}"
     accountsNamed += 1;
-
-    const url = new URL(`${BUSINESS_INFO_BASE}/${accountName}/locations`);
-    url.searchParams.set("readMask", "name,title,storeCode,storefrontAddress");
-    url.searchParams.set("pageSize", String(LOCATIONS_PAGE_SIZE));
-    if (options.locationsFilter) url.searchParams.set("filter", options.locationsFilter);
-
-    const locations = await readAllPages<GbpLocation>(url, "locations", get, rethrow);
+    const read = reads[index];
+    // Unreachable: a read is missing only after an earlier one ended the listing.
+    if (!read) break;
+    if ("thrown" in read) throw read.thrown;
+    const { locations } = read;
     if (!locations.ok) {
-      // The token itself was refused: the whole list ends with that step.
-      if (googleFailureKind(effective(locations.failure)) === "reconnect") return wholeListFailed(locations.failure);
+      if (googleFailureKind(read.failure) === "reconnect") return wholeListFailed(read.failure, read.usedThen);
       // Skipped, and said so (unreadAccountsNotice), with why.
-      lastSkipped = effective(locations.failure);
-      if (classifyGoogleFailure(effective(locations.failure), where) === "access") {
+      lastSkipped = read.failure;
+      if (classifyGoogleFailure(read.failure, where) === "access") {
         unread.access = true;
       } else {
         unread.failed = true;
