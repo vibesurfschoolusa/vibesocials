@@ -1,0 +1,131 @@
+import type { Platform } from "@prisma/client";
+
+import { prisma } from "@/lib/db";
+import { platformLabel } from "@/lib/platforms";
+import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
+import { notifyOperator } from "@/server/notifications/operatorNotice";
+
+/**
+ * R82-OP: the operator's daily self-check (the `operator-self-check` cron in
+ * inngest-functions.ts). Four grouped queries, then ONE email, and only when a
+ * line below was crossed. Counts, platforms and error codes only: nothing a
+ * customer wrote and no address. docs/OPERATING.md says what each line means.
+ */
+
+/** The window every line looks back over. */
+export const SELF_CHECK_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** (a) A scheduled post still `scheduled` this long after its slot: the scanner is not running. */
+export const OVERDUE_AFTER_MS = 30 * 60 * 1000;
+
+/** (b) A platform is named when at least this many of its posts failed... */
+export const PLATFORM_FAILURES_MIN = 5;
+/** ...and at least this share of its attempts failed. */
+export const PLATFORM_FAILURE_SHARE = 0.5;
+
+/** (c) Connections of one platform flagged for reconnect in the window. */
+export const RECONNECT_FLAGS_MIN = 3;
+
+/** The shortest UTC time a line names: "2026-12-04 05:00 UTC". */
+function utcMinute(at: Date): string {
+  return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** The lines that crossed, in (a)-(e) order; empty when all is well. */
+export async function selfCheckLines(now: Date): Promise<string[]> {
+  const since = new Date(now.getTime() - SELF_CHECK_WINDOW_MS);
+  const [overdue, gaveUp, results, flagged] = await Promise.all([
+    prisma.postJob.aggregate({
+      where: {
+        status: "scheduled",
+        scheduledFor: { lt: new Date(now.getTime() - OVERDUE_AFTER_MS) },
+        // Held for approval: never due, whatever its time (as the claim reads it).
+        NOT: { submittedForApprovalAt: { not: null }, approvedAt: null },
+      },
+      _count: { _all: true },
+      _min: { scheduledFor: true },
+    }),
+    prisma.postJob.count({ where: { gaveUpAt: { gte: since } } }),
+    prisma.postJobResult.groupBy({
+      by: ["platform", "status", "errorCode"],
+      where: { updatedAt: { gte: since }, status: { in: ["published", "failed"] } },
+      _count: { _all: true },
+    }),
+    prisma.socialConnection.groupBy({
+      by: ["platform"],
+      where: { needsReconnect: true, refreshFailedAt: { gte: since } },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const lines: string[] = [];
+
+  // (a) Nothing claims due posts: Inngest or the scanner is down.
+  const overdueCount = overdue._count._all;
+  if (overdueCount > 0) {
+    const oldest = overdue._min.scheduledFor;
+    lines.push(
+      `${overdueCount} scheduled posts are more than 30 minutes past their time and still waiting${oldest ? ` (oldest due ${utcMinute(oldest)})` : ""}. Check that Inngest is running and the scheduled-post-scanner runs every 10 minutes.`,
+    );
+  }
+
+  // (b) A platform refusing most of what we send: an app revoked, credits used
+  // up, a retired endpoint, our storage. The service's own limit is (e), not this.
+  const byPlatform = new Map<Platform, { attempts: number; failed: number; codes: Map<string, number> }>();
+  let refusedByLimit = 0;
+  for (const row of results) {
+    const count = row._count._all;
+    if (row.status === "failed" && row.errorCode === SERVICE_DAILY_POST_LIMIT_CODE) {
+      refusedByLimit += count;
+      continue;
+    }
+    const entry = byPlatform.get(row.platform) ?? { attempts: 0, failed: 0, codes: new Map<string, number>() };
+    entry.attempts += count;
+    if (row.status === "failed") {
+      entry.failed += count;
+      const code = row.errorCode ?? "NO_CODE";
+      entry.codes.set(code, (entry.codes.get(code) ?? 0) + count);
+    }
+    byPlatform.set(row.platform, entry);
+  }
+  const failing = [...byPlatform.entries()]
+    .filter(([, entry]) => entry.failed >= PLATFORM_FAILURES_MIN && entry.failed >= entry.attempts * PLATFORM_FAILURE_SHARE)
+    .map(([platform, entry]) => {
+      const codes = [...entry.codes.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([code, count]) => `${code} ${count}`)
+        .join(", ");
+      return `${platformLabel(platform)} failed ${entry.failed} of ${entry.attempts} (${codes})`;
+    });
+  if (failing.length > 0) {
+    lines.push(`Platforms failing most posts in the last 24 hours: ${failing.join("; ")}. Check the app, credits and API version at that platform.`);
+  }
+
+  // (c) Many connections of one platform lost at once: the platform revoked our app or changed its sign-in.
+  const lost = flagged
+    .filter((row) => row._count._all >= RECONNECT_FLAGS_MIN)
+    .map((row) => `${platformLabel(row.platform)}: ${row._count._all}`);
+  if (lost.length > 0) {
+    lines.push(`Connections that need reconnecting since yesterday: ${lost.join("; ")}. Check the app's status at that platform.`);
+  }
+
+  // (d) Posts the scanner gave up on: they were not sent on time.
+  if (gaveUp > 0) {
+    lines.push(`${gaveUp} scheduled posts were given up in the last 24 hours (not sent on time; their owners were told).`);
+  }
+
+  // (e) The service's daily limit refused scheduled posts.
+  if (refusedByLimit > 0) {
+    lines.push(`${refusedByLimit} platform posts were refused by the service's daily limit in the last 24 hours. See the admin page's usage.`);
+  }
+
+  return lines;
+}
+
+/** One pass: the lines, and the email when there are any. Never throws on the send. */
+export async function runSelfCheck(now: Date): Promise<{ lines: number; sent: boolean }> {
+  const lines = await selfCheckLines(now);
+  if (lines.length === 0) return { lines: 0, sent: false };
+  const sent = await notifyOperator("self-check", `Daily self-check: ${lines.length} things to look at`, lines);
+  return { lines: lines.length, sent };
+}

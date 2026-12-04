@@ -57,6 +57,7 @@ import { deliverPostOutcomeNotification } from "@/server/notifications/postOutco
 import { notifyOwnersToReconnect, sendConnectionNotices } from "@/server/jobs/connectionNotices";
 import { collectProblemDigests, sendProblemDigests } from "@/server/jobs/problemDigest";
 import { runMonthlyReportEmails } from "@/server/jobs/monthlyReportEmail";
+import { runSelfCheck } from "@/server/jobs/selfCheck";
 import {
   checkReviewConnections,
   collectReviewAlertConnections,
@@ -3009,6 +3010,27 @@ export const billingReminders = inngest.createFunction(
   },
 );
 
+/**
+ * R82-OP: the operator's daily self-check (logic in selfCheck.ts): four grouped
+ * queries and, only when a line was crossed, one email to the operator. 07:35
+ * UTC is a free slot in the cadence map above (the hourly jobs run at :00,
+ * :15, :30 and :45, the scanner every 10 minutes). One step: two executions a
+ * day, about 62 a month. SEC: the step output is two counts.
+ */
+export const operatorSelfCheck = inngest.createFunction(
+  {
+    id: "operator-self-check",
+    name: "Operator Self Check",
+    singleton: { mode: "skip" },
+  },
+  { cron: "35 7 * * *" },
+  async ({ step }) => {
+    const summary = await step.run("check", () => runSelfCheck(new Date()));
+    logger.info("[Inngest] Operator self-check done", summary);
+    return summary;
+  },
+);
+
 export const inngestFunctions = [
   publishToAllPlatforms,
   mediaRetentionSweep,
@@ -3026,4 +3048,5 @@ export const inngestFunctions = [
   monthlyReportEmail,
   billingReminders,
   orphanBlobSweep,
+  operatorSelfCheck,
 ];
