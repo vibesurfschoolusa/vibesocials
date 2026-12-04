@@ -24,6 +24,7 @@ const h = vi.hoisted(() => ({
   exemptWorkspace: vi.fn(),
   startTrial: vi.fn(),
   endTrialNow: vi.fn(),
+  disconnectWorkspacePlatform: vi.fn(),
   NOT_FOUND: "NEXT_NOT_FOUND (test)",
 }));
 
@@ -72,6 +73,7 @@ vi.mock("@/server/admin/actions", async (importOriginal) => ({
   exemptWorkspace: h.exemptWorkspace,
   startTrial: h.startTrial,
   endTrialNow: h.endTrialNow,
+  disconnectWorkspacePlatform: h.disconnectWorkspacePlatform,
 }));
 
 import { adminOtherMethods } from "@/lib/operator";
@@ -106,6 +108,7 @@ const OPERATOR_CASES: Record<string, { body?: unknown; expectStatus?: number }> 
   "app/api/admin/workspaces/[id]/exempt/route.ts POST": { body: {}, expectStatus: 200 },
   "app/api/admin/workspaces/[id]/trial/route.ts POST": { body: { trialEndsAt: TOMORROW }, expectStatus: 200 },
   "app/api/admin/workspaces/[id]/end-trial/route.ts POST": { body: {}, expectStatus: 200 },
+  "app/api/admin/workspaces/[id]/disconnect/route.ts POST": { body: { platform: "instagram" }, expectStatus: 200 },
 };
 
 const ARGS = { params: Promise.resolve({ id: "ws-1" }), searchParams: Promise.resolve({}) };
@@ -177,6 +180,7 @@ beforeEach(() => {
     h.exemptWorkspace,
     h.startTrial,
     h.endTrialNow,
+    h.disconnectWorkspacePlatform,
   ]) {
     mock.mockReset();
   }
@@ -191,7 +195,7 @@ beforeEach(() => {
       ownerEmails: ["owner@example.com"],
       memberCount: 1,
       platforms: [],
-      reconnectCount: 0,
+      reconnectPlatforms: [],
       published30d: 0,
       failed30d: 0,
       storageBytes: 0,
@@ -213,6 +217,8 @@ beforeEach(() => {
     defaultLimits: { postsPerDay: 20, xPostsPerMonth: 30, youtubeUploadsPerDay: 10, storageBytes: 1 },
     usage: null,
     actions: [],
+    failures: [],
+    peopleUsage: [],
   });
   h.setWorkspaceLimits.mockResolvedValue({ status: "changed" });
   h.pauseWorkspace.mockResolvedValue({ status: "changed", actionId: "act-1", workspaceName: "Surf Co" });
@@ -220,10 +226,11 @@ beforeEach(() => {
   h.exemptWorkspace.mockResolvedValue({ status: "changed" });
   h.startTrial.mockResolvedValue({ status: "changed" });
   h.endTrialNow.mockResolvedValue({ status: "changed" });
+  h.disconnectWorkspacePlatform.mockResolvedValue({ status: "changed", actionId: "act-3", workspaceName: "Surf Co" });
 });
 
 describe("the admin files", () => {
-  it("are the two pages and the six routes, each with an operator case", async () => {
+  it("are the two pages and the seven routes, each with an operator case", async () => {
     expect(PAGE_FILES.map(key).sort()).toEqual(["app/admin/page.tsx", "app/admin/workspaces/[id]/page.tsx"]);
     const real = (await entries()).filter((entry) => entry.real).map((entry) => entry.name);
     expect(real.sort()).toEqual(Object.keys(OPERATOR_CASES).sort());
@@ -260,6 +267,7 @@ describe.each(NON_OPERATORS)("for %s", (_label, arrange) => {
       h.exemptWorkspace,
       h.startTrial,
       h.endTrialNow,
+      h.disconnectWorkspacePlatform,
       h.after,
     ]) {
       expect(mock).not.toHaveBeenCalled();

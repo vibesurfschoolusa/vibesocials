@@ -8,6 +8,8 @@ const db = vi.hoisted(() => ({
   postJobGroupBy: vi.fn(),
   queryRaw: vi.fn(),
   actionFindMany: vi.fn(),
+  resultFindMany: vi.fn(),
+  rateFindMany: vi.fn(),
   usage: vi.fn(),
 }));
 
@@ -18,6 +20,8 @@ vi.mock("@/lib/db", () => ({
     socialConnection: { groupBy: db.connectionGroupBy },
     postJob: { groupBy: db.postJobGroupBy },
     adminAction: { findMany: db.actionFindMany },
+    postJobResult: { findMany: db.resultFindMany },
+    rateLimitEntry: { findMany: db.rateFindMany },
     $queryRaw: db.queryRaw,
   },
 }));
@@ -26,6 +30,7 @@ vi.mock("@/server/usage/workspaceUsage", () => ({ getWorkspaceUsageOrNull: db.us
 import { PLANS } from "@/lib/plans";
 import { DEFAULT_WORKSPACE_LIMITS } from "@/lib/usageLimits";
 
+import { aiOwnerDayKey, uploadBytesDayKey } from "./personUsage";
 import { ADMIN_PAGE_SIZE, getAdminWorkspaceDetail, listAdminWorkspaces } from "./queries";
 
 const NOW = new Date("2026-11-10T12:00:00Z");
@@ -66,6 +71,8 @@ function stubCounts() {
 
 beforeEach(() => {
   for (const mock of Object.values(db)) mock.mockReset();
+  db.resultFindMany.mockResolvedValue([]);
+  db.rateFindMany.mockResolvedValue([]);
 });
 
 describe("listAdminWorkspaces", () => {
@@ -106,7 +113,7 @@ describe("listAdminWorkspaces", () => {
         ownerEmails: ["a1@example.com", "a2@example.com"],
         memberCount: 3,
         platforms: ["instagram", "x"],
-        reconnectCount: 1,
+        reconnectPlatforms: ["instagram"],
         published30d: 7,
         failed30d: 2,
         storageBytes: 3_000_000_000,
@@ -121,7 +128,7 @@ describe("listAdminWorkspaces", () => {
         ownerEmails: ["b@example.com"],
         memberCount: 1,
         platforms: ["youtube"],
-        reconnectCount: 0,
+        reconnectPlatforms: [],
         published30d: 0,
         failed30d: 4,
         storageBytes: 1024,
@@ -173,7 +180,7 @@ describe("listAdminWorkspaces", () => {
         "planState",
         "platforms",
         "published30d",
-        "reconnectCount",
+        "reconnectPlatforms",
         "storageBytes",
       ].sort(),
     );
@@ -274,7 +281,7 @@ describe("getAdminWorkspaceDetail", () => {
         members: {
           where: { role: "owner" },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-          select: { user: { select: { email: true } } },
+          select: { user: { select: { id: true, email: true } } },
         },
       },
     });
@@ -287,9 +294,20 @@ describe("getAdminWorkspaceDetail", () => {
     expect(db.usage).toHaveBeenCalledWith("ws-a", NOW);
 
     expect(Object.keys(detail!).sort()).toEqual(
-      ["actions", "billing", "defaultLimits", "effectiveLimits", "overrides", "pausedReason", "usage", "workspace"].sort(),
+      [
+        "actions",
+        "billing",
+        "defaultLimits",
+        "effectiveLimits",
+        "failures",
+        "overrides",
+        "pausedReason",
+        "peopleUsage",
+        "usage",
+        "workspace",
+      ].sort(),
     );
-    expect(detail!.workspace).toMatchObject({ id: "ws-a", memberCount: 3, reconnectCount: 1, pausedAt: NOW });
+    expect(detail!.workspace).toMatchObject({ id: "ws-a", memberCount: 3, reconnectPlatforms: ["instagram"], pausedAt: NOW });
     expect(detail!.pausedReason).toBe("Unpaid invoice.");
     expect(detail!.overrides).toEqual({
       limitPostsPerDay: 50,
@@ -380,5 +398,96 @@ describe("getAdminWorkspaceDetail billing", () => {
     expect(detail!.effectiveLimits.postsPerDay).toBe(3);
     expect(detail!.effectiveLimits.xPostsPerMonth).toBe(PLANS.pro.limits.xPostsPerMonth);
     expect(detail!.defaultLimits.postsPerDay).toBe(PLANS.pro.limits.postsPerDay);
+  });
+});
+
+// R85-S item 2: why recent posts failed, without a caption or customer text.
+describe("getAdminWorkspaceDetail failed results", () => {
+  function stubDetail() {
+    db.workspaceFindUnique.mockResolvedValue({
+      ...workspaceRow("ws-a", CREATED_A, []),
+      pausedReason: null,
+      limitPostsPerDay: null,
+      limitXPostsPerMonth: null,
+      limitYoutubeUploadsPerDay: null,
+      limitStorageMb: null,
+    });
+    stubCounts();
+    db.usage.mockResolvedValue(null);
+    db.actionFindMany.mockResolvedValue([]);
+  }
+
+  it("reads the last 20 failed results of this workspace in one indexed query", async () => {
+    stubDetail();
+    await getAdminWorkspaceDetail("ws-a", NOW);
+    expect(db.resultFindMany).toHaveBeenCalledTimes(1);
+    expect(db.resultFindMany).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-a", status: "failed" },
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      take: 20,
+      select: { postJobId: true, platform: true, errorCode: true, updatedAt: true, postJob: { select: { retriedAt: true } } },
+    });
+  });
+
+  it("gives the time, platform, error code, post id and whether Retry was used, nothing else", async () => {
+    stubDetail();
+    const failedAt = new Date("2026-11-09T08:00:00Z");
+    db.resultFindMany.mockResolvedValue([
+      { postJobId: "job-1", platform: "x", errorCode: "RATE_LIMITED", updatedAt: failedAt, postJob: { retriedAt: NOW } },
+      { postJobId: "job-2", platform: "youtube", errorCode: null, updatedAt: failedAt, postJob: { retriedAt: null } },
+    ]);
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+    expect(detail!.failures).toEqual([
+      { postJobId: "job-1", platform: "x", errorCode: "RATE_LIMITED", failedAt, retried: true },
+      { postJobId: "job-2", platform: "youtube", errorCode: null, failedAt, retried: false },
+    ]);
+  });
+});
+
+// R85-S item 3: each owner's AI calls and upload bytes today, read from the counters.
+describe("getAdminWorkspaceDetail people's usage today", () => {
+  function stubDetail() {
+    db.workspaceFindUnique.mockResolvedValue({
+      ...workspaceRow("ws-a", CREATED_A, []),
+      members: [{ user: { id: "u-1", email: "a@example.com" } }, { user: { id: "u-2", email: "b@example.com" } }],
+      pausedReason: null,
+      limitPostsPerDay: null,
+      limitXPostsPerMonth: null,
+      limitYoutubeUploadsPerDay: null,
+      limitStorageMb: null,
+    });
+    stubCounts();
+    db.usage.mockResolvedValue(null);
+    db.actionFindMany.mockResolvedValue([]);
+  }
+
+  it("reads every owner's two counters in one query and gives calls and bytes", async () => {
+    stubDetail();
+    db.rateFindMany.mockResolvedValue([
+      { key: aiOwnerDayKey("u-1", NOW), count: 12 },
+      { key: uploadBytesDayKey("u-1", NOW), count: 2048 },
+    ]);
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+    expect(db.rateFindMany).toHaveBeenCalledTimes(1);
+    expect(db.rateFindMany.mock.calls[0][0].where.key.in.sort()).toEqual(
+      [
+        aiOwnerDayKey("u-1", NOW),
+        uploadBytesDayKey("u-1", NOW),
+        aiOwnerDayKey("u-2", NOW),
+        uploadBytesDayKey("u-2", NOW),
+      ].sort(),
+    );
+    expect(detail!.peopleUsage).toEqual([
+      { email: "a@example.com", aiCalls: 12, uploadBytes: 2048 * 1024 },
+      { email: "b@example.com", aiCalls: 0, uploadBytes: 0 },
+    ]);
+  });
+
+  it("is null when the counters can't be read, and the page still gets everything else", async () => {
+    stubDetail();
+    db.rateFindMany.mockRejectedValue(new Error("down"));
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+    expect(detail!.peopleUsage).toBeNull();
+    expect(detail!.workspace.id).toBe("ws-a");
   });
 });

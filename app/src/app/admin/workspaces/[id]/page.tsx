@@ -1,3 +1,4 @@
+import type { Platform } from "@prisma/client";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -9,14 +10,21 @@ import { PLAN_STATE_LABELS } from "@/lib/billing";
 import { LIMIT_UNCHECKED_MESSAGE } from "@/lib/limitUnchecked";
 import { tooManyTriesSentence } from "@/lib/tooManyTriesText";
 import { checkAdminRateLimit, getOperator } from "@/lib/operator";
-import { countWord } from "@/lib/plural";
 import { platformLabel } from "@/lib/platforms";
 import { formatStorageGb, type WorkspaceLimits } from "@/lib/usageLimits";
 import { LIMIT_FIELDS, LIMIT_MAX, type LimitField } from "@/server/admin/actions";
+import { AI_OWNER_DAILY_LIMIT, UPLOAD_DAILY_BYTES } from "@/server/admin/personUsage";
 import { getAdminWorkspaceDetail } from "@/server/admin/queries";
 import { periodEndLabel, stripeLinkFlags } from "@/server/billing/adminStripeLinks";
 
-import { AdminBillingControls, AdminLimitsForm, AdminPauseControls, type LimitFieldView } from "./admin-controls";
+import { reconnectNote } from "../../reconnectNote";
+import {
+  AdminBillingControls,
+  AdminDisconnectControls,
+  AdminLimitsForm,
+  AdminPauseControls,
+  type LimitFieldView,
+} from "./admin-controls";
 import { adminBillingLines, adminPaidInvoiceValue } from "./billingSentence";
 
 // No metadata on purpose: a page title would show on the 404 a non-operator gets.
@@ -40,6 +48,10 @@ function describeAction(action: string, detail: unknown): string {
   if (action === "pause") return `Paused: ${String(d.new?.pausedReason ?? "")}`;
   if (action === "resume") return "Resumed";
   if (action === "exempt") return "Exempted from billing";
+  if (action === "disconnect") {
+    const platform = (d.old?.platform ?? d.new?.platform) as Platform | undefined;
+    return `Disconnected ${platform ? platformLabel(platform) : "a platform"} at the account holder's request`;
+  }
   if (action === "trial") {
     const end = d.new?.trialEndsAt;
     return typeof end === "string" ? `Trial set to end ${dateTimeLabel(end)}` : "Trial changed";
@@ -134,7 +146,7 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
             <dt className="text-xs text-muted-foreground">Connected</dt>
             <dd>
               {workspace.platforms.length ? workspace.platforms.map(platformLabel).join(", ") : "Nothing connected"}
-              {workspace.reconnectCount > 0 ? ` (${workspace.reconnectCount} ${countWord(workspace.reconnectCount, "needs", "need")} reconnecting)` : ""}
+              {reconnectNote(workspace.reconnectPlatforms)}
             </dd>
           </div>
         </dl>
@@ -176,6 +188,61 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
       <section className="flex flex-col gap-2">
         <h2 className="text-lg font-semibold text-foreground">Usage today and this month</h2>
         <UsageSection usage={detail.usage} />
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <h2 className="text-lg font-semibold text-foreground">Each owner today (UTC)</h2>
+        <Card className="p-4">
+          {detail.peopleUsage === null ? (
+            <p className="text-sm text-muted-foreground">Couldn&apos;t read today&apos;s counters. Reload to try again.</p>
+          ) : detail.peopleUsage.length === 0 ? (
+            <p className="text-sm text-muted-foreground">This workspace has no owner.</p>
+          ) : (
+            <ul className="flex flex-col divide-y divide-border text-sm">
+              {detail.peopleUsage.map((person) => (
+                <li key={person.email} className="py-2 first:pt-0 last:pb-0">
+                  <p className="break-all text-foreground">{person.email}</p>
+                  <p className="text-xs text-muted-foreground">
+                    AI calls: {person.aiCalls} of {AI_OWNER_DAILY_LIMIT} (across the workspaces they own). Uploads:{" "}
+                    {formatStorageGb(person.uploadBytes)} of {formatStorageGb(UPLOAD_DAILY_BYTES)}.
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <h2 className="text-lg font-semibold text-foreground">Recent failed posts</h2>
+        <Card className="overflow-x-auto p-4">
+          {detail.failures.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No failed post in this workspace.</p>
+          ) : (
+            <table className="w-full text-left text-sm">
+              <thead className="text-xs text-muted-foreground">
+                <tr>
+                  <th className="py-1 pr-4 font-normal">Failed</th>
+                  <th className="py-1 pr-4 font-normal">Platform</th>
+                  <th className="py-1 pr-4 font-normal">Error code</th>
+                  <th className="py-1 pr-4 font-normal">Post</th>
+                  <th className="py-1 font-normal">Retried</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.failures.map((failure, index) => (
+                  <tr key={`${failure.postJobId}-${failure.platform}-${index}`} className="border-t border-border">
+                    <td className="whitespace-nowrap py-1 pr-4">{dateTimeLabel(failure.failedAt)}</td>
+                    <td className="py-1 pr-4">{platformLabel(failure.platform)}</td>
+                    <td className="break-all py-1 pr-4">{failure.errorCode ?? "No code"}</td>
+                    <td className="break-all py-1 pr-4">{failure.postJobId}</td>
+                    <td className="py-1">{failure.retried ? "Yes" : "No"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
       </section>
 
       <section className="flex flex-col gap-2">
@@ -239,6 +306,16 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
             workspaceId={workspace.id}
             exempt={detail.billing.billingExempt}
             trialEndDate={detail.billing.trialEndsAt ? detail.billing.trialEndsAt.toISOString().slice(0, 10) : null}
+          />
+        </Card>
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <h2 className="text-lg font-semibold text-foreground">Disconnect a platform</h2>
+        <Card className="p-4">
+          <AdminDisconnectControls
+            workspaceId={workspace.id}
+            platforms={workspace.platforms.map((platform) => ({ value: platform, label: platformLabel(platform) }))}
           />
         </Card>
       </section>

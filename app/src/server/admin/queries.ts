@@ -8,6 +8,7 @@ import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
 import { getWorkspaceUsageOrNull, type WorkspaceUsage } from "@/server/usage/workspaceUsage";
 
 import { LIMIT_FIELDS, type LimitField } from "./actions";
+import { readPeopleUsageToday, type PersonUsageToday } from "./personUsage";
 
 /**
  * What /admin reads (2026-11-10). Crosses every workspace boundary, so it
@@ -20,6 +21,7 @@ import { LIMIT_FIELDS, type LimitField } from "./actions";
 export const ADMIN_PAGE_SIZE = 50;
 export const ADMIN_SEARCH_MAX_LENGTH = 100;
 export const ADMIN_ACTIONS_SHOWN = 50;
+export const ADMIN_FAILURES_SHOWN = 20;
 const RECENT_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -31,8 +33,8 @@ export type AdminWorkspaceRow = {
   memberCount: number;
   /** Connected platforms, in the app's platform order. */
   platforms: Platform[];
-  /** How many of those need reconnecting. */
-  reconnectCount: number;
+  /** R85-S item 1: those that need reconnecting, in the app's platform order. */
+  reconnectPlatforms: Platform[];
   published30d: number;
   failed30d: number;
   storageBytes: number;
@@ -67,7 +69,7 @@ async function countsFor(ids: string[], now: Date): Promise<Map<string, Counts>>
   const counts = new Map<string, Counts>(
     ids.map((id) => [
       id,
-      { memberCount: 0, platforms: [], reconnectCount: 0, published30d: 0, failed30d: 0, storageBytes: 0 },
+      { memberCount: 0, platforms: [], reconnectPlatforms: [], published30d: 0, failed30d: 0, storageBytes: 0 },
     ]),
   );
   if (ids.length === 0) return counts;
@@ -103,18 +105,19 @@ async function countsFor(ids: string[], now: Date): Promise<Map<string, Counts>>
     const entry = counts.get(row.workspaceId);
     if (entry) entry.memberCount = row._count._all;
   }
-  const platformSets = new Map<string, Set<Platform>>();
+  const platformSets = new Map<string, { all: Set<Platform>; reconnect: Set<Platform> }>();
   for (const row of connections) {
-    const entry = counts.get(row.workspaceId);
-    if (!entry) continue;
-    const set = platformSets.get(row.workspaceId) ?? new Set<Platform>();
-    set.add(row.platform);
-    platformSets.set(row.workspaceId, set);
-    if (row.needsReconnect) entry.reconnectCount += 1;
+    if (!counts.has(row.workspaceId)) continue;
+    const sets = platformSets.get(row.workspaceId) ?? { all: new Set<Platform>(), reconnect: new Set<Platform>() };
+    sets.all.add(row.platform);
+    if (row.needsReconnect) sets.reconnect.add(row.platform);
+    platformSets.set(row.workspaceId, sets);
   }
-  for (const [workspaceId, set] of platformSets) {
+  for (const [workspaceId, sets] of platformSets) {
     const entry = counts.get(workspaceId);
-    if (entry) entry.platforms = PLATFORM_ORDER.filter((platform) => set.has(platform));
+    if (!entry) continue;
+    entry.platforms = PLATFORM_ORDER.filter((platform) => sets.all.has(platform));
+    entry.reconnectPlatforms = PLATFORM_ORDER.filter((platform) => sets.reconnect.has(platform));
   }
   for (const row of outcomes) {
     const entry = counts.get(row.workspaceId);
@@ -147,7 +150,7 @@ function toRow(
     ownerEmails: workspace.members.map((member) => member.user.email),
     memberCount: counts?.memberCount ?? 0,
     platforms: counts?.platforms ?? [],
-    reconnectCount: counts?.reconnectCount ?? 0,
+    reconnectPlatforms: counts?.reconnectPlatforms ?? [],
     published30d: counts?.published30d ?? 0,
     failed30d: counts?.failed30d ?? 0,
     storageBytes: counts?.storageBytes ?? 0,
@@ -202,6 +205,16 @@ export type AdminActionEntry = {
   detail: Prisma.JsonValue;
 };
 
+/** R85-S item 2: why a post failed on one platform. No caption, no customer text. */
+export type AdminFailedResult = {
+  postJobId: string;
+  platform: Platform;
+  errorCode: string | null;
+  failedAt: Date;
+  /** Whether Retry was used on the post (PostJob.retriedAt). */
+  retried: boolean;
+};
+
 export type AdminWorkspaceDetail = {
   workspace: AdminWorkspaceRow;
   pausedReason: string | null;
@@ -215,6 +228,10 @@ export type AdminWorkspaceDetail = {
   /** Null when it could not be read; the page still renders. */
   usage: WorkspaceUsage | null;
   actions: AdminActionEntry[];
+  /** The last ADMIN_FAILURES_SHOWN failed results, newest first. */
+  failures: AdminFailedResult[];
+  /** Each owner's AI calls and upload bytes today; null when the counters could not be read. */
+  peopleUsage: PersonUsageToday[] | null;
 };
 
 export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<AdminWorkspaceDetail | null> {
@@ -231,12 +248,12 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
       limitYoutubeUploadsPerDay: true,
       limitStorageMb: true,
       ...BILLING_SELECT,
-      members: OWNERS_SELECT,
+      members: { ...OWNERS_SELECT, select: { user: { select: { id: true, email: true } } } },
     },
   });
   if (!workspace) return null;
 
-  const [counts, usage, actions] = await Promise.all([
+  const [counts, usage, actions, failed, peopleUsage] = await Promise.all([
     countsFor([workspace.id], now),
     getWorkspaceUsageOrNull(workspace.id, now),
     prisma.adminAction.findMany({
@@ -245,6 +262,17 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
       take: ADMIN_ACTIONS_SHOWN,
       select: { id: true, createdAt: true, operatorEmail: true, action: true, detail: true },
     }),
+    // The [workspaceId, updatedAt] index, newest first; updatedAt is when the result finished.
+    prisma.postJobResult.findMany({
+      where: { workspaceId: workspace.id, status: "failed" },
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      take: ADMIN_FAILURES_SHOWN,
+      select: { postJobId: true, platform: true, errorCode: true, updatedAt: true, postJob: { select: { retriedAt: true } } },
+    }),
+    readPeopleUsageToday(
+      workspace.members.map((member) => member.user),
+      now,
+    ),
   ]);
 
   const overrides = Object.fromEntries(LIMIT_FIELDS.map((field) => [field, workspace[field]])) as Record<
@@ -272,5 +300,13 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
     defaultLimits: resolveWorkspaceLimits(billingColumns, process.env, now),
     usage,
     actions,
+    failures: failed.map((result) => ({
+      postJobId: result.postJobId,
+      platform: result.platform,
+      errorCode: result.errorCode,
+      failedAt: result.updatedAt,
+      retried: result.postJob.retriedAt !== null,
+    })),
+    peopleUsage,
   };
 }

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { CharacterCount, refuseOverLimit } from "@/components/ui/character-count";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 
 import { limitInputValues, limitsChangeBody, storedLimitsKey, type LimitInput } from "./limitsChange";
@@ -286,6 +287,113 @@ export function AdminBillingControls({
           The trial runs to the end of that day, UTC. Both trial controls end any exemption.
         </p>
       </div>
+      <p role="status" className="text-sm text-muted-foreground empty:sr-only">{message}</p>
+    </div>
+  );
+}
+
+/** R85-S item 4: the typed name must be the platform's, ignoring case and outer spaces. */
+export function disconnectConfirmed(typed: string, label: string): boolean {
+  return typed.trim().toLowerCase() === label.toLowerCase();
+}
+
+/**
+ * R85-S item 4: disconnect one platform for the workspace, as its owner's
+ * Disconnect does, to honour a deletion request from the person who connected
+ * it (often a client through a connect link, with no account to sign in to).
+ * The operator types the platform's name to confirm. Recorded; the owners are emailed.
+ */
+export function AdminDisconnectControls({
+  workspaceId,
+  platforms,
+}: {
+  workspaceId: string;
+  platforms: { value: string; label: string }[];
+}) {
+  const router = useRouter();
+  const [platform, setPlatform] = useState(platforms[0]?.value ?? "");
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const chosen = platforms.find((p) => p.value === platform) ?? platforms[0];
+
+  async function disconnect() {
+    if (!chosen) return;
+    if (!disconnectConfirmed(typed, chosen.label)) {
+      setMessage(`Type ${chosen.label} to confirm.`);
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    const result = await post(`/api/admin/workspaces/${encodeURIComponent(workspaceId)}/disconnect`, {
+      platform: chosen.value,
+    });
+    setBusy(false);
+    if (!result.ok) {
+      setMessage(result.error ?? null);
+      return;
+    }
+    setMessage(
+      result.changed
+        ? `${chosen.label} disconnected. Its tokens and numbers are deleted, and the owners are emailed.`
+        : `${chosen.label} was not connected. Nothing changed.`,
+    );
+    setTyped("");
+    router.refresh();
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">
+        For a deletion request from the person who connected the account. This does what the owner&apos;s Disconnect
+        does: it deletes the tokens and the numbers read from that platform. Check the request came from that
+        account&apos;s holder first.
+      </p>
+      {platforms.length === 0 ? (
+        <p className="text-sm text-foreground">Nothing is connected.</p>
+      ) : (
+        <>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="disconnect-platform">Platform</Label>
+            <Select
+              id="disconnect-platform"
+              value={chosen?.value}
+              onChange={(event) => {
+                setPlatform(event.target.value);
+                setTyped("");
+              }}
+              disabled={busy}
+            >
+              {platforms.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="disconnect-confirm">Type {chosen?.label} to confirm</Label>
+            <Input
+              id="disconnect-confirm"
+              value={typed}
+              autoComplete="off"
+              onChange={(event) => setTyped(event.target.value)}
+              disabled={busy}
+            />
+          </div>
+          <div>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={disconnect}
+              loading={busy}
+              disabled={!chosen || !disconnectConfirmed(typed, chosen.label)}
+            >
+              Disconnect {chosen?.label}
+            </Button>
+          </div>
+        </>
+      )}
       <p role="status" className="text-sm text-muted-foreground empty:sr-only">{message}</p>
     </div>
   );

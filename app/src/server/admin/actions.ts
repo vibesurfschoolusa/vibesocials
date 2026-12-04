@@ -1,17 +1,19 @@
-import type { Prisma } from "@prisma/client";
+import { Platform, type Prisma } from "@prisma/client";
 
 import { MAX_TRIAL_DAYS } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import type { Operator } from "@/lib/operator";
 import { utcDateLabel } from "@/lib/usageLimits";
 import { trialEmailClaimsWhere } from "@/server/billing/reminders";
+import { disconnectDeletes } from "@/server/connections/disconnectDeletes";
 
 /**
  * What the operator can change on /admin (2026-11-10): a workspace's limit
- * overrides, pause / resume, and (21a) exempting it or starting its trial. Each change and its AdminAction record are
+ * overrides, pause / resume, (21a) exempting it or starting its trial, and
+ * (R85-S) disconnecting a platform. Each change and its AdminAction record are
  * written in one transaction that first takes the Workspace row lock, so two
  * operators (or two clicks) cannot both see "not paused" and both record a
- * pause. Nothing here deletes anything.
+ * pause. Only the disconnect deletes anything: what the owner's Disconnect does.
  */
 
 export const LIMIT_FIELDS = [
@@ -86,6 +88,16 @@ export function validatePauseBody(body: unknown): { ok: true; reason: string } |
     return { ok: false, error: `Keep the reason to ${PAUSE_REASON_MAX_LENGTH} characters.` };
   }
   return { ok: true, reason };
+}
+
+const PLATFORMS = new Set<string>(Object.values(Platform));
+
+/** The disconnect body: `{ platform }`, one of the app's platforms. */
+export function validateDisconnectBody(body: unknown): { ok: true; platform: Platform } | Invalid {
+  if (!isPlainObject(body) || typeof body.platform !== "string" || !PLATFORMS.has(body.platform)) {
+    return { ok: false, error: "Choose a platform to disconnect." };
+  }
+  return { ok: true, platform: body.platform as Platform };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -169,7 +181,7 @@ function record(
   tx: Prisma.TransactionClient,
   operator: Operator,
   row: LockedRow,
-  action: "limits" | "pause" | "resume" | "exempt" | "trial",
+  action: "limits" | "pause" | "resume" | "exempt" | "trial" | "disconnect",
   detail: { old: Prisma.InputJsonObject; new: Prisma.InputJsonObject },
 ) {
   return tx.adminAction.create({
@@ -325,5 +337,33 @@ export async function endTrialNow(args: { operator: Operator; workspaceId: strin
       new: { billingExempt: false, trialEndsAt: args.now.toISOString() },
     });
     return { status: "changed" as const };
+  });
+}
+
+/**
+ * R85-S item 4: disconnect a platform for the workspace, deleting what the
+ * owner's Disconnect deletes (the connection with its tokens, the numbers read
+ * through it, an unfinished account choice), so the operator can honour a
+ * deletion request from the person who connected it, who may have no account.
+ * Recorded with the deletes; nothing there to delete records nothing.
+ */
+export async function disconnectWorkspacePlatform(args: {
+  operator: Operator;
+  workspaceId: string;
+  platform: Platform;
+}): Promise<PauseChangeResult> {
+  return withLockedWorkspace(args.workspaceId, async (tx, row) => {
+    const { count } = await tx.socialConnection.deleteMany({ where: { workspaceId: row.id, platform: args.platform } });
+    // One at a time, as the owner's route runs them in its transaction.
+    const removed: number[] = [];
+    for (const remove of disconnectDeletes(tx, row.id, args.platform)) removed.push((await remove).count);
+    const pendingCount = removed[1];
+    if (count === 0 && pendingCount === 0) return { status: "unchanged" as const };
+
+    const action = await record(tx, args.operator, row, "disconnect", {
+      old: { platform: args.platform, connected: count > 0 },
+      new: { platform: args.platform, connected: false },
+    });
+    return { status: "changed" as const, actionId: action.id, workspaceName: row.name };
   });
 }

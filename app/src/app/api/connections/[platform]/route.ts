@@ -8,6 +8,7 @@ import { platformLabel } from "@/lib/platforms";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 import { Platform, type Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
+import { disconnectDeletes } from "@/server/connections/disconnectDeletes";
 
 interface PlatformRouteContext {
   params: Promise<{ platform: string }> | { platform: string };
@@ -128,22 +129,8 @@ export async function DELETE(request: NextRequest, context: PlatformRouteContext
   const platform = platformParam as Platform;
 
   try {
-    // Disconnecting deletes the numbers read through the connection, in the
-    // same transaction (YouTube API Services policy 2026-11-09, and F3 for
-    // every platform): the workspace's post numbers for the platform (one
-    // connection per platform per workspace, so they are this connection's)
-    // and, for Google Business Profile, the listing's daily numbers, which
-    // are only ever read through the workspace's one GBP connection.
-    const numbers = (db: Prisma.TransactionClient | typeof prisma) => [
-      db.postMetric.deleteMany({ where: { workspaceId: workspace.id, platform } }),
-      // R31 security-billing L1: an unfinished account choice holds sealed
-      // tokens for every account it offered, so it goes too (privacy page:
-      // platform tokens are deleted on disconnect).
-      db.pendingConnection.deleteMany({ where: { workspaceId: workspace.id, platform } }),
-      ...(platform === Platform.google_business_profile
-        ? [db.locationMetricDaily.deleteMany({ where: { workspaceId: workspace.id } })]
-        : []),
-    ];
+    // The numbers and unfinished choices go with the connection (disconnectDeletes).
+    const numbers = (db: Prisma.TransactionClient | typeof prisma) => disconnectDeletes(db, workspace.id, platform);
 
     if (connectionId === null) {
       const [result] = await prisma.$transaction([

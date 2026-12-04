@@ -8,11 +8,14 @@ import { utcDateLabel } from "@/lib/usageLimits";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** With billing off the plan states are not enforced; both admin pages say so (R85-S item 5). */
+export const BILLING_OFF_NOTE = "Billing is off. Nothing is enforced.";
+
 export function adminBillingLines(
   billing: BillingFields & { enabled: boolean },
   now: Date,
 ): { enforcement: string; state: string } {
-  const enforcement = billing.enabled ? "Billing is on. This state is enforced." : "Billing is off. Nothing is enforced.";
+  const enforcement = billing.enabled ? "Billing is on. This state is enforced." : BILLING_OFF_NOTE;
   return { enforcement, state: stateSentence(billing, now) };
 }
 

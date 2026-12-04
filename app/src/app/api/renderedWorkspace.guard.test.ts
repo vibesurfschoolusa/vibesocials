@@ -25,7 +25,7 @@ export const WORKSPACE_CHECK_EXCEPTIONS: Record<string, string> = {
   "[...path]/route.ts": "the catch-all answers every method with the same 404",
   // Lead review: named one by one, so a new route under admin/ or auth/ must be judged.
   ...Object.fromEntries(
-    ["end-trial", "exempt", "limits", "pause", "resume", "trial"].map((action) => [
+    ["disconnect", "end-trial", "exempt", "limits", "pause", "resume", "trial"].map((action) => [
       `admin/workspaces/[id]/${action}/route.ts`,
       "an operator route: it acts on the workspace named in the URL, behind the operator gate",
     ]),
