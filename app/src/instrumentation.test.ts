@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { initMock, captureRequestErrorMock, installConsoleCutMock } = vi.hoisted(() => ({
+const { initMock, captureRequestErrorMock, installConsoleCutMock, notifyOperatorMock } = vi.hoisted(() => ({
   initMock: vi.fn(),
   captureRequestErrorMock: vi.fn(),
   installConsoleCutMock: vi.fn(),
+  notifyOperatorMock: vi.fn(),
 }));
+vi.mock("./server/notifications/operatorNotice", () => ({ notifyOperator: notifyOperatorMock }));
 vi.mock("./lib/consoleCut", () => ({ installConsoleCut: installConsoleCutMock }));
 vi.mock("@sentry/nextjs", () => ({
   init: initMock,
@@ -12,7 +14,7 @@ vi.mock("@sentry/nextjs", () => ({
   captureRouterTransitionStart: vi.fn(),
 }));
 
-import { register } from "./instrumentation";
+import { onRequestError, register } from "./instrumentation";
 import { SENTRY_DATA_COLLECTION, redactForSentry } from "./lib/sentryRedaction";
 
 // 2026-11-02 scale audit (jobs B3): the server/edge init redacts the URL of every
@@ -232,5 +234,60 @@ describe("one Sentry rule on both inits", () => {
       expect(options[hook]).toBe(fresh);
     }
     expect(options).not.toHaveProperty("sendDefaultPii");
+  });
+});
+
+// R82-OP: a server error tells the operator, with or without Sentry: the route
+// path, the method and the error's name and message cut to 200 characters,
+// never the request's headers or body.
+describe("onRequestError tells the operator", () => {
+  const CONTEXT = { routerKind: "App Router", routePath: "/reports", routeType: "render", renderSource: "react-server-components" } as const;
+
+  beforeEach(() => {
+    notifyOperatorMock.mockReset();
+    notifyOperatorMock.mockResolvedValue(true);
+    captureRequestErrorMock.mockReset();
+    vi.stubEnv("NEXT_RUNTIME", "nodejs");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("notifies with the path, the method and a cut message, and no headers", async () => {
+    vi.stubEnv("SENTRY_DSN", "");
+    vi.stubEnv("NEXT_PUBLIC_SENTRY_DSN", "");
+    const error = new TypeError(`Cannot read properties of undefined ${"y".repeat(400)}`);
+
+    await onRequestError(
+      error,
+      { path: "/reports?month=2026-11", method: "GET", headers: { cookie: "session=SECRET-COOKIE" } },
+      CONTEXT,
+    );
+
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, subject, lines] = notifyOperatorMock.mock.calls[0] as [string, string, string[]];
+    expect(kind).toBe("server-error");
+    const text = [subject, ...lines].join(" | ");
+    expect(text).toContain("GET /reports");
+    expect(text).not.toContain("month=2026-11");
+    expect(text).toContain("TypeError");
+    expect(text).not.toContain("SECRET-COOKIE");
+    const message = lines.find((line) => line.includes("Cannot read"))!;
+    expect(message.length).toBeLessThanOrEqual(220);
+    expect(captureRequestErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("still hands the error to Sentry when a DSN is set", async () => {
+    vi.stubEnv("SENTRY_DSN", "https://key@sentry.example/1");
+    await onRequestError(new Error("x"), { path: "/queue", method: "POST", headers: {} }, CONTEXT);
+    expect(captureRequestErrorMock).toHaveBeenCalledTimes(1);
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never throws when the notice does", async () => {
+    vi.stubEnv("SENTRY_DSN", "");
+    notifyOperatorMock.mockRejectedValue(new Error("down"));
+    await expect(onRequestError(new Error("x"), { path: "/queue", method: "GET", headers: {} }, CONTEXT)).resolves.toBeUndefined();
   });
 });

@@ -61,9 +61,35 @@ export async function register(): Promise<void> {
  *  Actions, and proxy/middleware errors — see
  *  https://nextjs.org/docs/app/api-reference/file-conventions/instrumentation#onrequesterror */
 export const onRequestError: Instrumentation.onRequestError = async (error, request, context) => {
+  await tellOperator(error, request);
   if (!resolveDsn()) {
     return;
   }
   const Sentry = await import("@sentry/nextjs");
   Sentry.captureRequestError(error, request, context);
 };
+
+/**
+ * R82-OP: Sentry has no DSN in production, so a crashing page (/reports, 15-16
+ * Nov, 19 hours) reached nobody. The operator is emailed (at most hourly): the
+ * method, the path without its query, and the error's name and message cut to
+ * 200 characters. Never the headers or the body. Node only: the notice sends
+ * through Resend. Never throws.
+ */
+async function tellOperator(error: unknown, request: { path: string; method: string }): Promise<void> {
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  try {
+    const { notifyOperator } = await import("@/server/notifications/operatorNotice");
+    const { truncateGraphemes } = await import("@/lib/truncate");
+    const path = request.path.split(/[?#]/, 1)[0];
+    const name = error instanceof Error ? error.name : "Error";
+    const message = error instanceof Error ? error.message : String(error);
+    await notifyOperator("server-error", `A server error on ${request.method} ${path}`, [
+      `Route: ${request.method} ${path}`,
+      `Error: ${truncateGraphemes(`${name}: ${message}`, 200)}`,
+      "Open the Vercel logs for this route around this time.",
+    ]);
+  } catch {
+    // The notice is best-effort; the error itself is already in the Vercel log.
+  }
+}
