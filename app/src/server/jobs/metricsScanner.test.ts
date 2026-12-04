@@ -87,6 +87,8 @@ describe("selectYouTubeMetricEligibleResults", () => {
     // personal-workspace bridge.
     expect(arg.select).toMatchObject({
       id: true,
+      // R77-Y: when the result finished, to count the older videos a run read.
+      updatedAt: true,
       externalPostId: true,
       socialConnectionId: true,
       postJob: { select: { userId: true, workspaceId: true } },
@@ -123,6 +125,32 @@ describe("selectYouTubeMetricEligibleResults", () => {
     it("a video finished one day past the cap is not selected", async () => {
       const finished = new Date(NOW.getTime() - SOCIAL_METRICS_MAX_AGE_MS - DAY);
       expect(finished.getTime() >= (await cutoff()).getTime()).toBe(false);
+    });
+
+    it("marks each selected video older than the cap or not, so a run can count the older ones it read", async () => {
+      findManyMock.mockResolvedValue([
+        {
+          id: "old",
+          updatedAt: new Date(NOW.getTime() - SOCIAL_METRICS_MAX_AGE_MS - DAY),
+          externalPostId: "v-old",
+          socialConnectionId: "c",
+          postJob: { userId: "u", workspaceId: "w" },
+        },
+        {
+          id: "new",
+          updatedAt: new Date(NOW.getTime() - DAY),
+          externalPostId: "v-new",
+          socialConnectionId: "c",
+          postJob: { userId: "u", workspaceId: "w" },
+        },
+      ]);
+
+      const rows = await selectYouTubeMetricEligibleResults(undefined, NOW, { includeOlder: true });
+
+      expect(rows.map((r) => [r.resultId, r.older])).toEqual([
+        ["old", true],
+        ["new", false],
+      ]);
     });
 
     it("a video finished just inside the cap is selected", async () => {
@@ -167,8 +195,8 @@ describe("selectYouTubeMetricEligibleResults", () => {
     const result = await selectYouTubeMetricEligibleResults(undefined, NOW);
 
     expect(result).toEqual([
-      { resultId: "r1", userId: "user-1", workspaceId: "ws-1", platform: "youtube", externalPostId: "vidA", socialConnectionId: "conn-1" },
-      { resultId: "r2", userId: "user-2", workspaceId: "ws-2", platform: "youtube", externalPostId: "vidB", socialConnectionId: "conn-2" },
+      { resultId: "r1", userId: "user-1", workspaceId: "ws-1", platform: "youtube", externalPostId: "vidA", socialConnectionId: "conn-1", older: false },
+      { resultId: "r2", userId: "user-2", workspaceId: "ws-2", platform: "youtube", externalPostId: "vidB", socialConnectionId: "conn-2", older: false },
     ]);
   });
 
@@ -181,7 +209,7 @@ describe("selectYouTubeMetricEligibleResults", () => {
     const result = await selectYouTubeMetricEligibleResults(undefined, NOW);
 
     expect(result).toEqual([
-      { resultId: "r2", userId: "user-1", workspaceId: "ws-1", platform: "youtube", externalPostId: "vidB", socialConnectionId: "conn-1" },
+      { resultId: "r2", userId: "user-1", workspaceId: "ws-1", platform: "youtube", externalPostId: "vidB", socialConnectionId: "conn-1", older: false },
     ]);
   });
 
@@ -204,7 +232,18 @@ describe("isDailyFullMetricsRun (R77-Y): from the run's scheduled time, not the 
 
   it("is a fixed UTC hour with no other daily job on it", () => {
     // Other daily crons (inngest-functions.ts): 04:45, 09:30, 10:45, 12:00, 13:00, 15:00, 16:00.
-    expect(METRICS_DAILY_FULL_HOUR_UTC).toBe(6);
+    expect(METRICS_DAILY_FULL_HOUR_UTC).toBe(8);
+  });
+
+  it("is at or after YouTube's quota reset (midnight Pacific) in both PST and PDT", () => {
+    const pacific = (iso: string) =>
+      new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hourCycle: "h23" }).format(
+        new Date(iso),
+      );
+    // PST (UTC-8): the reset is 08:00 UTC, so the run starts at it.
+    expect(Number(pacific(`2026-01-15T${hh}:00:00.000Z`))).toBe(0);
+    // PDT (UTC-7): the reset is 07:00 UTC, so the run is an hour after it.
+    expect(Number(pacific(`2026-07-15T${hh}:00:00.000Z`))).toBe(1);
   });
 
   it("the run scheduled for the hour is the daily run", () => {
@@ -258,6 +297,7 @@ describe("a year of one video a day from 20 workspaces: every number refreshed i
           .slice(0, args.take)
           .map((r) => ({
             id: r.id,
+            updatedAt: r.updatedAt,
             externalPostId: `v-${r.id}`,
             socialConnectionId: `c-${r.ws}`,
             postJob: { userId: "u", workspaceId: r.ws },
@@ -326,7 +366,7 @@ describe("a year of one video a day from 20 workspaces: every number refreshed i
   });
 
   it("a retried page right after a page stamped reads none of the same videos again", async () => {
-    const now = new Date("2026-12-04T06:00:00.000Z");
+    const now = new Date(`2026-12-04T${String(METRICS_DAILY_FULL_HOUR_UTC).padStart(2, "0")}:00:00.000Z`);
     const rows: Row[] = Array.from({ length: 150 }, (_, i) => ({
       id: `r${i}`,
       updatedAt: new Date(now.getTime() - 100 * DAY),

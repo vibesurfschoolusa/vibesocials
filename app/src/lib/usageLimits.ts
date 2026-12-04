@@ -388,7 +388,7 @@ export function usageResetText(kind: UsageLimitKind, resetsAt: Date | null): str
  *   hourly (24 x 3 = 72), YouTube numbers hourly (24 x 2 = 48; R77-Y: a
  *   run costs 2 + floor(N / 200) executions, at most 11. N is the successful
  *   YouTube videos finished in the last 60 days for the 23 hourly runs, and
- *   all of them for the one daily run at 06:00 UTC that keeps older numbers
+ *   all of them for the one daily run at 08:00 UTC that keeps older numbers
  *   inside YouTube's 30 days: a day is 23 x (2 + floor(recent / 200)) +
  *   (2 + min(9, floor(all / 200))), so 48 up to 199 videos and 195 for 1,200
  *   recent out of 7,300), the

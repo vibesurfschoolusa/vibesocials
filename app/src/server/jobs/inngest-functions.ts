@@ -2175,8 +2175,18 @@ export const youtubePostMetricsSync = inngest.createFunction(
   async ({ event, step }) => {
     // R77-Y: one run a day also reads videos past the 60-day cap. Decided from
     // the cron event's time and passed into every page, so a late, replayed or
-    // retried run reads the same set.
-    const includeOlder = isDailyFullMetricsRun(event.ts);
+    // retried run reads the same set. Without a usable event time, from the
+    // run's start, taken once in a step so a replay sees the same instant
+    // (never silently hourly forever).
+    let scheduledAt = event.ts;
+    if (scheduledAt === undefined || !Number.isFinite(scheduledAt)) {
+      scheduledAt = await step.run("metrics-run-started-at", () => Date.now());
+      logger.warn("[Inngest] YouTube metrics sync: no event time; deciding the daily run from the run's start", {
+        startedAt: new Date(scheduledAt).toISOString(),
+      });
+    }
+    const includeOlder = isDailyFullMetricsRun(scheduledAt);
+    let older = 0;
     let unitsLeft = METRICS_UNITS_PER_RUN;
     let pages = 0;
     let attempted = 0;
@@ -2198,6 +2208,8 @@ export const youtubePostMetricsSync = inngest.createFunction(
       errors += page.errors;
       unitsUsed += page.unitsUsed;
       unitsLeft -= page.unitsUsed;
+      // A step output stored before R77-Y has no `older`.
+      older += page.older ?? 0;
 
       if (page.stop) {
         stopped = true;
@@ -2209,7 +2221,7 @@ export const youtubePostMetricsSync = inngest.createFunction(
       if (page.attempted < METRICS_PAGE_SIZE || unitsLeft <= 0) break;
     }
 
-    const summary = { pages, attempted, updated, notFound, errors, unitsUsed, stopped };
+    const summary = { pages, attempted, updated, notFound, errors, unitsUsed, stopped, includeOlder, older };
     logger.info("[Inngest] YouTube metrics sync complete", summary);
     return summary;
   },

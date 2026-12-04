@@ -1315,6 +1315,8 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
     errors: number;
     unitsUsed: number;
     stopped: boolean;
+    includeOlder: boolean;
+    older: number;
   };
   const page = (over: Partial<SyncPage> = {}): SyncPage => ({
     attempted: 200,
@@ -1323,9 +1325,16 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
     errors: 5,
     unitsUsed: 4,
     stop: false,
+    older: 0,
     ...over,
   });
+  // An ordinary hourly tick (R77-Y: the event's time decides the daily run).
   const run = (step: FakeStep = fakeStep()) =>
+    handlerOf<Summary>(youtubePostMetricsSync)({
+      event: { name: "inngest/scheduled.timer", data: {}, ts: Date.parse("2026-12-04T03:00:00.000Z") },
+      step,
+    });
+  const runNoTs = (step: FakeStep = fakeStep()) =>
     handlerOf<Summary>(youtubePostMetricsSync)({
       event: { name: "inngest/scheduled.timer", data: {} },
       step,
@@ -1363,6 +1372,8 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
       errors: 10,
       unitsUsed: 10,
       stopped: false,
+      includeOlder: false,
+      older: 0,
     });
   });
 
@@ -1457,6 +1468,77 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
     }
   });
 
+  it("the summary and its log line say whether it was the daily run and how many older videos it read", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    syncPageMock.mockResolvedValueOnce(page({ older: 150 })).mockResolvedValue(pageOf(3));
+
+    const summary = await runAt(`2026-12-04T${dailyHour}:00:00.000Z`);
+
+    expect(summary).toMatchObject({ includeOlder: true, older: 150, pages: 2 });
+    const logged = JSON.stringify(info.mock.calls);
+    expect(logged).toContain("includeOlder");
+    expect(logged).toContain("older");
+  });
+
+  it("an event without a timestamp decides from the run's start, captured once in a step, and warns", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(`2026-12-04T${dailyHour}:00:05.000Z`));
+      syncPageMock.mockResolvedValue(pageOf(0));
+      const step = fakeStep();
+
+      const summary = await runNoTs(step);
+
+      expect(step.order[0]).toBe("run:metrics-run-started-at");
+      expect(summary.includeOlder).toBe(true);
+      expect(JSON.stringify(warn.mock.calls)).toContain("no event time");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an event with a timestamp uses it and takes no extra step", async () => {
+    syncPageMock.mockResolvedValue(pageOf(0));
+    const step = fakeStep();
+
+    await runAt(`2026-12-04T${otherHour}:00:00.000Z`, step);
+
+    expect(step.order).toEqual(["run:sync-page-0"]);
+  });
+
+  it("a replay of a run without a timestamp makes the same decision, whatever the clock says then", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const outputs: Record<string, unknown> = {};
+    const memoStep = () => {
+      const step = fakeStep();
+      step.run.mockImplementation(async (id: string, cb: () => unknown) => {
+        step.order.push(`run:${id}`);
+        if (id in outputs) return outputs[id];
+        const out = JSON.parse(JSON.stringify(await cb()));
+        outputs[id] = out;
+        return out;
+      });
+      return step;
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(`2026-12-04T${dailyHour}:59:30.000Z`));
+      syncPageMock.mockRejectedValueOnce(new Error("page 0 crashed"));
+      await expect(runNoTs(memoStep())).rejects.toThrow("page 0 crashed");
+
+      // The retry comes after the hour has turned.
+      vi.setSystemTime(new Date(`2026-12-04T${otherHour}:01:00.000Z`));
+      syncPageMock.mockResolvedValue(pageOf(0));
+      const summary = await runNoTs(memoStep());
+
+      expect(summary.includeOlder).toBe(true);
+      expect(syncPageMock.mock.calls.map((call) => call[0].includeOlder)).toEqual([true, true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a replay after a step failed reuses the finished pages: none is read twice", async () => {
     const outputs: Record<string, unknown> = {};
     // Inngest's memoization: a finished step returns its stored output.
@@ -1528,6 +1610,7 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
       "attempted",
       "errors",
       "notFound",
+      "older",
       "stop",
       "unitsUsed",
       "updated",

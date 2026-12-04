@@ -53,6 +53,8 @@ export interface MetricsPageResult {
   unitsUsed: number;
   /** YouTube refused a call for quota or rate: no further call this run would succeed. */
   stop: boolean;
+  /** R77-Y: of `attempted`, the videos past the 60-day cap (the daily run reads them). */
+  older: number;
 }
 
 interface ResolvedConnection {
@@ -160,6 +162,7 @@ export async function syncYouTubeMetricsPage(opts: {
     errors: 0,
     unitsUsed: 0,
     stop: false,
+    older: 0,
   };
   if (opts.unitsLeft <= 0) {
     return result;
@@ -319,5 +322,7 @@ export async function syncYouTubeMetricsPage(opts: {
       WHERE "id" = ANY(${attemptedIds}::text[])`;
   }
   result.attempted = attemptedIds.length;
+  const attemptedSet = new Set(attemptedIds);
+  result.older = eligible.filter((item) => item.older && attemptedSet.has(item.resultId)).length;
   return result;
 }
