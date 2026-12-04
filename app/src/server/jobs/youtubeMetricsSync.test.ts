@@ -14,7 +14,13 @@ const {
   executeRawMock,
   refreshConnectionTokenMock,
   refreshGoogleTokenMock,
+  connectionFindManyMock,
+  connectionUpdateManyMock,
+  connectionUpdateMock,
 } = vi.hoisted(() => ({
+  connectionFindManyMock: vi.fn(),
+  connectionUpdateManyMock: vi.fn(),
+  connectionUpdateMock: vi.fn(),
   selectMock: vi.fn(),
   fetchBatchMock: vi.fn(),
   findUniqueMock: vi.fn(),
@@ -27,7 +33,12 @@ const {
 
 vi.mock("@/lib/db", () => ({
   prisma: {
-    socialConnection: { findUnique: findUniqueMock },
+    socialConnection: {
+      findUnique: findUniqueMock,
+      findMany: connectionFindManyMock,
+      updateMany: connectionUpdateManyMock,
+      update: connectionUpdateMock,
+    },
     postMetric: { upsert: upsertMock },
     postJobResult: { updateMany: updateManyMock },
     $executeRaw: executeRawMock,
@@ -53,7 +64,11 @@ vi.mock("@/server/platforms/googleTokens", async (importOriginal) => ({
 }));
 
 import { METRICS_PAGE_SIZE } from "@/server/jobs/metricsScanner";
-import { METRICS_PAGE_BUDGET_MS, syncYouTubeMetricsPage } from "@/server/jobs/youtubeMetricsSync";
+import {
+  METRICS_PAGE_BUDGET_MS,
+  refreshYouTubeChannelTitles,
+  syncYouTubeMetricsPage,
+} from "@/server/jobs/youtubeMetricsSync";
 
 const NOW = new Date("2026-11-02T13:00:00.000Z");
 const FUTURE = new Date("2099-01-01T00:00:00.000Z");
@@ -128,6 +143,9 @@ beforeEach(() => {
     executeRawMock,
     refreshConnectionTokenMock,
     refreshGoogleTokenMock,
+    connectionFindManyMock,
+    connectionUpdateManyMock,
+    connectionUpdateMock,
   ]) {
     mock.mockReset();
   }
@@ -583,5 +601,122 @@ describe("syncYouTubeMetricsPage — only the current connection's results", () 
     expect(fetchBatchMock).not.toHaveBeenCalled();
     expect(upsertMock).not.toHaveBeenCalled();
     expect(page).toMatchObject({ attempted: 1, updated: 0, errors: 1 });
+  });
+});
+
+// R85: the daily run reads each connected channel's title again (channels.list
+// mine=true, 1 quota unit), so the stored title is never more than a day old.
+describe("refreshYouTubeChannelTitles", () => {
+  const UPDATED_AT = new Date("2026-12-01T00:00:00.000Z");
+  /** A usable connection per workspace whose stored title is `stored`. */
+  function storedTitles(stored: Record<string, string>) {
+    connectionFindManyMock.mockResolvedValue(Object.keys(stored).map((workspaceId) => ({ workspaceId })));
+    findUniqueMock.mockImplementation(async ({ where }: { where: { workspaceId_platform?: { workspaceId: string }; id?: string } }) => {
+      const ws = where.workspaceId_platform?.workspaceId ?? String(where.id).replace(/^conn-/, "");
+      return {
+        id: `conn-${ws}`,
+        workspaceId: ws,
+        userId: `connector-${ws}`,
+        platform: "youtube",
+        accessToken: `token-${ws}`,
+        refreshToken: `refresh-${ws}`,
+        expiresAt: FUTURE,
+        needsReconnect: false,
+        accountIdentifier: stored[ws],
+        metadata: { channelId: `UC-${ws}`, channelTitle: stored[ws] },
+        updatedAt: UPDATED_AT,
+      };
+    });
+  }
+  const channel = (ws: string, title: string) =>
+    new Response(JSON.stringify({ items: [{ id: `UC-${ws}`, snippet: { title } }] }), { status: 200 });
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+    connectionUpdateManyMock.mockResolvedValue({ count: 1 });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("writes a changed title, with one channels.list call of 1 unit", async () => {
+    storedTitles({ a: "Old name" });
+    fetchMock.mockResolvedValue(channel("a", "New name"));
+
+    const result = await refreshYouTubeChannelTitles({ unitsLeft: 10 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true");
+    expect((init as RequestInit).headers).toMatchObject({ Authorization: "Bearer token-a" });
+    expect(connectionUpdateManyMock).toHaveBeenCalledWith({
+      where: { id: "conn-a", platform: "youtube", updatedAt: UPDATED_AT },
+      data: { accountIdentifier: "New name", metadata: { channelId: "UC-a", channelTitle: "New name" } },
+    });
+    expect(result).toEqual({ connections: 1, updated: 1, failed: 0, unitsUsed: 1, stop: false });
+  });
+
+  it("writes nothing when the title is the same", async () => {
+    storedTitles({ a: "Same" });
+    fetchMock.mockResolvedValue(channel("a", "Same"));
+
+    const result = await refreshYouTubeChannelTitles({ unitsLeft: 10 });
+
+    expect(connectionUpdateManyMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ updated: 0, failed: 0, unitsUsed: 1 });
+  });
+
+  it("a failed call leaves the old title, flags nothing and is not an error for the run", async () => {
+    storedTitles({ a: "Old name", b: "Other" });
+    fetchMock
+      .mockResolvedValueOnce(new Response("{}", { status: 401 }))
+      .mockRejectedValueOnce(new Error("socket hang up"));
+
+    const result = await refreshYouTubeChannelTitles({ unitsLeft: 10 });
+
+    expect(connectionUpdateManyMock).not.toHaveBeenCalled();
+    expect(connectionUpdateMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ connections: 2, updated: 0, failed: 2, unitsUsed: 2, stop: false });
+  });
+
+  it("an answer for another channel leaves the title", async () => {
+    storedTitles({ a: "Old name" });
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ items: [{ id: "UC-other", snippet: { title: "X" } }] })));
+
+    const result = await refreshYouTubeChannelTitles({ unitsLeft: 10 });
+
+    expect(connectionUpdateManyMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ updated: 0, failed: 1 });
+  });
+
+  it("stops at the units left, and at YouTube's quota refusal", async () => {
+    storedTitles({ a: "A", b: "B", c: "C" });
+    fetchMock.mockImplementation(async () => channel("a", "A"));
+    expect(await refreshYouTubeChannelTitles({ unitsLeft: 2 })).toMatchObject({ unitsUsed: 2 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ error: { errors: [{ reason: "quotaExceeded" }] } }), { status: 403 }),
+    );
+    const refused = await refreshYouTubeChannelTitles({ unitsLeft: 10 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(refused).toMatchObject({ unitsUsed: 1, stop: true });
+  });
+
+  it("with no units left, reads nothing", async () => {
+    storedTitles({ a: "A" });
+    expect(await refreshYouTubeChannelTitles({ unitsLeft: 0 })).toEqual({
+      connections: 0,
+      updated: 0,
+      failed: 0,
+      unitsUsed: 0,
+      stop: false,
+    });
+    expect(connectionFindManyMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
