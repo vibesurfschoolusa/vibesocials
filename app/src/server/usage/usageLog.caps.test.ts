@@ -30,8 +30,12 @@ const store = vi.hoisted(() => ({
 const sendEmailMock = vi.hoisted(() => vi.fn());
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
 // R82-OP: the operator's in-memory notice is its own suite (operatorNotice.test.ts).
-const notifyOperatorMock = vi.hoisted(() => vi.fn());
-vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
+// notifyOperatorMock is the after-response send; the awaited one would hold a customer's Post now.
+const { notifyOperatorMock, notifyAwaitedMock } = vi.hoisted(() => ({ notifyOperatorMock: vi.fn(), notifyAwaitedMock: vi.fn() }));
+vi.mock("@/server/notifications/operatorNotice", () => ({
+  notifyOperator: notifyAwaitedMock,
+  notifyOperatorAfterResponse: notifyOperatorMock,
+}));
 
 function comparable(value: unknown): unknown {
   return value instanceof Date ? value.getTime() : value;
@@ -461,6 +465,7 @@ describe("the operator hears of the day's first pool refusal", () => {
 
     await expect(due("ws-customer", "c-4")).resolves.toBe(FULL_AT_SEND);
     expect(poolNotices()).toHaveLength(1);
+    expect(notifyAwaitedMock).not.toHaveBeenCalled();
     const text = (poolNotices()[0][2] as string[]).join(" | ");
     expect(text).toContain("ws-customer");
     expect(text).toContain("23 of 20");

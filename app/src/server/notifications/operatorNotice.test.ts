@@ -7,6 +7,12 @@ const { sendEmailMock, loggerErrorMock, store } = vi.hoisted(() => ({
   store: { mode: "up" as "up" | "down" | "slow", claimed: new Set<string>() },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
+// after(): a request scope collects the task; outside one, Next's after() throws.
+const { afterMock } = vi.hoisted(() => ({ afterMock: vi.fn() }));
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: afterMock,
+}));
 vi.mock("@/server/notifications/onceADay", () => ({
   sendOncePer: async (window: { key: string }, send: (started: () => void) => Promise<boolean>) => {
     if (store.mode === "down") return "failed";
@@ -26,8 +32,10 @@ import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import {
   OPERATOR_LINES_MAX,
   OPERATOR_NOTICE_CLAIM_BOUND_MS,
+  OPERATOR_NOTICE_QUICK_BOUND_MS,
   OPERATOR_NOTICE_SEND_BOUND_MS,
   notifyOperator,
+  notifyOperatorAfterResponse,
   operatorNoticeRecentlySent,
   resetOperatorNoticesForTest,
   scrubOperatorLine,
@@ -211,4 +219,88 @@ describe("notifyOperator across instances", () => {
     expect(waited).toBeLessThan(OPERATOR_NOTICE_SEND_BOUND_MS);
     expect(sendEmailMock).toHaveBeenCalledTimes(1);
   }, 8_000);
+});
+
+// Fix round 2, item 2a: in a request the notice goes after the response and
+// the caller does not wait for it; with no request it is awaited.
+describe("notifyOperatorAfterResponse", () => {
+  beforeEach(() => {
+    resetOperatorNoticesForTest();
+    store.mode = "up";
+    store.claimed.clear();
+    sendEmailMock.mockReset();
+    sendEmailMock.mockResolvedValue(true);
+    afterMock.mockReset();
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("inside a request scope: hands the send to after() and returns without sending", async () => {
+    const tasks: Array<() => Promise<unknown>> = [];
+    afterMock.mockImplementation((task: () => Promise<unknown>) => tasks.push(task));
+
+    await notifyOperatorAfterResponse("ai-provider", "The AI provider refused Vibe Socials (401)", ["Route: /api/posts/auto-caption"]);
+
+    expect(afterMock).toHaveBeenCalledTimes(1);
+    expect(sendEmailMock).not.toHaveBeenCalled();
+    await tasks[0]();
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("outside a request scope (after() throws): sends before it returns", async () => {
+    afterMock.mockImplementation(() => {
+      throw new Error("`after` was called outside a request scope.");
+    });
+
+    await notifyOperatorAfterResponse("ai-provider", "The AI provider refused Vibe Socials (401)", ["Route: /api/posts/auto-caption"]);
+
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Fix round 2, item 3: a stored file's address ends in the customer's file name.
+describe("scrubOperatorLine and blob addresses", () => {
+  it.each([
+    ["not encoded", "https://abc123.public.blob.vercel-storage.com/1764800000000-x7kq2-maria_lopez-surf-lesson.mp4"],
+    ["encoded twice", "https://abc123.public.blob.vercel-storage.com/1764800000000-x7Kq2-Maria%2520Lopez%2520surf%2520lesson.mp4"],
+    ["encoded", "https://abc123.public.blob.vercel-storage.com/1764800000000-x7Kq2-Maria%20Lopez%20surf%20lesson.mp4"],
+  ])("cuts a %s Vercel Blob URL to its host and lead", (_kind, url) => {
+    const out = scrubOperatorLine(`Error: fetch failed for ${url} (status 404)`);
+    expect(out).not.toMatch(/maria|lopez|surf|lesson/i);
+    expect(out).toContain("abc123.public.blob.vercel-storage.com/");
+    expect(out).toContain("(status 404)");
+  });
+});
+
+// Fix round 2, item 4: onRequestError's own path: no database claim, at most 1 s.
+describe("notifyOperator quick (memory only)", () => {
+  beforeEach(() => {
+    resetOperatorNoticesForTest();
+    store.mode = "slow";
+    store.claimed.clear();
+    sendEmailMock.mockReset();
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("does not wait for the database's claim and sends at once", async () => {
+    sendEmailMock.mockResolvedValue(true);
+    const started = Date.now();
+    await expect(notifyOperator("server-error", "A page failed", ["one"], { quick: true })).resolves.toBe(true);
+    expect(Date.now() - started).toBeLessThan(OPERATOR_NOTICE_CLAIM_BOUND_MS);
+  });
+
+  it("gives up a hanging send within OPERATOR_NOTICE_QUICK_BOUND_MS", async () => {
+    sendEmailMock.mockReturnValue(new Promise(() => {}));
+    const started = Date.now();
+    await expect(notifyOperator("server-error", "A page failed", ["one"], { quick: true })).resolves.toBe(false);
+    expect(OPERATOR_NOTICE_QUICK_BOUND_MS).toBe(1_000);
+    expect(Date.now() - started).toBeLessThan(OPERATOR_NOTICE_QUICK_BOUND_MS + 300);
+  }, 5_000);
 });

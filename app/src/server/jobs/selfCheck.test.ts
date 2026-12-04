@@ -15,9 +15,14 @@ vi.mock("@/lib/db", () => ({
     socialConnection: { groupBy: connectionGroupByMock },
   },
 }));
-vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperator: notifyOperatorMock, OPERATOR_LINE_MAX: 300 }));
+// Only the send is mocked: the line cap and the scrub are the real ones.
+vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
+  notifyOperator: notifyOperatorMock,
+}));
 
 import { platformLabel } from "@/lib/platforms";
+import { scrubOperatorLine } from "@/server/notifications/operatorNotice";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
 
 import {
@@ -206,5 +211,37 @@ describe("runSelfCheck", () => {
     expect(lines()).toHaveLength(5);
     expect(summary).toEqual({ lines: 5, sent: true });
     expect(lines().join(" ")).not.toMatch(/@/);
+  });
+
+  it("(b) with the real line cap, a 3-platform many-code report keeps every platform, its codes, the count of the rest and the advice", async () => {
+    const realCodes = [
+      "INSTAGRAM_CAROUSEL_PROCESSING_ERROR",
+      "INSTAGRAM_CONTAINER_FAILED",
+      "INSTAGRAM_MEDIA_REJECTED",
+      "INSTAGRAM_PUBLISH_FAILED",
+      "INSTAGRAM_TOKEN_EXPIRED",
+      "INSTAGRAM_VIDEO_PROCESSING",
+      "INSTAGRAM_RATE_LIMITED",
+      "INSTAGRAM_UNKNOWN",
+      "INSTAGRAM_FETCH_FAILED",
+    ];
+    resultGroupByMock.mockResolvedValue([
+      ...realCodes.map((code, i) => group("instagram", "failed", code, 20 - i)),
+      ...realCodes.map((code, i) => group("facebook_page", "failed", code.replace("INSTAGRAM", "FACEBOOK_PAGE"), 20 - i)),
+      ...realCodes.map((code, i) => group("linkedin", "failed", code.replace("INSTAGRAM", "LINKEDIN"), 20 - i)),
+    ]);
+
+    await runSelfCheck(NOW);
+
+    expect(lines()).toHaveLength(3);
+    for (const platform of ["instagram", "facebook_page", "linkedin"] as const) {
+      const line = lines().find((entry) => entry.startsWith(`${platformLabel(platform)} failed`))!;
+      expect(line).toBeDefined();
+      // The email's own scrub and cut leave it whole.
+      expect(scrubOperatorLine(line)).toBe(line);
+      expect(line).toMatch(/, and \d+ more codes\)\. Check that platform's app, credits and API version\.$/);
+      // At least four codes named on each line: the 200-character cap of before left room for one or two.
+      expect(line.match(/[A-Z_]+ \d+/g)!.length).toBeGreaterThanOrEqual(4);
+    }
   });
 });
