@@ -288,8 +288,8 @@ export function ConnectLinkSectionView({
           </>
         )}
         <p className="text-xs text-muted-foreground">
-          Facebook, Instagram and the other platforms let people outside your team connect only after the
-          platform has approved this app.
+          Anyone can connect Facebook and Instagram. LinkedIn, TikTok and Pinterest are still reviewing this
+          app, so they may refuse your client until they approve it.
         </p>
       </CardContent>
       {dialog}

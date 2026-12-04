@@ -181,3 +181,29 @@ describe("HomePage — signed out", () => {
     expect(page.props.children.map((child) => child.type)).toEqual([Landing, ServerSignedOutSync]);
   });
 });
+
+// R73-T item 5: the description names the platforms this site offers, Pinterest too once it is set up.
+describe("HomePage metadata", () => {
+  it("names Pinterest when it can be connected", async () => {
+    vi.stubEnv("PINTEREST_APP_ID", "1234567");
+    vi.stubEnv("PINTEREST_APP_SECRET", "pin-secret");
+    vi.stubEnv("PINTEREST_REDIRECT_URI", "https://app.example/api/auth/pinterest/callback");
+    const { generateMetadata } = await import("./page");
+    expect((await generateMetadata()).description).toBe(
+      "Vibe Socials lets small businesses and creators publish one photo or video to TikTok, YouTube, Instagram, X, LinkedIn, Facebook Page, Google Business Profile and Pinterest at once.",
+    );
+  });
+
+  it("leaves Pinterest out when it is not set up", async () => {
+    vi.stubEnv("PINTEREST_APP_ID", undefined);
+    const { generateMetadata } = await import("./page");
+    expect((await generateMetadata()).description).toBe(
+      "Vibe Socials lets small businesses and creators publish one photo or video to TikTok, YouTube, Instagram, X, LinkedIn, Facebook Page and Google Business Profile at once.",
+    );
+  });
+
+  it("keeps the title", async () => {
+    const { generateMetadata } = await import("./page");
+    expect((await generateMetadata()).title).toBe("Vibe Socials | Upload once, post everywhere");
+  });
+});

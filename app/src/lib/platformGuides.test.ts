@@ -4,7 +4,7 @@ import { PLATFORM_LABELS } from "@/lib/platforms";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import type { Platform } from "@prisma/client";
 
-import { PLATFORM_GUIDES, platformHelpHref, readyToConnectSentence } from "./platformGuides";
+import { guideNote, PLATFORM_GUIDES, platformHelpHref, readyToConnectSentence } from "./platformGuides";
 
 // PLATFORM_LABELS is typed Record<Platform, string>, so its keys are every
 // value of the Platform enum.
@@ -46,19 +46,19 @@ describe("PLATFORM_GUIDES", () => {
     }
   });
 
-  it("puts the support address in the notes that ask the user to write", () => {
-    for (const platform of ["facebook_page", "instagram", "linkedin"] as const) {
-      expect(PLATFORM_GUIDES[platform].status).toContain(SUPPORT_EMAIL);
-    }
+  it("puts the support address in the note that asks the user to write", () => {
+    expect(PLATFORM_GUIDES.linkedin.status).toContain(SUPPORT_EMAIL);
   });
 
-  it("does not promise on a public page to add Meta accounts as testers", () => {
-    for (const platform of ["facebook_page", "instagram"] as const) {
-      expect(PLATFORM_GUIDES[platform].status).toBe(
-        `Meta is reviewing Vibe Socials. Until the review finishes, connecting Facebook and Instagram is not open to every account yet. Write to ${SUPPORT_EMAIL} and we will help you get set up.`,
-      );
-      expect(PLATFORM_GUIDES[platform].status).not.toMatch(/tester/i);
-    }
+  // R73-T item 1: Meta approved the app on 26 Nov 2026, so Facebook and Instagram connect for everyone.
+  it("has no review note for Facebook Page and Instagram", () => {
+    expect(PLATFORM_GUIDES.facebook_page.status).toBeUndefined();
+    expect(PLATFORM_GUIDES.instagram.status).toBeUndefined();
+  });
+
+  it("keeps the TikTok and LinkedIn review notes", () => {
+    expect(PLATFORM_GUIDES.tiktok.status).toMatch(/^TikTok is reviewing Vibe Socials\./);
+    expect(PLATFORM_GUIDES.linkedin.status).toMatch(/^LinkedIn is reviewing Vibe Socials\./);
   });
 
   it("has no review note for X, Pinterest, YouTube and Google Business Profile", () => {
@@ -103,7 +103,7 @@ describe("platformHelpHref", () => {
 describe("readyToConnectSentence", () => {
   it("names the offered platforms with no review open, then points to the guide", () => {
     expect(readyToConnectSentence(["tiktok", "youtube", "instagram", "x", "linkedin", "facebook_page", "google_business_profile"])).toBe(
-      "YouTube, X and Google Business Profile connect right away today; the others are explained in the",
+      "YouTube, Instagram, X, Facebook Page and Google Business Profile connect right away today; the others are explained in the",
     );
     // S1 fix round 1: Pinterest's access is still on trial and untested, so it is not promised.
     expect(readyToConnectSentence(["tiktok", "youtube", "x", "pinterest"])).toBe(
@@ -113,6 +113,27 @@ describe("readyToConnectSentence", () => {
   });
 
   it("is null when every offered platform has a review open", () => {
-    expect(readyToConnectSentence(["tiktok", "instagram"])).toBeNull();
+    expect(readyToConnectSentence(["tiktok", "linkedin"])).toBeNull();
+  });
+});
+
+// R73-T item 3: the /help note while Pinterest runs in test mode.
+describe("guideNote", () => {
+  const NOTE =
+    "Pinterest is reviewing Vibe Socials. Until the review finishes, Pins go to Pinterest's test area, where only the connected account sees them, and only photos can be pinned.";
+
+  it("gives Pinterest the test-mode note when test mode is on", () => {
+    expect(guideNote("pinterest", { pinterestTestMode: true })).toBe(NOTE);
+  });
+
+  it("gives Pinterest no note in live mode", () => {
+    expect(guideNote("pinterest", { pinterestTestMode: false })).toBeUndefined();
+  });
+
+  it("gives every other platform its review note, test mode or not", () => {
+    for (const platform of ALL_PLATFORMS.filter((p) => p !== "pinterest")) {
+      expect(guideNote(platform, { pinterestTestMode: true }), platform).toBe(PLATFORM_GUIDES[platform].status);
+      expect(guideNote(platform, { pinterestTestMode: false }), platform).toBe(PLATFORM_GUIDES[platform].status);
+    }
   });
 });

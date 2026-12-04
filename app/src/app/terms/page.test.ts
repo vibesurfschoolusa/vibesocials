@@ -1,0 +1,39 @@
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { TERMS_LAST_UPDATED } from "@/lib/legalLastUpdated";
+
+import TermsPage from "./page";
+
+/** Billing on: legalPagesBillingOn.test.ts. Billing off, whole page: publicPagesBillingOff.test.ts. */
+
+function text(): string {
+  return renderToStaticMarkup(TermsPage() as ReactElement)
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ");
+}
+
+beforeEach(() => {
+  vi.stubEnv("BILLING_ENABLED", undefined);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+// R73-T item 5: Pinterest is on the lists since 2 Dec 2026, so the Service section names it.
+describe("Terms: the Service", () => {
+  it("names every platform, Pinterest too", () => {
+    expect(text()).toContain(
+      "TikTok, Instagram, Facebook Pages, YouTube, LinkedIn, X, Google Business Profile and Pinterest.",
+    );
+  });
+
+  it("carries the date of this change, once", () => {
+    expect(TERMS_LAST_UPDATED).toBe("December 3, 2026");
+    expect(text()).toContain(`Last updated: ${TERMS_LAST_UPDATED}`);
+    expect(text().match(/Last updated:/g)).toHaveLength(1);
+  });
+});

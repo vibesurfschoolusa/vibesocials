@@ -121,8 +121,11 @@ describe("the Reports page", () => {
     getWorkspaceContextMock.mockResolvedValue(context("owner"));
     linkFindFirstMock.mockResolvedValue({ id: "link-1" });
     const html = await render();
-    expect(html).toContain("Your client can open this report from their link");
-    expect(html).toContain('href="/queue"');
+    // R73-T item 15: said plainly, with the Queue as the way to the link.
+    expect(html.replace(/<[^>]+>/g, "")).toContain(
+      "Your client sees this report too: open the client review link (Queue) and choose Reports at the top.",
+    );
+    expect(html).toMatch(/\(<a [^>]*href="\/queue"[^>]*>Queue<\/a>\)/);
     expect(html).not.toContain("link-1");
     expect(html).not.toContain("/v/");
     expect(linkFindFirstMock.mock.calls[0][0].where).toEqual({ workspaceId: "ws-1", revokedAt: null });
@@ -130,12 +133,12 @@ describe("the Reports page", () => {
 
   it("says nothing of the client's link to a member, or when there is no link", async () => {
     linkFindFirstMock.mockResolvedValue({ id: "link-1" });
-    expect(await render()).not.toContain("Your client can open");
+    expect(await render()).not.toContain("Your client sees this report");
     expect(linkFindFirstMock).not.toHaveBeenCalled();
 
     getWorkspaceContextMock.mockResolvedValue(context("owner"));
     linkFindFirstMock.mockResolvedValue(null);
-    expect(await render()).not.toContain("Your client can open");
+    expect(await render()).not.toContain("Your client sees this report");
   });
   // R18 client-journey L1: a paused workspace's link does not open (server/reviewLink.ts).
   it("says nothing of the client's link while the workspace is paused, and says it once resumed", async () => {
@@ -145,9 +148,9 @@ describe("the Reports page", () => {
       workspace: { id: "ws-1", name: "Surf Co", pausedAt, pausedReason: null },
     });
     getWorkspaceContextMock.mockResolvedValue(owner(new Date("2026-11-09T00:00:00Z")));
-    expect(await render()).not.toContain("Your client can open");
+    expect(await render()).not.toContain("Your client sees this report");
     getWorkspaceContextMock.mockResolvedValue(owner(null));
-    expect(await render()).toContain("Your client can open");
+    expect(await render()).toContain("Your client sees this report");
   });
 
   // P1: on Starter the review link is paused, so the client cannot open it.
@@ -161,9 +164,9 @@ describe("the Reports page", () => {
     linkFindFirstMock.mockResolvedValue({ id: "link-1" });
     try {
       getWorkspaceContextMock.mockResolvedValue(owner("starter"));
-      expect(await render()).not.toContain("Your client can open");
+      expect(await render()).not.toContain("Your client sees this report");
       getWorkspaceContextMock.mockResolvedValue(owner("growth"));
-      expect(await render()).toContain("Your client can open");
+      expect(await render()).toContain("Your client sees this report");
     } finally {
       vi.stubEnv("BILLING_ENABLED", undefined);
     }

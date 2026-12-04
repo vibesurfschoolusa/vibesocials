@@ -23,8 +23,6 @@ export interface PlatformGuide {
   status?: string;
 }
 
-const META_REVIEW = `Meta is reviewing Vibe Socials. Until the review finishes, connecting Facebook and Instagram is not open to every account yet. Write to ${SUPPORT_EMAIL} and we will help you get set up.`;
-
 export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
   facebook_page: {
     anchor: "facebook-page",
@@ -40,7 +38,6 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
       "If the Page you want is not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. Facebook then asks which Pages to share.",
       "Photos and videos are supported; videos are posted as Reels.",
     ],
-    status: META_REVIEW,
   },
   instagram: {
     anchor: "instagram",
@@ -57,7 +54,6 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
       "If the Page you want is not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. Facebook then asks which Pages to share.",
       "Photos are fitted to Instagram's allowed shapes automatically.",
     ],
-    status: META_REVIEW,
   },
   youtube: {
     anchor: "youtube",
@@ -119,6 +115,23 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
     tips: ["Every Pin goes on that board."],
   },
 };
+
+/**
+ * Pinterest's note while it runs in test mode (PINTEREST_API_ENV=sandbox,
+ * lib/pinterestApi.ts): the sandbox shows Pins only to the connected account
+ * and takes no video Pins.
+ */
+export const PINTEREST_TEST_MODE_NOTE =
+  "Pinterest is reviewing Vibe Socials. Until the review finishes, Pins go to Pinterest's test area, where only the connected account sees them, and only photos can be pinned.";
+
+/**
+ * The note /help shows above a platform's guide. The mode is passed in, so
+ * PLATFORM_GUIDES stays free of the environment and safe in client code.
+ */
+export function guideNote(platform: Platform, mode: { pinterestTestMode: boolean }): string | undefined {
+  if (platform === "pinterest" && mode.pinterestTestMode) return PINTEREST_TEST_MODE_NOTE;
+  return PLATFORM_GUIDES[platform].status;
+}
 
 /** The platform's section of the setup guide. */
 export function platformHelpHref(platform: Platform): string {

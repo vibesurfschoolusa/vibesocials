@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { BILLING_TERMS_LAST_UPDATED } from "./billingTerms";
-import { PRIVACY_LAST_UPDATED, billingOnLastUpdated, legalDateValue, privacyLastUpdated } from "./legalLastUpdated";
+import {
+  PRIVACY_LAST_UPDATED,
+  TERMS_LAST_UPDATED,
+  billingOnLastUpdated,
+  legalDateValue,
+  privacyLastUpdated,
+  termsLastUpdated,
+} from "./legalLastUpdated";
 import { LEGAL_LAST_UPDATED } from "./siteInfo";
 
 /** The Terms' and Privacy's "Last updated" with billing on: the later of the two texts' dates. */
@@ -64,7 +71,7 @@ describe("privacyLastUpdated", () => {
   // R36 pages note: the LinkedIn name line on 16 November;
   // R46 pages-a L3: the TikTok permissions line on 20 November.
   it("is the date of the policy's last change", () => {
-    expect(PRIVACY_LAST_UPDATED).toBe("December 1, 2026");
+    expect(PRIVACY_LAST_UPDATED).toBe("December 3, 2026");
   });
 
   it("billing off: the later of the privacy text's date and the shared date", () => {
@@ -93,5 +100,22 @@ describe("privacyLastUpdated", () => {
 
   it("defaults to today's texts", () => {
     expect(privacyLastUpdated(false)).toBe(PRIVACY_LAST_UPDATED);
+  });
+});
+
+// R73-T item 5: the Terms changed on their own (Pinterest named), so they carry their own date too.
+describe("termsLastUpdated", () => {
+  it("is the date of the Terms' last change", () => {
+    expect(TERMS_LAST_UPDATED).toBe("December 3, 2026");
+  });
+
+  it("billing off: the later of the Terms' date and the shared date", () => {
+    expect(termsLastUpdated(false)).toBe(TERMS_LAST_UPDATED);
+    expect(termsLastUpdated(false, "November 14, 2026", "December 1, 2026")).toBe("December 1, 2026");
+  });
+
+  it("billing on: the billing text counts too", () => {
+    expect(termsLastUpdated(true, "November 14, 2026", "November 12, 2026", "December 2, 2026")).toBe("December 2, 2026");
+    expect(termsLastUpdated(true)).toBe(TERMS_LAST_UPDATED);
   });
 });

@@ -7,6 +7,7 @@ import { PrintReportButton } from "@/components/reports/print-button";
 import { Button } from "@/components/ui/button";
 import { limitReachedSentence, limitWaitSeconds } from "@/lib/clientLinkLimit";
 import type { PublicMonthlyReport } from "@/lib/monthlyReport";
+import { REVIEW_LINK_INACTIVE_MESSAGE } from "@/lib/reviewLink";
 import { useRetryFocus } from "@/lib/useRetryFocus";
 
 /** The load got no answer at all (the fetch threw). */
@@ -44,10 +45,13 @@ export function ClientReportView({ token, month }: { token: string; month: strin
   const [error, setError] = useState<string | null>(null);
   // R40 client-journey L2: the error is the network limit's, which a press can't clear.
   const [limited, setLimited] = useState(false);
+  // R73-T item 13: the link is not active (404), which no press can change either.
+  const [inactive, setInactive] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
     setLimited(false);
+    setInactive(false);
     try {
       const response = await fetch(
         `/api/review-link/${encodeURIComponent(token)}/report?month=${encodeURIComponent(month)}`,
@@ -57,6 +61,11 @@ export function ClientReportView({ token, month }: { token: string; month: strin
       if (response.status === 429) {
         setLimited(true);
         setError(limitReachedSentence(limitWaitSeconds(response, data)));
+        return;
+      }
+      if (response.status === 404) {
+        setInactive(true);
+        setError(typeof data?.error === "string" && data.error ? data.error : REVIEW_LINK_INACTIVE_MESSAGE);
         return;
       }
       if (!response.ok || !data || typeof data.month !== "string") {
@@ -107,7 +116,7 @@ export function ClientReportView({ token, month }: { token: string; month: strin
           <p ref={failedRef} role="alert" className="text-sm outline-none">
             {error || LOAD_FAILED_MESSAGE}
           </p>
-          {limited ? null : (
+          {limited || inactive ? null : (
             <Button type="button" variant="outline" size="sm" data-report-noprint onClick={retry}>
               Try again
             </Button>

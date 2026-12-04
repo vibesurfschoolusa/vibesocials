@@ -350,7 +350,9 @@ describe("ConnectionsSection, the Google form with Watch reviews at", () => {
 
 // 2 Dec 2026: Pinterest test mode (PINTEREST_API_ENV=sandbox, read by the page on the server).
 describe("ConnectionsSection Pinterest test mode line", () => {
-  const LINE = "Test mode: Pins go to Pinterest's test area, where only the connected account sees them, until Pinterest approves Vibe Socials.";
+  // R73-T item 4: test mode pins photos only (Pinterest's sandbox has no video Pins).
+  const LINE =
+    "Test mode: Pins go to Pinterest's test area, where only the connected account sees them, until Pinterest approves Vibe Socials. Only photos are pinned in test mode.";
 
   function renderMode(pinterestTestMode: boolean, connections: ConnectionSummary[] = []): string {
     return renderToStaticMarkup(

@@ -129,6 +129,6 @@ describe("Pick a frame: the slider", () => {
 describe("the line under a chosen cover", () => {
   it("names Pinterest among the platforms that pick their own", async () => {
     await show({ kind: "frame", timeMs: 3400 });
-    expect(container.textContent).toContain("X, TikTok and Pinterest pick their own.");
+    expect(container.textContent).toContain("X, TikTok, Pinterest and Google Business Profile pick their own.");
   });
 });

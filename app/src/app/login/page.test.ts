@@ -152,3 +152,25 @@ describe("login page for a signed-in visitor", () => {
     expect(html).toContain('href="/register?callbackUrl=%2Fjoin%2Fabc"');
   });
 });
+
+// R73-T item 17: Forgot password keeps where the person was going, so "Log in"
+// on the forgot page brings them back to it. Only a safe same-site path passes.
+describe("login page: Forgot password keeps the way back", () => {
+  const forgot = (html: string) => html.match(/<a [^>]*href="([^"]*)"[^>]*>Forgot password\?<\/a>/)?.[1];
+
+  it("carries a safe callbackUrl", () => {
+    search.value = "callbackUrl=%2Fjoin%2Fabc";
+    expect(forgot(render())).toBe("/forgot-password?callbackUrl=%2Fjoin%2Fabc");
+  });
+
+  it("is plain without one", () => {
+    expect(forgot(render())).toBe("/forgot-password");
+  });
+
+  it("drops an unsafe one", () => {
+    for (const unsafe of ["https%3A%2F%2Fevil.example", "%2F%2Fevil.example", "%2F%5Cevil.example"]) {
+      search.value = `callbackUrl=${unsafe}`;
+      expect(forgot(render()), unsafe).toBe("/forgot-password");
+    }
+  });
+});

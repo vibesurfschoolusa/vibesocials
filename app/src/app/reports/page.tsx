@@ -74,11 +74,11 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       </div>
       {hasClientLink ? (
         <p data-report-noprint className="text-sm text-muted-foreground">
-          Your client can open this report from their link: it is the client review link in the{" "}
+          Your client sees this report too: open the client review link (
           <Link href="/queue" className="underline">
             Queue
           </Link>
-          , with Reports at the top of their page.
+          ) and choose Reports at the top.
         </p>
       ) : null}
       {report ? (

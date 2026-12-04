@@ -1773,7 +1773,7 @@ export function QueueView({
           <EmptyState
             icon={<CalendarClock />}
             title="Nothing queued"
-            description="Schedule a post or save a draft from the composer and it'll show up here."
+            description="Schedule a post or save a draft from the Create page and it'll show up here."
             action={<QueueEmptyActions addManyIncluded={addManyIncluded} />}
           />
         ) : (!jobs || jobs.length === 0) && nextCursor === null ? (
@@ -1884,7 +1884,7 @@ export function QueueView({
                 </label>
               </>
             ) : (
-              <span className="block">It won&apos;t be published. You can recreate it later from the composer.</span>
+              <span className="block">It won&apos;t be published. You can recreate it later from the Create page.</span>
             )}
             {cancelTarget && pairDialogLine(cancelTarget, "cancel") ? (
               <span className="block">{pairDialogLine(cancelTarget, "cancel")}</span>

@@ -32,6 +32,17 @@ export const metadata: Metadata = {
   referrer: "no-referrer",
 };
 
+/** R73-T item 13: the not-active page links the Terms and Privacy, as /v and /u do. */
+function LegalLinks() {
+  return (
+    <p className="mt-8 text-center text-xs text-muted-foreground">
+      <Link href="/terms" className="underline underline-offset-2 hover:text-foreground">Terms</Link>
+      {" · "}
+      <Link href="/privacy" className="underline underline-offset-2 hover:text-foreground">Privacy Policy</Link>
+    </p>
+  );
+}
+
 export default async function ClientReportPage({ params, searchParams }: ClientReportPageProps) {
   const { token } = await params;
   const link = await findActiveReviewLink(token);
@@ -40,6 +51,7 @@ export default async function ClientReportPage({ params, searchParams }: ClientR
     return (
       <ClientPageShell workspace={null} title="This link is not active" width="2xl">
         <p className="text-base">{REVIEW_LINK_INACTIVE_MESSAGE}</p>
+        <LegalLinks />
       </ClientPageShell>
     );
   }

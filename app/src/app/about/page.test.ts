@@ -71,3 +71,14 @@ describe("About for a signed-in visitor", () => {
     expect(html).not.toContain("No card needed");
   });
 });
+
+// R73-T item 5: the platform count changed (Pinterest joined), so no number is named.
+describe("About: no platform count", () => {
+  it("says what it saves without a number", async () => {
+    getPlanOffersMock.mockResolvedValue([]);
+    const page = await render();
+    expect(page).not.toMatch(/seven/i);
+    expect(page).toContain("to post the same thing on every network one by one.");
+    expect(page).toContain("who wants to post everywhere without posting to each network one by one.");
+  });
+});

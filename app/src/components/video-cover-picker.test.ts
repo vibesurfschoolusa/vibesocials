@@ -37,3 +37,22 @@ describe("VideoCoverPicker - disabled", () => {
     }
   });
 });
+
+// R73-T item 7: Google Business Profile gets no cover from us (the video goes to
+// the location's photos and videos as uploaded bytes, googleBusinessProfileClient.ts),
+// so Google picks its own, as X, TikTok and Pinterest do.
+describe("VideoCoverPicker - where a cover is used", () => {
+  it("names Google Business Profile among the platforms that pick their own", () => {
+    const markup = renderToStaticMarkup(
+      createElement(VideoCoverPicker, {
+        videoUrl: "https://blob.example/v.mp4",
+        durationSec: 10,
+        value: { kind: "frame", timeMs: 0 },
+        onChange: () => {},
+      }),
+    );
+    expect(markup).toContain(
+      "Used on YouTube, Instagram Reels, Facebook and LinkedIn. YouTube shows a custom cover only on verified channels. X, TikTok, Pinterest and Google Business Profile pick their own.",
+    );
+  });
+});

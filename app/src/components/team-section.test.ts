@@ -455,3 +455,14 @@ describe("Team: member row buttons name their member", () => {
     });
   }
 });
+
+// R73-T item 14: with approvals on, a member's posts wait for an owner, so the
+// invite text promises only what is true either way.
+describe("Team section: what the invite link is for", () => {
+  const source = readFileSync(join(__dirname, "team-section.tsx"), "utf8").replace(/\s+/g, " ");
+
+  it("says teammates can join this workspace, not that they publish", () => {
+    expect(source).toContain("Share this link so teammates can join this workspace.");
+    expect(source).not.toContain("join and publish to this workspace");
+  });
+});

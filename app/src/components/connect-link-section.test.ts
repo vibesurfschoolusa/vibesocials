@@ -44,9 +44,11 @@ describe("the Client connect link group in Settings", () => {
     expect(html).toContain("TikTok");
     expect(html).toContain("Instagram");
     expect(html).toContain("Create link");
+    // R73-T item 2: Meta approved the app (26 Nov 2026); the others still review it.
     expect(html).toContain(
-      "Facebook, Instagram and the other platforms let people outside your team connect only after the platform has approved this app.",
+      "Anyone can connect Facebook and Instagram. LinkedIn, TikTok and Pinterest are still reviewing this app, so they may refuse your client until they approve it.",
     );
+    expect(html).not.toContain("only after the platform has approved this app");
   });
 
   it("with a link: the address with Copy, the expiry, the last use, Replace link and Turn off", () => {

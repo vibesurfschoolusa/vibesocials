@@ -212,6 +212,23 @@ describe("/v report: why the first load failed", () => {
     );
   });
 
+  // R73-T item 13: a link that is not active stays not active; Try again can't help.
+  it("a 404: the not-active sentence, no Try again", async () => {
+    expect(
+      await firstLoad(async () => Response.json({ error: "This link is not active. Ask for a new one." }, { status: 404 })),
+    ).toBe("This link is not active. Ask for a new one.");
+    expect(find(container, (n) => n.nodeName === "BUTTON")).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(container as unknown as HTMLElement);
+    expect(await firstLoad(async () => new Response("", { status: 404 }))).toBe("This link is not active. Ask for a new one.");
+    expect(find(container, (n) => n.nodeName === "BUTTON")).toBeNull();
+  });
+
+  it("a 401: Try again stays", async () => {
+    expect(await firstLoad(async () => Response.json({ error: "Signed out." }, { status: 401 }))).toBe("Signed out.");
+    expect(find(container, (n) => n.nodeName === "BUTTON")).not.toBeNull();
+  });
+
   it("a 404 and a 401: the route's own sentence, unchanged", async () => {
     expect(await firstLoad(async () => Response.json({ error: "This link has expired." }, { status: 404 }))).toBe(
       "This link has expired.",

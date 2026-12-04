@@ -201,11 +201,14 @@ export default function PrivacyPage() {
           who reacted or what a comment says. We do not read your LinkedIn profile or your connections.
         </p>
         <p className="mt-2">
-          For Pinterest, you approve on Pinterest&apos;s own screen: creating Pins, and reading your
-          boards and your username. We read your list of boards when you connect, so you can choose
-          the board your Pins go on. We store your username and that board&apos;s ID and name, to show
-          them in Settings and to publish to the board, and the ID of each Pin we create, to link to
-          it. For those Pins we also read their views, saves and clicks. We do not read your other
+          For Pinterest, you approve on Pinterest&apos;s own screen: creating Pins and boards, and
+          reading your boards and your username. We read your list of boards when you connect, so you
+          can choose the board your Pins go on. While Pinterest is reviewing the app, Pins go to
+          Pinterest&apos;s test area, and if your account has no board there we can post to, we create
+          one named &quot;{PRODUCT_NAME}&quot;. We store your username and that board&apos;s ID and name, to
+          show them in Settings and to publish to the board, and the ID of each Pin we create, to link
+          to it. Once Pinterest has approved the app, we also read those Pins&apos; views, saves and
+          clicks. We do not read your other
           Pins, your followers or your messages, and we never save other people&apos;s Pins, follow accounts or
           comment for you. You can remove{" "}
           {PRODUCT_NAME}&apos;s access at any time in your Pinterest settings under Security; disconnecting

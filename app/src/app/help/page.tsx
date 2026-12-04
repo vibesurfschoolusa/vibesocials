@@ -3,7 +3,8 @@ import { LegalPage, LegalSection } from "@/components/legal-page";
 import { advertisedPlatforms } from "@/lib/advertisedPlatforms";
 import { signInTo } from "@/lib/differentAccount";
 import { LINKEDIN_SIGN_OUT_URL } from "@/lib/linkedinAccount";
-import { PLATFORM_GUIDES } from "@/lib/platformGuides";
+import { guideNote, PLATFORM_GUIDES } from "@/lib/platformGuides";
+import { pinterestApiEnv } from "@/lib/pinterestApi";
 import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
 import { PRODUCT_NAME, SUPPORT_EMAIL } from "@/lib/siteInfo";
 
@@ -17,6 +18,7 @@ export default function HelpPage() {
   // Pinterest stays hidden until this deployment can connect it (lib/advertisedPlatforms.ts).
   const advertised = advertisedPlatforms();
   const platforms = PLATFORM_ORDER.filter((platform) => advertised.includes(platform));
+  const pinterestTestMode = pinterestApiEnv() === "sandbox";
 
   return (
     <LegalPage
@@ -32,17 +34,18 @@ export default function HelpPage() {
     >
       {platforms.map((platform) => {
         const guide = PLATFORM_GUIDES[platform];
+        const note = guideNote(platform, { pinterestTestMode });
         return (
           <div key={platform} id={guide.anchor} className="scroll-mt-6">
             <LegalSection title={platformLabel(platform)}>
               <div className="space-y-3">
-                {guide.status ? (
+                {note ? (
                   <p
                     role="note"
                     className="rounded-[var(--radius)] border border-warning/40 bg-warning/10 px-3 py-2 text-foreground"
                   >
                     <span className="font-semibold">Note: </span>
-                    {guide.status}
+                    {note}
                   </p>
                 ) : null}
                 <GuideList title="What you need" items={guide.needs} />

@@ -220,10 +220,16 @@ export function watchedTicked(listed: readonly string[], watched: readonly strin
 export const WATCH_ALL_TEXT =
   "The dashboard counts the Google reviews waiting at all of your locations, and at new ones you add on Google later.";
 
-/** R72 RC5: what the choice drives besides the count; the caps are the readers' own (needsYou, reviewAlerts). */
-export const WATCH_EFFECT_TEXT = `The same choice decides which locations get new-review emails: one email per location, on days it gets new reviews. At most ${WAITING_LOCATIONS_MAX} locations are counted and emailed.`;
+/**
+ * R73-T item 8: which locations count past the cap, in the readers' own order
+ * (savedFirstWhenOver, shared by api/reviews/waiting and reviewAlerts).
+ */
+const WATCH_CAP_TEXT = `With more than ${WAITING_LOCATIONS_MAX} ticked, ${WAITING_LOCATIONS_MAX} are counted and emailed: the location your posts go to first, if it is ticked, then the others in the order Google lists them.`;
 
-export const WATCH_SAVED_TEXT = `Saved. The dashboard counts waiting reviews, and new-review emails go out, for the ticked locations: one email per location on days it gets new reviews, at most ${WAITING_LOCATIONS_MAX} locations.`;
+/** R72 RC5: what the choice drives besides the count; the caps are the readers' own (needsYou, reviewAlerts). */
+export const WATCH_EFFECT_TEXT = `The same choice decides which locations get new-review emails: one email per location, on days it gets new reviews. ${WATCH_CAP_TEXT}`;
+
+export const WATCH_SAVED_TEXT = `Saved. The dashboard counts waiting reviews, and new-review emails go out, for the ticked locations: one email per location on days it gets new reviews. ${WATCH_CAP_TEXT}`;
 
 export const WATCH_CHOSEN_TEXT =
   "You've chosen which locations to watch. Press Fetch locations from Google to see or change them.";

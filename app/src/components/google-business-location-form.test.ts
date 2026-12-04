@@ -506,7 +506,7 @@ describe("Google location form: Watch reviews at", () => {
   describe("the whole line under the heading", () => {
     it("says the choice drives the count and the emails, one email per location per day with new reviews, at most 10", () => {
       expect(WATCH_EFFECT_TEXT).toBe(
-        "The same choice decides which locations get new-review emails: one email per location, on days it gets new reviews. At most 10 locations are counted and emailed.",
+        "The same choice decides which locations get new-review emails: one email per location, on days it gets new reviews. With more than 10 ticked, 10 are counted and emailed: the location your posts go to first, if it is ticked, then the others in the order Google lists them.",
       );
     });
 
@@ -524,9 +524,10 @@ describe("Google location form: Watch reviews at", () => {
       expect(watchLineText(listed, [A, C])).toBe(`Watching 2 of your 3 locations. ${WATCH_EFFECT_TEXT}`);
     });
 
+    // R73-T item 8: one statement of which 10, the readers' own order (savedFirstWhenOver).
     it("the save toast says what was saved drives", () => {
       expect(WATCH_SAVED_TEXT).toBe(
-        "Saved. The dashboard counts waiting reviews, and new-review emails go out, for the ticked locations: one email per location on days it gets new reviews, at most 10 locations.",
+        "Saved. The dashboard counts waiting reviews, and new-review emails go out, for the ticked locations: one email per location on days it gets new reviews. With more than 10 ticked, 10 are counted and emailed: the location your posts go to first, if it is ticked, then the others in the order Google lists them.",
       );
     });
   });

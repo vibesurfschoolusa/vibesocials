@@ -27,6 +27,7 @@ import {
   REVIEW_NOTE_MAX,
   REVIEW_LINK_DAILY_LIMIT_MESSAGE,
   REVIEW_LINK_IP_LIMIT_MESSAGE,
+  REVIEW_LINK_INACTIVE_MESSAGE,
   reviewDecisionOutcome,
 } from "@/lib/reviewLink";
 // Types only (erased): the card a Feed and Story post folds into (F6).
@@ -439,7 +440,7 @@ export function ReviewPostCard({
           <p className="text-sm font-medium">
             {/* R5-pages L6: a change request holds the post back, so its old time would mislead. */}
             {post.state === "change_requested" ? (
-              "Not scheduled: waiting for your changes"
+              "Not scheduled: waiting for the changes you asked for"
             ) : post.scheduledFor ? (
               <time dateTime={post.scheduledFor}>{formatWhen(post.scheduledFor)}</time>
             ) : (
@@ -605,6 +606,8 @@ export function ReviewLinkView({ token }: { token: string }) {
   const [error, setError] = useState<string | null>(null);
   // R40 client-journey L2: the error is the network limit's, which a press can't clear.
   const [limited, setLimited] = useState(false);
+  // R73-T item 13: the link is not active (404), which no press can change either.
+  const [inactive, setInactive] = useState(false);
   // R41 client-journey L2 and its review: a card's decision hit a limit every
   // card shares. `cardId`: the card that pressed (null: a list reload was
   // refused, R42); `ended`: the hourly wait is over and the decisions are back on.
@@ -663,6 +666,7 @@ export function ReviewLinkView({ token }: { token: string }) {
     // R13-pages L2: Try again shows Loading (no posts yet) instead of the same failure.
     setError(null);
     setLimited(false);
+    setInactive(false);
     try {
       const response = await fetch(`/api/review-link/${encodeURIComponent(token)}`, {
         cache: "no-store",
@@ -691,6 +695,11 @@ export function ReviewLinkView({ token }: { token: string }) {
         }
         setLimited(true);
         setError(limitReachedSentence(wait));
+        return null;
+      }
+      if (response.status === 404) {
+        setInactive(true);
+        setError(typeof data?.error === "string" && data.error ? data.error : REVIEW_LINK_INACTIVE_MESSAGE);
         return null;
       }
       if (!response.ok || !data?.posts) {
@@ -767,7 +776,7 @@ export function ReviewLinkView({ token }: { token: string }) {
           <p ref={failedRef} role="alert" className="text-sm outline-none">
             {error || LOAD_FAILED_MESSAGE}
           </p>
-          {limited ? null : (
+          {limited || inactive ? null : (
             <Button type="button" variant="outline" size="md" onClick={retry}>
               Try again
             </Button>
@@ -783,7 +792,7 @@ export function ReviewLinkView({ token }: { token: string }) {
             className="flex flex-wrap items-center gap-2 rounded-[var(--radius)] border border-border bg-muted/60 p-3 outline-none"
           >
             <p className="text-sm">{error || REFRESH_FAILED_MESSAGE}</p>
-            {limited ? null : (
+            {limited || inactive ? null : (
               <Button type="button" variant="outline" size="md" onClick={retry}>
                 Reload the list
               </Button>

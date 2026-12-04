@@ -246,7 +246,7 @@ export function ConnectionsSection({
                     </p>
                     {key === "pinterest" && pinterestTestMode ? (
                       <p className="mt-1 break-words text-xs text-muted-foreground">
-                        Test mode: Pins go to Pinterest&apos;s test area, where only the connected account sees them, until Pinterest approves Vibe Socials.
+                        Test mode: Pins go to Pinterest&apos;s test area, where only the connected account sees them, until Pinterest approves Vibe Socials. Only photos are pinned in test mode.
                       </p>
                     ) : null}
                     {PLATFORM_MATURITY_NOTES[key] ? (

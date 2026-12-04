@@ -69,6 +69,14 @@ describe("ReviewsView layout", () => {
     expect(source).not.toContain("All caught up!");
   });
 
+  // R73-T item 10: plain words, no "please", no exclamation.
+  it("says what to do with an empty reply, and that the reply went out", () => {
+    expect(source).toContain('toast.error("Enter a reply first.");');
+    expect(source).toContain('toast.success("Reply posted.");');
+    expect(source).not.toContain("Please enter a reply message");
+    expect(source).not.toContain("Reply posted successfully!");
+  });
+
   it("moves focus on after a reply, with the toast as the only announcement", () => {
     expect(source).toContain("focusAfterReply(");
     expect(source).not.toContain('"Reply posted"');

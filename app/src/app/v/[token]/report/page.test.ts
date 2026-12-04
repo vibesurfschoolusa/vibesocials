@@ -78,6 +78,14 @@ describe("the client's report page", () => {
     expect(viewPropsMock).not.toHaveBeenCalled();
   });
 
+  // R73-T item 13: the same Terms and Privacy links as /v and /u.
+  it("gives a link that is not active the Terms and Privacy links", async () => {
+    findActiveReviewLinkMock.mockResolvedValue(null);
+    const html = await render();
+    expect(html).toMatch(/<a [^>]*href="\/terms"[^>]*>Terms<\/a>/);
+    expect(html).toMatch(/<a [^>]*href="\/privacy"[^>]*>Privacy Policy<\/a>/);
+  });
+
   it("hands the report view only the token and the month, and shows the month list", async () => {
     const html = await render(TOKEN, { month: "2026-09", workspaceId: "ws-2" });
 

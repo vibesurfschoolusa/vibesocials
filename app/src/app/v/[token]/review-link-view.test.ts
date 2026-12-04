@@ -109,7 +109,8 @@ describe("ReviewPostCard", () => {
   // R5-pages L6: a change request takes the post out of the schedule.
   it("shows a post whose change was requested as not scheduled, not at its old time", () => {
     const html = render(post({ state: "change_requested", note: "Use the other photo" }));
-    expect(html).toContain("Not scheduled: waiting for your changes");
+    // R73-T item 13: the changes are the client's request, made by the workspace.
+    expect(html).toContain("Not scheduled: waiting for the changes you asked for");
     expect(html).not.toContain("<time");
     expect(html).not.toContain("No time set");
   });
