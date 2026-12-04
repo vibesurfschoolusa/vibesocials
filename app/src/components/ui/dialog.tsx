@@ -80,6 +80,18 @@ export interface DialogProps {
  * trigger on close (or, when the trigger is gone or disabled, to its neighbour
  * or the nearest heading above it: lib/focusAfter). Controlled via `open` / `onOpenChange`.
  */
+/**
+ * R79 (seen live, 4 Dec 2026): a browser extension that adds its own elements
+ * beside a text field (Grammarly) made the dialog's scroller wider than its
+ * box, and the dialog slid sideways and cut off its left edge. `overflow-x:
+ * hidden` hides the bar but a scroller can still be moved by focus or by the
+ * extension, so any sideways scroll is put straight back. Vertical scroll is
+ * untouched.
+ */
+export function keepAtLeftEdge(event: { currentTarget: { scrollLeft: number } }): void {
+  if (event.currentTarget.scrollLeft !== 0) event.currentTarget.scrollLeft = 0;
+}
+
 export function Dialog({ open, onOpenChange, children, label, className }: DialogProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -210,8 +222,9 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
           aria-labelledby={hasTitle ? titleId : undefined}
           aria-describedby={hasDescription ? descriptionId : undefined}
           tabIndex={-1}
+          onScroll={keepAtLeftEdge}
           className={cn(
-            "relative z-10 flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-y-auto rounded-[calc(var(--radius)+0.125rem)] border border-border bg-card text-card-foreground shadow-lg outline-none",
+            "relative z-10 flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-x-hidden overflow-y-auto rounded-[calc(var(--radius)+0.125rem)] border border-border bg-card text-card-foreground shadow-lg outline-none",
             className
           )}
         >
@@ -269,7 +282,7 @@ export const DialogDescription = forwardRef<
 export const DialogBody = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<"div">>(
   function DialogBody({ className, ...props }, ref) {
     return (
-      <div ref={ref} className={cn("min-h-0 overflow-y-auto p-6 text-sm text-foreground", className)} {...props} />
+      <div ref={ref} onScroll={keepAtLeftEdge} className={cn("min-h-0 overflow-x-hidden overflow-y-auto p-6 text-sm text-foreground", className)} {...props} />
     );
   }
 );

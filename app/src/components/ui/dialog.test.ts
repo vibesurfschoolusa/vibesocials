@@ -11,6 +11,7 @@ import {
   CONFIRM_UNREACHABLE_MESSAGE,
   ConfirmFailureShown,
   confirmFailureText,
+  keepAtLeftEdge,
 } from "./dialog";
 
 /**
@@ -37,6 +38,25 @@ describe("Dialog layout", () => {
     for (const cls of ["flex", "flex-col", "max-h-[calc(100dvh-2rem)]", "overflow-y-auto"]) {
       expect(panel.split(/\s+/)).toContain(cls);
     }
+  });
+
+  // R79, seen live with the Grammarly extension: elements an extension injects
+  // beside a text field made the panel 28 px wider than its box; it then
+  // scrolled sideways and cut off its left edge. Neither scroller may move
+  // sideways, whatever is injected into it.
+  it("the panel and the body never scroll sideways", () => {
+    expect(classesOf("ref={panelRef}").split(/\s+/)).toContain("overflow-x-hidden");
+    expect(classesOf("function DialogBody").split(/\s+/)).toContain("overflow-x-hidden");
+    expect(source).toContain("onScroll={keepAtLeftEdge}");
+  });
+
+  it("keepAtLeftEdge puts a sideways-scrolled box back, and leaves vertical scroll alone", () => {
+    const box = { scrollLeft: 28, scrollTop: 140 };
+    keepAtLeftEdge({ currentTarget: box } as never);
+    expect(box).toEqual({ scrollLeft: 0, scrollTop: 140 });
+    const still = { scrollLeft: 0, scrollTop: 9 };
+    keepAtLeftEdge({ currentTarget: still } as never);
+    expect(still).toEqual({ scrollLeft: 0, scrollTop: 9 });
   });
 
   it("the body is the part that scrolls, so the title and the buttons stay in view", () => {
