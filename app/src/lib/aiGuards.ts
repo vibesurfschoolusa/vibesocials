@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
 
+import { BILLING_FIELDS_SELECT } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { isOperatorUser } from "@/lib/operator";
 import { checkRateLimit } from "@/lib/rateLimit";
-import { personLabel } from "@/lib/usageLimits";
+import { PRODUCT_NAME } from "@/lib/siteInfo";
+import { ownerDailyPostLimit, personLabel, type ReducedReason } from "@/lib/usageLimits";
+import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
+import { serviceCapApplies } from "@/server/usage/usageLog";
 
 /**
  * Shared guards for the three LLM-backed routes (posts/auto-caption,
@@ -40,6 +44,14 @@ export const AI_LIMITS = {
    * stays well under it.
    */
   ownerDailyCalls: 400,
+  /**
+   * R85-A: the owner budget of a new account (isNewAccount: made this UTC day,
+   * or its email not confirmed) in a workspace the post pools count, so a
+   * throwaway sign-up can't spend the operator's AI bill.
+   */
+  newAccountOwnerDailyCalls: 20,
+  /** R85-A: AI calls a UTC day of all the workspaces whose owners are all new, together (as NEW_ACCOUNT_POOL_DAILY_LIMIT for posts). */
+  newAccountPoolDailyCalls: 300,
 } as const;
 
 /** The provider call is abandoned after this long (-> 504 AI_TIMEOUT). */
@@ -99,15 +111,22 @@ export function aiInputTooLongResponse(overlong: { field: string; max: number })
   );
 }
 
-/** Which budget refused: the workspace's, or one of its owners' across their workspaces. */
-export type AiBudget = "workspace" | "owner";
+/** Which budget refused: the workspace's, one of its owners' across their workspaces, or the new accounts' shared pool. */
+export type AiBudget = "workspace" | "owner" | "new-accounts";
 
 /**
  * R56 pages-a-4 L3: the owner whose budget refused, read from the workspace's
  * own owners (never the request), and every owner's id, so the sentence can
  * say "You" to them and name them to a co-owner.
  */
-export type AiSpentOwner = { userId: string; name: string | null; email: string; ownerUserIds: string[] };
+export type AiSpentOwner = {
+  userId: string;
+  name: string | null;
+  email: string;
+  ownerUserIds: string[];
+  /** R85-A: why each owner on the new-account allowance is on it; absent when none is. */
+  newAccountReasons?: Record<string, ReducedReason>;
+};
 
 /** `unavailable`: a counter store that couldn't answer (fail closed); the caller answers limitUncheckedResponse. */
 export type AiQuotaResult = {
@@ -184,19 +203,60 @@ export async function checkWorkspaceAiQuota(workspaceId: string): Promise<AiQuot
   ];
 
   try {
+    const now = new Date();
     const owners = await prisma.workspaceMember.findMany({
       where: { workspaceId, role: "owner" },
-      select: { userId: true, user: { select: { email: true, emailVerifiedAt: true, name: true } } },
+      select: { userId: true, user: { select: { email: true, emailVerifiedAt: true, name: true, createdAt: true } } },
     });
     if (!owners.some((owner) => isOperatorUser(owner.user))) {
       const ownerUserIds = owners.map((owner) => owner.userId);
+      // R85-A: new accounts (isNewAccount, through ownerDailyPostLimit's
+      // reason) get the small allowance where the post pools apply, so not in
+      // a grandfathered or paying workspace (serviceCapApplies).
+      // A plan that can't be read counts as none: the smaller allowance, never more.
+      const fields =
+        (await prisma.workspace
+          .findUnique({ where: { id: workspaceId }, select: BILLING_FIELDS_SELECT })
+          .catch((error: unknown) => {
+            logger.warn("[ai] Couldn't read the workspace's plan; new accounts get the new-account allowance", {
+              error: error instanceof Error ? error.message : String(error),
+              workspaceId,
+            });
+            return null;
+          })) ?? {};
+      const reasons: Record<string, ReducedReason> = {};
+      if (serviceCapApplies(fields, false, now)) {
+        for (const owner of owners) {
+          const reason = ownerDailyPostLimit(owner.user, now).reduced;
+          if (reason) reasons[owner.userId] = reason;
+        }
+      }
+      const newAccountReasons = Object.keys(reasons).length > 0 ? { newAccountReasons: reasons } : {};
+      const spentOwner = (owner: (typeof owners)[number]): AiSpentOwner => ({
+        userId: owner.userId,
+        name: owner.user.name ?? null,
+        email: owner.user.email,
+        ownerUserIds,
+        ...newAccountReasons,
+      });
       for (const owner of owners) {
         counters.push({
           userId: `ai:owner:${owner.userId}`,
           route: "ai/owner-daily",
-          limit: AI_LIMITS.ownerDailyCalls,
+          limit: reasons[owner.userId] ? AI_LIMITS.newAccountOwnerDailyCalls : AI_LIMITS.ownerDailyCalls,
           budget: "owner",
-          owner: { userId: owner.userId, name: owner.user.name ?? null, email: owner.user.email, ownerUserIds },
+          owner: spentOwner(owner),
+        });
+      }
+      // As the post pools: a workspace none of whose owners is established
+      // draws on the new accounts' shared pool.
+      if (owners.length > 0 && owners.every((owner) => reasons[owner.userId])) {
+        counters.push({
+          userId: "ai:new-accounts",
+          route: "ai/new-account-pool",
+          limit: AI_LIMITS.newAccountPoolDailyCalls,
+          budget: "new-accounts",
+          owner: spentOwner(owners[0]),
         });
       }
     }
@@ -208,7 +268,7 @@ export async function checkWorkspaceAiQuota(workspaceId: string): Promise<AiQuot
   }
 
   const spent = await firstSpentBudget(counters, Date.now());
-  if (spent) return spent;
+  if (spent) return await toldOfSpentPool(spent);
 
   for (const counter of counters) {
     const result = await checkRateLimit({
@@ -218,9 +278,24 @@ export async function checkWorkspaceAiQuota(workspaceId: string): Promise<AiQuot
       windowMs: WORKSPACE_QUOTA_WINDOW_MS,
       failClosed: true,
     });
-    if (!result.allowed) return { ...result, ...refusalFor(counter, result.retryAfterSeconds) };
+    if (!result.allowed) return await toldOfSpentPool({ ...result, ...refusalFor(counter, result.retryAfterSeconds) });
   }
   return { allowed: true };
+}
+
+/**
+ * R85-A: a refusal by the new accounts' pool tells the operator (at most once
+ * an hour, notifyOperatorAfterResponse): many new accounts using AI at once
+ * may be abuse. Never throws.
+ */
+async function toldOfSpentPool(result: AiQuotaResult): Promise<AiQuotaResult> {
+  if (result.budget === "new-accounts" && !result.unavailable) {
+    await notifyOperatorAfterResponse("ai-new-pool", "New accounts used up today's shared AI limit", [
+      `Accounts made today (UTC) or with an unconfirmed email address have made ${AI_LIMITS.newAccountPoolDailyCalls} AI calls today together; their AI is refused until 00:00 UTC.`,
+      "Many new accounts using AI at once can be abuse: look at the newest accounts in /admin. The numbers are AI_LIMITS in app/src/lib/aiGuards.ts.",
+    ]);
+  }
+  return result;
 }
 
 /**
@@ -246,6 +321,9 @@ function aiLimitResetsText(retryAfterSeconds: number | undefined): string {
  * told the owner is spent.
  */
 function aiLimitReason(budget: AiBudget, spentOwner: AiSpentOwner | undefined, readerUserId: string | undefined): string {
+  if (budget === "new-accounts") return newAccountPoolReason(spentOwner, readerUserId);
+  const newAccount = spentOwner?.newAccountReasons?.[spentOwner.userId];
+  if (budget === "owner" && spentOwner && newAccount) return newAccountOwnerReason(spentOwner, newAccount, readerUserId);
   if (budget !== "owner") return "This workspace has reached today's AI limit.";
   if (spentOwner && readerUserId === spentOwner.userId) {
     return "You have reached today's AI limit across the workspaces you own.";
@@ -256,6 +334,37 @@ function aiLimitReason(budget: AiBudget, spentOwner: AiSpentOwner | undefined, r
     return `${name}, an owner of this workspace, has reached today's AI limit across the workspaces they own.`;
   }
   return "This workspace's owner has reached today's AI limit across all the workspaces they own.";
+}
+
+/** R85-A: what the new account itself can do to use more AI today. */
+const NEW_ACCOUNT_STEP: Record<ReducedReason, string> = {
+  unconfirmed: "Confirm your email address to use more AI today.",
+  first_day: "The full AI limit starts on the account's second day (UTC).",
+  first_day_unconfirmed: "Confirm your email address; the full AI limit starts on the account's second day (UTC).",
+};
+
+/** R85-A: what another reader can be told the new owner can do (nothing more on a first day: the reset says when). */
+function newAccountStepForOthers(reason: ReducedReason): string {
+  return reason === "unconfirmed" ? " Once they confirm their email address, more AI is available today." : "";
+}
+
+/** R85-A: a new account's owner budget (AI_LIMITS.newAccountOwnerDailyCalls) is spent. */
+function newAccountOwnerReason(spentOwner: AiSpentOwner, reason: ReducedReason, readerUserId: string | undefined): string {
+  const limit = `today's AI limit for a new account (${AI_LIMITS.newAccountOwnerDailyCalls})`;
+  if (readerUserId === spentOwner.userId) return `You have reached ${limit}. ${NEW_ACCOUNT_STEP[reason]}`;
+  const readerIsOwner = readerUserId !== undefined && spentOwner.ownerUserIds.includes(readerUserId);
+  const who =
+    spentOwner.ownerUserIds.length > 1
+      ? `${personLabel(spentOwner, readerIsOwner)}, an owner of this workspace,`
+      : "This workspace's owner";
+  return `${who} has reached ${limit}.${newAccountStepForOthers(reason)}`;
+}
+
+/** R85-A: the new accounts' shared pool is spent; a new owner reading it is told their own step. */
+function newAccountPoolReason(spentOwner: AiSpentOwner | undefined, readerUserId: string | undefined): string {
+  const reason = readerUserId !== undefined ? spentOwner?.newAccountReasons?.[readerUserId] : undefined;
+  const pool = `${PRODUCT_NAME} has reached today's AI limit shared by accounts made today (UTC) or with an unconfirmed email address.`;
+  return reason ? `${pool} ${NEW_ACCOUNT_STEP[reason]}` : pool;
 }
 
 /** `429 { code: "AI_WORKSPACE_DAILY_LIMIT", budget, error, retryAfterSeconds }` + `Retry-After`. */
