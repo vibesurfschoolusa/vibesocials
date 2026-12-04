@@ -477,7 +477,7 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
     const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
     return Number.isNaN(time) ? null : time;
   };
-  /** Connections whose title was read and written this run. */
+  /** Connections whose title YouTube confirmed this run (written or not): never cleared this run. */
   const readNow = new Set<string>();
 
   if (opts.unitsLeft > 0) {
@@ -509,6 +509,9 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
           result.failed += 1;
           continue;
         }
+        // YouTube just confirmed this channel's title: never cleared this run,
+        // even if the write below loses every try (R86 fix round 1).
+        readNow.add(connection.id);
         let otherChannel = false;
         const written = await writeTitleFields(connection.id, (row) => {
           const metadata = metadataOf(row);
@@ -526,13 +529,12 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
           };
         });
         if (otherChannel) {
+          // The answer was another channel's: nothing about this one was confirmed.
+          readNow.delete(connection.id);
           result.failed += 1;
           continue;
         }
-        if (written) {
-          result.updated += 1;
-          readNow.add(connection.id);
-        }
+        if (written) result.updated += 1;
       } catch (error) {
         result.failed += 1;
         logger.warn("[Inngest] YouTube channel title: refresh failed (title kept)", { workspaceId, error });

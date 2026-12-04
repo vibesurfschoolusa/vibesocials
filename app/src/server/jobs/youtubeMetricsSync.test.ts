@@ -983,6 +983,28 @@ describe("refreshYouTubeChannelTitles", () => {
       expect(result).toMatchObject({ updated: 0, cleared: 0 });
     });
 
+    it("a read that succeeded but whose write lost the guard 3 times is not cleared, though its read time is 31 days old", async () => {
+      serve([connection("a", "Kim's Surf Channel", { readAt: daysAgo(31) })]);
+      fetchMock.mockResolvedValue(channel("a", "Kim's Surf Channel"));
+      const realWrite = connectionUpdateManyMock.getMockImplementation()!;
+      let lost = 0;
+      connectionUpdateManyMock.mockImplementation(async (args: Parameters<typeof realWrite>[0]) => {
+        // Every title write loses to a token write; any other write goes through.
+        if (args.data.accountIdentifier !== "YouTube channel") {
+          lost += 1;
+          rows = rows.map((r) => (r.id === args.where.id ? bump(r) : r));
+          return { count: 0 };
+        }
+        return realWrite(args);
+      });
+
+      const result = await refresh(10);
+
+      expect(lost).toBe(3);
+      expect(titleOf("conn-a")?.accountIdentifier).toBe("Kim's Surf Channel");
+      expect(result).toMatchObject({ updated: 0, cleared: 0 });
+    });
+
     it("the token is refreshed and the read fails: a title unread 29 days is kept", async () => {
       serve([connection("a", "Kim", { readAt: daysAgo(29) })]);
       fetchMock.mockResolvedValue(new Response("{}", { status: 500 }));
