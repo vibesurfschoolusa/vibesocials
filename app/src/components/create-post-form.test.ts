@@ -2167,7 +2167,7 @@ describe("submittedBanner", () => {
 
   it("Post now: the platforms chosen", () => {
     expect(submittedBanner({ mode: "now", awaitingApproval: false, seriesCount: null })).toEqual({
-      title: "Post queued",
+      title: "Publishing now",
       text: "We're publishing to the platforms you chose. Per-platform results appear in Activity.",
     });
   });

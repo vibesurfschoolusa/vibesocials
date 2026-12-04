@@ -229,7 +229,7 @@ export function submittedBanner(args: {
         };
   }
   return {
-    title: "Post queued",
+    title: "Publishing now",
     text: "We're publishing to the platforms you chose. Per-platform results appear in Activity.",
   };
 }
