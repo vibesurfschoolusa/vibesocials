@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { answerLostText } from "@/lib/answerLost";
+import { appReviewOpen } from "@/lib/platformApproval";
 import { platformLabel } from "@/lib/platforms";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
@@ -263,6 +264,7 @@ export function ConnectionActions({
   useResetOnReturnFromCache(setReconnectOpen, false);
 
   const isTikTok = platform === "tiktok";
+  const tiktokReviewing = isTikTok && appReviewOpen("tiktok");
   const isLinkedIn = platform === "linkedin";
   // R57 pages-b L2: every row repeats these controls, so each one's name carries the platform.
   const label = platformLabel(platform as Platform);
@@ -513,14 +515,17 @@ export function ConnectionActions({
                 Come back here and click{" "}
                 <span className="font-medium text-foreground">Connect</span>.
               </li>
-              <li>Sign in with your private TikTok account.</li>
+              {/* Only while TikTok reviews the app does it insist on a private account. */}
+              <li>{tiktokReviewing ? "Sign in with your private TikTok account." : "Sign in with your TikTok account."}</li>
             </ol>
             <p className="mt-3 text-sm text-muted-foreground">{switchScheduledSentence(platform)}</p>
-            <p className="mt-3 text-sm text-muted-foreground">
-              Your account must be set to{" "}
-              <span className="font-medium text-foreground">Private</span> in TikTok
-              settings.
-            </p>
+            {tiktokReviewing ? (
+              <p className="mt-3 text-sm text-muted-foreground">
+                Your account must be set to{" "}
+                <span className="font-medium text-foreground">Private</span> in TikTok
+                settings.
+              </p>
+            ) : null}
           </DialogBody>
           <DialogFooter>
             <Button variant="outline" onClick={() => setSwitchOpen(false)} disabled={switching}>

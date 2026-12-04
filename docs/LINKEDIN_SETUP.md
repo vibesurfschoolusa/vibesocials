@@ -99,7 +99,7 @@ The app asks for exactly these (`LINKEDIN_SCOPES` in `app/src/lib/oauthScopes.ts
 
 - ✅ **Company Page Posting** - Posts to LinkedIn business profiles/company pages
 - ✅ **Image Posts** - Upload and share images
-- ✅ **Video Posts** - Upload and share videos (with chunked upload up to 200MB)
+- ✅ **Video Posts** - Upload and share videos (with chunked upload up to 500 MB)
 - ✅ **Captions** - Add text commentary to posts
 - ✅ **Public Visibility** - Posts are visible to company page followers
 - ✅ **Organization Detection** - Automatically detects your administered company pages
@@ -114,9 +114,9 @@ The app asks for exactly these (`LINKEDIN_SCOPES` in `app/src/lib/oauthScopes.ts
 - **Recommended dimensions**: 1200 x 627 pixels
 
 ### Videos
-- **Max file size**: 200 MB
+- **Max file size**: 500 MB (`LINKEDIN_VIDEO_MAX_BYTES` in `app/src/lib/platformLimits.ts`)
 - **Supported formats**: MP4
-- **Max duration**: 10 minutes
+- **Duration**: 3 seconds to 30 minutes (`LINKEDIN_VIDEO_MIN_SEC` and `LINKEDIN_VIDEO_MAX_SEC`, same file)
 - **Recommended dimensions**: 1280 x 720 pixels or higher
 
 ## Technical Implementation (Uploads)

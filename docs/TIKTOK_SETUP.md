@@ -112,13 +112,14 @@ Unaudited (sandbox) TikTok apps can only post to **private accounts**.
 1. Initialize Upload
    POST /v2/post/publish/video/init/
    - Send post_info (caption, privacy, settings)
-   - Send source_info (FILE_UPLOAD, video size)
+   - Send source_info (FILE_UPLOAD, video_size, chunk_size, total_chunk_count)
    - Receive upload_url and publish_id
 
 2. Upload Video
-   PUT {upload_url}
-   - Send video bytes with Content-Range header
-   - Single chunk upload (video_size = chunk_size)
+   PUT {upload_url}, once per chunk
+   - Chunks of 10 MB (TIKTOK_MAX_CHUNK_SIZE in app/src/server/platforms/tiktokClient.ts);
+     the last chunk also carries the remainder, and a video of 10 MB or less goes as one chunk
+   - Each PUT sends its bytes with a Content-Range header
 
 3. Processing
    - TikTok processes the video asynchronously
@@ -210,8 +211,10 @@ The Direct Post API supports captions through the `post_info.title` field:
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
+| `/v2/post/publish/creator_info/query/` | POST | Read the creator's posting options (privacy levels, interaction settings, name, avatar) before posting |
 | `/v2/post/publish/video/init/` | POST | Initialize Direct Post upload |
-| `{upload_url}` | PUT | Upload video bytes |
+| `{upload_url}` | PUT | Upload video bytes, one chunk per request |
+| `/v2/post/publish/status/fetch/` | POST | Poll the post's status until TikTok publishes it or reports a failure |
 
 ### Request/Response Examples
 

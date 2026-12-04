@@ -1,7 +1,6 @@
 import type { Platform } from "@prisma/client";
 import { differentAccountPlatform, signInTo } from "@/lib/differentAccount";
 import { PLATFORM_LABELS } from "@/lib/platforms";
-import { WORKSPACE_LEFT_MESSAGE } from "@/lib/workspaceChanged";
 
 /**
  * Longest-prefix match so google_business_profile_* resolves correctly.
@@ -303,9 +302,15 @@ function describeCode(
     // R67 new-customer L2: the start checks this before the role, so a member
     // of the active workspace reads it too; it names no button they can't press.
     // R88-N: the tab was for a workspace the person was removed from, so
-    // switching back is not a step they have (WORKSPACE_LEFT_MESSAGE).
+    // switching back is not a step they have. R89-F: the redirect already
+    // shows their own workspace and keeps ?error=, so asking for a reload
+    // would only show this again (the JSON refusal's sentence keeps it).
     if (error.endsWith("_workspace_left")) {
-      return { variant: "danger", message: WORKSPACE_LEFT_MESSAGE };
+      return {
+        variant: "danger",
+        message:
+          "That tab was for a workspace you're no longer a member of, so nothing was connected. This page shows your own workspace.",
+      };
     }
     if (error.endsWith("_workspace_changed")) {
       return {
