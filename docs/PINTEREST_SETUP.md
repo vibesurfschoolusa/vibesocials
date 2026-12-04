@@ -33,6 +33,7 @@ What it does, when `PINTEREST_API_ENV` is `sandbox` (any case; anything else, or
 
 - Every Pinterest API call (token exchange and refresh, `/user_account`, `/boards`, `/pins`, `/media`, Pin analytics) goes to `https://api-sandbox.pinterest.com/v5` (`pinterestApiBaseUrl` in `src/lib/pinterestApi.ts`). The sign-in page is still `https://www.pinterest.com/oauth/`.
 - A connection made in test mode is saved with `apiEnv: "sandbox"` in its metadata. A sandbox token does not work live, nor the reverse, so a connection made in the other mode makes no Pinterest call: it is marked for reconnecting and the post fails with "Reconnect Pinterest in Settings, then retry".
+- The daily Connection Health Sweep (04:45 UTC) marks every Pinterest connection made in the other mode for reconnecting, without calling Pinterest, so Settings, Create, the client page, Needs you and the daily digest show Reconnect before a post fails, and the owners get the reconnect email (`flagPinterestApiEnvMismatches` in `src/server/platforms/connectionHealth.ts`).
 - A new sandbox has no boards. When the connect finds none, it makes one named "Vibe Socials" and connects to it. In live mode the app never creates a board.
 - Videos do not work: the sandbox has no video Pins. A video to Pinterest fails at once with "Pinterest's test mode takes photos only, so this video wasn't posted to Pinterest. It will work once Pinterest approves Vibe Socials."
 - The daily post numbers skip Pinterest (a sandbox Pin's numbers mean nothing).
@@ -40,7 +41,7 @@ What it does, when `PINTEREST_API_ENV` is `sandbox` (any case; anything else, or
 
 Turn it on: in Vercel (project `vibesocials`, Production) add `PINTEREST_API_ENV` = `sandbox`, redeploy, then reconnect Pinterest in Settings (the live connection stops working until you do).
 
-Turn it off (once Pinterest grants Standard access): remove `PINTEREST_API_ENV` in Vercel, redeploy, then reconnect Pinterest in Settings. Pins made in the sandbox stay there; they never appear on the real account.
+Turn it off (once Pinterest grants Standard access): remove `PINTEREST_API_ENV` in Vercel, redeploy, then run the Connection Health Sweep once from the Inngest dashboard (or wait for 04:45 UTC). It marks every test-mode connection for reconnecting, so customers see Reconnect. Then reconnect Pinterest in Settings. Pins made in the sandbox stay there; they never appear on the real account.
 
 ## What the integration does
 

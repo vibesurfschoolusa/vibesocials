@@ -4,9 +4,11 @@ import {
   CONNECTION_TOKEN_CHANGED_CODE,
   TOKEN_REFRESH_SUPERSEDED_CODE,
   connectionTokenChangedError,
+  flagPinterestApiEnvMismatches,
   flagRejectedToken,
   isTerminalRefreshFailure,
   markConnectionNeedsReconnect,
+  pinterestApiEnvDiffers,
   readOAuthErrorCode,
   tokenRefreshSupersededError,
 } from "@/server/platforms/connectionHealth";
@@ -15,9 +17,11 @@ import {
 // imports, and markConnectionNeedsReconnect resolves prisma via
 // `await import("@/lib/db")` at call time, so it receives this mock. No real
 // database is touched.
-const { updateMock, findUniqueMock } = vi.hoisted(() => ({
+const { updateMock, findUniqueMock, findManyMock, updateManyMock } = vi.hoisted(() => ({
   updateMock: vi.fn(),
   findUniqueMock: vi.fn(),
+  findManyMock: vi.fn(),
+  updateManyMock: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -25,6 +29,8 @@ vi.mock("@/lib/db", () => ({
     socialConnection: {
       update: updateMock,
       findUnique: findUniqueMock,
+      findMany: findManyMock,
+      updateMany: updateManyMock,
     },
   },
 }));
@@ -33,6 +39,11 @@ beforeEach(() => {
   updateMock.mockReset();
   updateMock.mockResolvedValue({});
   findUniqueMock.mockReset();
+  findManyMock.mockReset();
+  updateManyMock.mockReset();
+  updateManyMock.mockImplementation(async (arg: { where: { id: { in: string[] } } }) => ({
+    count: arg.where.id.in.length,
+  }));
 });
 
 afterEach(() => {
@@ -315,5 +326,135 @@ describe("readOAuthErrorCode", () => {
     ["an empty body", ""],
   ])("is undefined for %s", async (_label, body) => {
     await expect(readOAuthErrorCode(new Response(body, { status: 400 }))).resolves.toBeUndefined();
+  });
+});
+
+// R73: a Pinterest connection made in the other API mode (test mode on or off)
+// is flagged by the daily sweep, so every Reconnect reader shows it before a
+// post fails on it. One rule decides "the other mode", here and in the client.
+describe("pinterestApiEnvDiffers", () => {
+  const sandboxMode = { PINTEREST_API_ENV: "sandbox" };
+  const liveMode = {};
+
+  it("a sandbox-made row differs from live mode", () => {
+    expect(pinterestApiEnvDiffers({ apiEnv: "sandbox" }, liveMode)).toBe(true);
+  });
+
+  it("a live-made or apiEnv-less row differs from sandbox mode", () => {
+    expect(pinterestApiEnvDiffers({ apiEnv: "live" }, sandboxMode)).toBe(true);
+    expect(pinterestApiEnvDiffers({ boardId: "555" }, sandboxMode)).toBe(true);
+    expect(pinterestApiEnvDiffers(null, sandboxMode)).toBe(true);
+  });
+
+  it("a row made in the current mode does not differ", () => {
+    expect(pinterestApiEnvDiffers({ apiEnv: "sandbox" }, sandboxMode)).toBe(false);
+    expect(pinterestApiEnvDiffers({ apiEnv: "live" }, liveMode)).toBe(false);
+    expect(pinterestApiEnvDiffers({ boardId: "555" }, liveMode)).toBe(false);
+    expect(pinterestApiEnvDiffers(null, liveMode)).toBe(false);
+  });
+});
+
+describe("flagPinterestApiEnvMismatches", () => {
+  const now = new Date("2026-12-03T04:45:00.000Z");
+  let fetchSpy: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  type UpdateManyArg = {
+    where: { id: { in: string[] }; needsReconnect: boolean; updatedAt: { lte: Date } };
+    data: Record<string, unknown>;
+  };
+
+  it("reads only unflagged Pinterest rows, their id and metadata (no token), in one query", async () => {
+    findManyMock.mockResolvedValue([]);
+
+    await flagPinterestApiEnvMismatches(now, {});
+
+    expect(findManyMock).toHaveBeenCalledTimes(1);
+    expect(findManyMock.mock.calls[0][0]).toEqual({
+      where: { platform: "pinterest", needsReconnect: false },
+      select: { id: true, metadata: true },
+    });
+  });
+
+  it("flags a sandbox-made row in live mode with the flag fields only", async () => {
+    findManyMock.mockResolvedValue([{ id: "pin-sandbox", metadata: { apiEnv: "sandbox" } }]);
+
+    await expect(flagPinterestApiEnvMismatches(now, {})).resolves.toBe(1);
+
+    expect(updateManyMock).toHaveBeenCalledTimes(1);
+    const arg = updateManyMock.mock.calls[0][0] as UpdateManyArg;
+    expect(arg.where.id).toEqual({ in: ["pin-sandbox"] });
+    expect(arg.where.needsReconnect).toBe(false);
+    expect(arg.data).toEqual({
+      needsReconnect: true,
+      lastRefreshErrorCode: "PINTEREST_RECONNECT_REQUIRED",
+      refreshFailedAt: now,
+    });
+  });
+
+  it("flags live-made and apiEnv-less rows in sandbox mode, in one update", async () => {
+    findManyMock.mockResolvedValue([
+      { id: "pin-live", metadata: { apiEnv: "live" } },
+      { id: "pin-old", metadata: { boardId: "555" } },
+      { id: "pin-sandbox", metadata: { apiEnv: "sandbox" } },
+    ]);
+
+    await expect(flagPinterestApiEnvMismatches(now, { PINTEREST_API_ENV: "sandbox" })).resolves.toBe(2);
+
+    expect(updateManyMock).toHaveBeenCalledTimes(1);
+    const arg = updateManyMock.mock.calls[0][0] as UpdateManyArg;
+    expect(arg.where.id).toEqual({ in: ["pin-live", "pin-old"] });
+  });
+
+  it("a reconnect after the read is not flagged: only rows unchanged since the read", async () => {
+    findManyMock.mockResolvedValue([{ id: "pin-sandbox", metadata: { apiEnv: "sandbox" } }]);
+    const before = Date.now();
+
+    await flagPinterestApiEnvMismatches(now, {});
+
+    const arg = updateManyMock.mock.calls[0][0] as UpdateManyArg;
+    expect(arg.where.updatedAt.lte.getTime()).toBeGreaterThanOrEqual(before);
+    expect(arg.where.updatedAt.lte.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("leaves matching rows untouched: no write at all", async () => {
+    findManyMock.mockResolvedValue([
+      { id: "pin-live", metadata: { apiEnv: "live" } },
+      { id: "pin-old", metadata: null },
+    ]);
+
+    await expect(flagPinterestApiEnvMismatches(now, {})).resolves.toBe(0);
+
+    expect(updateManyMock).not.toHaveBeenCalled();
+  });
+
+  it("an already flagged row is not read, so it is not written", async () => {
+    findManyMock.mockImplementation(async (arg: { where: { needsReconnect: boolean } }) =>
+      arg.where.needsReconnect === false ? [] : [{ id: "pin-flagged", metadata: { apiEnv: "sandbox" } }],
+    );
+
+    await expect(flagPinterestApiEnvMismatches(now, {})).resolves.toBe(0);
+
+    expect(updateManyMock).not.toHaveBeenCalled();
+  });
+
+  it("never calls Pinterest, in any case", async () => {
+    findManyMock.mockResolvedValue([
+      { id: "pin-sandbox", metadata: { apiEnv: "sandbox" } },
+      { id: "pin-live", metadata: { apiEnv: "live" } },
+    ]);
+
+    await flagPinterestApiEnvMismatches(now, {});
+    await flagPinterestApiEnvMismatches(now, { PINTEREST_API_ENV: "sandbox" });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
