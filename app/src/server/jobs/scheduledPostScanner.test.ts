@@ -9,9 +9,10 @@ import { inngest } from "@/lib/inngest";
 // event builder stay REAL, so the chunking, step ids, byte-bounded sends and event
 // shapes are asserted for real. Events are sent with `inngest.send` (spied below);
 // only the no-connections notifications go through `step.sendEvent`.
-const { claimDueMock, reconcileMock, notifyGivenUpMock, prepareDeferredMock, ownerFindUniqueMock, sendMock } =
+const { claimDueMock, reconcileMock, notifyGivenUpMock, giveUpLateMock, prepareDeferredMock, ownerFindUniqueMock, sendMock } =
   vi.hoisted(() => ({
     claimDueMock: vi.fn(),
+    giveUpLateMock: vi.fn(),
     reconcileMock: vi.fn(),
     notifyGivenUpMock: vi.fn(),
     prepareDeferredMock: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock("@/server/jobs/scheduledScanner", async (importOriginal) => ({
   claimDueScheduledJobs: claimDueMock,
   reconcileStuckInProgressJobs: reconcileMock,
   notifyGivenUpPosts: notifyGivenUpMock,
+  giveUpLateScheduledJobs: giveUpLateMock,
 }));
 vi.mock("@/server/jobs/posting", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/jobs/posting")>()),
@@ -105,6 +107,8 @@ beforeEach(() => {
   reconcileMock.mockReset();
   notifyGivenUpMock.mockReset();
   notifyGivenUpMock.mockResolvedValue(0);
+  giveUpLateMock.mockReset();
+  giveUpLateMock.mockResolvedValue(0);
   prepareDeferredMock.mockReset();
   ownerFindUniqueMock.mockReset();
   sendMock.mockReset();
@@ -123,6 +127,30 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+// R82-OP: a post later than SEND_GIVE_UP_MS is given up before the owners are
+// told, so it is told in the same tick, and before the claim, which stays last.
+describe("scheduledPostScanner - posts too late to send", () => {
+  it("gives up late posts after the reconcile, before the notify pass and the claim", async () => {
+    claimDueMock.mockResolvedValue([]);
+
+    await runScanner(fakeStep());
+
+    expect(giveUpLateMock).toHaveBeenCalledTimes(1);
+    expect(reconcileMock.mock.invocationCallOrder[0]).toBeLessThan(giveUpLateMock.mock.invocationCallOrder[0]);
+    expect(giveUpLateMock.mock.invocationCallOrder[0]).toBeLessThan(notifyGivenUpMock.mock.invocationCallOrder[0]);
+    expect(giveUpLateMock.mock.invocationCallOrder[0]).toBeLessThan(claimDueMock.mock.invocationCallOrder[0]);
+  });
+
+  it("still claims when the give-up fails (the claim itself never takes a late post)", async () => {
+    giveUpLateMock.mockRejectedValue(new Error("db blip"));
+    claimDueMock.mockResolvedValue([]);
+
+    await runScanner(fakeStep());
+
+    expect(claimDueMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 // Second review, item 3: the give-up notification is sent by its own pass in the

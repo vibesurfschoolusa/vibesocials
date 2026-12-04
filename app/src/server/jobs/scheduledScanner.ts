@@ -125,6 +125,11 @@ export const SEND_GIVE_UP_MS = 2 * 60 * 60 * 1000;
  * slot. A post the reconciler put back keeps it when claimed again (its
  * scheduledFor did not move); one whose slot moved past it gets a new one.
  *
+ * R82-OP: a post whose slot is more than {@link SEND_GIVE_UP_MS} ago is never
+ * claimed: when Inngest stops and later resumes, every overdue post would
+ * otherwise go out in one burst, days late. {@link giveUpLateScheduledJobs}
+ * fails those instead, before this runs.
+ *
  * Returns the claimed ids, oldest `scheduledFor` first. The scanner runs every
  * 10 minutes (to stay inside Inngest's free plan), and ≤10-minute latency is
  * fine for a social scheduler.
@@ -133,6 +138,7 @@ export async function claimDueScheduledJobs(
   now: Date,
   take: number = DUE_SCAN_BATCH,
 ): Promise<string[]> {
+  const giveUpCutoff = new Date(now.getTime() - SEND_GIVE_UP_MS);
   const claimed = await prisma.$queryRaw<{ id: string }[]>`
     WITH claimed AS (
       UPDATE "PostJob"
@@ -142,7 +148,7 @@ export async function claimDueScheduledJobs(
       WHERE "id" IN (
         SELECT "id" FROM "PostJob"
         WHERE "status" = 'scheduled'::"PostJobStatus"
-          AND "scheduledFor" <= (${now}::timestamptz AT TIME ZONE 'UTC')
+          AND "scheduledFor" <= (${now}::timestamptz AT TIME ZONE 'UTC') AND "scheduledFor" >= (${giveUpCutoff}::timestamptz AT TIME ZONE 'UTC')
           AND NOT ("submittedForApprovalAt" IS NOT NULL AND "approvedAt" IS NULL)
         ORDER BY "scheduledFor" ASC
         LIMIT ${take}
@@ -153,6 +159,50 @@ export async function claimDueScheduledJobs(
     SELECT "id" FROM claimed ORDER BY "scheduledFor" ASC`;
 
   return claimed.map((row) => row.id);
+}
+
+/**
+ * R82-OP: fails every still-scheduled post whose slot is more than
+ * {@link SEND_GIVE_UP_MS} ago (Inngest was stopped, or the scanner could not
+ * run), instead of sending it late. The requeue's give-up, reused: one
+ * statement sets `failed` and `gaveUpAt`, so {@link notifyGivenUpPosts} tells
+ * the owner ("This post was not sent. Open it in Activity and use Send again
+ * to try once more.") and Activity's Send again sends it; the media counts as
+ * used now (F1 H2) so Send again still finds it. A Feed and Story pair shares
+ * its slot, so both halves go together; a series' later posts are not late and
+ * are left alone. A submitted-but-unapproved post is never due, so it is not
+ * touched. Returns how many were given up.
+ */
+export async function giveUpLateScheduledJobs(now: Date, take: number = DUE_SCAN_BATCH): Promise<number> {
+  const giveUpCutoff = new Date(now.getTime() - SEND_GIVE_UP_MS);
+  const gaveUp = await prisma.$queryRaw<{ id: string }[]>`
+    WITH gave_up AS (
+      UPDATE "PostJob"
+      SET "status" = 'failed'::"PostJobStatus",
+          "updatedAt" = (${now}::timestamptz AT TIME ZONE 'UTC'),
+          "gaveUpAt" = (${now}::timestamptz AT TIME ZONE 'UTC')
+      WHERE "id" IN (
+        SELECT "id" FROM "PostJob"
+        WHERE "status" = 'scheduled'::"PostJobStatus"
+          AND "scheduledFor" < (${giveUpCutoff}::timestamptz AT TIME ZONE 'UTC')
+          AND NOT ("submittedForApprovalAt" IS NOT NULL AND "approvedAt" IS NULL)
+        ORDER BY "scheduledFor" ASC
+        LIMIT ${take}
+        FOR UPDATE SKIP LOCKED
+      ) AND "status" = 'scheduled'::"PostJobStatus"
+      RETURNING "id"
+    )
+    SELECT "id" FROM gave_up`;
+
+  for (const { id } of gaveUp) {
+    await stampPostMediaLastUsed(prisma, id, now);
+  }
+  if (gaveUp.length > 0) {
+    logger.warn("[Inngest] Scheduled posts too late to send were not sent", {
+      gaveUp: gaveUp.map((row) => row.id),
+    });
+  }
+  return gaveUp.length;
 }
 
 /** What {@link materializeClaimedJobs} collects from a chunk of claimed jobs. */

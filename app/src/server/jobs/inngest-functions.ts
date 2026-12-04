@@ -25,6 +25,7 @@ import {
 } from "@/server/jobs/failPendingResults";
 import {
   claimDueScheduledJobs,
+  giveUpLateScheduledJobs,
   MATERIALIZE_CHUNK_SIZE,
   materializeAndDispatchChunk,
   notifyGivenUpPosts,
@@ -1978,6 +1979,16 @@ export const scheduledPostScanner = inngest.createFunction(
         }
       } catch (error) {
         logger.error("[Inngest] Reconciling stuck in_progress jobs failed (claiming anyway)", { error });
+      }
+
+      // R82-OP: a post whose slot is more than SEND_GIVE_UP_MS ago is failed, not
+      // sent days late after Inngest resumes; before the notify pass below, so
+      // its owner is told in this tick. The claim never takes such a post, so a
+      // failure here only delays the give-up to the next tick.
+      try {
+        await giveUpLateScheduledJobs(new Date());
+      } catch (error) {
+        logger.error("[Inngest] Giving up late scheduled posts failed (next tick retries)", { error });
       }
 
       // F1 second review: tell the owners of scheduled posts the reconciler gave
