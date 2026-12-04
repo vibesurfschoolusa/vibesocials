@@ -227,7 +227,11 @@ async function deleteInTransaction(
         const args = { where: { workspaceId, userId }, data: { userId: toUserId } };
         await tx.socialConnection.updateMany(args);
         await tx.mediaItem.updateMany(args);
-        await tx.postJob.updateMany(args);
+        // R88-N: a raw UPDATE of the owner column alone. updateMany would stamp
+        // @updatedAt = now on every post, and the counts that read updatedAt as
+        // "when it failed" (Needs you, the Workspaces page, the daily digest,
+        // /admin) would show old failures as this week's.
+        await tx.$executeRaw`UPDATE "PostJob" SET "userId" = ${toUserId} WHERE "workspaceId" = ${workspaceId} AND "userId" = ${userId}`;
         await tx.postMetric.updateMany(args);
       }
 
