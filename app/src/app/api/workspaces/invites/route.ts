@@ -57,6 +57,10 @@ export async function GET(request: Request) {
   );
 }
 
+/** R79-O: Create pressed on a Team card that does not show the live link. */
+export const INVITE_NEWER_MESSAGE =
+  "A newer invite link was made since this page loaded, and it still works. Check the link shown now, then make a new one if you meant to.";
+
 /** New invite links one owner makes in an hour, counted across every workspace they own. */
 const INVITES_PER_HOUR = 10;
 /** The reason before the wait (tooManyTriesResponse), as client-links words its own. */
@@ -91,6 +95,11 @@ export const INVITES_LIMIT_REASON = `You've made new invite links ${INVITES_PER_
  * R71 client-journey L2: each create takes a lock and writes a row, so it has
  * the same per-person hourly limit as every other link create; the limit also
  * bounds how many revoked rows pile up.
+ *
+ * R79-O: `replacesId` is the link the Team card shows (null: none). If the
+ * live link, as GET would show it, is another one, 409 LINK_REPLACED and
+ * nothing is revoked, so a stale card never turns off a co-owner's newer
+ * link. Without it (a page open across the release): as before.
  */
 export async function POST(request: Request) {
   const contextOrError = await requireOwnerContext();
@@ -98,9 +107,14 @@ export async function POST(request: Request) {
     return contextOrError;
   }
   const context = contextOrError;
-  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context.workspace.id);
+  const body = (await readJsonObject(request)) ?? {};
+  const refusal = renderedWorkspaceRefusal(body.workspaceId, context.workspace.id);
   if (refusal) {
     return refusal;
+  }
+  const pinned = "replacesId" in body;
+  if (pinned && body.replacesId !== null && (typeof body.replacesId !== "string" || body.replacesId === "")) {
+    return NextResponse.json({ error: "Reload this page, then make the invite link again." }, { status: 400 });
   }
 
   const rateLimit = await checkRateLimit({
@@ -124,6 +138,15 @@ export async function POST(request: Request) {
       // space; xact-scoped, so it releases when this transaction ends.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-invite:${context.workspace.id}`}))`;
 
+      if (pinned) {
+        const live = await tx.workspaceInvite.findFirst({
+          where: { workspaceId: context.workspace.id, revokedAt: null },
+          orderBy: { createdAt: "desc" },
+        });
+        // GET shows only a link that works, so one that does not counts as none shown.
+        if (live && live.id !== body.replacesId && (await inviteLinkWorks(tx, live)) === true) return null;
+      }
+
       await tx.workspaceInvite.updateMany({
         where: { workspaceId: context.workspace.id, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -145,6 +168,9 @@ export async function POST(request: Request) {
       userId: context.user.id,
     });
     return NextResponse.json({ error: "Couldn't create an invite link. Try again in a minute." }, { status: 500 });
+  }
+  if (!invite) {
+    return NextResponse.json({ error: INVITE_NEWER_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
   }
 
   const url = `${process.env.NEXTAUTH_URL ?? ""}/join/${raw}`;

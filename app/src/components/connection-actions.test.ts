@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  ConnectionReplacedError,
   DISCONNECT_MAYBE_MESSAGE,
   fetchScheduledCount,
   disconnectDescription,
@@ -206,5 +207,34 @@ describe("Switch account dialog", () => {
       "Scheduled posts, and posts waiting for approval, that chose LinkedIn go to the new account once you finish signing in. If you stop before then, they fail on LinkedIn until you connect an account again.",
     );
     expect(switchDescription("facebook")).not.toContain("location");
+  });
+});
+
+// R79-O: Disconnect and Switch account send the id of the connection the row
+// shows; an account connected since (a client through /c) answers 409
+// CONNECTION_REPLACED, which the row reads as "refresh and show it".
+describe("requestDisconnect: only the connection shown", () => {
+  const AGAIN =
+    "Instagram was connected again since this page loaded, so nothing was disconnected. Check the account shown now, then disconnect it if you meant to.";
+
+  it("sends the shown connection's id with the workspace", async () => {
+    const ok = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    await requestDisconnect(ok as unknown as typeof fetch, "instagram", "ws-1", "conn-a");
+    const init = (ok.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(init.body as string)).toEqual({ workspaceId: "ws-1", connectionId: "conn-a" });
+  });
+
+  it("no id known: the workspace only, as before", async () => {
+    const ok = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    await requestDisconnect(ok as unknown as typeof fetch, "instagram", "ws-1");
+    const init = (ok.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(init.body as string)).toEqual({ workspaceId: "ws-1" });
+  });
+
+  it("connected again since: a ConnectionReplacedError with the route's sentence", async () => {
+    const again = vi.fn(async () => new Response(JSON.stringify({ error: AGAIN, code: "CONNECTION_REPLACED" }), { status: 409 }));
+    const caught = await requestDisconnect(again as unknown as typeof fetch, "instagram", "ws-1", "conn-a").catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(ConnectionReplacedError);
+    expect((caught as Error).message).toBe(AGAIN);
   });
 });

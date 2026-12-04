@@ -26,6 +26,12 @@ export interface ConnectionSummary {
    * server/platforms/connectionHealth.ts. NOT derived from `expiresAt`.
    */
   needsReconnect: boolean;
+  /**
+   * R79-O: Settings only (toSettingsConnectionSummary): Disconnect and Switch
+   * account send it back, so only the connection the row shows is removed.
+   * An id, never a token.
+   */
+  id?: string;
 }
 
 /** The SocialConnection columns Settings selects to build a ConnectionSummary. */
@@ -82,4 +88,13 @@ export function toConnectionSummary(row: ConnectionSummaryRow): ConnectionSummar
     locationName: nonEmptyString(metadata.locationName),
     needsReconnect: row.needsReconnect,
   };
+}
+
+/**
+ * R79-O: Settings' summary, with the connection's id for Disconnect and Switch
+ * account. The client link's page (/c) keeps toConnectionSummary: a visitor
+ * has no use for the id.
+ */
+export function toSettingsConnectionSummary(row: ConnectionSummaryRow & { id: string }): ConnectionSummary {
+  return { ...toConnectionSummary(row), id: row.id };
 }

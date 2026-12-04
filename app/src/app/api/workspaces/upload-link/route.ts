@@ -38,12 +38,8 @@ function readMismatch(sent: string | null, activeWorkspaceId: string): Response 
   return sent === null ? null : renderedWorkspaceRefusal(sent, activeWorkspaceId);
 }
 
-/** The workspace id a POST or DELETE body carries; an empty or non-JSON body carries none. */
-async function bodyWorkspaceId(request: Request): Promise<unknown> {
-  return ((await readJsonObject(request)) ?? {}).workspaceId;
-}
-
 type LinkRow = {
+  id: string;
   tokenSealed: string;
   uploadCount: number;
   lastUsedAt: Date | null;
@@ -59,6 +55,8 @@ function toLinkDto(row: LinkRow, workspaceId: string) {
     logger.error("[upload-link] Couldn't open the sealed link token", { error, workspaceId });
   }
   return {
+    // R79-O: Replace and Turn off send it back, so only the link the panel shows is acted on.
+    id: row.id,
     url,
     uploadCount: row.uploadCount,
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
@@ -80,23 +78,35 @@ export async function GET(request: Request) {
   return NextResponse.json({ link: link ? toLinkDto(link, workspaceId) : null, ...clientLinkPanelStatus(contextOrError.workspace) });
 }
 
+/** R79-O: Create or Replace pressed on a panel that does not show the live link. */
+export const UPLOAD_LINK_NEWER_MESSAGE =
+  "A newer upload link was made since this page loaded, and it still works. Check the link shown now, then replace it if you meant to.";
+
 /**
  * Create the link, or replace it: the old one is revoked in the same
  * transaction, under a per-workspace advisory lock, so two at once still leave
  * exactly one active link (as POST /api/workspaces/invites does).
+ * R79-O: `replacesId` is the link the panel shows (null: none). If another
+ * link is live, 409 LINK_REPLACED and nothing is revoked, so a stale panel
+ * never turns off a co-owner's newer link. Without it: as before.
  */
 export async function POST(request: Request) {
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
   const context = contextOrError;
   const workspaceId = context.workspace.id;
-  const mismatch = renderedWorkspaceRefusal(await bodyWorkspaceId(request), workspaceId);
+  const body = (await readJsonObject(request)) ?? {};
+  const mismatch = renderedWorkspaceRefusal(body.workspaceId, workspaceId);
   if (mismatch) return mismatch;
   // GG2 review: no new link while the workspace is blocked (it would answer "not active").
   const blocked = clientLinkCreateRefusal(context.workspace);
   if (blocked) return NextResponse.json({ error: blocked, code: "WORKSPACE_BLOCKED" }, { status: 403 });
   const notIncluded = planFeatureResponse(context.workspace, "clientLinks");
   if (notIncluded) return notIncluded;
+  const pinned = "replacesId" in body;
+  if (pinned && body.replacesId !== null && (typeof body.replacesId !== "string" || body.replacesId === "")) {
+    return NextResponse.json({ error: "Reload this page, then make the link again." }, { status: 400 });
+  }
 
   const rateLimit = await checkRateLimit({
     userId: context.user.id,
@@ -114,6 +124,15 @@ export async function POST(request: Request) {
   try {
     link = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-upload-link:${workspaceId}`}))`;
+      if (pinned) {
+        // The link GET shows: the newest one not revoked.
+        const live = await tx.workspaceUploadLink.findFirst({
+          where: { workspaceId, revokedAt: null },
+          orderBy: { createdAt: "desc" },
+          select: { id: true },
+        });
+        if (live && live.id !== body.replacesId) return null;
+      }
       await tx.workspaceUploadLink.updateMany({
         where: { workspaceId, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -135,20 +154,38 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ error: "Couldn't make the link. Try again." }, { status: 500 });
   }
+  if (!link) return NextResponse.json({ error: UPLOAD_LINK_NEWER_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
 
   return NextResponse.json({ link: toLinkDto(link, workspaceId) });
 }
 
-/** Turn the link off. Idempotent: with nothing active it still answers ok. */
+/** R79-O: Turn off pressed on a link a co-owner has since replaced. */
+export const UPLOAD_LINK_REPLACED_MESSAGE =
+  "This upload link was already replaced by a newer one, which still works. Check the link shown now, then turn it off if you meant to.";
+
+/**
+ * Turn the link off. Idempotent: with nothing active it still answers ok.
+ * R79-O: with `id` (the link the panel shows) only that link goes off; if a
+ * newer link is live instead, 409 LINK_REPLACED. Without it: any live link.
+ */
 export async function DELETE(request: Request) {
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
-  const mismatch = renderedWorkspaceRefusal(await bodyWorkspaceId(request), contextOrError.workspace.id);
+  const workspaceId = contextOrError.workspace.id;
+  const body = (await readJsonObject(request)) ?? {};
+  const mismatch = renderedWorkspaceRefusal(body.workspaceId, workspaceId);
   if (mismatch) return mismatch;
+  if (body.id !== undefined && (typeof body.id !== "string" || body.id === "")) {
+    return NextResponse.json({ error: "Reload this page, then turn the link off again." }, { status: 400 });
+  }
 
-  await prisma.workspaceUploadLink.updateMany({
-    where: { workspaceId: contextOrError.workspace.id, revokedAt: null },
+  const { count } = await prisma.workspaceUploadLink.updateMany({
+    where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId, revokedAt: null },
     data: { revokedAt: new Date() },
   });
+  if (typeof body.id === "string" && count === 0) {
+    const live = await prisma.workspaceUploadLink.findFirst({ where: { workspaceId, revokedAt: null }, select: { id: true } });
+    if (live) return NextResponse.json({ error: UPLOAD_LINK_REPLACED_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
+  }
   return NextResponse.json({ ok: true });
 }

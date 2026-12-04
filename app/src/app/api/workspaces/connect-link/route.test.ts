@@ -23,7 +23,7 @@ vi.mock("@/lib/db", () => ({
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
       fn({
         $executeRaw: h.executeRaw,
-        workspaceConnectLink: { updateMany: h.updateMany, create: h.create },
+        workspaceConnectLink: { findFirst: h.findFirst, updateMany: h.updateMany, create: h.create },
       }),
   },
 }));
@@ -367,6 +367,68 @@ describe("DELETE: only the link the panel shows", () => {
 
   it("an id that is not a string is refused", async () => {
     const res = await DELETE(body("DELETE", { id: 5 }));
+    expect(res.status).toBe(400);
+    expect(h.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// R79-O: Create and Replace revoked every live link, so a panel still showing
+// yesterday's link (or none) turned off the one a co-owner had just sent a
+// client. The panel sends `replacesId` (the link it shows, or null); the route
+// replaces only if that is still the live link.
+describe("POST: replaces only the link the panel shows", () => {
+  const REPLACED =
+    "A newer link was made since this page loaded, and it still works. Check the link shown now, then replace it if you meant to.";
+
+  it("still the live link: replaced as before", async () => {
+    h.findFirst.mockResolvedValue(linkRow({ id: "link-1" }));
+    const res = await POST(body("POST", { platforms: ["tiktok"], replacesId: "link-1" }));
+    expect(res.status).toBe(200);
+    expect(h.updateMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", revokedAt: null }, data: { revokedAt: NOW } });
+    expect(h.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("no link shown and none live: created", async () => {
+    h.findFirst.mockResolvedValue(null);
+    const res = await POST(body("POST", { platforms: ["tiktok"], replacesId: null }));
+    expect(res.status).toBe(200);
+    expect(h.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaced since the panel loaded: 409, nothing revoked or made", async () => {
+    h.findFirst.mockResolvedValue(linkRow({ id: "link-2" }));
+    const res = await POST(body("POST", { platforms: ["tiktok"], replacesId: "link-1" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: REPLACED, code: "LINK_REPLACED" });
+    expect(h.updateMany).not.toHaveBeenCalled();
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it("no link shown but a co-owner made one since: 409, theirs stays", async () => {
+    h.findFirst.mockResolvedValue(linkRow({ id: "link-2" }));
+    const res = await POST(body("POST", { platforms: ["tiktok"], replacesId: null }));
+    expect(res.status).toBe(409);
+    expect(h.updateMany).not.toHaveBeenCalled();
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
+  it("the live link is one the panel hides (its maker is no longer an owner): replaced", async () => {
+    h.findFirst.mockResolvedValue(linkRow({ id: "link-2", createdById: "user-gone" }));
+    h.isOwner.mockResolvedValue(false);
+    const res = await POST(body("POST", { platforms: ["tiktok"], replacesId: null }));
+    expect(res.status).toBe(200);
+    expect(h.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("without replacesId (a page open across the release): any live link is replaced, as before", async () => {
+    h.findFirst.mockResolvedValue(linkRow({ id: "link-2" }));
+    const res = await POST(body("POST", { platforms: ["tiktok"] }));
+    expect(res.status).toBe(200);
+    expect(h.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("a replacesId that is not a string or null is refused", async () => {
+    const res = await POST(body("POST", { platforms: ["tiktok"], replacesId: 5 }));
     expect(res.status).toBe(400);
     expect(h.updateMany).not.toHaveBeenCalled();
   });

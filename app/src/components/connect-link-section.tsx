@@ -61,6 +61,20 @@ export function connectLinkTurnOffBody(workspaceId: string, link: ConnectLinkDto
 }
 
 /**
+ * R79-O: Create's and Replace's body: the link shown (`replacesId`, null for
+ * none), so the route never turns off a newer link a co-owner made (it
+ * answers LINK_REPLACED). A link from an older answer has no id: none sent.
+ */
+export function connectLinkCreateBody(
+  workspaceId: string,
+  platforms: Platform[],
+  link: ConnectLinkDto | null,
+): { workspaceId: string; platforms: Platform[]; replacesId?: string | null } {
+  if (link === null) return { workspaceId, platforms, replacesId: null };
+  return link.id ? { workspaceId, platforms, replacesId: link.id } : { workspaceId, platforms };
+}
+
+/**
  * Makes, replaces (POST) or turns off (DELETE) the link. On success it is
  * announced (R6 review low 2), so the Team card's "Make new client links"
  * shows or hides without a reload. `notSent`: offline at the press. `lost`: no
@@ -475,12 +489,19 @@ function ConnectLinkPanel({ workspaceId, pinterestTestMode }: { workspaceId: str
     [readLink, toast],
   );
 
-  // Create and Replace are the same call: the server revokes any old link.
+  // Create and Replace are the same call: the server revokes the link shown.
   // Replace sends the ticked boxes, which start as replacePlatforms. Throws on
   // failure, so the confirm dialog stays open; the toast says why.
   const makeLink = useCallback(
     async (platforms: Platform[]) => {
-      const result = await send("POST", { workspaceId, platforms });
+      const result = await send("POST", connectLinkCreateBody(workspaceId, platforms, link));
+      if (!result.ok && result.code === "LINK_REPLACED") {
+        // R79-O: a co-owner made a newer link meanwhile; it stays on. The
+        // dialog closes and the panel shows that link.
+        toast.error(result.error ?? "A newer link was made since this page loaded. Check the link shown now.");
+        void readLink();
+        return;
+      }
       if (!result.ok || !result.link) {
         toast.error((!result.ok && result.error) || "Couldn't make the link. Try again.");
         throw new ConfirmFailureShown("CREATE_FAILED");
@@ -488,7 +509,7 @@ function ConnectLinkPanel({ workspaceId, pinterestTestMode }: { workspaceId: str
       setLink(result.link);
       toast.success("New link ready. Copy it and send it to your client.");
     },
-    [send, setLink, toast, workspaceId],
+    [link, readLink, send, setLink, toast, workspaceId],
   );
 
   const turnOff = useCallback(async () => {

@@ -142,7 +142,8 @@ beforeEach(() => {
   transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
     callback({
       $executeRaw: executeRawMock,
-      workspaceInvite: { updateMany: updateManyMock, create: createMock },
+      workspaceInvite: { findFirst: findFirstMock, updateMany: updateManyMock, create: createMock },
+      workspaceMember: { count: memberCountMock },
     }),
   );
 
@@ -553,5 +554,59 @@ describe("DELETE /api/workspaces/invites: only the link the card shows", () => {
     createMock.mockResolvedValue(makeInviteRow({ id: "invite-9" }));
     const response = await POST(inviteRequest("POST"));
     expect((await response.json()).id).toBe("invite-9");
+  });
+});
+
+// R79-O: Create revoked every live invite link, so a Team card still showing
+// none (or yesterday's) turned off the link a co-owner had just sent someone.
+// The card sends `replacesId` (the link it shows, or null for none).
+describe("POST /api/workspaces/invites: replaces only the link the card shows", () => {
+  const NEWER =
+    "A newer invite link was made since this page loaded, and it still works. Check the link shown now, then make a new one if you meant to.";
+  const live = (id: string) => makeInviteRow({ id, expiresAt: new Date(Date.now() + 60_000) });
+
+  beforeEach(() => {
+    createMock.mockResolvedValue(makeInviteRow({ id: "invite-9" }));
+  });
+
+  it("still the live link: replaced as before", async () => {
+    findFirstMock.mockResolvedValue(live("invite-1"));
+    const response = await POST(inviteRequest("POST", { workspaceId: "ws-1", replacesId: "invite-1" }));
+    expect(response.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledTimes(1);
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a link shown, replaced since", "invite-1"],
+    ["none shown, a co-owner's link made since", null],
+  ])("%s: 409, nothing revoked or made", async (_n, replacesId) => {
+    findFirstMock.mockResolvedValue(live("invite-2"));
+    const response = await POST(inviteRequest("POST", { workspaceId: "ws-1", replacesId }));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: NEWER, code: "LINK_REPLACED" });
+    expect(updateManyMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it("the live row is one the card hides (expired, or its maker no longer an owner): made", async () => {
+    findFirstMock.mockResolvedValue(live("invite-2"));
+    memberCountMock.mockResolvedValue(0);
+    const response = await POST(inviteRequest("POST", { workspaceId: "ws-1", replacesId: null }));
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("without replacesId (a page open across the release): any live link replaced, as before", async () => {
+    findFirstMock.mockResolvedValue(live("invite-2"));
+    const response = await POST(inviteRequest("POST"));
+    expect(response.status).toBe(200);
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a replacesId that is not a string or null is refused", async () => {
+    const response = await POST(inviteRequest("POST", { workspaceId: "ws-1", replacesId: 5 }));
+    expect(response.status).toBe(400);
+    expect(transactionMock).not.toHaveBeenCalled();
   });
 });

@@ -645,6 +645,41 @@ function replyMayHaveLanded(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === FETCH_TIMEOUT_CODE;
 }
 
+/** R79-O: what the reply route compares before a reply: the review as Google holds it now. */
+export interface ReviewNow {
+  updateTime: string;
+  comment?: string;
+  starRating?: GoogleReview["starRating"];
+  reviewReply?: { comment: string; updateTime: string };
+}
+
+/**
+ * R79-O: reads one review (accounts.locations.reviews.get), so the reply route
+ * can tell whether a reply was posted, or the review edited, since the page
+ * loaded. One call per reply; a failure throws as the other reads do.
+ */
+export async function fetchReview(accessToken: string, reviewName: string): Promise<ReviewNow> {
+  const response = await fetchWithinLimit(
+    `https://mybusiness.googleapis.com/v4/${reviewName}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    CONNECT_CALL_TIMEOUT_MS
+  );
+  await assertGoogleOk(response, {
+    code: "GBP_REVIEW_FETCH_FAILED",
+    prefix: "Failed to read the Google Business Profile review",
+  });
+  const data = (await response.json()) as Partial<GoogleReviewPayload>;
+  const reply = data.reviewReply;
+  return {
+    updateTime: typeof data.updateTime === "string" ? data.updateTime : "",
+    ...(typeof data.comment === "string" ? { comment: data.comment } : {}),
+    ...(typeof data.starRating === "string" ? { starRating: data.starRating } : {}),
+    ...(reply && typeof reply.comment === "string"
+      ? { reviewReply: { comment: reply.comment, updateTime: typeof reply.updateTime === "string" ? reply.updateTime : "" } }
+      : {}),
+  };
+}
+
 /**
  * Reply to a Google Business Profile review
  */

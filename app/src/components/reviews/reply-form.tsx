@@ -288,6 +288,12 @@ interface ReplyFormProps {
   signInUrl?: string;
   /** R25 pages L4: why the last send of this reply failed (replyRefusalMessage). */
   refusal?: string;
+  /**
+   * R79-O fix round 1: the review was answered since, so this text can't be
+   * posted (the app has no way to replace a reply). The box stays, read-only
+   * and selectable, so the text can be copied; Post and Draft are off.
+   */
+  postBlocked?: boolean;
 }
 
 /**
@@ -305,6 +311,7 @@ export function ReplyForm({
   generatingAI,
   signInUrl,
   refusal,
+  postBlocked = false,
 }: ReplyFormProps) {
   // R17 L1: Google takes at most 4096 bytes; an AI draft can be longer.
   const counter = replyCounter(value);
@@ -333,8 +340,8 @@ export function ReplyForm({
   return (
     <div ref={formRef} className="space-y-3">
       <div className="flex items-center justify-between">
-        <Label htmlFor="review-reply">Your reply</Label>
-        <DraftAIButton drafting={generatingAI} onDraft={draftHere} size="sm" />
+        <Label htmlFor="review-reply">{postBlocked ? "Your reply, not sent" : "Your reply"}</Label>
+        {postBlocked ? null : <DraftAIButton drafting={generatingAI} onDraft={draftHere} size="sm" />}
       </div>
       <Textarea
         ref={boxRef}
@@ -351,7 +358,7 @@ export function ReplyForm({
         aria-describedby={describedBy || undefined}
         // R23 client-journey L3: the draft fills the box when it arrives, so the
         // box takes no typing meanwhile (read-only keeps focus) and says why.
-        readOnly={generatingAI}
+        readOnly={generatingAI || postBlocked}
         aria-busy={generatingAI || undefined}
       />
       {/* Both live regions stay on the page and only their text changes, so
@@ -382,7 +389,7 @@ export function ReplyForm({
         </div>
       ) : null}
       <div className="flex gap-3">
-        <Button type="button" onClick={onSubmit} loading={submitting} disabled={tooLong || generatingAI}>
+        <Button type="button" onClick={onSubmit} loading={submitting} disabled={tooLong || generatingAI || postBlocked}>
           {submitting ? "Posting…" : "Post reply"}
         </Button>
         <Button type="button" variant="outline" onClick={onCancel} disabled={submitting}>

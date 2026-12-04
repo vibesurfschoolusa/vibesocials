@@ -93,10 +93,18 @@ export async function GET(request: Request) {
   });
 }
 
+/** R79-O: Create or Replace pressed on a panel that does not show the live link. */
+export const CONNECT_LINK_NEWER_MESSAGE =
+  "A newer link was made since this page loaded, and it still works. Check the link shown now, then replace it if you meant to.";
+
 /**
- * POST { platforms, workspaceId? } → a new link offering those platforms for
- * 14 days. The old one is revoked in the same transaction, under a
- * per-workspace advisory lock, so two at once still leave one active link.
+ * POST { platforms, workspaceId?, replacesId? } → a new link offering those
+ * platforms for 14 days. The old one is revoked in the same transaction, under
+ * a per-workspace advisory lock, so two at once still leave one active link.
+ * R79-O: `replacesId` is the link the panel shows (null: none). If the live
+ * link, as GET would show it, is another one, 409 LINK_REPLACED and nothing is
+ * revoked, so a stale panel never turns off a co-owner's newer link. Without
+ * it (a page open across the release): any live link is replaced, as before.
  */
 export async function POST(request: Request) {
   const contextOrError = await requireOwnerContext();
@@ -114,6 +122,10 @@ export async function POST(request: Request) {
 
   const parsed = parseConnectLinkPlatforms(body.platforms);
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  const pinned = "replacesId" in body;
+  if (pinned && body.replacesId !== null && (typeof body.replacesId !== "string" || body.replacesId === "")) {
+    return NextResponse.json({ error: "Reload this page, then make the link again." }, { status: 400 });
+  }
 
   const rateLimit = await checkRateLimit({
     userId: context.user.id,
@@ -132,6 +144,15 @@ export async function POST(request: Request) {
     link = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-connect-link:${workspaceId}`}))`;
       const now = new Date();
+      if (pinned) {
+        const live = await tx.workspaceConnectLink.findFirst({
+          where: { workspaceId, revokedAt: null, expiresAt: { gt: now } },
+          orderBy: { createdAt: "desc" },
+          select: { id: true, createdById: true },
+        });
+        // GET hides a link whose maker is no longer an owner, so it counts as none shown.
+        if (live && live.id !== body.replacesId && (await isWorkspaceOwner(live.createdById, workspaceId))) return null;
+      }
       await tx.workspaceConnectLink.updateMany({
         where: { workspaceId, revokedAt: null },
         data: { revokedAt: now },
@@ -151,6 +172,7 @@ export async function POST(request: Request) {
     logger.error("[POST /api/workspaces/connect-link] Unexpected error", { error, workspaceId, userId: context.user.id });
     return NextResponse.json({ error: "Couldn't make the link. Try again." }, { status: 500 });
   }
+  if (!link) return NextResponse.json({ error: CONNECT_LINK_NEWER_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
 
   return NextResponse.json({ link: toLinkDto(link, workspaceId) });
 }

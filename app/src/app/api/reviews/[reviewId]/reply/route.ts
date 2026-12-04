@@ -17,6 +17,7 @@ import {
   reviewLocationName,
   savedLocationIn,
   savedLocationName,
+  type ReviewNow,
   type ReviewsReader,
 } from "@/server/googleReviews";
 import { googleRouteRateLimit, listGbpLocationsWithToken } from "@/app/api/connections/google_business_profile/gbpLocations";
@@ -51,6 +52,34 @@ function locationNotManagedBody(role: ReviewsReader) {
       };
 }
 
+/** R79-O: a reply posted since the page loaded, which a PUT would overwrite. The card shows it and keeps the typed text. */
+const REPLIED_SINCE_MESSAGE =
+  "This review already has a reply, posted since this page loaded, so yours wasn't sent. That reply now shows on the review; your text stays in its box for you to copy.";
+/** True whatever moved Google's time (the reviewer, or anything else). */
+const REVIEW_CHANGED_MESSAGE = "This review changed since this page loaded, so your reply wasn't sent. Read it again below, then post.";
+/** The most lost-answer texts a card sends back (reply-pin.ts keeps as many). */
+const SENT_BEFORE_MAX = 5;
+
+/**
+ * R79-O: why the review, as Google holds it now, is not the one the card
+ * showed, or null to post. A current reply that is exactly this comment or one
+ * the card sent and never got an answer for (`sentBefore`) is the person's
+ * own: sent, and its save may have moved the review's time, so the time is
+ * not compared. Any other reply than the one shown was posted by someone
+ * else since. With the reply as shown, a later review time is a change.
+ */
+function movedOn(now: ReviewNow, comment: string, sentBefore: string[], shownReply: string | null, shownUpdateTime: string | null) {
+  const current = now.reviewReply?.comment.trim() ?? null;
+  if (current !== null && (current === comment || sentBefore.some((text) => text.trim() === current))) return null;
+  if (current !== (shownReply?.trim() ?? null)) {
+    return { error: REPLIED_SINCE_MESSAGE, code: "REVIEW_REPLIED", review: now };
+  }
+  const shownAt = shownUpdateTime === null ? NaN : Date.parse(shownUpdateTime);
+  const nowAt = Date.parse(now.updateTime);
+  if (nowAt > shownAt) return { error: REVIEW_CHANGED_MESSAGE, code: "REVIEW_CHANGED", review: now };
+  return null;
+}
+
 /**
  * POST /api/reviews/[reviewId]/reply - Reply to a Google Business Profile
  * review. Any member may reply (Team Workspaces — design §1: "Reply to
@@ -58,6 +87,13 @@ function locationNotManagedBody(role: ReviewsReader) {
  *
  * R25 client-journey L3: a member answers only the workspace's saved location
  * (replies are public and never held for approval); an owner, any listed one.
+ *
+ * R79-O: `shownReply` (the reply the card showed, null for none) and
+ * `shownUpdateTime` (the review's updateTime it showed), and `sentBefore` (up
+ * to 5 texts the card sent whose answer was lost): the review is read
+ * once before the PUT, and a reply posted or a review edited since is a 409
+ * with the review as it is now; nothing is sent. A failed read refuses as any
+ * Google failure does, never posts blind. Without them: as before.
  */
 export async function POST(request: Request) {
   // R12 L1: who reads the answer. Until the context is read, nobody is offered a reconnect.
@@ -115,6 +151,20 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const pinned = "shownReply" in body;
+    const sentBefore = body.sentBefore ?? [];
+    if (
+      (pinned && body.shownReply !== null && typeof body.shownReply !== "string") ||
+      (body.shownUpdateTime !== undefined && typeof body.shownUpdateTime !== "string") ||
+      !Array.isArray(sentBefore) ||
+      sentBefore.length > SENT_BEFORE_MAX ||
+      !sentBefore.every((text) => typeof text === "string" && text.trim() !== "")
+    ) {
+      return NextResponse.json({ error: "Reload this page, then post your reply again." }, { status: 400 });
+    }
+    const shownReply = typeof body.shownReply === "string" ? body.shownReply : null;
+    const shownUpdateTime = typeof body.shownUpdateTime === "string" ? body.shownUpdateTime : null;
 
     // R1-security L5: the reply is sent to `<reviewName>/reply`, so only a
     // review's own resource name is sent on, and only on a location this
@@ -180,6 +230,18 @@ export async function POST(request: Request) {
         savedLocationIn(listing.locations, savedLocationName(connection.metadata))?.resourceName !== reviewLocation
       ) {
         return NextResponse.json({ error: MEMBER_OTHER_LOCATION_MESSAGE }, { status: 403 });
+      }
+
+      if (pinned) {
+        const { fetchReview } = await import("@/server/googleReviews");
+        const moved = movedOn(
+          await fetchReview(accessToken, reviewName),
+          comment.trim(),
+          sentBefore as string[],
+          shownReply,
+          shownUpdateTime,
+        );
+        if (moved) return NextResponse.json(moved, { status: 409 });
       }
 
       // Post reply to Google Business Profile API using full review name

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toConnectionSummary } from "./connectionSummary";
+import { toConnectionSummary, toSettingsConnectionSummary } from "./connectionSummary";
 
 const ROW = {
   platform: "instagram" as const,
@@ -85,5 +85,16 @@ describe("toConnectionSummary", () => {
   it("copes with missing or empty metadata", () => {
     expect(toConnectionSummary({ ...ROW, metadata: null })).toMatchObject({ username: null, locationName: null });
     expect(toConnectionSummary({ ...ROW, metadata: { pageName: "" } })).toMatchObject({ username: null });
+  });
+});
+
+// R79-O: Settings' Disconnect and Switch account send back the id of the
+// connection they show, so Settings' summary carries it; the client link's
+// page (/c) uses toConnectionSummary, which still has no id.
+describe("toSettingsConnectionSummary", () => {
+  it("adds the row's id to the browser-safe summary, and nothing else", () => {
+    const row = { ...ROW, id: "conn-a", metadata: { username: "vibesurfschool.usa", accessToken: "secret" } };
+    expect(toSettingsConnectionSummary(row)).toEqual({ ...toConnectionSummary(row), id: "conn-a" });
+    expect(toConnectionSummary(row)).not.toHaveProperty("id");
   });
 });

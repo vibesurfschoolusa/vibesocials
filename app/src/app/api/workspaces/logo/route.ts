@@ -3,6 +3,7 @@ import { put } from "@vercel/blob";
 import { NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db";
+import { readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
 import { planFeatureResponse } from "@/lib/planFeatureResponse";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -75,16 +76,30 @@ async function gate(request: Request, upload = false): Promise<WorkspaceContext 
  * pointed at before. The row lock makes two changes at once take turns, so
  * each queues the file the other saved and none is left behind. Throws when
  * the workspace is gone.
+ * R79-O: with `shown` (the logo the page showed), a stored logo that is
+ * another one is left alone and returned, so a stale page never removes a
+ * co-owner's newer logo.
  */
-async function swapLogo(tx: Prisma.TransactionClient, workspaceId: string, logoUrl: string | null) {
+async function swapLogo(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  logoUrl: string | null,
+  shown?: string,
+): Promise<{ changedTo: string } | null> {
   const rows = await tx.$queryRaw<{ logoUrl: string | null }[]>`
     SELECT "logoUrl" FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
   if (rows.length === 0) throw new Error("Workspace not found");
   const previous = rows[0].logoUrl;
-  if (previous === logoUrl) return;
+  if (previous === logoUrl) return null;
+  if (shown !== undefined && previous !== null && previous !== shown) return { changedTo: previous };
   if (previous) await tx.pendingBlobDeletion.create({ data: { url: previous } });
   await tx.workspace.update({ where: { id: workspaceId }, data: { logoUrl } });
+  return null;
 }
+
+/** R79-O: Remove pressed on a page whose logo was replaced since (a co-owner, or an upload whose answer was lost). */
+export const LOGO_CHANGED_MESSAGE =
+  "The logo changed since this page loaded, so it was not removed. The current logo is shown now; remove it if you meant to.";
 
 /** A file stored for a write that then failed: deleted now, or queued for the drain. */
 async function discardStoredFile(url: string, workspaceId: string) {
@@ -144,16 +159,30 @@ export async function POST(request: Request): Promise<Response> {
   return NextResponse.json({ logoUrl: url });
 }
 
+/**
+ * Removes the logo. R79-O: the body's `logoUrl` is the logo the page shows;
+ * if another one is stored now, 409 LOGO_CHANGED with that logo, and nothing
+ * changes. No body (a page open across the release): removed as before.
+ */
 export async function DELETE(request: Request): Promise<Response> {
   const contextOrError = await gate(request);
   if (contextOrError instanceof Response) return contextOrError;
   const workspaceId = contextOrError.workspace.id;
+  const body = (await readJsonObject(request)) ?? {};
+  if (body.logoUrl !== undefined && (typeof body.logoUrl !== "string" || body.logoUrl === "")) {
+    return NextResponse.json({ error: "Reload this page, then remove the logo again." }, { status: 400 });
+  }
+  const shown = typeof body.logoUrl === "string" ? body.logoUrl : undefined;
 
+  let changed: { changedTo: string } | null;
   try {
-    await prisma.$transaction((tx) => swapLogo(tx, workspaceId, null));
+    changed = await prisma.$transaction((tx) => swapLogo(tx, workspaceId, null, shown));
   } catch (error) {
     logger.error("[logo] Couldn't remove the logo", { workspaceId, error });
     return NextResponse.json({ error: LOGO_REMOVE_FAILED_MESSAGE }, { status: 500 });
+  }
+  if (changed) {
+    return NextResponse.json({ error: LOGO_CHANGED_MESSAGE, code: "LOGO_CHANGED", logoUrl: changed.changedTo }, { status: 409 });
   }
   return NextResponse.json({ logoUrl: null });
 }

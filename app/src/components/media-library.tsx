@@ -422,6 +422,8 @@ export function MediaCard({ item, position, onReuse, onDeleteRequest, selected, 
 }
 
 interface UploadLinkDto {
+  /** R79-O: sent back by Replace and Turn off; an answer from before it has none. */
+  id?: string;
   /** null when the stored token cannot be opened; Replace makes a new one. */
   url: string | null;
   uploadCount: number;
@@ -433,6 +435,21 @@ interface UploadLinkDto {
 export const UPLOAD_LINK_LOAD_OFFLINE_TEXT =
   "We couldn't reach Vibe Socials to load the client upload link. Check your connection and try again.";
 export const UPLOAD_LINK_LOAD_FAILED_TEXT = "We couldn't load the client upload link. Try again in a moment.";
+
+/**
+ * R79-O: Create's and Replace's body: the link shown (`replacesId`, null for
+ * none), so the route never turns off a newer link a co-owner made (it answers
+ * LINK_REPLACED). A link from an older answer has no id: none sent.
+ */
+export function uploadLinkCreateBody(workspaceId: string, link: UploadLinkDto | null): { workspaceId: string; replacesId?: string | null } {
+  if (link === null) return { workspaceId, replacesId: null };
+  return link.id ? { workspaceId, replacesId: link.id } : { workspaceId };
+}
+
+/** R79-O: Turn off's body: the id of the link shown, so only that link goes off. */
+export function uploadLinkTurnOffBody(workspaceId: string, link: UploadLinkDto | null): { workspaceId: string; id?: string } {
+  return link?.id ? { workspaceId, id: link.id } : { workspaceId };
+}
 
 /**
  * Client upload link (2026-11-10): owners make, copy, replace or turn off the
@@ -516,22 +533,29 @@ export function UploadLinkPanel({ workspaceId }: { workspaceId: string }) {
     }
   }, [workspaceId]);
 
-  // Create and Replace are the same call: the server revokes any old link.
+  // Create and Replace are the same call: the server revokes the link shown.
   const makeLink = useCallback(async () => {
     let response: Response;
     try {
       response = await fetchOrNoAnswer("/api/workspaces/upload-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId }),
+        body: JSON.stringify(uploadLinkCreateBody(workspaceId, link)),
       });
     } catch (error) {
       if (isNoAnswer(error)) void readLink();
       throw error;
     }
     const data = (await response.json().catch(() => null)) as
-      | { link?: UploadLinkDto; error?: string }
+      | { link?: UploadLinkDto; error?: string; code?: unknown }
       | null;
+    if (response.status === 409 && data?.code === "LINK_REPLACED") {
+      // R79-O: a co-owner made a newer link meanwhile; it stays on. The dialog
+      // closes and the card shows that link.
+      toast.error(data.error ?? "A newer upload link was made since this page loaded. Check the link shown now.");
+      void readLink();
+      return;
+    }
     if (!response.ok || !data?.link) {
       if (data?.error) {
         toast.error(data.error);
@@ -545,7 +569,7 @@ export function UploadLinkPanel({ workspaceId }: { workspaceId: string }) {
     }
     setLink(data.link);
     toast.success("New link ready. Copy it and send it to your client.");
-  }, [readLink, toast, workspaceId]);
+  }, [link, readLink, toast, workspaceId]);
 
   const turnOff = useCallback(async () => {
     let response: Response;
@@ -553,14 +577,20 @@ export function UploadLinkPanel({ workspaceId }: { workspaceId: string }) {
       response = await fetchOrNoAnswer("/api/workspaces/upload-link", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId }),
+        body: JSON.stringify(uploadLinkTurnOffBody(workspaceId, link)),
       });
     } catch (error) {
       if (isNoAnswer(error)) void readLink();
       throw error;
     }
     if (!response.ok) {
-      const data = (await response.json().catch(() => null)) as { error?: string } | null;
+      const data = (await response.json().catch(() => null)) as { error?: string; code?: unknown } | null;
+      if (response.status === 409 && data?.code === "LINK_REPLACED") {
+        // R79-O: a co-owner replaced it meanwhile; that link stays on.
+        toast.error(data.error ?? "This upload link was already replaced. Check the link shown now.");
+        void readLink();
+        return;
+      }
       // A 409 carries the library's "switched workspace" sentence: shown as is.
       if (data?.error) {
         toast.error(data.error);
@@ -574,7 +604,7 @@ export function UploadLinkPanel({ workspaceId }: { workspaceId: string }) {
     }
     setLink(null);
     toast.success("The link is off. It no longer works.");
-  }, [readLink, toast, workspaceId]);
+  }, [link, readLink, toast, workspaceId]);
 
   async function handleCreate(event?: MouseEvent<HTMLButtonElement>) {
     const pressed = event?.currentTarget ?? null;

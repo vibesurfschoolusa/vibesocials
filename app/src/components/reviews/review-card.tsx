@@ -64,6 +64,11 @@ interface ReviewCardProps {
   replySignInUrl?: string;
   /** R25 pages L4: why this review's last reply failed, for its form's status line. */
   replyRefusal?: string;
+  /**
+   * R79-O fix round 1: the reply was refused because the review was answered
+   * since; the existing reply shows and the typed text stays in its box.
+   */
+  replyKept?: boolean;
 }
 
 /**
@@ -86,6 +91,7 @@ export function ReviewCard({
   onUndoDraft,
   replySignInUrl,
   replyRefusal,
+  replyKept = false,
 }: ReviewCardProps) {
   return (
     <Card className={cn("p-6", needsReply && "border-warning/30 bg-warning/5")}>
@@ -153,7 +159,7 @@ export function ReviewCard({
           )}
 
           {/* Reply Form */}
-          {!review.reviewReply && (
+          {(!review.reviewReply || replyKept) && (
             <div className="mt-4">
               {isReplyOpen ? (
                 <ReplyForm
@@ -165,6 +171,7 @@ export function ReviewCard({
                   onUndoDraft={onUndoDraft}
                   signInUrl={replySignInUrl}
                   refusal={replyRefusal}
+                  postBlocked={Boolean(review.reviewReply)}
                   submitting={isSubmitting}
                   generatingAI={isGeneratingAI}
                 />

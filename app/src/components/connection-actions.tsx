@@ -44,6 +44,8 @@ interface Props {
   platform: string;
   /** The workspace this page was rendered for; the routes refuse any other (F3). */
   workspaceId: string;
+  /** R79-O: the connection this row shows; Disconnect and Switch account remove only it. */
+  connectionId?: string;
   isConnected: boolean;
   /**
    * Roadmap Phase 4: true when this connection needs reconnecting (see
@@ -166,28 +168,50 @@ export const DISCONNECT_MAYBE_MESSAGE = answerLostText(
 );
 
 /**
+ * R79-O: another account was connected for the platform since the page
+ * loaded (a client through /c); nothing was disconnected. The row refreshes
+ * the page to show that account.
+ */
+export class ConnectionReplacedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConnectionReplacedError";
+  }
+}
+
+/**
  * The disconnect call. Throws an Error whose message the person can act on:
  * the route's own refusal (another workspace's tab, not the owner), or ours
  * for a lost answer or a server failure, either of which may follow the
- * removal, instead of the browser's "Failed to fetch".
+ * removal, instead of the browser's "Failed to fetch". R79-O: `connectionId`
+ * is the connection shown, so only it is removed; a ConnectionReplacedError
+ * when another account is connected now.
  */
 export async function requestDisconnect(
   fetchImpl: typeof fetch,
   platform: string,
   workspaceId: string,
+  connectionId?: string,
 ): Promise<void> {
   let response: Response;
   try {
     response = await fetchOrNoAnswer(
       `/api/connections/${platform}`,
-      { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceId }) },
+      {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(connectionId ? { workspaceId, connectionId } : { workspaceId }),
+      },
       fetchImpl,
     );
   } catch {
     throw new Error(DISCONNECT_MAYBE_MESSAGE);
   }
   if (response.ok) return;
-  const data = (await response.json().catch(() => null)) as { error?: string } | null;
+  const data = (await response.json().catch(() => null)) as { error?: string; code?: unknown } | null;
+  if (response.status === 409 && data?.code === "CONNECTION_REPLACED" && data.error) {
+    throw new ConnectionReplacedError(data.error);
+  }
   throw new Error(response.status < 500 && data?.error ? data.error : DISCONNECT_MAYBE_MESSAGE);
 }
 
@@ -214,6 +238,7 @@ export function switchDescription(platform: string): string {
 export function ConnectionActions({
   platform,
   workspaceId,
+  connectionId,
   isConnected,
   needsReconnect = false,
   reconnectSoon = false,
@@ -264,7 +289,20 @@ export function ConnectionActions({
   // Shared disconnect call. Throws on failure so callers can decide whether to
   // keep a dialog open (ConfirmDialog) or reset local state (TikTok flow).
   function disconnect() {
-    return requestDisconnect(fetch, platform, workspaceId);
+    return requestDisconnect(fetch, platform, workspaceId, connectionId);
+  }
+
+  /**
+   * R79-O: another account is connected now: say so, close the dialog and
+   * refresh, so the row shows that account. True when that was the failure.
+   */
+  function shownReplaced(err: unknown): boolean {
+    if (!(err instanceof ConnectionReplacedError)) return false;
+    toast.error(err.message);
+    setDisconnectOpen(false);
+    setSwitchOpen(false);
+    router.refresh();
+    return true;
   }
 
   // Disconnect: replaces the native confirm(). On error we re-throw so the
@@ -273,6 +311,7 @@ export function ConnectionActions({
     try {
       await disconnect();
     } catch (err) {
+      if (shownReplaced(err)) return;
       console.error("[Disconnect] Error:", err);
       toast.error(err instanceof Error ? err.message : DISCONNECT_MAYBE_MESSAGE);
       throw new ConfirmFailureShown("DISCONNECT_FAILED");
@@ -292,6 +331,8 @@ export function ConnectionActions({
     try {
       await disconnect();
     } catch (err) {
+      // Thrown on, so the dialog does not go on to LinkedIn.
+      if (shownReplaced(err)) throw err;
       console.error("[Switch Account] Error:", err);
       toast.error(err instanceof Error ? err.message : DISCONNECT_MAYBE_MESSAGE);
       throw new ConfirmFailureShown("DISCONNECT_FAILED");
@@ -305,6 +346,7 @@ export function ConnectionActions({
     try {
       await disconnect();
     } catch (err) {
+      if (shownReplaced(err)) return;
       console.error("[Switch Account] Error:", err);
       toast.error(err instanceof Error ? err.message : DISCONNECT_MAYBE_MESSAGE);
       throw new ConfirmFailureShown("DISCONNECT_FAILED");
@@ -321,9 +363,10 @@ export function ConnectionActions({
     try {
       await disconnect();
     } catch (err) {
+      setSwitching(false);
+      if (shownReplaced(err)) return;
       console.error("[Switch Account] Error:", err);
       toast.error(err instanceof Error ? err.message : DISCONNECT_MAYBE_MESSAGE);
-      setSwitching(false);
       return;
     }
     window.open(TIKTOK_LOGOUT_URL, "_blank", "noopener,noreferrer");

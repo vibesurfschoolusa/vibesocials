@@ -56,7 +56,7 @@ import {
 import { advertisedPlatforms } from "@/lib/advertisedPlatforms";
 import { platformHelpHref } from "@/lib/platformGuides";
 import { platformLabel } from "@/lib/platforms";
-import { type ConnectionSummary, toConnectionSummary } from "@/lib/connectionSummary";
+import { type ConnectionSummary, toSettingsConnectionSummary } from "@/lib/connectionSummary";
 import {
   CONNECTION_EXPIRY_SELECT,
   SAME_END_PARAM,
@@ -130,6 +130,8 @@ export default async function SettingsPage({
   const rows = await prisma.socialConnection.findMany({
     where: { workspaceId: context.workspace.id },
     select: {
+      // R79-O: Disconnect and Switch account send it back (toSettingsConnectionSummary).
+      id: true,
       accountIdentifier: true,
       metadata: true,
       // platform and the connection-health flag (Roadmap Phase 4), plus
@@ -141,7 +143,7 @@ export default async function SettingsPage({
     },
   });
 
-  const connections: ConnectionSummary[] = rows.map(toConnectionSummary);
+  const connections: ConnectionSummary[] = rows.map(toSettingsConnectionSummary);
   // R28 new-customer L6: a missing Google permission names the control the
   // platform's row shows (Connect, Reconnect, or none for a working one).
   const rowShown = (platform: Platform) => {
