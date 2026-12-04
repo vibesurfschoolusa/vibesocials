@@ -9,7 +9,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
-import { MAX_POSTING_SLOTS, normalizePostingSlots, type PostingSlot } from "@/lib/postingSlots";
+import { MAX_POSTING_SLOTS, normalizePostingSlots, readPostingSlots, type PostingSlot } from "@/lib/postingSlots";
 import { localTimeZoneLabel } from "@/lib/scheduling";
 import { answerLostText } from "@/lib/answerLost";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
@@ -21,6 +21,22 @@ const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Frida
 
 // The zone never changes while the page is open; the server has none to give.
 const noSubscription = () => () => {};
+
+/**
+ * R78-E: what Save sends: the checked list with the list the page loaded
+ * (`basePostingSlots`), so the route writes only over that same list and a tab
+ * left open never drops times another owner added. `body` null: nothing changed.
+ */
+export function postingSlotsSave(
+  rows: PostingSlot[],
+  loaded: PostingSlot[],
+  workspaceId: string,
+): { ok: true; body: { postingSlots: PostingSlot[]; basePostingSlots: PostingSlot[]; workspaceId: string } | null } | { ok: false; error: string } {
+  const checked = normalizePostingSlots(rows.map(({ day, time }) => ({ day, time })));
+  if (!checked.ok) return { ok: false, error: checked.error };
+  if (JSON.stringify(checked.slots) === JSON.stringify(readPostingSlots(loaded))) return { ok: true, body: null };
+  return { ok: true, body: { postingSlots: checked.slots, basePostingSlots: loaded, workspaceId } };
+}
 
 interface Row extends PostingSlot {
   key: number;
@@ -46,6 +62,8 @@ export function PostingSlotsForm({
   const isOwner = role === "owner";
   const [rows, setRows] = useState<Row[]>(() => slots.map((slot, key) => ({ ...slot, key })));
   const [nextKey, setNextKey] = useState(slots.length);
+  // R78-E: the list as last loaded or saved, which the next save is pinned to.
+  const [loaded, setLoaded] = useState<PostingSlot[]>(slots);
   const [saving, setSaving] = useState(false);
   const zone = useSyncExternalStore(noSubscription, localTimeZoneLabel, () => null);
 
@@ -79,17 +97,22 @@ export function PostingSlotsForm({
   };
 
   const save = async () => {
-    const checked = normalizePostingSlots(rows.map(({ day, time }) => ({ day, time })));
+    const checked = postingSlotsSave(rows, loaded, workspaceId);
     if (!checked.ok) {
       toast.error(checked.error);
       return;
     }
+    if (!checked.body) {
+      toast.info("Nothing to save.");
+      return;
+    }
+    const sent = checked.body.postingSlots;
     setSaving(true);
     try {
       const response = await fetchOrNoAnswer("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ postingSlots: checked.slots, workspaceId }),
+        body: JSON.stringify(checked.body),
       });
       const body = (await response.json().catch(() => ({}))) as {
         error?: string;
@@ -100,8 +123,9 @@ export function PostingSlotsForm({
         return;
       }
       // Show them as stored: sorted, duplicates dropped.
-      const stored = body.postingSlots ?? checked.slots;
+      const stored = body.postingSlots ?? sent;
       setRows(stored.map((slot, key) => ({ ...slot, key })));
+      setLoaded(stored);
       setNextKey(stored.length);
       toast.success("Posting times saved.");
       router.refresh();

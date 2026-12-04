@@ -6,7 +6,7 @@ import { logger } from "@/lib/logger";
 import { renderedWorkspaceRefusal, ROLE_CHANGED_MESSAGE } from "@/lib/workspaceChanged";
 import { parseGoogleButton } from "@/lib/googlePostOptions";
 import { cleanBrandVoice, cleanBrandVoiceExamples } from "@/lib/brandVoice";
-import { normalizePostingSlots, type PostingSlot } from "@/lib/postingSlots";
+import { normalizePostingSlots, readPostingSlots, type PostingSlot } from "@/lib/postingSlots";
 import { Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { isYouTubePrivacy, type YouTubePrivacy } from "@/lib/youtubePrivacy";
@@ -343,6 +343,15 @@ export function touchesOwnerOnlyWorkspaceFields(data: ParsedSettingsInput): bool
   );
 }
 
+/** R78-E: the posting times changed after the page loaded them. */
+export const POSTING_SLOTS_CHANGED_ERROR =
+  "Posting times were changed somewhere else. Reload this page to see them, then make your change again.";
+
+/** The posting times are not the list the page loaded: 409, nothing written. */
+function postingSlotsChangedResponse(): NextResponse {
+  return NextResponse.json({ error: POSTING_SLOTS_CHANGED_ERROR }, { status: 409 });
+}
+
 export async function POST(request: Request) {
   const context = await getWorkspaceContext();
 
@@ -371,6 +380,21 @@ export async function POST(request: Request) {
 
   const { data } = validation;
   const updatesWorkspace = touchesOwnerOnlyWorkspaceFields(data);
+
+  // R78-E: the posting times the form loaded. The column is replaced whole, so
+  // a tab left open would drop times another owner added since; with this the
+  // save lands only over that same list. Left out (an older open page): as before.
+  let basePostingSlots: PostingSlot[] | null = null;
+  if (data.postingSlots && hasKey(body, "basePostingSlots")) {
+    const base = normalizePostingSlots(body.basePostingSlots);
+    if (!base.ok) {
+      return NextResponse.json(
+        { error: "Couldn't read the posting times this page loaded. Reload this page, then save again." },
+        { status: 400 },
+      );
+    }
+    basePostingSlots = base.slots;
+  }
 
   // Team Workspaces (Task 6, design §4): the caption footer is workspace
   // (brand) level and owner-only to change. A member request that touches
@@ -431,10 +455,31 @@ export async function POST(request: Request) {
             : Prisma.DbNull;
       }
 
-      await prisma.workspace.update({
-        where: { id: context.workspace.id },
-        data: workspaceData,
-      });
+      if (basePostingSlots) {
+        // Compared as the page reads them (readPostingSlots), then written only
+        // while the column still holds exactly the value read: compare-and-set.
+        const row = await prisma.workspace.findUnique({
+          where: { id: context.workspace.id },
+          select: { postingSlots: true },
+        });
+        const stored = row?.postingSlots ?? null;
+        if (JSON.stringify(readPostingSlots(stored)) !== JSON.stringify(basePostingSlots)) {
+          return postingSlotsChangedResponse();
+        }
+        const written = await prisma.workspace.updateMany({
+          where: {
+            id: context.workspace.id,
+            postingSlots: { equals: stored === null ? Prisma.DbNull : (stored as Prisma.InputJsonValue) },
+          },
+          data: workspaceData,
+        });
+        if (written.count !== 1) return postingSlotsChangedResponse();
+      } else {
+        await prisma.workspace.update({
+          where: { id: context.workspace.id },
+          data: workspaceData,
+        });
+      }
       workspaceSaved = true;
     }
 
