@@ -238,7 +238,7 @@ describe("googleBusinessProfileClient.publishVideo — what is posted", () => {
   const PHOTO_REFUSED =
     "Google did not accept this post, so nothing was posted. Check the photo meets Google's rules: JPG or PNG, between 10 KB and 5 MB, at least 250 by 250 pixels. If it does, check the caption, the button link and any event or offer details.";
   const VIDEO_REFUSED =
-    "Google didn't accept this video for your Business Profile, so nothing was posted there. Google takes videos up to 30 seconds and 75 MB, at 720p or higher. If yours fits, press Retry; if it fails again, post it as a photo or skip Google for this post.";
+    "Google didn't accept this video for your Business Profile, so nothing was posted there. Google takes videos up to 30 seconds and 75 MB, at 720p or higher. If yours fits, retry it in Activity; if it fails again, post it as a photo or skip Google for this post.";
 
   it("a photo post Google refuses with 400 says what Google accepts, keeping the code and status", async () => {
     stubAny(() => new Response(JSON.stringify({ error: { code: 400, status: "INVALID_ARGUMENT" } }), { status: 400 }));
