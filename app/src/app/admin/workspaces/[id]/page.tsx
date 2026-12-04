@@ -153,6 +153,24 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
       </Card>
 
       <section className="flex flex-col gap-2">
+        <h2 className="text-lg font-semibold text-foreground">Members</h2>
+        <Card className="p-4">
+          {detail.members.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No members.</p>
+          ) : (
+            <ul className="flex flex-col gap-1 text-sm">
+              {detail.members.map((member) => (
+                <li key={member.email} className="flex flex-wrap gap-x-2">
+                  <span className="break-all text-foreground">{member.email}</span>
+                  <span className="text-muted-foreground">{member.role === "owner" ? "Owner" : "Member"}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </section>
+
+      <section className="flex flex-col gap-2">
         <h2 className="text-lg font-semibold text-foreground">Limits</h2>
         <Card className="overflow-x-auto p-4">
           <table className="w-full text-left text-sm">
@@ -312,10 +330,29 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
 
       <section className="flex flex-col gap-2">
         <h2 className="text-lg font-semibold text-foreground">Disconnect a platform</h2>
-        <Card className="p-4">
+        <Card className="flex flex-col gap-3 p-4">
+          {/* R85-S fix round 1: which account each is, so the request can be matched to it first. */}
+          {detail.connections.length > 0 ? (
+            <ul className="flex flex-col gap-1 text-sm text-foreground">
+              {detail.connections.map((connection) => (
+                <li key={connection.id} className="break-words">
+                  {platformLabel(connection.platform)}: {connection.name ?? "no account name stored"}, connected{" "}
+                  {dateTimeLabel(connection.connectedAt)}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <p className="text-xs text-muted-foreground">
+            Whether an account came through a client&apos;s connect link is not recorded.
+          </p>
           <AdminDisconnectControls
             workspaceId={workspace.id}
-            platforms={workspace.platforms.map((platform) => ({ value: platform, label: platformLabel(platform) }))}
+            platforms={detail.connections.map((connection) => ({
+              value: connection.platform,
+              label: platformLabel(connection.platform),
+              connectionId: connection.id,
+              accountName: connection.name,
+            }))}
           />
         </Card>
       </section>

@@ -121,7 +121,7 @@ describe("Data deletion: an account connected through a business's link", () => 
     const page = text();
     expect(page).toContain("If you connected an account through a link a business sent you");
     expect(page).toContain(
-      "remove Vibe Socials' access in that platform's own settings (step 5), and ask the business to disconnect it in their Settings. Or email hello@vibesocials.wtf with the names of the business and the platform, and we disconnect it and delete the tokens and numbers we stored from it.",
+      "remove Vibe Socials' access in that platform's own settings (step 5), and ask the business to disconnect it in their Settings. Or email hello@vibesocials.wtf with the names of the business and the platform, and we disconnect it and delete its tokens and the numbers we read from it; the business's own record of posts it published remains.",
     );
   });
 });

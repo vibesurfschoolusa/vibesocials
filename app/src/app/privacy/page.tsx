@@ -312,8 +312,9 @@ export default function PrivacyPage() {
           <Link href="/data-deletion" className="underline underline-offset-2">data deletion page</Link>{" "}
           or email {mail}. If you connected an account through a link a business sent you, remove our
           access in that platform&apos;s settings and ask the business to disconnect it, or email{" "}
-          {mail} and we disconnect it and delete what we stored from it. You can also ask us for a copy
-          of your information or to correct it.
+          {mail} and we disconnect it and delete its tokens and the numbers we read from it; the
+          business&apos;s own record of posts it published remains. You can also ask us for a copy of
+          your information or to correct it.
         </p>
       </LegalSection>
 

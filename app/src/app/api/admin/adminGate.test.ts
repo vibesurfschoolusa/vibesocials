@@ -108,7 +108,7 @@ const OPERATOR_CASES: Record<string, { body?: unknown; expectStatus?: number }> 
   "app/api/admin/workspaces/[id]/exempt/route.ts POST": { body: {}, expectStatus: 200 },
   "app/api/admin/workspaces/[id]/trial/route.ts POST": { body: { trialEndsAt: TOMORROW }, expectStatus: 200 },
   "app/api/admin/workspaces/[id]/end-trial/route.ts POST": { body: {}, expectStatus: 200 },
-  "app/api/admin/workspaces/[id]/disconnect/route.ts POST": { body: { platform: "instagram" }, expectStatus: 200 },
+  "app/api/admin/workspaces/[id]/disconnect/route.ts POST": { body: { platform: "instagram", connectionId: "conn-1" }, expectStatus: 200 },
 };
 
 const ARGS = { params: Promise.resolve({ id: "ws-1" }), searchParams: Promise.resolve({}) };
@@ -219,6 +219,8 @@ beforeEach(() => {
     actions: [],
     failures: [],
     peopleUsage: [],
+    connections: [],
+    members: [],
   });
   h.setWorkspaceLimits.mockResolvedValue({ status: "changed" });
   h.pauseWorkspace.mockResolvedValue({ status: "changed", actionId: "act-1", workspaceName: "Surf Co" });

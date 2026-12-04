@@ -66,6 +66,8 @@ const detail = (reconnectPlatforms: string[]) => ({
   actions: [],
   failures: [],
   peopleUsage: [],
+  connections: [],
+  members: [],
 });
 
 const pages = [

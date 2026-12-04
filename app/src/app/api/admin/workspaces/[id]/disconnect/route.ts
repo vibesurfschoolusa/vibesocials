@@ -8,7 +8,7 @@ import { notifyOwnersOfOperatorDisconnect } from "@/server/admin/disconnectEmail
 type AdminWorkspaceRouteContext = { params: Promise<{ id: string }> };
 
 /**
- * POST /api/admin/workspaces/[id]/disconnect { platform } — operator only
+ * POST /api/admin/workspaces/[id]/disconnect { platform, connectionId } — operator only
  * (R85-S item 4). Disconnects the platform as the owner's Disconnect does and
  * records it, to honour a deletion request from whoever connected it. The
  * owners are emailed after the response, so the email never fails the
@@ -24,8 +24,22 @@ export async function POST(request: Request, context: AdminWorkspaceRouteContext
   const parsed = validateDisconnectBody(body);
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
 
-  const result = await disconnectWorkspacePlatform({ operator, workspaceId: id, platform: parsed.platform });
+  const result = await disconnectWorkspacePlatform({
+    operator,
+    workspaceId: id,
+    platform: parsed.platform,
+    connectionId: parsed.connectionId,
+  });
   if (result.status === "not_found") return adminNotFoundResponse();
+  if (result.status === "replaced") {
+    return NextResponse.json(
+      {
+        error: "This account was replaced since the page loaded. Reload to see the one connected now.",
+        code: "CONNECTION_REPLACED",
+      },
+      { status: 409 },
+    );
+  }
 
   if (result.status === "changed") {
     after(() =>

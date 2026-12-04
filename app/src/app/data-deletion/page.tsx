@@ -146,8 +146,9 @@ export default function DataDeletionPage() {
               >
                 {SUPPORT_EMAIL}
               </a>{" "}
-              with the names of the business and the platform, and we disconnect it and delete the
-              tokens and numbers we stored from it. We may ask you to show that the account is yours.
+              with the names of the business and the platform, and we disconnect it and delete its
+              tokens and the numbers we read from it; the business&apos;s own record of posts it
+              published remains. We may ask you to show that the account is yours.
             </p>
           </section>
 

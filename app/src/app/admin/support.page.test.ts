@@ -69,6 +69,8 @@ function detail(extra: Record<string, unknown> = {}) {
     actions: [],
     failures: [],
     peopleUsage: [],
+    connections: [],
+    members: [],
     ...extra,
   };
 }
@@ -160,5 +162,33 @@ describe("the workspace page's admin actions", () => {
     });
     expect(page).toContain("Disconnected Instagram at the account holder's request");
     expect(page).toContain("2026-12-04 10:00 UTC by ops@example.com");
+  });
+});
+
+// R85-S fix round 1: the operator sees which account a disconnect would remove, and the members.
+describe("the workspace page's disconnect panel", () => {
+  it("names each connected account as Settings does, with when it was connected", async () => {
+    const page = await workspacePage({
+      connections: [
+        { id: "conn-1", platform: "instagram", name: "surfco", connectedAt: new Date("2026-11-05T09:00:00Z") },
+        { id: "conn-2", platform: "x", name: null, connectedAt: new Date("2026-11-06T10:30:00Z") },
+      ],
+    });
+    expect(page).toContain("Instagram: surfco, connected 2026-11-05 09:00 UTC");
+    expect(page).toContain("X: no account name stored, connected 2026-11-06 10:30 UTC");
+    expect(page).toContain("Whether an account came through a client's connect link is not recorded.");
+  });
+});
+
+describe("the workspace page's members", () => {
+  it("lists every member's email and role", async () => {
+    const page = await workspacePage({
+      members: [
+        { email: "owner@example.com", role: "owner" },
+        { email: "staff@example.com", role: "member" },
+      ],
+    });
+    expect(page).toContain("owner@example.com Owner");
+    expect(page).toContain("staff@example.com Member");
   });
 });

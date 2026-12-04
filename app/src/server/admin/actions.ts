@@ -92,12 +92,21 @@ export function validatePauseBody(body: unknown): { ok: true; reason: string } |
 
 const PLATFORMS = new Set<string>(Object.values(Platform));
 
-/** The disconnect body: `{ platform }`, one of the app's platforms. */
-export function validateDisconnectBody(body: unknown): { ok: true; platform: Platform } | Invalid {
+/**
+ * The disconnect body: `{ platform, connectionId }`, one of the app's
+ * platforms and the connection the page showed (R85-S fix round 1), so only
+ * the account the operator saw can be removed.
+ */
+export function validateDisconnectBody(
+  body: unknown,
+): { ok: true; platform: Platform; connectionId: string } | Invalid {
   if (!isPlainObject(body) || typeof body.platform !== "string" || !PLATFORMS.has(body.platform)) {
     return { ok: false, error: "Choose a platform to disconnect." };
   }
-  return { ok: true, platform: body.platform as Platform };
+  if (typeof body.connectionId !== "string" || body.connectionId === "") {
+    return { ok: false, error: "Reload this page, then disconnect again." };
+  }
+  return { ok: true, platform: body.platform as Platform, connectionId: body.connectionId };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -346,14 +355,28 @@ export async function endTrialNow(args: { operator: Operator; workspaceId: strin
  * through it, an unfinished account choice), so the operator can honour a
  * deletion request from the person who connected it, who may have no account.
  * Recorded with the deletes; nothing there to delete records nothing.
+ *
+ * Fix round 1: only the connection the page showed (`connectionId`). If the
+ * platform's live connection is another row (an account connected since),
+ * nothing is deleted or recorded: "replaced".
  */
 export async function disconnectWorkspacePlatform(args: {
   operator: Operator;
   workspaceId: string;
   platform: Platform;
-}): Promise<PauseChangeResult> {
+  connectionId: string;
+}): Promise<PauseChangeResult | { status: "replaced" }> {
   return withLockedWorkspace(args.workspaceId, async (tx, row) => {
-    const { count } = await tx.socialConnection.deleteMany({ where: { workspaceId: row.id, platform: args.platform } });
+    const { count } = await tx.socialConnection.deleteMany({
+      where: { id: args.connectionId, workspaceId: row.id, platform: args.platform },
+    });
+    if (count === 0) {
+      const live = await tx.socialConnection.findFirst({
+        where: { workspaceId: row.id, platform: args.platform },
+        select: { id: true },
+      });
+      if (live) return { status: "replaced" as const };
+    }
     // One at a time, as the owner's route runs them in its transaction.
     const removed: number[] = [];
     for (const remove of disconnectDeletes(tx, row.id, args.platform)) removed.push((await remove).count);

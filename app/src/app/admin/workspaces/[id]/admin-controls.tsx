@@ -308,7 +308,8 @@ export function AdminDisconnectControls({
   platforms,
 }: {
   workspaceId: string;
-  platforms: { value: string; label: string }[];
+  /** One per connection: its id pins the delete to the account the page shows (R85-S fix round 1). */
+  platforms: { value: string; label: string; connectionId: string; accountName: string | null }[];
 }) {
   const router = useRouter();
   const [platform, setPlatform] = useState(platforms[0]?.value ?? "");
@@ -327,6 +328,7 @@ export function AdminDisconnectControls({
     setMessage(null);
     const result = await post(`/api/admin/workspaces/${encodeURIComponent(workspaceId)}/disconnect`, {
       platform: chosen.value,
+      connectionId: chosen.connectionId,
     });
     setBusy(false);
     if (!result.ok) {
@@ -372,6 +374,11 @@ export function AdminDisconnectControls({
             </Select>
           </div>
           <div className="flex flex-col gap-1">
+            {chosen ? (
+              <p className="text-sm text-foreground">
+                This removes {chosen.accountName ?? `the connected ${chosen.label} account`}.
+              </p>
+            ) : null}
             <Label htmlFor="disconnect-confirm">Type {chosen?.label} to confirm</Label>
             <Input
               id="disconnect-confirm"

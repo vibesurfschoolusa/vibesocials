@@ -299,7 +299,8 @@ describe("Privacy: deletion for an account connected through a link", () => {
     const page = text();
     const seven = page.slice(page.indexOf("7. Your choices and deletion"), page.indexOf("8. Security"));
     expect(seven).toContain(
-      "If you connected an account through a link a business sent you, remove our access in that platform's settings and ask the business to disconnect it, or email hello@vibesocials.wtf and we disconnect it and delete what we stored from it.",
+      "If you connected an account through a link a business sent you, remove our access in that platform's settings and ask the business to disconnect it, or email hello@vibesocials.wtf and we disconnect it and delete its tokens and the numbers we read from it; the business's own record of posts it published remains.",
     );
+    expect(seven).not.toContain("delete what we stored from it");
   });
 });

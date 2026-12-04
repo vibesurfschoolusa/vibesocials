@@ -10,14 +10,16 @@ const db = vi.hoisted(() => ({
   actionFindMany: vi.fn(),
   resultFindMany: vi.fn(),
   rateFindMany: vi.fn(),
+  connectionFindMany: vi.fn(),
+  memberFindMany: vi.fn(),
   usage: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
     workspace: { findMany: db.workspaceFindMany, findUnique: db.workspaceFindUnique },
-    workspaceMember: { groupBy: db.memberGroupBy },
-    socialConnection: { groupBy: db.connectionGroupBy },
+    workspaceMember: { groupBy: db.memberGroupBy, findMany: db.memberFindMany },
+    socialConnection: { groupBy: db.connectionGroupBy, findMany: db.connectionFindMany },
     postJob: { groupBy: db.postJobGroupBy },
     adminAction: { findMany: db.actionFindMany },
     postJobResult: { findMany: db.resultFindMany },
@@ -31,7 +33,7 @@ import { PLANS } from "@/lib/plans";
 import { DEFAULT_WORKSPACE_LIMITS } from "@/lib/usageLimits";
 
 import { aiOwnerDayKey, uploadBytesDayKey } from "./personUsage";
-import { ADMIN_PAGE_SIZE, getAdminWorkspaceDetail, listAdminWorkspaces } from "./queries";
+import { ADMIN_MEMBERS_SHOWN, ADMIN_PAGE_SIZE, getAdminWorkspaceDetail, listAdminWorkspaces } from "./queries";
 
 const NOW = new Date("2026-11-10T12:00:00Z");
 const CREATED_A = new Date("2026-11-01T00:00:00Z");
@@ -73,6 +75,8 @@ beforeEach(() => {
   for (const mock of Object.values(db)) mock.mockReset();
   db.resultFindMany.mockResolvedValue([]);
   db.rateFindMany.mockResolvedValue([]);
+  db.connectionFindMany.mockResolvedValue([]);
+  db.memberFindMany.mockResolvedValue([]);
 });
 
 describe("listAdminWorkspaces", () => {
@@ -297,9 +301,11 @@ describe("getAdminWorkspaceDetail", () => {
       [
         "actions",
         "billing",
+        "connections",
         "defaultLimits",
         "effectiveLimits",
         "failures",
+        "members",
         "overrides",
         "pausedReason",
         "peopleUsage",
@@ -489,5 +495,80 @@ describe("getAdminWorkspaceDetail people's usage today", () => {
     const detail = await getAdminWorkspaceDetail("ws-a", NOW);
     expect(detail!.peopleUsage).toBeNull();
     expect(detail!.workspace.id).toBe("ws-a");
+  });
+});
+
+// R85-S fix round 1: which account is connected, and who is a member.
+describe("getAdminWorkspaceDetail connections and members", () => {
+  function stubDetail() {
+    db.workspaceFindUnique.mockResolvedValue({
+      ...workspaceRow("ws-a", CREATED_A, []),
+      pausedReason: null,
+      limitPostsPerDay: null,
+      limitXPostsPerMonth: null,
+      limitYoutubeUploadsPerDay: null,
+      limitStorageMb: null,
+    });
+    stubCounts();
+    db.usage.mockResolvedValue(null);
+    db.actionFindMany.mockResolvedValue([]);
+  }
+
+  it("gives each connection's id, the name Settings shows and when it was connected, never a token or raw metadata", async () => {
+    stubDetail();
+    const connectedAt = new Date("2026-11-05T09:00:00Z");
+    db.connectionFindMany.mockResolvedValue([
+      {
+        id: "conn-1",
+        platform: "facebook_page",
+        accountIdentifier: "1234567890",
+        metadata: { pageName: "Surf Co Page", pageAccessToken: "secret" },
+        needsReconnect: false,
+        createdAt: connectedAt,
+      },
+      {
+        id: "conn-2",
+        platform: "google_business_profile",
+        accountIdentifier: "accounts/1",
+        metadata: { locationTitle: "Surf Co Beach" },
+        needsReconnect: true,
+        createdAt: connectedAt,
+      },
+    ]);
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+    const query = db.connectionFindMany.mock.calls[0][0];
+    expect(query.where).toEqual({ workspaceId: "ws-a" });
+    expect(query.select).toEqual({
+      id: true,
+      platform: true,
+      accountIdentifier: true,
+      metadata: true,
+      needsReconnect: true,
+      createdAt: true,
+    });
+    expect(detail!.connections).toEqual([
+      { id: "conn-1", platform: "facebook_page", name: "Surf Co Page", connectedAt },
+      { id: "conn-2", platform: "google_business_profile", name: "Surf Co Beach", connectedAt },
+    ]);
+    expect(JSON.stringify(detail!.connections)).not.toContain("secret");
+  });
+
+  it("lists every member's email and role, owners first", async () => {
+    stubDetail();
+    db.memberFindMany.mockResolvedValue([
+      { role: "owner", user: { email: "a@example.com" } },
+      { role: "member", user: { email: "m@example.com" } },
+    ]);
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+    expect(db.memberFindMany).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-a" },
+      orderBy: [{ role: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      take: ADMIN_MEMBERS_SHOWN,
+      select: { role: true, user: { select: { email: true } } },
+    });
+    expect(detail!.members).toEqual([
+      { email: "a@example.com", role: "owner" },
+      { email: "m@example.com", role: "member" },
+    ]);
   });
 });

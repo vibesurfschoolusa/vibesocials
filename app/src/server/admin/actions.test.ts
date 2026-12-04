@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   actionCreate: vi.fn(),
   transaction: vi.fn(),
   connectionDeleteMany: vi.fn(),
+  connectionFindFirst: vi.fn(),
   metricDeleteMany: vi.fn(),
   pendingDeleteMany: vi.fn(),
   listingDeleteMany: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock("@/lib/db", () => {
     $executeRaw: db.executeRaw,
     workspace: { findUnique: db.workspaceFindUnique, update: db.workspaceUpdate },
     adminAction: { create: db.actionCreate },
-    socialConnection: { deleteMany: db.connectionDeleteMany },
+    socialConnection: { deleteMany: db.connectionDeleteMany, findFirst: db.connectionFindFirst },
     postMetric: { deleteMany: db.metricDeleteMany },
     pendingConnection: { deleteMany: db.pendingDeleteMany },
     locationMetricDaily: { deleteMany: db.listingDeleteMany },
@@ -298,15 +299,24 @@ describe("resumeWorkspace", () => {
 
 // R85-S item 4: the operator disconnects a platform, as the owner's Disconnect does.
 describe("validateDisconnectBody", () => {
-  it("takes one of the app's platforms", () => {
-    expect(validateDisconnectBody({ platform: "instagram" })).toEqual({ ok: true, platform: "instagram" });
-    expect(validateDisconnectBody({ platform: "google_business_profile" })).toEqual({
+  it("takes one of the app's platforms and the id of the connection the page showed", () => {
+    expect(validateDisconnectBody({ platform: "instagram", connectionId: "conn-1" })).toEqual({
       ok: true,
-      platform: "google_business_profile",
+      platform: "instagram",
+      connectionId: "conn-1",
     });
   });
 
-  it.each([[{}], [{ platform: "myspace" }], [{ platform: 5 }], [null], [["x"]]])("refuses %j", (body) => {
+  it.each([
+    [{}],
+    [{ platform: "myspace", connectionId: "conn-1" }],
+    [{ platform: 5, connectionId: "conn-1" }],
+    [{ platform: "x" }],
+    [{ platform: "x", connectionId: "" }],
+    [{ platform: "x", connectionId: 5 }],
+    [null],
+    [["x"]],
+  ])("refuses %j", (body) => {
     expect(validateDisconnectBody(body).ok).toBe(false);
   });
 });
@@ -318,14 +328,37 @@ describe("disconnectWorkspacePlatform", () => {
     db.metricDeleteMany.mockResolvedValue({ count: 4 });
     db.pendingDeleteMany.mockResolvedValue({ count: 0 });
     db.listingDeleteMany.mockResolvedValue({ count: 30 });
+    db.connectionFindFirst.mockResolvedValue(null);
+  });
+
+  it("refuses an account connected since the page loaded, deleting and recording nothing", async () => {
+    db.connectionDeleteMany.mockResolvedValue({ count: 0 });
+    db.connectionFindFirst.mockResolvedValue({ id: "conn-2" });
+    const result = await disconnectWorkspacePlatform({
+      operator: OPS,
+      workspaceId: "ws-1",
+      platform: "instagram",
+      connectionId: "conn-1",
+    });
+    expect(result).toEqual({ status: "replaced" });
+    expect(db.connectionFindFirst).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-1", platform: "instagram" },
+      select: { id: true },
+    });
+    expect(db.metricDeleteMany).not.toHaveBeenCalled();
+    expect(db.pendingDeleteMany).not.toHaveBeenCalled();
+    expect(db.listingDeleteMany).not.toHaveBeenCalled();
+    expect(db.actionCreate).not.toHaveBeenCalled();
   });
 
   it("deletes the connection (its tokens), its numbers and any unfinished choice, under the workspace lock, and records it", async () => {
-    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "instagram" });
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "instagram", connectionId: "conn-1" });
     expect(result).toEqual({ status: "changed", actionId: "act-1", workspaceName: "Surf Co" });
     expect(db.transaction).toHaveBeenCalledTimes(1);
     expect(db.executeRaw).toHaveBeenCalledTimes(1);
-    expect(db.connectionDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "instagram" } });
+    expect(db.connectionDeleteMany).toHaveBeenCalledWith({
+      where: { id: "conn-1", workspaceId: "ws-1", platform: "instagram" },
+    });
     expect(db.metricDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "instagram" } });
     expect(db.pendingDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "instagram" } });
     expect(db.listingDeleteMany).not.toHaveBeenCalled();
@@ -343,14 +376,14 @@ describe("disconnectWorkspacePlatform", () => {
   });
 
   it("deletes the Google listing's numbers with Google Business Profile", async () => {
-    await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "google_business_profile" });
+    await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "google_business_profile", connectionId: "conn-1" });
     expect(db.listingDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1" } });
   });
 
   it("records an unfinished account choice's tokens going, with nothing connected", async () => {
     db.connectionDeleteMany.mockResolvedValue({ count: 0 });
     db.pendingDeleteMany.mockResolvedValue({ count: 1 });
-    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "x" });
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "x", connectionId: "conn-1" });
     expect(result.status).toBe("changed");
     expect(db.actionCreate.mock.calls[0][0].data.detail).toEqual({
       old: { platform: "x", connected: false },
@@ -360,14 +393,14 @@ describe("disconnectWorkspacePlatform", () => {
 
   it("records nothing when nothing was there", async () => {
     db.connectionDeleteMany.mockResolvedValue({ count: 0 });
-    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "x" });
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "x", connectionId: "conn-1" });
     expect(result).toEqual({ status: "unchanged" });
     expect(db.actionCreate).not.toHaveBeenCalled();
   });
 
   it("is not_found for a workspace that does not exist, deleting nothing", async () => {
     db.workspaceFindUnique.mockResolvedValue(null);
-    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "nope", platform: "x" });
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "nope", platform: "x", connectionId: "conn-1" });
     expect(result).toEqual({ status: "not_found" });
     expect(db.connectionDeleteMany).not.toHaveBeenCalled();
   });

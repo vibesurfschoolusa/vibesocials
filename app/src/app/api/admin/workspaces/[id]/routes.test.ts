@@ -161,13 +161,13 @@ describe("POST resume", () => {
 describe("POST disconnect", () => {
   it("counts against the operator's change budget", async () => {
     h.disconnectWorkspacePlatform.mockResolvedValue({ status: "unchanged" });
-    await disconnect(req({ platform: "x" }), ctx);
+    await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
     expect(h.requireOperator.mock.calls).toEqual([["change"]]);
   });
 
   it("refuses anyone who is not an operator, touching nothing", async () => {
     h.requireOperator.mockResolvedValue(NextResponse.json({ error: "Not found" }, { status: 404 }));
-    const response = await disconnect(req({ platform: "x" }), ctx);
+    const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
     expect(response.status).toBe(404);
     expect(h.disconnectWorkspacePlatform).not.toHaveBeenCalled();
     expect(h.after).not.toHaveBeenCalled();
@@ -181,9 +181,14 @@ describe("POST disconnect", () => {
 
   it("disconnects as the operator and tells the owners after the response", async () => {
     h.disconnectWorkspacePlatform.mockResolvedValue({ status: "changed", actionId: "act-9", workspaceName: "Surf Co" });
-    const response = await disconnect(req({ platform: "instagram" }), ctx);
+    const response = await disconnect(req({ platform: "instagram", connectionId: "conn-1" }), ctx);
     expect(await response.json()).toEqual({ ok: true, changed: true });
-    expect(h.disconnectWorkspacePlatform).toHaveBeenCalledWith({ operator: OPS, workspaceId: "ws-1", platform: "instagram" });
+    expect(h.disconnectWorkspacePlatform).toHaveBeenCalledWith({
+      operator: OPS,
+      workspaceId: "ws-1",
+      platform: "instagram",
+      connectionId: "conn-1",
+    });
     expect(h.notifyDisconnect).not.toHaveBeenCalled();
     expect(h.after).toHaveBeenCalledTimes(1);
     await h.after.mock.calls[0][0]();
@@ -197,14 +202,25 @@ describe("POST disconnect", () => {
 
   it("tells nobody when nothing was connected", async () => {
     h.disconnectWorkspacePlatform.mockResolvedValue({ status: "unchanged" });
-    const response = await disconnect(req({ platform: "x" }), ctx);
+    const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
     expect(await response.json()).toEqual({ ok: true, changed: false });
+    expect(h.after).not.toHaveBeenCalled();
+  });
+
+  it("refuses an account replaced since the page loaded, telling the operator to reload", async () => {
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "replaced" });
+    const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This account was replaced since the page loaded. Reload to see the one connected now.",
+      code: "CONNECTION_REPLACED",
+    });
     expect(h.after).not.toHaveBeenCalled();
   });
 
   it("answers the plain 404 for a workspace that does not exist", async () => {
     h.disconnectWorkspacePlatform.mockResolvedValue({ status: "not_found" });
-    const response = await disconnect(req({ platform: "x" }), ctx);
+    const response = await disconnect(req({ platform: "x", connectionId: "conn-1" }), ctx);
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: "Not found" });
   });
