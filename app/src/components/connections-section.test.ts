@@ -70,7 +70,8 @@ describe("ConnectionsSection review notes", () => {
     const count = [...new Set(notes)].reduce((n, note) => n + html.split(escaped(note)).length - 1, 0);
     // One note per card that has a review open, none for YouTube, X and Pinterest.
     expect(count).toBe(notes.length);
-    expect(html.match(/text-xs text-muted-foreground">/g)?.length).toBe(notes.length);
+    // R90-F: no match is zero notes, the day every platform has approved the app.
+    expect(html.match(/text-xs text-muted-foreground">/g)?.length ?? 0).toBe(notes.length);
   });
 
   it("shows members no note (their cards cannot connect)", () => {

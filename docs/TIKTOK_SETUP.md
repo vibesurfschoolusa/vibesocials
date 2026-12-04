@@ -189,9 +189,11 @@ The Direct Post API supports captions through the `post_info.title` field:
 
 ### Error: `The chunk size is invalid` / `The total chunk count is invalid`
 
-**Cause:** TikTok's chunking validation is very strict
+**Cause:** The `chunk_size` or `total_chunk_count` sent in the init request does not fit TikTok's rules for the video's size, or the chunks uploaded do not match them.
 
-**Solution:** Current implementation uses single-chunk upload which avoids these errors.
+**What the code does:** `computeChunkPlan` in `app/src/server/platforms/tiktokClient.ts` makes the plan from the video's size in bytes: the bytes downloaded for a whole-file upload, or the size recorded for the media item when a video over 50 MiB is streamed in steps. A video up to 10 MiB (`TIKTOK_MAX_CHUNK_SIZE`, 10,485,760 bytes) goes as one chunk. A larger one goes in 10 MiB chunks: `total_chunk_count` is the size divided by 10 MiB, rounded down, and the last chunk takes the remainder, so it can be up to nearly 20 MiB.
+
+**Solution:** One of these errors means the size the plan was made from is not the size of the file TikTok received (for example, a large video whose stored file no longer matches its recorded size), or TikTok changed its chunk rules. Post the video again; if the error comes back, compare TikTok's Media Transfer Guide with `computeChunkPlan` and its tests in `tiktokClient.test.ts`.
 
 ### Video Uploaded But Not Visible
 
@@ -276,7 +278,7 @@ To post to public accounts and remove sandbox restrictions:
    - Privacy policy URL
    - Terms of service URL
 4. Wait for review (typically 1-2 weeks)
-5. After approval: follow "When a platform approves Vibe Socials (or refuses again)" in `docs/OPERATING.md`. The one code change is removing `"tiktok"` from `STILL_REVIEWING` in `app/src/lib/platformApproval.ts`; every "TikTok is reviewing" text and Create's private-account line follow it.
+5. After approval: follow "When a platform approves Vibe Socials (or refuses again)" in `docs/OPERATING.md`. Three things change, in one commit: remove `"tiktok"` from `STILL_REVIEWING` in `app/src/lib/platformApproval.ts`; change the approval-day pin in `app/src/lib/platformApproval.test.ts` to the new list; refresh the Help snapshot from `app/` with `DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5499/unused" npx vitest run src/app/publicPagesBillingOff.test.ts -u`. Then release once CI is green. Every "TikTok is reviewing" text and Create's private-account line follow the list.
    - Do not set `privacy_level` to a fixed value. Create offers the options TikTok's `creator_info` returns, with none chosen, and the person picks one for each post, as TikTok's Content Sharing Guidelines require.
    - Users no longer need private accounts.
 

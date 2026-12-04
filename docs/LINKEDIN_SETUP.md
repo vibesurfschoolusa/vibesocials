@@ -188,7 +188,7 @@ Until November 2026 the client used the legacy `/v2/assets` and `/v2/ugcPosts` A
 
 The Community Management API starts on the Development tier. The app requested the **Standard tier** on 9 November 2026 and is waiting for LinkedIn's decision. Until it is granted, LinkedIn may refuse to connect a company page (its list of the pages a member administers can answer 403 during the review), so the app says "LinkedIn is reviewing Vibe Socials" on /help, on the Settings card and under the client connect link.
 
-When LinkedIn grants Standard tier, or refuses again, follow "When a platform approves Vibe Socials (or refuses again)" in `docs/OPERATING.md`. The one code change is removing `"linkedin"` from `STILL_REVIEWING` in `app/src/lib/platformApproval.ts`; every "LinkedIn is reviewing" text follows it.
+When LinkedIn grants Standard tier, or refuses again, follow "When a platform approves Vibe Socials (or refuses again)" in `docs/OPERATING.md`. On approval three things change, in one commit: remove `"linkedin"` from `STILL_REVIEWING` in `app/src/lib/platformApproval.ts`; change the approval-day pin in `app/src/lib/platformApproval.test.ts` to the new list; refresh the Help snapshot from `app/` with `DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5499/unused" npx vitest run src/app/publicPagesBillingOff.test.ts -u`. Then release once CI is green. Every "LinkedIn is reviewing" text follows the list.
 
 ## LinkedIn App Review Process
 

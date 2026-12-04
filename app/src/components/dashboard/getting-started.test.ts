@@ -2,15 +2,19 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import type { Platform } from "@prisma/client";
 import type { ConnectionStatus } from "@/lib/connectionsDto";
 import type { WorkspaceSetup } from "@/lib/gettingStarted";
+import { STILL_REVIEWING } from "@/lib/platformApproval";
 import type { PostJobDTO } from "@/lib/postsDto";
 
 import { GettingStarted, WorkingForClients } from "./getting-started";
 
 /** S1 item 1: the first step says which platforms connect right away today. */
 
-const OFFERED = ["tiktok", "youtube", "instagram", "x", "linkedin", "facebook_page", "google_business_profile"] as const;
+// R90-F: every platform but Pinterest is offered; the ones still reviewing are
+// read from STILL_REVIEWING, so the sentences below hold on approval day too.
+const OFFERED: readonly Platform[] = [...STILL_REVIEWING, "youtube", "instagram", "x", "facebook_page", "google_business_profile"];
 const OWNER: WorkspaceSetup = { role: "owner", footerSet: false, brandVoiceSet: false, hasClientLink: false };
 const CONNECTED: ConnectionStatus[] = [{ platform: "youtube", connected: true, needsReconnect: false }];
 const POSTED = [{ id: "j" }] as unknown as PostJobDTO[];

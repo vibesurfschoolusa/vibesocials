@@ -7,7 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
 
+import type { Platform } from "@prisma/client";
+import { STILL_REVIEWING } from "@/lib/platformApproval";
+import { PLATFORM_LABELS } from "@/lib/platforms";
+
 import {
+  clientLinkReviewNote,
   CONNECT_LINK_MAYBE_MADE_MESSAGE,
   CONNECT_LINK_MAYBE_OFF_MESSAGE,
   changeConnectLink,
@@ -35,6 +40,32 @@ function view(overrides: Partial<ConnectLinkViewProps> = {}): string {
   return renderToStaticMarkup(createElement(ConnectLinkSectionView, props));
 }
 
+const META = "Anyone can connect Facebook and Instagram.";
+
+/**
+ * R90-F: the card shows the note for whatever lib/platformApproval.ts lists
+ * (what STILL_REVIEWING holds, plus Pinterest while it is offered in test
+ * mode), so approval day changes no test here. The sentence's wording for
+ * 0, 1, 2 and 3 names is pinned in connect-link-section.reviewNote.test.ts.
+ */
+function expectReviewNote(html: string, available: Platform[], pinterestTestMode: boolean) {
+  const reviewing: Platform[] = [...STILL_REVIEWING];
+  if (pinterestTestMode && available.includes("pinterest")) reviewing.push("pinterest");
+  const note = clientLinkReviewNote(available, pinterestTestMode);
+  if (reviewing.length === 0) {
+    expect(note).toBeNull();
+    expect(html).not.toContain("still reviewing");
+    return;
+  }
+  expect(note).not.toBeNull();
+  expect(html).toContain(note);
+  expect(note!.startsWith(`${META} `)).toBe(true);
+  const names = note!.slice(META.length);
+  for (const platform of Object.keys(PLATFORM_LABELS) as Platform[]) {
+    expect(new RegExp(`\\b${PLATFORM_LABELS[platform]}\\b`).test(names), platform).toBe(reviewing.includes(platform));
+  }
+}
+
 describe("the Client connect link group in Settings", () => {
   it("says what it is, offers a tick box per configured platform, and Create link", () => {
     const html = view();
@@ -45,9 +76,7 @@ describe("the Client connect link group in Settings", () => {
     expect(html).toContain("Instagram");
     expect(html).toContain("Create link");
     // R73-T item 2: Meta approved the app (26 Nov 2026); the others still review it.
-    expect(html).toContain(
-      "Anyone can connect Facebook and Instagram. LinkedIn and TikTok are still reviewing this app, so they may refuse your client until they approve it.",
-    );
+    expectReviewNote(html, ["tiktok", "instagram"], false);
     expect(html).not.toContain("only after the platform has approved this app");
   });
 
@@ -442,29 +471,22 @@ describe("Client connect link: Replace can add or remove platforms", () => {
 // R73-T fix round 1: the note names only platforms still reviewing the app; Pinterest
 // only while it is offered and in test mode (the server's pinterestTestMode).
 describe("the Client connect link review note", () => {
-  const META = "Anyone can connect Facebook and Instagram.";
-
-  it("Pinterest offered in test mode: LinkedIn, TikTok and Pinterest", () => {
+  it("Pinterest offered in test mode: the platforms STILL_REVIEWING lists, and Pinterest", () => {
     const html = view({ available: ["tiktok", "pinterest"], pinterestTestMode: true });
-    expect(html).toContain(
-      `${META} LinkedIn, TikTok and Pinterest are still reviewing this app, so they may refuse your client until they approve it.`,
-    );
+    expectReviewNote(html, ["tiktok", "pinterest"], true);
+    expect(html).toMatch(/Pinterest (is|are) still reviewing/);
   });
 
-  it("Pinterest offered in live mode: LinkedIn and TikTok only", () => {
+  it("Pinterest offered in live mode: only the platforms STILL_REVIEWING lists", () => {
     const html = view({ available: ["tiktok", "pinterest"], pinterestTestMode: false });
-    expect(html).toContain(
-      `${META} LinkedIn and TikTok are still reviewing this app, so they may refuse your client until they approve it.`,
-    );
-    expect(html).not.toContain("and Pinterest are still");
+    expectReviewNote(html, ["tiktok", "pinterest"], false);
+    expect(html).not.toMatch(/Pinterest (is|are) still/);
   });
 
-  it("Pinterest not offered: LinkedIn and TikTok only, test mode or not", () => {
+  it("Pinterest not offered: only the platforms STILL_REVIEWING lists, test mode or not", () => {
     for (const pinterestTestMode of [true, false]) {
       const html = view({ available: ["tiktok", "instagram"], pinterestTestMode });
-      expect(html).toContain(
-        `${META} LinkedIn and TikTok are still reviewing this app, so they may refuse your client until they approve it.`,
-      );
+      expectReviewNote(html, ["tiktok", "instagram"], pinterestTestMode);
     }
   });
 });

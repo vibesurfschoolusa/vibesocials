@@ -5,6 +5,15 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@vercel/blob/client", () => ({ upload: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {}, refresh: () => {} }) }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
+// R90-F: these snapshots pin the plan's effect on the panels, not who is
+// reviewing the app, so the connect panel's review note is held at a fixed
+// list here and approval day changes no snapshot. The note itself follows
+// lib/platformApproval.ts in connect-link-section.test.ts.
+vi.mock("@/lib/platformApproval", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platformApproval")>()),
+  appReviewOpen: (platform: string, mode?: { pinterestTestMode: boolean }) =>
+    platform === "pinterest" ? (mode?.pinterestTestMode ?? true) : ["linkedin", "tiktok"].includes(platform),
+}));
 
 import { ReviewLinkPanelView } from "@/app/queue/queue-view";
 

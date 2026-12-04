@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { PLATFORM_LABELS } from "@/lib/platforms";
+import { STILL_REVIEWING } from "@/lib/platformApproval";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import type { Platform } from "@prisma/client";
 
@@ -46,8 +47,9 @@ describe("PLATFORM_GUIDES", () => {
     }
   });
 
-  it("puts the support address in the note that asks the user to write", () => {
-    expect(PLATFORM_GUIDES.linkedin.status).toContain(SUPPORT_EMAIL);
+  it("puts the support address in LinkedIn's note, the one that asks the user to write, while it shows", () => {
+    if (STILL_REVIEWING.includes("linkedin")) expect(PLATFORM_GUIDES.linkedin.status).toContain(SUPPORT_EMAIL);
+    else expect(PLATFORM_GUIDES.linkedin.status).toBeUndefined();
   });
 
   // R73-T item 1: Meta approved the app on 26 Nov 2026, so Facebook and Instagram connect for everyone.
@@ -56,9 +58,15 @@ describe("PLATFORM_GUIDES", () => {
     expect(PLATFORM_GUIDES.instagram.status).toBeUndefined();
   });
 
-  it("keeps the TikTok and LinkedIn review notes", () => {
-    expect(PLATFORM_GUIDES.tiktok.status).toMatch(/^TikTok is reviewing Vibe Socials\./);
-    expect(PLATFORM_GUIDES.linkedin.status).toMatch(/^LinkedIn is reviewing Vibe Socials\./);
+  // R90-F: follows lib/platformApproval.ts, so approval day changes no test here.
+  it("gives every platform STILL_REVIEWING lists its review note, and every other platform none", () => {
+    for (const platform of ALL_PLATFORMS) {
+      if (STILL_REVIEWING.includes(platform)) {
+        expect(PLATFORM_GUIDES[platform].status, platform).toMatch(new RegExp(`^${PLATFORM_LABELS[platform]} is reviewing Vibe Socials\\.`));
+      } else {
+        expect(PLATFORM_GUIDES[platform].status, platform).toBeUndefined();
+      }
+    }
   });
 
   it("has no review note for X, Pinterest, YouTube and Google Business Profile", () => {
@@ -101,19 +109,21 @@ describe("platformHelpHref", () => {
 });
 
 describe("readyToConnectSentence", () => {
+  // R90-F: the platforms still reviewing are offered too, read from STILL_REVIEWING,
+  // so the sentences hold on approval day as well.
   it("names the offered platforms with no review open, then points to the guide", () => {
-    expect(readyToConnectSentence(["tiktok", "youtube", "instagram", "x", "linkedin", "facebook_page", "google_business_profile"])).toBe(
+    expect(readyToConnectSentence([...STILL_REVIEWING, "youtube", "instagram", "x", "facebook_page", "google_business_profile"])).toBe(
       "YouTube, Instagram, X, Facebook Page and Google Business Profile connect right away today; the others are explained in the",
     );
     // S1 fix round 1: Pinterest's access is still on trial and untested, so it is not promised.
-    expect(readyToConnectSentence(["tiktok", "youtube", "x", "pinterest"])).toBe(
+    expect(readyToConnectSentence([...STILL_REVIEWING, "youtube", "x", "pinterest"])).toBe(
       "YouTube and X connect right away today; the others are explained in the",
     );
-    expect(readyToConnectSentence(["pinterest", "tiktok"])).toBeNull();
+    expect(readyToConnectSentence(["pinterest", ...STILL_REVIEWING])).toBeNull();
   });
 
   it("is null when every offered platform has a review open", () => {
-    expect(readyToConnectSentence(["tiktok", "linkedin"])).toBeNull();
+    expect(readyToConnectSentence([...STILL_REVIEWING])).toBeNull();
   });
 });
 

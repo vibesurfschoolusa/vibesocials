@@ -18,6 +18,8 @@ vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
 const { loggerErrorMock } = vi.hoisted(() => ({ loggerErrorMock: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: loggerErrorMock } }));
 
+import { STILL_REVIEWING } from "@/lib/platformApproval";
+
 import { buildClientConnectEmail, notifyOwnersOfClientConnect } from "./clientConnectEmail";
 
 const BASE = "https://vibesocials.wtf";
@@ -238,10 +240,16 @@ describe("buildClientConnectEmail - a platform whose review is still open", () =
     expect(email.html).not.toContain("test area");
   });
 
-  it("TikTok while its review is open: private accounts only", () => {
+  // R90-F: follows lib/platformApproval.ts, so approval day changes no test here.
+  it("TikTok: private accounts only while STILL_REVIEWING lists it, the plain sentence once it approves", () => {
     const email = buildClientConnectEmail({ ...base, platform: "tiktok", pinterestTestMode: true });
-    expect(email.html).toContain("posts can only go to TikTok accounts that are set to private");
-    expect(email.html).not.toContain("can go to TikTok now");
+    if (STILL_REVIEWING.includes("tiktok")) {
+      expect(email.html).toContain("posts can only go to TikTok accounts that are set to private");
+      expect(email.html).not.toContain("can go to TikTok now");
+    } else {
+      expect(email.html).toContain("Posts in Surf Co can go to TikTok now.");
+      expect(email.html).not.toContain("private");
+    }
   });
 
   it("LinkedIn, connected: its connect-time note is not repeated; Instagram is unchanged by test mode", () => {

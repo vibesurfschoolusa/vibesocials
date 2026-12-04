@@ -9,10 +9,17 @@ const ALL = Object.keys(PLATFORM_LABELS) as Platform[];
 
 // R88-A: the one place that says which platforms are still reviewing the app.
 describe("appReviewOpen", () => {
+  // R90-F: the approval-day pin, the one test that names today's list on purpose.
+  // When a platform approves the app, docs/OPERATING.md says to change this line
+  // together with STILL_REVIEWING; every other test follows the list.
   it("TikTok and LinkedIn are reviewing today, as STILL_REVIEWING lists", () => {
     expect(STILL_REVIEWING).toEqual(["linkedin", "tiktok"]);
-    expect(appReviewOpen("tiktok")).toBe(true);
-    expect(appReviewOpen("linkedin")).toBe(true);
+  });
+
+  it("every platform but Pinterest is reviewing exactly when STILL_REVIEWING lists it", () => {
+    for (const platform of ALL.filter((p) => p !== "pinterest")) {
+      expect(appReviewOpen(platform), platform).toBe(STILL_REVIEWING.includes(platform));
+    }
   });
 
   it("every platform Meta, Google and X approved has no review open", () => {
