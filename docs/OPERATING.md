@@ -47,6 +47,46 @@ A post is claimed by the scanner every 10 minutes. A post whose time is more tha
 
 A client who reads "This upload link can't take files right now" is using a link of a workspace where no owner has confirmed their email (the limits for unconfirmed accounts apply there). Ask the owner to confirm, using Resend in the banner at the top of the page if the email is gone, or mark the workspace Exempt in /admin.
 
+## When a platform approves Vibe Socials (or refuses again)
+
+TikTok (Direct Post audit), LinkedIn (Community Management API, Standard tier) and Pinterest (Standard access) are still reviewing the app. One file says so: `app/src/lib/platformApproval.ts`. Every "still reviewing" text reads it, so one change per platform updates them all: the note on /help and on the Settings > Connections card, the note under the client connect link in Settings, the note in the email an owner gets when a client connects, and the dashboard's first step (it names only platforms that connect right away). For TikTok also Create's line "TikTok refused your last post because your TikTok account is public...": it never shows once TikTok has approved, whatever an earlier post was refused for. For Pinterest also the Privacy page's Pinterest paragraph, the "Test mode" line on the Settings card and on the client's /c page, and the photos-only rule.
+
+Releases go through the lead's usual steps (feature branch, CI green, fast-forward `main`, production deployment, check the live site).
+
+### TikTok approves
+
+1. The change: in `app/src/lib/platformApproval.ts`, remove `"tiktok"` from `STILL_REVIEWING` (it becomes `["linkedin"]`). Release it. Nothing else changes in code: TikTok lifts the private-account rule on its side, and Create already offers the privacy choices TikTok's `creator_info` returns, with none chosen in advance, as TikTok's Content Sharing Guidelines require.
+2. Check on the live site: /help's TikTok section has no review note; Settings > Connections shows no review note on an unconnected TikTok card; the client connect link's note no longer names TikTok; post one video to a public TikTok account, choose who can view it, and see it go out.
+3. Privacy page: it does not mention TikTok's review, so its date stays.
+4. Sales kit (`docs/sales-kit-2026-11`, kept outside git in the main folder): `onboarding-checklist.md` ("Not offered yet. TikTok's review and Pinterest's approval are both in progress..."), `outreach-messages.md` ("TikTok is approving our app now..."), and `README.md` ("TikTok and Pinterest are promised as 'included when approved'"). Offer TikTok to clients who were told it would join.
+5. Write the date into `docs/TIKTOK_SETUP.md` under "Getting Production Approval".
+
+TikTok refuses again: change nothing in code (TikTok stays in the list). Record the reasons in `docs/TIKTOK_SETUP.md` and submit again.
+
+### LinkedIn approves (Standard tier)
+
+1. The change: in `app/src/lib/platformApproval.ts`, remove `"linkedin"` from `STILL_REVIEWING` (it becomes `["tiktok"]`, or `[]` once TikTok has approved too; with none left the connect link shows no note at all). Release it.
+2. Check on the live site: /help's LinkedIn section has no note asking people to write to support; the client connect link's note no longer names LinkedIn; the dashboard of a workspace with nothing connected names LinkedIn among the platforms that connect right away; connect a client's company page (not one run by the LinkedIn app's own team) and post one photo to it.
+3. Privacy page: it does not mention LinkedIn's review, so its date stays.
+4. Sales kit: `onboarding-checklist.md` ("LinkedIn's review of the app is still open...").
+5. Write the date into `docs/LINKEDIN_SETUP.md` under "Standard tier".
+
+LinkedIn refuses again: change nothing in code. Record the reasons in `docs/LINKEDIN_SETUP.md` and request Standard tier again.
+
+### Pinterest approves (Standard access)
+
+1. The change: in Vercel (project `vibesocials`, Production) remove `PINTEREST_API_ENV`. Pinterest counts as reviewing exactly while that variable is `sandbox`.
+2. The Privacy page's Pinterest paragraph changes with it (no test area; the Pins' views, saves and clicks are read), so move `PRIVACY_LAST_UPDATED` in `app/src/lib/legalLastUpdated.ts` to that day (and its pinned date in `legalLastUpdated.test.ts`). Remove the variable first, then release that commit: its production deployment is the redeploy the variable needs. If there is nothing to release, redeploy production by hand, and still release the date the same day.
+3. In the Inngest dashboard run the Connection Health Sweep (`connection-health-sweep`) once, or wait for 04:45 UTC. It marks every Pinterest connection made in test mode for reconnecting, without calling Pinterest, so customers see Reconnect and owners get the reconnect email.
+4. Reconnect Pinterest in Settings and choose the board.
+5. If Reconnect is refused as a different account: it is not yet known whether Pinterest gives an account the same id in its sandbox as live. In Settings, use Switch account on the Pinterest card instead (it disconnects the test-mode connection and connects the account you sign in with). A client who connected through a connect link cannot switch on /c: the owner disconnects Pinterest in Settings, then sends the client a new connect link (Settings, Client connect link, Replace link). Write down in `docs/PINTEREST_SETUP.md` which of the two happened.
+6. Check on the live site: /help's Pinterest section has no note; the Settings card and /c show no "Test mode" line; the Privacy page shows the new paragraph and the new date; publish one photo Pin and one short video Pin and open both on pinterest.com signed out; after the next daily numbers run, the photo Pin's numbers show on its post.
+7. The dashboard's first step does not name Pinterest yet even after this: its component (`app/src/components/dashboard/getting-started.tsx`) does not pass Pinterest's mode to `readyToConnectSentence`, and without it Pinterest is never promised. Passing `{ pinterestTestMode }` from the connections it already has fixes that (open item from R88-A).
+8. Sales kit: `onboarding-checklist.md` and `README.md` (the same lines as TikTok's).
+9. Write the date into `docs/PINTEREST_SETUP.md` under "Status".
+
+Pinterest refuses again: keep `PINTEREST_API_ENV=sandbox`, change nothing in code. Record the reasons in `docs/PINTEREST_SETUP.md` and request the upgrade again (one request can be open at a time).
+
 ## A deletion or disconnect request
 
 The data deletion page (`/data-deletion`) and the Privacy Policy send people who cannot help themselves to the support address. Answer within a few days.
