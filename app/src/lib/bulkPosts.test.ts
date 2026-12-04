@@ -5,6 +5,7 @@ import {
   BULK_TOO_MANY_FILES_MESSAGE,
   BULK_EMPTY_CAPTION_MESSAGE,
   BULK_NOT_UPLOADED_MESSAGE,
+  BULK_NO_PLATFORMS_LIMIT_MESSAGE,
   BULK_NO_PLATFORMS_MESSAGE,
   BULK_NO_TIME_MESSAGE,
   BULK_MAYBE_CREATED_MESSAGE,
@@ -536,6 +537,17 @@ describe("rowSendBlock", () => {
 
   it("refuses a row that no chosen platform takes", () => {
     expect(rowSendBlock(sendable({ platforms: [] }), "draft", pressedAt())).toBe(BULK_NO_PLATFORMS_MESSAGE);
+  });
+
+  // R73-C fix round 1: a skip for a size or mode limit is not "this kind of file".
+  it("no platform left after a size or mode skip: says none can take this file", () => {
+    expect(BULK_NO_PLATFORMS_LIMIT_MESSAGE).toBe(
+      "None of the chosen platforms can take this file. Choose another platform or remove it.",
+    );
+    expect(rowSendBlock(sendable({ platforms: [], limitSkipped: true }), "draft", pressedAt())).toBe(
+      BULK_NO_PLATFORMS_LIMIT_MESSAGE,
+    );
+    expect(rowSendBlock(sendable({ platforms: ["x"], limitSkipped: true }), "draft", pressedAt())).toBeNull();
   });
 
   it("refuses to schedule a row without a date and time, but a draft does not need one", () => {

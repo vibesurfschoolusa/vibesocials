@@ -28,6 +28,9 @@ export const BULK_CAPTION_TOO_LONG_MESSAGE = `This caption is too long: keep it 
 export const BULK_NOT_UPLOADED_MESSAGE = "This file has not uploaded. Retry it or remove it.";
 export const BULK_NO_PLATFORMS_MESSAGE =
   "None of the chosen platforms takes this kind of file. Choose another platform or remove it.";
+/** R73-C: no platform left and at least one skipped for a size or mode limit; the Skips line gives each reason. */
+export const BULK_NO_PLATFORMS_LIMIT_MESSAGE =
+  "None of the chosen platforms can take this file. Choose another platform or remove it.";
 export const BULK_NO_TIME_MESSAGE = "Pick a date and time for this post.";
 export const BULK_MAYBE_CREATED_MESSAGE =
   "This post may have been created. Check the Queue before sending it again.";
@@ -235,6 +238,8 @@ export interface BulkSendableRow {
   caption: string;
   /** From platformsForRow. */
   platforms: readonly Platform[];
+  /** R73-C: a chosen platform was skipped for a size or mode limit, not the kind of file. */
+  limitSkipped?: boolean;
   /** datetime-local value. */
   when: string;
   /** Set once POST /api/posts created this row's post; such a row is never sent again. */
@@ -265,7 +270,7 @@ export function allRowsCreated(rows: readonly { postId: string | null }[]): bool
 export function rowSendBlock(row: BulkSendableRow, mode: BulkFinishMode, now: Date): string | null {
   if (!row.uploaded) return BULK_NOT_UPLOADED_MESSAGE;
   if (!row.caption.trim()) return BULK_EMPTY_CAPTION_MESSAGE;
-  if (row.platforms.length === 0) return BULK_NO_PLATFORMS_MESSAGE;
+  if (row.platforms.length === 0) return row.limitSkipped ? BULK_NO_PLATFORMS_LIMIT_MESSAGE : BULK_NO_PLATFORMS_MESSAGE;
   if (mode === "schedule") {
     const at = row.when ? new Date(row.when).getTime() : Number.NaN;
     if (Number.isNaN(at)) return BULK_NO_TIME_MESSAGE;

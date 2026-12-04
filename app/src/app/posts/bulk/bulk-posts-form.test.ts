@@ -11,7 +11,13 @@ vi.mock("@/hooks/useConnections", () => ({
 
 import type { Platform } from "@prisma/client";
 
-import { BULK_CAPTION_TOO_LONG_MESSAGE, BULK_EMPTY_CAPTION_MESSAGE, refreshedFirstDay } from "@/lib/bulkPosts";
+import {
+  BULK_CAPTION_TOO_LONG_MESSAGE,
+  BULK_EMPTY_CAPTION_MESSAGE,
+  BULK_NO_PLATFORMS_LIMIT_MESSAGE,
+  BULK_NO_PLATFORMS_MESSAGE,
+  refreshedFirstDay,
+} from "@/lib/bulkPosts";
 import { SCHEDULED_TIME_TOO_SOON_MESSAGE } from "@/lib/scheduling";
 import { localTimeZoneLabel } from "@/lib/scheduling";
 
@@ -388,6 +394,35 @@ describe("Add many: rowLocalBlock and the size and mode rule", () => {
   it("Google alone: an 80 MB video is held, a 70 MB one goes", () => {
     expect(rowLocalBlock(videoRow(80 * 1024 * 1024), "schedule", at, batch(["google_business_profile"], false))).not.toBeNull();
     expect(rowLocalBlock(videoRow(70 * 1024 * 1024), "schedule", at, batch(["google_business_profile"], false))).toBeNull();
+  });
+
+  // R73-C fix round 1: every chosen platform skipped for size or mode is not "this kind of file".
+  const MiB = 1024 * 1024;
+  it("only Google and a 90 MB video: the can-take sentence", () => {
+    expect(rowLocalBlock(videoRow(90 * MiB), "schedule", at, batch(["google_business_profile"], false))).toBe(
+      BULK_NO_PLATFORMS_LIMIT_MESSAGE,
+    );
+  });
+
+  it("only Pinterest in test mode and a video: the can-take sentence", () => {
+    expect(rowLocalBlock(videoRow(1000), "schedule", at, batch(["pinterest"], true))).toBe(BULK_NO_PLATFORMS_LIMIT_MESSAGE);
+  });
+
+  it("a format-only refusal keeps the kind-of-file sentence", () => {
+    expect(rowLocalBlock(videoRow(1000), "schedule", at, batch(["x"], false))).toBeNull();
+    const photo = { ...videoRow(1000), mimeType: "image/jpeg" };
+    expect(rowLocalBlock(photo, "schedule", at, batch(["youtube"], false))).toBe(BULK_NO_PLATFORMS_MESSAGE);
+  });
+
+  it("a mix of format and size refusals: the can-take sentence", () => {
+    const webm = { ...videoRow(90 * MiB), mimeType: "video/webm" };
+    expect(rowLocalBlock(webm, "schedule", at, batch(["instagram", "google_business_profile"], false))).toBe(
+      BULK_NO_PLATFORMS_LIMIT_MESSAGE,
+    );
+  });
+
+  it("one platform left: unchanged, the row goes", () => {
+    expect(rowLocalBlock(videoRow(90 * MiB), "schedule", at, batch(["google_business_profile", "linkedin"], false))).toBeNull();
   });
 
   it("the row and the request read the same rule", () => {

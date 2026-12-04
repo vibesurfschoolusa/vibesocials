@@ -2187,6 +2187,55 @@ describe("composerPageView with the size and mode rule", () => {
     expect(view({ mimeType: "video/mp4", sizeBytes: 150 * MiB }).selected).toContain("instagram");
   });
 
+  // R73-C fix round 1: unticked Instagram with a Story too large was locked
+  // greyed with the choice hidden, so it could never come back.
+  const unticked = (input: { mimeType: string; sizeBytes: number | null; instagramStory?: boolean }) =>
+    composerPageView({
+      pageState: "file",
+      connected: all,
+      deselected: new Set<Platform>(["instagram"]),
+      mimeType: input.mimeType,
+      mimeTypes: [],
+      sizeBytes: input.sizeBytes,
+      sizeContext: { instagramStory: input.instagramStory },
+      mode: "now",
+      loading: false,
+      triedSend: false,
+    });
+
+  it("unticked Instagram, a Story, then a 150 MB video: the choice shows; Feed makes Instagram selectable again", () => {
+    const story = unticked({ mimeType: "video/mp4", sizeBytes: 150 * MiB, instagramStory: true });
+    expect(reasonOf(story, "instagram")).toBe("over Instagram's 100 MB Story video limit");
+    expect(story.instagramStoryTooLarge).toBe(true);
+    const feed = unticked({ mimeType: "video/mp4", sizeBytes: 150 * MiB, instagramStory: false });
+    expect(reasonOf(feed, "instagram")).toBeNull();
+    expect(feed.choices.find((c) => c.platform === "instagram")?.checked).toBe(false);
+  });
+
+  it("a 320 MB video as a Story: greyed with the Reel limit, which no placement lifts", () => {
+    for (const v of [
+      view({ mimeType: "video/mp4", sizeBytes: 320 * MiB, instagramStory: true }),
+      unticked({ mimeType: "video/mp4", sizeBytes: 320 * MiB, instagramStory: true }),
+    ]) {
+      expect(reasonOf(v, "instagram")).toBe("over Instagram's 300 MB video limit");
+      expect(v.instagramStoryTooLarge).toBe(false);
+    }
+    expect(reasonOf(view({ mimeType: "video/mp4", sizeBytes: 320 * MiB }), "instagram")).toBe(
+      "over Instagram's 300 MB video limit",
+    );
+  });
+
+  it("unticked Instagram with a small video or a photo: unchanged, no reason and no choice kept", () => {
+    for (const v of [
+      unticked({ mimeType: "video/mp4", sizeBytes: 10 * MiB, instagramStory: true }),
+      unticked({ mimeType: "image/jpeg", sizeBytes: 900 * MiB, instagramStory: true }),
+    ]) {
+      expect(reasonOf(v, "instagram")).toBeNull();
+      expect(v.choices.find((c) => c.platform === "instagram")?.checked).toBe(false);
+      expect(v.instagramStoryTooLarge).toBe(false);
+    }
+  });
+
   it("Pinterest in test mode: a video leaves it out, a photo does not", () => {
     const v = view({ mimeType: "video/mp4", sizeBytes: 1000, pinterestTestMode: true });
     expect(reasonOf(v, "pinterest")).toBe("photos only while Pinterest is in test mode");

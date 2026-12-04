@@ -503,10 +503,12 @@ export function composerPageView(input: {
     choices,
     selected,
     allDisabled,
-    /** Instagram is greyed only because its Story part is too large: the Feed or Story choice stays, so Feed can lift it. */
-    instagramStoryTooLarge:
-      !input.deselected.has("instagram") &&
-      choices.some(
+    /**
+     * Instagram is greyed only because its Story part is too large: the Feed or
+     * Story choice stays, ticked or not, so Feed can always lift it (R73-C fix
+     * round 1: unticked, it was locked greyed with the choice hidden).
+     */
+    instagramStoryTooLarge: choices.some(
         (choice) => choice.platform === "instagram" && choice.disabledReason === INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON,
       ),
     platformAlert: platformListAlert({

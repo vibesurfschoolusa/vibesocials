@@ -378,10 +378,11 @@ export function platformSizeReason(
     const size = file.sizeBytes;
     if (typeof size !== "number") continue;
     if (platform === "google_business_profile" && size > GBP_VIDEO_MAX_BYTES) return "over Google's 75 MB video limit";
+    // The Reel limit first: no placement lifts it, so its reason is the true one.
+    if (platform === "instagram" && size > INSTAGRAM_VIDEO_MAX_BYTES) return "over Instagram's 300 MB video limit";
     if (platform === "instagram" && context.instagramStory && size > INSTAGRAM_STORY_VIDEO_MAX_BYTES) {
       return INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON;
     }
-    if (platform === "instagram" && size > INSTAGRAM_VIDEO_MAX_BYTES) return "over Instagram's 300 MB video limit";
     if (platform === "linkedin" && size > LINKEDIN_VIDEO_MAX_BYTES) return "over LinkedIn's 500 MB video limit";
   }
   return null;

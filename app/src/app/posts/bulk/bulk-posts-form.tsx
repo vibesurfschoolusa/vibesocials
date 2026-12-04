@@ -253,10 +253,19 @@ export const BULK_FILE_LEFT_OUT_TEXT = "This file can't be sent, so it was left 
 export function rowLocalBlock(row: RowCheck, mode: BulkFinishMode, at: Date, batch: BulkBatchCheck): string | null {
   // Not "Retry it": a Retry would refuse the same file again.
   if (row.uploadErrorKind === "file") return BULK_FILE_LEFT_OUT_TEXT;
-  const platforms = rowTargets(row, batch).platforms;
+  const { platforms, limitSkipped } = rowTargets(row, batch);
   return (
     rowSendBlock(
-      { id: "", uploaded: row.blob !== null, caption: row.caption, platforms, when: row.when, postId: null, uncertain: false },
+      {
+        id: "",
+        uploaded: row.blob !== null,
+        caption: row.caption,
+        platforms,
+        limitSkipped: limitSkipped.length > 0,
+        when: row.when,
+        postId: null,
+        uncertain: false,
+      },
       mode,
       at,
     ) ??
