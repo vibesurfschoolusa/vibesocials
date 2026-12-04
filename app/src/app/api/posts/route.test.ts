@@ -695,6 +695,7 @@ describe("POST /api/posts — scheduling + drafts (Roadmap Phase 5)", () => {
         submitter: expect.objectContaining({ id: "member-1", name: "Sam", email: "sam@example.com" }),
         caption: "Held caption",
         platformCaptions: null,
+        held: { feedPostJobId: "job-1" },
       });
       // Notified only once the held post is created.
       expect(createPostJobOnlyMock.mock.invocationCallOrder[0]).toBeLessThan(

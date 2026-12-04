@@ -264,6 +264,8 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
       workspaceId,
       workspaceName: workspaceContext.workspace.name,
       submitter: workspaceContext.user,
+      // R74: the pair's feed post, also when submitted from its Story.
+      held: { feedPostJobId: job.storyOfPostJobId ?? postJobId },
       caption: described.baseCaption ?? "",
       // A Story publishes no caption: its platform reads "Story, no caption" (2026-11-10).
       platformCaptions: withStoryCaptions(

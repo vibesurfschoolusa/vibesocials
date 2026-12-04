@@ -446,6 +446,8 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
       workspaceId,
       workspaceName: workspaceContext.workspace.name,
       submitter: workspaceContext.user,
+      // R74: the pair's feed post, also when the edit came from its Story.
+      held: { feedPostJobId: existing.storyOfPostJobId ?? postJobId },
       caption: editedCaption ?? described.baseCaption ?? "",
       // A Story publishes no caption: its platform reads "Story, no caption" (2026-11-10).
       platformCaptions: withStoryCaptions(

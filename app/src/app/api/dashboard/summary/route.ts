@@ -6,7 +6,7 @@ import { prisma } from "@/lib/db";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { getWorkspaceContext } from "@/lib/workspace";
-import { APPROVAL_DECIDABLE_STATUSES } from "@/lib/approval";
+import { AWAITING_APPROVAL } from "@/lib/approval";
 import { planIncludes } from "@/lib/planFeatures";
 import type { DashboardSummary } from "@/lib/needsYou";
 import { signedOutResponse } from "@/lib/signedOutResponse";
@@ -47,17 +47,6 @@ async function countPostsOnce(workspaceId: string, where: Prisma.PostJobWhereInp
   const pairRows = [...feeds, ...stories];
   return matching - (pairRows.length - withoutPairedStories(pairRows).length);
 }
-
-/**
- * `lib/approval.ts` isAwaitingApprovalDecision as a query: a draft or scheduled
- * row submitted for approval and never approved (cancelled ones are excluded by
- * the status list, which is how deriveApprovalState tells "rejected" apart).
- */
-const AWAITING_APPROVAL: Prisma.PostJobWhereInput = {
-  status: { in: [...APPROVAL_DECIDABLE_STATUSES] },
-  submittedForApprovalAt: { not: null },
-  approvedAt: null,
-};
 
 /**
  * GET /api/dashboard/summary: the counts behind the dashboard's "Needs you"

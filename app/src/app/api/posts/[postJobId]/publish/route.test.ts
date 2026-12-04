@@ -799,6 +799,7 @@ describe("POST /api/posts/[postJobId]/publish — approval enforcement (2026-11-
       submitter: expect.objectContaining({ id: "member-1", name: "Sam", email: "sam@example.com" }),
       caption: "Member's caption",
       platformCaptions: null,
+      held: { feedPostJobId: "job-1" },
     });
   });
 
