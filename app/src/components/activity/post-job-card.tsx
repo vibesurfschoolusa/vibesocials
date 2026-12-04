@@ -45,6 +45,8 @@ const JOB_STATUS_META: Record<
   cancelled: { variant: "outline", label: "Cancelled" },
 };
 
+const REJECTED_STATUS_META: { variant: BadgeVariant; label: string } = { variant: "outline", label: "Not approved" };
+
 /** Shape of the retry endpoint's JSON error body (Roadmap Phase 3). */
 interface RetryErrorBody {
   error?: string;
@@ -489,7 +491,11 @@ export function PostJobCard({
     setSendAgainNote("");
   }
 
-  const status = JOB_STATUS_META[displayedJobStatus(job.status, sentAgain)];
+  const status =
+    // R92-U words L5: the owner pressed Reject, and the member's email says it wasn't approved.
+    job.status === "cancelled" && job.approvalState === "rejected"
+      ? REJECTED_STATUS_META
+      : JOB_STATUS_META[displayedJobStatus(job.status, sentAgain)];
   const results = orderResults(job.results);
   const time = cardTime(job);
   const name = activityCardName(job);
