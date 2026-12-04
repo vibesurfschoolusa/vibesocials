@@ -103,9 +103,24 @@ interface PatchBody {
   /**
    * R78-E: the `updatedAt` of the version the Queue's Edit dialog showed. The
    * write is pinned to it, so a page opened before a teammate's change never
-   * writes over that change. Left out (the calendar drag, an older page): unpinned.
+   * writes over that change. Left out (an older page): unpinned. R79-P: the
+   * calendar drag sends it too, and so does Delete.
    */
   shownUpdatedAt?: unknown;
+}
+
+/**
+ * R79-P: the card's version (`shownUpdatedAt`) a Queue write is pinned to, or
+ * null when none was sent (an older page: today's behaviour); a 400 for one
+ * that is not a time.
+ */
+function readShownVersion(value: unknown): Date | null | NextResponse {
+  if (value === undefined) return null;
+  const parsed = typeof value === "string" ? new Date(value) : null;
+  if (!parsed || Number.isNaN(parsed.getTime())) {
+    return NextResponse.json({ error: "shownUpdatedAt must be an ISO-8601 timestamp." }, { status: 400 });
+  }
+  return parsed;
 }
 
 export async function GET(request: NextRequest, context: PostJobRouteContext) {
@@ -198,14 +213,9 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   if (workspaceRefusal) return workspaceRefusal;
   const body = parsedBody as PatchBody;
 
-  let shownVersion: Date | null = null;
-  if (body.shownUpdatedAt !== undefined) {
-    const parsed = typeof body.shownUpdatedAt === "string" ? new Date(body.shownUpdatedAt) : null;
-    if (!parsed || Number.isNaN(parsed.getTime())) {
-      return NextResponse.json({ error: "shownUpdatedAt must be an ISO-8601 timestamp." }, { status: 400 });
-    }
-    shownVersion = parsed;
-  }
+  const shown = readShownVersion(body.shownUpdatedAt);
+  if (shown instanceof NextResponse) return shown;
+  const shownVersion = shown;
 
   const data: Prisma.PostJobUpdateInput = {};
   // The overrides as stored: `null` = explicit clear, `undefined` = not edited.
@@ -428,9 +438,9 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   }
 
   // R78-E: every edit stamps its own new version (Prisma keeps an explicit
-  // value), so the answer hands it to the card and the next Edit there, after
-  // a calendar drag as after a save, is pinned to what was just written. Both
-  // halves of a pair get the same one.
+  // value). Both halves of a pair get the same one. R79-P: only a pinned edit
+  // answers it (versionAnswer), so a card never holds a new version next to
+  // content it did not see.
   const writtenAt = { updatedAt: new Date() };
 
   // Atomic write: still mutable at write time (guards the cron-claim race).
@@ -468,7 +478,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     return NextResponse.json(lostRaceAnswer(now, "edited", { code: "NOT_EDITABLE" }), { status: 409 });
   }
   const pairAnswer = result.pair ? { otherHalf: result.pair } : {};
-  const versionAnswer = { updatedAt: writtenAt.updatedAt.toISOString() };
+  const versionAnswer = shownVersion ? { updatedAt: writtenAt.updatedAt.toISOString() } : {};
   // R56 client-journey-2 L1: the write withdrew the client's approval (dataFor)
   // from a post that had one, so the Queue card drops its "Client approved"
   // badge without a reload.
@@ -554,6 +564,10 @@ export async function DELETE(request: NextRequest, context: PostJobRouteContext)
   // R31 pages L2: the page's workspace, so a tab left on another workspace acts on nothing.
   const workspaceRefusal = renderedWorkspaceRefusal(body?.workspaceId, workspaceId);
   if (workspaceRefusal) return workspaceRefusal;
+  // R79-P: the draft the card showed. A teammate's rewrite since is kept
+  // (POST_CHANGED), since a delete cannot be undone.
+  const shownVersion = readShownVersion(body?.shownUpdatedAt);
+  if (shownVersion instanceof NextResponse) return shownVersion;
 
   // V1 fix round 1: the post's video cover, read first so its file can be
   // queued for deletion once the post is gone.
@@ -578,7 +592,13 @@ export async function DELETE(request: NextRequest, context: PostJobRouteContext)
     write: async (db, row) =>
       (
         await db.postJob.deleteMany({
-          where: { id: row.id, workspaceId, status: { in: [...DELETABLE_POST_JOB_STATUSES] } },
+          where: {
+            id: row.id,
+            workspaceId,
+            status: { in: [...DELETABLE_POST_JOB_STATUSES] },
+            // Only the addressed post; the other half follows the pair rule.
+            ...(shownVersion && row.id === postJobId ? { updatedAt: shownVersion } : {}),
+          },
         })
       ).count === 1,
     // A scheduled half must be cancelled first, like this post.
@@ -595,15 +615,9 @@ export async function DELETE(request: NextRequest, context: PostJobRouteContext)
       return NextResponse.json({ error: POST_GONE_TEXT }, { status: 404 });
     }
     // R31 publishing L3: a draft that was scheduled, or started publishing, meanwhile says so.
-    return NextResponse.json(
-      {
-        error:
-          postMovedOnText(existing.status, "deleted") ??
-          "Only draft or cancelled posts can be deleted. Cancel a scheduled post first.",
-        code: "NOT_DELETABLE",
-      },
-      { status: 409 },
-    );
+    // R79-P: a draft rewritten since the card showed it (the pinned delete
+    // missed) is "changed in the meantime" (lostRaceAnswer).
+    return NextResponse.json(lostRaceAnswer(existing, "deleted", { code: "NOT_DELETABLE" }), { status: 409 });
   }
 
   // Queued, not deleted here: the hourly drain deletes the file, so a storage

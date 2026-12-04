@@ -439,3 +439,44 @@ describe("POST /api/posts/[postJobId]/cancel: the page's workspace id", () => {
     expect(findFirstMock).not.toHaveBeenCalled();
   });
 });
+
+// R79-P: Cancel from a Queue card acts on the post the card shows. A stale
+// card must not stop a post a teammate has since fixed or moved: the cancel
+// is pinned to the card's version (`shownUpdatedAt`); a post changed since
+// answers 409 POST_CHANGED and stays as it is. No version: as before.
+describe("POST /api/posts/[postJobId]/cancel - pinned to the version the card showed", () => {
+  const SHOWN = "2026-11-01T09:00:00.000Z";
+  const bodyReq = (body: Record<string, unknown>) => ({ json: async () => withWorkspace(body) }) as unknown as NextRequest;
+
+  beforeEach(() => {
+    findFirstMock.mockResolvedValue(jobRow());
+    updateManyMock.mockResolvedValue({ count: 1 });
+  });
+
+  it("the version shown: the cancel's write is pinned to it", async () => {
+    const res = await POST(bodyReq({ shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "job-1", updatedAt: new Date(SHOWN) }) }),
+    );
+  });
+
+  it("changed since: the pinned write misses and answers POST_CHANGED", async () => {
+    updateManyMock.mockResolvedValue({ count: 0 });
+    findFirstMock.mockResolvedValueOnce(jobRow()).mockResolvedValueOnce({ status: "scheduled" });
+    const res = await POST(bodyReq({ shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ error: "This post changed in the meantime. Try again.", code: "POST_CHANGED" });
+  });
+
+  it("without a version: not pinned (as before)", async () => {
+    await POST(bodyReq({}), ctx("job-1"));
+    expect((updateManyMock.mock.calls[0]![0] as { where: object }).where).not.toHaveProperty("updatedAt");
+  });
+
+  it.each([[42], ["not a time"]])("a version that is not a time (%s) is refused, nothing written", async (shownUpdatedAt) => {
+    const res = await POST(bodyReq({ shownUpdatedAt }), ctx("job-1"));
+    expect(res.status).toBe(400);
+    expect(updateManyMock).not.toHaveBeenCalled();
+  });
+});

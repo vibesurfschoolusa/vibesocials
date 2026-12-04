@@ -943,35 +943,61 @@ describe("seriesCancelToast: cancelled or deleted by someone else", () => {
   });
 });
 
-// R78-E fix round 1: every write the Queue makes hands the card the post's new
-// version, so the next Edit is pinned to it instead of answering "changed".
-describe("the outcomes carry the post's new version", () => {
+// R78-E fix round 1, R79-P: a write pinned to the card's version hands the
+// card the post's new version, so the next Edit is pinned to it. A write that
+// was not pinned never does: the card would hold a fresh version next to
+// stale content ("version laundering"), and a later Edit would overwrite a
+// teammate's change.
+describe("the outcomes carry the post's new version, only from a pinned write", () => {
   const V = "2026-12-04T10:00:00.000Z";
 
   it("an edit or a drag", () => {
-    expect(editOutcome({ ok: true, updatedAt: V }).patch).toEqual({ updatedAt: V });
-    expect(editOutcome({ ok: true, status: "draft", approvalState: "pending", updatedAt: V }).patch).toMatchObject({ updatedAt: V });
+    expect(editOutcome({ ok: true, updatedAt: V }, true).patch).toEqual({ updatedAt: V });
+    expect(editOutcome({ ok: true, status: "draft", approvalState: "pending", updatedAt: V }, true).patch).toMatchObject({ updatedAt: V });
   });
 
   it("scheduling a draft, and a member's submission", () => {
-    expect(publishOutcome({ ok: true, status: "scheduled", scheduledFor: V, updatedAt: V })).toMatchObject({ patch: { updatedAt: V } });
-    expect(publishOutcome({ ok: true, status: "draft", approvalState: "pending", scheduledFor: null, updatedAt: V })).toMatchObject({
+    expect(publishOutcome({ ok: true, status: "scheduled", scheduledFor: V, updatedAt: V }, true)).toMatchObject({ patch: { updatedAt: V } });
+    expect(publishOutcome({ ok: true, status: "draft", approvalState: "pending", scheduledFor: null, updatedAt: V }, true)).toMatchObject({
       patch: { updatedAt: V },
     });
   });
 
   it("an approval that keeps the slot", () => {
-    expect(decisionOutcome("approve", { ok: true, status: "scheduled", scheduledFor: V, updatedAt: V })).toMatchObject({
+    expect(decisionOutcome("approve", { ok: true, status: "scheduled", scheduledFor: V, updatedAt: V }, true)).toMatchObject({
       patch: { updatedAt: V },
     });
   });
 
   it("an answer without one leaves the card's version alone", () => {
-    expect(editOutcome({ ok: true }).patch).toEqual({});
-    expect(publishOutcome({ ok: true, status: "scheduled", scheduledFor: V })).toEqual({
+    expect(editOutcome({ ok: true }, true).patch).toEqual({});
+    expect(publishOutcome({ ok: true, status: "scheduled", scheduledFor: V }, true)).toEqual({
       kind: "update",
       patch: { status: "scheduled", scheduledFor: V },
       message: "Post scheduled.",
+    });
+  });
+
+  it("a write that was not pinned: the card's version is left alone, whatever the answer says", () => {
+    expect(editOutcome({ ok: true, updatedAt: V }).patch).toEqual({});
+    expect(editOutcome({ ok: true, status: "draft", approvalState: "pending", updatedAt: V }, false).patch).toEqual({
+      status: "draft",
+      approvalState: "pending",
+    });
+    expect(publishOutcome({ ok: true, status: "scheduled", scheduledFor: V, updatedAt: V })).toEqual({
+      kind: "update",
+      patch: { status: "scheduled", scheduledFor: V },
+      message: "Post scheduled.",
+    });
+    expect(publishOutcome({ ok: true, status: "draft", approvalState: "pending", scheduledFor: null, updatedAt: V }, false)).toEqual({
+      kind: "update",
+      patch: { status: "draft", approvalState: "pending", scheduledFor: null },
+      message: "Sent for approval",
+    });
+    expect(decisionOutcome("approve", { ok: true, status: "scheduled", scheduledFor: V, updatedAt: V })).toEqual({
+      kind: "update",
+      patch: { status: "scheduled", approvalState: "approved", scheduledFor: V },
+      message: "Approved — it will publish at its scheduled time.",
     });
   });
 });

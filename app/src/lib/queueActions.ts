@@ -208,11 +208,15 @@ function clientApprovalWithdrawn(r: Record<string, unknown>): JobPatch {
 
 /**
  * R78-E: the post's new version, from a write that leaves its card on the
- * Queue, so the card's next Edit is pinned to it (PATCH `shownUpdatedAt`) and
- * the approval to it (`reviewedUpdatedAt`). An answer without one: unchanged.
+ * Queue, so the card's next write is pinned to it (`shownUpdatedAt`) and the
+ * approval to it (`reviewedUpdatedAt`). An answer without one: unchanged.
+ * R79-P: only from a write that was itself pinned to the version the card had
+ * (`pinned`). An unpinned write may have landed on a post changed since, so its
+ * version next to the card's stale content would let a later Edit overwrite
+ * that change.
  */
-function newVersion(r: Record<string, unknown>): JobPatch {
-  return typeof r.updatedAt === "string" ? { updatedAt: r.updatedAt } : {};
+function newVersion(r: Record<string, unknown>, pinned: boolean): JobPatch {
+  return pinned && typeof r.updatedAt === "string" ? { updatedAt: r.updatedAt } : {};
 }
 
 /**
@@ -220,12 +224,12 @@ function newVersion(r: Record<string, unknown>): JobPatch {
  * keeps the card in the list as a pending draft; scheduling a draft (200)
  * turns it into a scheduled card; publishing now (202, in_progress) removes it.
  */
-export function publishOutcome(data: unknown): QueueOutcome {
+export function publishOutcome(data: unknown, pinned = false): QueueOutcome {
   const r = asRecord(data);
   if (r.approvalState === "pending") {
     return {
       kind: "update",
-      patch: { status: "draft", approvalState: "pending", scheduledFor: isoOrNull(r.scheduledFor), ...newVersion(r) },
+      patch: { status: "draft", approvalState: "pending", scheduledFor: isoOrNull(r.scheduledFor), ...newVersion(r, pinned) },
       message: "Sent for approval",
     };
   }
@@ -233,7 +237,7 @@ export function publishOutcome(data: unknown): QueueOutcome {
     const scheduledFor = isoOrNull(r.scheduledFor);
     return {
       kind: "update",
-      patch: { status: "scheduled", ...(scheduledFor ? { scheduledFor } : {}), ...clientApprovalWithdrawn(r), ...newVersion(r) },
+      patch: { status: "scheduled", ...(scheduledFor ? { scheduledFor } : {}), ...clientApprovalWithdrawn(r), ...newVersion(r, pinned) },
       message: "Post scheduled.",
     };
   }
@@ -245,7 +249,7 @@ export function publishOutcome(data: unknown): QueueOutcome {
  * (scheduled, approved) in the list and calendar; publishing-now and rejecting
  * both leave the scheduled/draft Queue.
  */
-export function decisionOutcome(decision: "approve" | "reject", data: unknown): QueueOutcome {
+export function decisionOutcome(decision: "approve" | "reject", data: unknown, pinned = false): QueueOutcome {
   const r = asRecord(data);
   if (decision === "reject") {
     // R23-client-journey L4: the route's `authorEmail` says whether the email
@@ -269,7 +273,7 @@ export function decisionOutcome(decision: "approve" | "reject", data: unknown): 
         approvalState: "approved",
         ...(scheduledFor ? { scheduledFor } : {}),
         ...clientApprovalWithdrawn(r),
-        ...newVersion(r),
+        ...newVersion(r, pinned),
       },
       message: "Approved — it will publish at its scheduled time.",
     };
@@ -283,9 +287,9 @@ export function decisionOutcome(decision: "approve" | "reject", data: unknown): 
  * save. The caller adds the caption / time it sent. `clientApprovedAt: null`
  * (R56 client-journey-2 L1): the edit or drag withdrew the client's approval.
  */
-export function editOutcome(data: unknown): { patch: JobPatch; message: string } {
+export function editOutcome(data: unknown, pinned = false): { patch: JobPatch; message: string } {
   const r = asRecord(data);
-  const withdrawn: JobPatch = { ...clientApprovalWithdrawn(r), ...newVersion(r) };
+  const withdrawn: JobPatch = { ...clientApprovalWithdrawn(r), ...newVersion(r, pinned) };
   if (r.approvalState === "pending") {
     return {
       patch: { status: "draft", approvalState: "pending", ...withdrawn },

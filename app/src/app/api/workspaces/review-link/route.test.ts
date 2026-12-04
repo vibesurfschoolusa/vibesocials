@@ -166,6 +166,7 @@ describe("GET /api/workspaces/review-link", () => {
 
     expect(body).toEqual({
       link: {
+        id: "link-1",
         url: `https://app.example/v/${RAW}`,
         lastUsedAt: "2026-11-10T12:00:00.000Z",
         createdAt: "2026-11-10T10:00:00.000Z",
@@ -210,6 +211,7 @@ describe("POST /api/workspaces/review-link", () => {
 
     await expect(response.json()).resolves.toEqual({
       link: {
+        id: "link-1",
         url: `https://app.example/v/${RAW}`,
         lastUsedAt: null,
         createdAt: "2026-11-10T10:00:00.000Z",
@@ -345,5 +347,96 @@ describe("the hourly limit names its wait", () => {
       error: "You've made 10 new review links this hour, counted across all your workspaces. Too many tries. Wait 40 minutes, then try again.",
       retryAfterSeconds: 2400,
     });
+  });
+});
+
+// R79-P: the Queue's panel acts only on the link it shows. Create and Replace
+// send `replacesId` (the shown link's id, or null when it shows none); Turn off
+// sends `id`. A newer live link (a co-owner's, just sent to the client) is never
+// revoked: 409 LINK_REPLACED, and the panel reads the link again. No field
+// sent (the Reviews page, an old page): as before.
+describe("the link the panel shows", () => {
+  function withLiveLink(id: string | null) {
+    const txFindFirst = vi.fn(async ({ where }: { where: { id?: { not: string } } }) =>
+      id !== null && where.id?.not !== id ? { id } : null,
+    );
+    transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
+      callback({
+        $executeRaw: executeRawMock,
+        workspaceReviewLink: { updateMany: updateManyMock, create: createMock, findFirst: txFindFirst },
+      }),
+    );
+    return txFindFirst;
+  }
+
+  it("every answer carries the link's id", async () => {
+    findFirstMock.mockResolvedValue(linkRow());
+    expect((await (await GET(getRequest())).json()).link.id).toBe("link-1");
+    expect((await (await POST(bodyRequest("POST"))).json()).link.id).toBe("link-1");
+  });
+
+  it("Replace on the link still live: revoked and a new one made", async () => {
+    withLiveLink("link-1");
+    const response = await POST(bodyRequest("POST", { workspaceId: "ws-1", replacesId: "link-1" }));
+    expect(response.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledTimes(1);
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("Replace from an old panel while a newer link is live: 409 LINK_REPLACED, the newer link stays on", async () => {
+    withLiveLink("link-2");
+    const response = await POST(bodyRequest("POST", { workspaceId: "ws-1", replacesId: "link-1" }));
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("LINK_REPLACED");
+    expect(updateManyMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it("Create from a panel showing no link while a co-owner's is live: 409, nothing revoked", async () => {
+    withLiveLink("link-2");
+    const response = await POST(bodyRequest("POST", { workspaceId: "ws-1", replacesId: null }));
+    expect(response.status).toBe(409);
+    expect(updateManyMock).not.toHaveBeenCalled();
+  });
+
+  it("Create with no link live: made", async () => {
+    withLiveLink(null);
+    expect((await POST(bodyRequest("POST", { workspaceId: "ws-1", replacesId: null }))).status).toBe(200);
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a replacesId that is not a string or null is refused", async () => {
+    const response = await POST(bodyRequest("POST", { workspaceId: "ws-1", replacesId: 7 }));
+    expect(response.status).toBe(400);
+    expect(transactionMock).not.toHaveBeenCalled();
+  });
+
+  it("Turn off by id: only that link goes off", async () => {
+    updateManyMock.mockResolvedValue({ count: 1 });
+    const response = await DELETE(bodyRequest("DELETE", { workspaceId: "ws-1", id: "link-1" }));
+    expect(response.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledWith({
+      where: { id: "link-1", workspaceId: "ws-1", revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+  });
+
+  it("Turn off from an old panel while a newer link is live: 409 LINK_REPLACED", async () => {
+    updateManyMock.mockResolvedValue({ count: 0 });
+    findFirstMock.mockResolvedValue({ id: "link-2" });
+    const response = await DELETE(bodyRequest("DELETE", { workspaceId: "ws-1", id: "link-1" }));
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("LINK_REPLACED");
+  });
+
+  it("Turn off a link already off with none live: ok (as before)", async () => {
+    updateManyMock.mockResolvedValue({ count: 0 });
+    findFirstMock.mockResolvedValue(null);
+    expect((await DELETE(bodyRequest("DELETE", { workspaceId: "ws-1", id: "link-1" }))).status).toBe(200);
+  });
+
+  it("an id that is not a string is refused", async () => {
+    expect((await DELETE(bodyRequest("DELETE", { workspaceId: "ws-1", id: 7 }))).status).toBe(400);
+    expect(updateManyMock).not.toHaveBeenCalled();
   });
 });

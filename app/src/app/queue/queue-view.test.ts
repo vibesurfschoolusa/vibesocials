@@ -102,12 +102,14 @@ describe("cancelRequest", () => {
   });
 
   // R3-client-journey M1: a Feed and Story card's cancel asks for both halves.
+  // R79-P: a single cancel carries the version the card shows.
   it("a pair card's cancel asks for both halves; another card's does not", () => {
     expect(JSON.parse(cancelRequest({ ...job("f"), includePair: true }, "one", "ws-1").init.body)).toEqual({
+      shownUpdatedAt: job("f").updatedAt,
       workspaceId: "ws-1",
       includePair: true,
     });
-    expect(JSON.parse(cancelRequest(job("a"), "one", "ws-1").init.body)).toEqual({ workspaceId: "ws-1" });
+    expect(JSON.parse(cancelRequest(job("a"), "one", "ws-1").init.body)).toEqual({ shownUpdatedAt: job("a").updatedAt, workspaceId: "ws-1" });
     expect(cancelRequest(job("a"), "one", "ws-1").init.method).toBe("POST");
   });
 

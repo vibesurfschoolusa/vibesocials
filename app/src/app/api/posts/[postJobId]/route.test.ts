@@ -463,7 +463,7 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
     const res = await PATCH(req({ baseCaption: "Unreviewed text" }), ctx("job-1"));
 
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true, status: "draft", approvalState: "pending", updatedAt: expect.any(String) });
+    await expect(res.json()).resolves.toEqual({ ok: true, status: "draft", approvalState: "pending" });
     expect(updateManyMock).toHaveBeenCalledTimes(1);
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: "scheduled" },
@@ -599,7 +599,7 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
     const res = await PATCH(req({ baseCaption: "Fixed typo" }), ctx("job-1"));
 
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true, status: "draft", approvalState: "pending", updatedAt: expect.any(String) });
+    await expect(res.json()).resolves.toEqual({ ok: true, status: "draft", approvalState: "pending" });
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: "draft" },
       data: { baseCaption: "Fixed typo", submittedForApprovalAt: expect.any(Date), clientApprovedAt: null, updatedAt: expect.any(Date) },
@@ -613,7 +613,7 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
     const res = await PATCH(req({ baseCaption: "Draft text" }), ctx("job-1"));
 
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
+    await expect(res.json()).resolves.toEqual({ ok: true });
     expect(updateManyMock).toHaveBeenCalledWith(
       expect.objectContaining({ data: { baseCaption: "Draft text", clientApprovedAt: null, updatedAt: expect.any(Date) } }),
     );
@@ -640,7 +640,7 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
 
     const res = await PATCH(req({ baseCaption: "Owner tweak" }), ctx("job-1"));
 
-    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
+    await expect(res.json()).resolves.toEqual({ ok: true });
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } },
       data: { baseCaption: "Owner tweak", clientApprovedAt: null, updatedAt: expect.any(Date) },
@@ -656,7 +656,7 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
 
     const res = await PATCH(req({ baseCaption: "x" }), ctx("job-1"));
 
-    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
+    await expect(res.json()).resolves.toEqual({ ok: true });
     expect(updateManyMock).toHaveBeenCalledWith(
       expect.objectContaining({ data: { baseCaption: "x", clientApprovedAt: null, updatedAt: expect.any(Date) } }),
     );
@@ -911,14 +911,12 @@ describe("PATCH /api/posts/[postJobId] — the client's approval (client review 
     findFirstMock.mockResolvedValue(approvedScheduled({ clientApprovedAt: APPROVED_AT }));
     await expect((await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"))).json()).resolves.toEqual({
       ok: true,
-      updatedAt: expect.any(String),
       clientApprovedAt: null,
     });
     findFirstMock.mockResolvedValue(approvedScheduled({ clientApprovedAt: APPROVED_AT }));
     const later = new Date(AT.getTime() + 60 * 60 * 1000).toISOString();
     await expect((await PATCH(req({ scheduledFor: later }), ctx("job-1"))).json()).resolves.toEqual({
       ok: true,
-      updatedAt: expect.any(String),
       clientApprovedAt: null,
     });
   });
@@ -929,12 +927,12 @@ describe("PATCH /api/posts/[postJobId] — the client's approval (client review 
       req({ baseCaption: "Dawn patrol", scheduledFor: FUTURE, perPlatformOverrides: { instagram: "IG text" } }),
       ctx("job-1"),
     );
-    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
+    await expect(res.json()).resolves.toEqual({ ok: true });
   });
 
   it("answers as before for a post with no client approval", async () => {
     findFirstMock.mockResolvedValue(approvedScheduled({ clientApprovedAt: null }));
-    await expect((await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"))).json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
+    await expect((await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"))).json()).resolves.toEqual({ ok: true });
   });
 
   it("withdraws it when a platform's own caption changes, is added or is removed", async () => {
@@ -1027,7 +1025,6 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({
       ok: true,
-      updatedAt: expect.any(String),
       otherHalf: { id: "story-1", kind: "story", changed: true, note: "Its Story was changed too." },
     });
     expect(transactionMock).toHaveBeenCalledTimes(1);
@@ -1100,7 +1097,6 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
 
     await expect(res.json()).resolves.toEqual({
       ok: true,
-      updatedAt: expect.any(String),
       status: "draft",
       approvalState: "pending",
       otherHalf: { id: "story-1", kind: "story", changed: true, note: "Its Story was changed too." },
@@ -1154,7 +1150,7 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
 
     const res = await PATCH(req({ perPlatformOverrides: { linkedin: "Feed LinkedIn" }, includePair: true }), ctx("job-1"));
 
-    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
+    await expect(res.json()).resolves.toEqual({ ok: true });
     expect(updateManyMock).toHaveBeenCalledTimes(1);
     expect(updateManyMock.mock.calls[0][0].where.id).toBe("job-1");
   });
@@ -1190,7 +1186,7 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
 
     const res = await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"));
 
-    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
+    await expect(res.json()).resolves.toEqual({ ok: true });
     expect(findFirstMock).toHaveBeenCalledTimes(1);
     expect(updateManyMock).toHaveBeenCalledTimes(1);
     expect(transactionMock).not.toHaveBeenCalled();
@@ -1591,12 +1587,15 @@ describe("PATCH /api/posts/[postJobId] - pinned to the version the dialog showed
 // drag sends none, and the Edit after it must still be accepted), and a
 // specific refusal comes before the generic "changed" one.
 describe("PATCH /api/posts/[postJobId] - the version in every answer, and the order of refusals", () => {
-  it("an edit without a version (the calendar drag) stamps and answers one too", async () => {
+  // R79-P: a card takes a new version only from a write pinned to the one it
+  // had, so an unpinned edit (an old open page) answers none: its card keeps
+  // the old version, and its next pinned Edit is refused if the post changed.
+  it("an edit without a version (an old open page) is written unpinned and answers no version", async () => {
     findFirstMock.mockResolvedValue({ status: "scheduled", scheduledFor: new Date(FUTURE), updatedAt: new Date("2026-12-01T08:00:00Z") });
     const res = await PATCH(req({ scheduledFor: new Date(Date.now() + 7_200_000).toISOString() }), ctx("job-1"));
     const written = (updateManyMock.mock.calls[0]![0] as { where: Record<string, unknown>; data: { updatedAt: Date } });
     expect(written.where).not.toHaveProperty("updatedAt");
-    expect(await res.json()).toEqual({ ok: true, updatedAt: written.data.updatedAt.toISOString() });
+    expect(await res.json()).toEqual({ ok: true });
   });
 
   it("a post a client sent back to a draft says so, not \"changed in the meantime\"", async () => {
@@ -1614,5 +1613,59 @@ describe("PATCH /api/posts/[postJobId] - the version in every answer, and the or
     const res = await PATCH(req({ baseCaption: "x", shownUpdatedAt: "2026-12-01T08:00:00.000Z" }), ctx("job-1"));
     expect(res.status).toBe(409);
     expect((await res.json()).code).toBe("NOT_EDITABLE");
+  });
+});
+
+// R79-P: Delete from a Queue card acts on the draft the card shows. A teammate
+// who rewrote it since keeps it: 409 POST_CHANGED, nothing deleted.
+describe("DELETE /api/posts/[postJobId] - pinned to the version the card showed", () => {
+  const SHOWN = "2026-12-01T08:00:00.000Z";
+
+  beforeEach(() => {
+    transactionMock.mockReset();
+    transactionMock.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(prisma));
+  });
+
+  it("the version still stored: the delete is pinned to it", async () => {
+    findFirstMock.mockResolvedValueOnce({ coverImageUrl: null, storyOfPostJobId: null });
+    const res = await DELETE(req({ shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(200);
+    expect(deleteManyMock).toHaveBeenCalledWith({
+      where: { id: "job-1", workspaceId: "ws-1", status: { in: ["draft", "cancelled"] }, updatedAt: new Date(SHOWN) },
+    });
+  });
+
+  it("rewritten since: the pinned delete misses and answers POST_CHANGED; the draft is kept", async () => {
+    deleteManyMock.mockResolvedValue({ count: 0 });
+    findFirstMock.mockResolvedValueOnce({ coverImageUrl: null, storyOfPostJobId: null }).mockResolvedValueOnce({ status: "draft" });
+    const res = await DELETE(req({ shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ error: "This post changed in the meantime. Try again.", code: "POST_CHANGED" });
+  });
+
+  it("scheduled since: the moved-on sentence still says what happened", async () => {
+    deleteManyMock.mockResolvedValue({ count: 0 });
+    findFirstMock.mockResolvedValueOnce({ coverImageUrl: null, storyOfPostJobId: null }).mockResolvedValueOnce({ status: "scheduled" });
+    const res = await DELETE(req({ shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("NOT_DELETABLE");
+  });
+
+  it("a Feed and Story card: only the addressed post is pinned; its other half follows the pair rule", async () => {
+    findFirstMock
+      .mockResolvedValueOnce({ coverImageUrl: null, storyOfPostJobId: null })
+      .mockResolvedValueOnce({ id: "story-1", status: "draft", storyOfPostJobId: "job-1", publishMetadata: null, updatedAt: new Date() });
+    const res = await DELETE(req({ shownUpdatedAt: SHOWN, includePair: true }), ctx("job-1"));
+    expect(res.status).toBe(200);
+    const wheres = deleteManyMock.mock.calls.map(([arg]) => (arg as { where: Record<string, unknown> }).where);
+    expect(wheres[0]).toEqual(expect.objectContaining({ id: "job-1", updatedAt: new Date(SHOWN) }));
+    expect(wheres[1]).toEqual({ id: "story-1", workspaceId: "ws-1", status: { in: ["draft", "cancelled"] } });
+  });
+
+  it.each([[42], ["not a time"]])("a version that is not a time (%s) is refused, nothing deleted", async (shownUpdatedAt) => {
+    findFirstMock.mockResolvedValueOnce({ coverImageUrl: null, storyOfPostJobId: null });
+    const res = await DELETE(req({ shownUpdatedAt }), ctx("job-1"));
+    expect(res.status).toBe(400);
+    expect(deleteManyMock).not.toHaveBeenCalled();
   });
 });
