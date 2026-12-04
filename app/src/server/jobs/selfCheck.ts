@@ -5,6 +5,18 @@ import { platformLabel } from "@/lib/platforms";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
 import { OPERATOR_LINE_MAX, notifyOperator } from "@/server/notifications/operatorNotice";
 
+/** Failures that are the workspace's own state, not the platform refusing us (R83). */
+const WORKSPACE_OWN_CODES: ReadonlySet<string> = new Set([
+  "X_MONTHLY_LIMIT",
+  "YOUTUBE_WORKSPACE_DAILY_LIMIT",
+  "WORKSPACE_DAILY_POST_LIMIT",
+  "OWNER_DAILY_POST_LIMIT",
+  "WORKSPACE_PAUSED",
+  "PLAN_ENDED",
+  "CONNECTION_GONE",
+  "RECONNECT_REQUIRED",
+]);
+
 /**
  * R82-OP: the operator's daily self-check (the `operator-self-check` cron in
  * inngest-functions.ts). Four grouped queries, then ONE email, and only when a
@@ -71,6 +83,11 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
 
   // (b) A platform refusing most of what we send: an app revoked, credits used
   // up, a retired endpoint, our storage. The service's own limit is (e), not this.
+  // R83: a result refused by the workspace's own limit, pause or plan, or by
+  // one account needing a reconnect (line c counts those), never reached the
+  // platform's API: it leaves both counts, so the share is of what we sent.
+  const workspaceOwn = (code: string | null): boolean =>
+    code !== null && (WORKSPACE_OWN_CODES.has(code) || code.endsWith("_RECONNECT_REQUIRED"));
   const byPlatform = new Map<Platform, { attempts: number; failed: number; codes: Map<string, number> }>();
   let refusedByLimit = 0;
   for (const row of results) {
@@ -79,6 +96,7 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
       refusedByLimit += count;
       continue;
     }
+    if (row.status === "failed" && workspaceOwn(row.errorCode)) continue;
     const entry = byPlatform.get(row.platform) ?? { attempts: 0, failed: 0, codes: new Map<string, number>() };
     entry.attempts += count;
     if (row.status === "failed") {

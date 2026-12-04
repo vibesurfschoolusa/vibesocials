@@ -76,7 +76,8 @@ export const onRequestError: Instrumentation.onRequestError = async (error, requ
  * headers or the body. Node only: the notice sends through Resend. Never throws.
  * Next awaits this hook before the failed request is answered (base-server.js
  * instrumentationOnRequestError) and does not promise after() in its scope, so
- * the notice is the quick one: no database claim, at most 1 s.
+ * the notice is the quick one: a short database claim (one email an hour for
+ * the whole service while the database answers), at most 1 s in all.
  */
 async function tellOperator(error: unknown, request: { path: string; method: string }): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;

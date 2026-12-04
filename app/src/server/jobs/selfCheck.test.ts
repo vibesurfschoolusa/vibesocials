@@ -156,6 +156,39 @@ describe("runSelfCheck", () => {
     expect(instagram.length).toBeLessThanOrEqual(300);
   });
 
+  // R83: a workspace's own limit, pause, ended plan or a single account to
+  // reconnect is not the platform failing; counting it would blame our app.
+  it.each([
+    "X_MONTHLY_LIMIT",
+    "YOUTUBE_WORKSPACE_DAILY_LIMIT",
+    "WORKSPACE_DAILY_POST_LIMIT",
+    "OWNER_DAILY_POST_LIMIT",
+    "WORKSPACE_PAUSED",
+    "PLAN_ENDED",
+    "CONNECTION_GONE",
+    "RECONNECT_REQUIRED",
+    "LINKEDIN_RECONNECT_REQUIRED",
+  ])("(b) %s is the workspace's own state, not a platform failure", async (code) => {
+    resultGroupByMock.mockResolvedValue([group("x", "failed", code, 6), group("x", "completed", null, 4)]);
+
+    await runSelfCheck(NOW);
+
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("(b) the workspace's own codes leave the count, so the share is of what reached the platform", async () => {
+    resultGroupByMock.mockResolvedValue([
+      group("x", "failed", "X_MONTHLY_LIMIT", 40),
+      group("x", "failed", "X_API_ERROR", 5),
+      group("x", "completed", null, 5),
+    ]);
+
+    await runSelfCheck(NOW);
+
+    expect(lines().join(" ")).toMatch(/X failed 5 of 10 posts/);
+    expect(lines().join(" ")).not.toMatch(/X_MONTHLY_LIMIT/);
+  });
+
   it("(b) the service's own daily limit is not a platform failure", async () => {
     resultGroupByMock.mockResolvedValue([group("x", "failed", SERVICE_DAILY_POST_LIMIT_CODE, 9)]);
 

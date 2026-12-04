@@ -2883,6 +2883,24 @@ describe("POST /api/posts - repeat (repeatAt)", () => {
     expect(body.error).toContain("(UTC) can't be scheduled. That day already has 20 posts");
   });
 
+  // R83: a co-owner's per-person limit says "that day (UTC)" mid-sentence.
+  it("a series refusal by a co-owner's limit also says (UTC) once", async () => {
+    const repeats = weekly(2);
+    checkDailyPostLimitMock.mockImplementation(({ day }: { day: Date }) =>
+      Promise.resolve(
+        day.getTime() === repeats[0].getTime()
+          ? { error: "Sam, an owner of this workspace, already has 15 posts that day (UTC) across 3 workspaces.", code: "OWNER_DAILY_POST_LIMIT" }
+          : null,
+      ),
+    );
+    const response = await POST(
+      jsonRequest({ ...photo(1), baseCaption: "hi", scheduledFor: FIRST.toISOString(), repeatAt: iso(repeats) }),
+    );
+    const body = (await response.json()) as { error: string };
+    expect(body.error.match(/\(UTC\)/g)).toHaveLength(1);
+    expect(body.error).toContain("already has 15 posts that day across 3 workspaces");
+  });
+
   it("checks every date's daily limit; a limit on the fifth date creates nothing and names the date", async () => {
     const repeats = weekly(5);
     const fifth = repeats[3];

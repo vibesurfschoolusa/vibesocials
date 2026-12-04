@@ -33,6 +33,7 @@ import {
   OPERATOR_LINES_MAX,
   OPERATOR_NOTICE_CLAIM_BOUND_MS,
   OPERATOR_NOTICE_QUICK_BOUND_MS,
+  OPERATOR_NOTICE_QUICK_CLAIM_BOUND_MS,
   OPERATOR_NOTICE_SEND_BOUND_MS,
   notifyOperator,
   notifyOperatorAfterResponse,
@@ -275,7 +276,41 @@ describe("scrubOperatorLine and blob addresses", () => {
   });
 });
 
-// Fix round 2, item 4: onRequestError's own path: no database claim, at most 1 s.
+// R83: onRequestError's path is also once an hour for the whole service when
+// the database answers quickly (a broken page on 10 instances is one email, not
+// ten: the emails share Resend's daily quota with customers' password resets),
+// and still holds the failed request at most 1 s.
+describe("notifyOperator quick (short database claim, at most 1 s)", () => {
+  beforeEach(() => {
+    resetOperatorNoticesForTest();
+    store.mode = "up";
+    store.claimed.clear();
+    sendEmailMock.mockReset();
+    sendEmailMock.mockResolvedValue(true);
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("a second instance in the same hour sends nothing when the first claimed it", async () => {
+    await expect(notifyOperator("server-error", "A page failed", ["one"], { quick: true })).resolves.toBe(true);
+    resetOperatorNoticesForTest(); // another process: its memory is empty
+    await expect(notifyOperator("server-error", "A page failed", ["two"], { quick: true })).resolves.toBe(false);
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the claim no longer than OPERATOR_NOTICE_QUICK_CLAIM_BOUND_MS before its own hour decides", async () => {
+    store.mode = "slow";
+    const started = Date.now();
+    await expect(notifyOperator("server-error", "A page failed", ["one"], { quick: true })).resolves.toBe(true);
+    expect(OPERATOR_NOTICE_QUICK_CLAIM_BOUND_MS).toBeLessThan(OPERATOR_NOTICE_QUICK_BOUND_MS);
+    expect(Date.now() - started).toBeLessThan(OPERATOR_NOTICE_QUICK_BOUND_MS);
+  });
+});
+
+// Fix round 2, item 4: onRequestError's own path: at most 1 s whatever the database does.
 describe("notifyOperator quick (memory only)", () => {
   beforeEach(() => {
     resetOperatorNoticesForTest();
@@ -289,7 +324,7 @@ describe("notifyOperator quick (memory only)", () => {
     vi.unstubAllEnvs();
   });
 
-  it("does not wait for the database's claim and sends at once", async () => {
+  it("does not wait for a slow database's claim past its short bound, and sends", async () => {
     sendEmailMock.mockResolvedValue(true);
     const started = Date.now();
     await expect(notifyOperator("server-error", "A page failed", ["one"], { quick: true })).resolves.toBe(true);

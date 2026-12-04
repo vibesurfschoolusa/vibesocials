@@ -1283,7 +1283,7 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             // The refusal already says the day is a UTC one; name it once (R82).
-            error: `The post on ${day} (UTC) can't be scheduled. ${refusal.error.replace(/^That day \(UTC\)/, "That day")}`,
+            error: `The post on ${day} (UTC) can't be scheduled. ${refusal.error.replace(/([Tt]hat day) \(UTC\)/, "$1")}`,
             code: refusal.code,
             // Create shows `error` as it is (the limits count UTC days, so a
             // local date could name the wrong day); `date` and `reason` are

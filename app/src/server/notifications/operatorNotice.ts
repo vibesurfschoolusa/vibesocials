@@ -43,10 +43,18 @@ export const OPERATOR_NOTICE_SEND_BOUND_MS = 5_000;
 
 /**
  * The bound of a quick notice (onRequestError: Next awaits that hook before it
- * answers the failed request, and after() is not promised in its scope), which
- * skips the database's claim and keeps to this process's own hour.
+ * answers the failed request, and after() is not promised in its scope): the
+ * whole notice, the database's short claim included, holds the request at most
+ * this long.
  */
 export const OPERATOR_NOTICE_QUICK_BOUND_MS = 1_000;
+/**
+ * R83: how long a quick notice waits for the database's hourly claim before this
+ * process's own hour decides, so a page failing on many instances is one email
+ * an hour for the whole service while the database answers, and the failed
+ * request is still held at most OPERATOR_NOTICE_QUICK_BOUND_MS.
+ */
+export const OPERATOR_NOTICE_QUICK_CLAIM_BOUND_MS = 300;
 
 /** How long the database may take to claim the hour before the in-memory hour is used. */
 export const OPERATOR_NOTICE_CLAIM_BOUND_MS = 1_500;
@@ -152,19 +160,6 @@ export async function notifyOperator(
     if (operatorNoticeRecentlySent(kind, now)) return false;
     sentAt.set(kind, now);
     const email = buildEmail(kind, subject, lines);
-    if (options.quick) {
-      const quick = await Promise.race([
-        Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" }))).then(
-          (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
-          () => "threw",
-        ),
-        wait(OPERATOR_NOTICE_QUICK_BOUND_MS, "timeout"),
-      ]);
-      if (quick === "sent") return true;
-      logger.error("[operator] Couldn't email the operator", { kind, reason: quick });
-      return false;
-    }
-
     const sendAll = (): Promise<string> =>
       Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" }))).then(
         (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
@@ -201,17 +196,19 @@ export async function notifyOperator(
       },
     );
 
-    const claim = await Promise.race([claimed, wait(OPERATOR_NOTICE_CLAIM_BOUND_MS, "slow" as const)]);
+    const claimBound = options.quick ? OPERATOR_NOTICE_QUICK_CLAIM_BOUND_MS : OPERATOR_NOTICE_CLAIM_BOUND_MS;
+    const sendBound = (options.quick ? OPERATOR_NOTICE_QUICK_BOUND_MS : OPERATOR_NOTICE_SEND_BOUND_MS) - claimBound;
+    const claim = await Promise.race([claimed, wait(claimBound, "slow" as const)]);
     let outcome: string;
     if (claim === "claimed") {
-      outcome = await Promise.race([sending!, wait(OPERATOR_NOTICE_SEND_BOUND_MS - OPERATOR_NOTICE_CLAIM_BOUND_MS, "timeout")]);
+      outcome = await Promise.race([sending!, wait(sendBound, "timeout")]);
     } else {
       const answered = claim === "slow" ? null : await once;
       // Another process holds or sent this hour's notice.
       if (answered === "skipped" || answered === "held") return false;
       // The database is down or slow: this process's own hour decides.
       abandoned = true;
-      outcome = await Promise.race([sendAll(), wait(OPERATOR_NOTICE_SEND_BOUND_MS - OPERATOR_NOTICE_CLAIM_BOUND_MS, "timeout")]);
+      outcome = await Promise.race([sendAll(), wait(sendBound, "timeout")]);
     }
     if (outcome === "sent") return true;
     logger.error("[operator] Couldn't email the operator", { kind, reason: outcome });
