@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -297,25 +297,24 @@ function WatchReviewsAt({
 }: {
   workspaceId: string;
   locations: RemoteLocation[] | null;
-  /** How many times Fetch was pressed: a press reads the saved choice again if it never loaded (R72 RC2). */
+  /** How many times Fetch was pressed: each press reads the saved choice again (R72 RC2, R78-E). */
   fetchCount: number;
 }) {
   const toast = useToast();
   const names = locations?.map((location) => location.resourceName) ?? [];
   // One string, so ticks changed for one list (one Fetch) don't carry over to another.
   const listKey = JSON.stringify(names);
-  // The saved choice, read once from the database (no Google call): null is all.
+  // The saved choice as last read from the database (no Google call): null is all.
   const [saved, setSaved] = useState<{ value: string[] | null } | null>(null);
   const [edited, setEdited] = useState<{ key: string; ticked: ReadonlySet<string> } | null>(null);
   const [status, setStatus] = useState<PickerStatus | null>(null);
   const [watchSaving, setWatchSaving] = useState(false);
-  const loadedRef = useRef(false);
   const ticked: ReadonlySet<string> | null =
     edited?.key === listKey ? edited.ticked : saved && names.length > 0 ? new Set(watchedTicked(names, saved.value)) : null;
 
   useEffect(() => {
-    // The first run is the mount's; a later run (Fetch pressed) only retries a read that failed.
-    if (fetchCount > 0 && loadedRef.current) return;
+    // R78-E: the mount's read, then one per Fetch press: the line tells the owner
+    // to press Fetch to see the current choice, so a press always reads it.
     let cancelled = false;
     fetch(withWorkspaceId("/api/connections/google_business_profile/watched-locations", workspaceId))
       .then(async (response) => {
@@ -328,9 +327,10 @@ function WatchReviewsAt({
           setStatus({ message: failed.message, signInUrl: null, reload: failed.reload });
           return;
         }
-        loadedRef.current = true;
         setStatus(null);
         setSaved({ value: Array.isArray(data?.watchedLocations) ? (data.watchedLocations as string[]) : null });
+        // The ticks show the choice just read, not ones left from before it.
+        setEdited(null);
       })
       .catch(() => {
         if (!cancelled) setStatus({ message: WATCH_LOAD_FAILED_TEXT, signInUrl: null });
@@ -348,7 +348,7 @@ function WatchReviewsAt({
   }
 
   async function save() {
-    if (watchSaving || !ticked) return;
+    if (watchSaving || !ticked || !saved) return;
     const next = watchedToSave(names, ticked);
     if ("error" in next) {
       setStatus({ message: next.error, signInUrl: null });
@@ -360,7 +360,8 @@ function WatchReviewsAt({
       const response = await fetchOrNoAnswer("/api/connections/google_business_profile/watched-locations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ watchedLocations: next.watchedLocations, workspaceId }),
+        // R78-E: with the choice last read, so the route saves only over that choice.
+        body: JSON.stringify({ watchedLocations: next.watchedLocations, baseWatchedLocations: saved.value, workspaceId }),
       });
       const data = (await response.json().catch(() => null)) as
         | { error?: string; code?: string; signIn?: unknown; watchedLocations?: unknown }

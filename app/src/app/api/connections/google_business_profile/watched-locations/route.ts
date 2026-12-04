@@ -17,6 +17,16 @@ const WATCH_INVALID_MESSAGE = "The locations to watch weren't sent as a list. Re
 const WATCH_NOT_LISTED_MESSAGE =
   "One of those locations isn't one this Google account manages. Press Fetch locations from Google and tick them again.";
 
+/** R78-E: the choice changed after the page read it. */
+export const WATCH_CHANGED_MESSAGE =
+  "The locations to watch were changed somewhere else. Press Fetch locations from Google to see them, then make your change again.";
+
+/** The same choice: both all (null), or the same names in any order. */
+function sameChoice(a: string[] | null, b: string[] | null): boolean {
+  if (a === null || b === null) return a === b;
+  return JSON.stringify([...new Set(a)].sort()) === JSON.stringify([...new Set(b)].sort());
+}
+
 /** More than any login lists in practice; bounds what is read from the body. */
 const MAX_WATCHED = 500;
 
@@ -67,6 +77,16 @@ export async function POST(request: Request) {
   const wanted = new Set((sent as string[]).map((name) => name.trim()).filter(Boolean));
   if (wanted.size === 0) return NextResponse.json({ error: WATCH_NONE_MESSAGE }, { status: 400 });
 
+  // R78-E: the choice the form last read (null is all). The save lands only
+  // over that same choice, so a page left open never undoes another owner's.
+  // Read as the stored value is (watchedLocationsSetting): an empty list is all.
+  // Left out (an older open page): saved as before.
+  const base = body.baseWatchedLocations;
+  if (base !== undefined && base !== null && (!Array.isArray(base) || base.length > MAX_WATCHED || !base.every((name) => typeof name === "string"))) {
+    return NextResponse.json({ error: WATCH_INVALID_MESSAGE }, { status: 400 });
+  }
+  const baseChoice = base === undefined ? undefined : watchedLocationsSetting({ watchedLocations: base });
+
   const connection = await prisma.socialConnection.findFirst({
     where: { workspaceId: workspace.id, platform: Platform.google_business_profile },
   });
@@ -94,6 +114,9 @@ export async function POST(request: Request) {
     fresh.metadata && typeof fresh.metadata === "object" && !Array.isArray(fresh.metadata)
       ? (fresh.metadata as Record<string, unknown>)
       : {};
+  if (baseChoice !== undefined && !sameChoice(watchedLocationsSetting(metadata), baseChoice)) {
+    return NextResponse.json({ error: WATCH_CHANGED_MESSAGE }, { status: 409 });
+  }
 
   await prisma.socialConnection.update({
     where: { id: connection.id },

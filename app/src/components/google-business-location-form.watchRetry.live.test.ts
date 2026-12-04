@@ -108,12 +108,14 @@ describe("Watch reviews at: a failed first read", () => {
     expect(count(container, isBox)).toBe(2);
   }, 5_000);
 
-  it("a list that loaded is not read a second time by Fetch", async () => {
+  // R78-E: the line and the "saved" text tell the owner to press Fetch to see the
+  // current choice, so Fetch reads it again every time, and shows it.
+  it("Fetch reads the saved choice again every time, and its ticks show it", async () => {
     let watchedCalls = 0;
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes("/watched-locations")) {
         watchedCalls += 1;
-        return Response.json({ watchedLocations: null });
+        return Response.json({ watchedLocations: watchedCalls === 1 ? null : ["accounts/1/locations/3"] });
       }
       return Response.json(LISTING);
     });
@@ -123,7 +125,47 @@ describe("Watch reviews at: a failed first read", () => {
     await settle();
     await pressFetch();
 
-    expect(watchedCalls).toBe(1);
-    expect(count(container, isBox)).toBe(2);
+    expect(watchedCalls).toBe(2);
+    const checked = (name: string) =>
+      Boolean(props(find(container, (n) => isBox(n) && (n.parentNode?.textContent as string).includes(name))!).checked);
+    expect([checked("Main"), checked("Pier")]).toEqual([false, true]);
+  }, 5_000);
+
+  it("the save carries the choice the form last read", async () => {
+    let watchedCalls = 0;
+    const posted: unknown[] = [];
+    fetchMock.mockImplementation(async (url: string, init?: { method?: string; body?: string }) => {
+      if (url.includes("/watched-locations")) {
+        if (init?.method === "POST") {
+          posted.push(JSON.parse(init.body ?? "{}"));
+          return Response.json({ ok: true, watchedLocations: null });
+        }
+        watchedCalls += 1;
+        return Response.json({ watchedLocations: watchedCalls === 1 ? null : ["accounts/1/locations/3"] });
+      }
+      return Response.json(LISTING);
+    });
+    await act(async () => {
+      root.render(createElement(GoogleBusinessLocationForm, { workspaceId: "ws-1" }));
+    });
+    await settle();
+    await pressFetch();
+    const main = find(container, (n) => isBox(n) && (n.parentNode?.textContent as string).includes("Main"))!;
+    await act(async () => {
+      void props(main).onChange();
+    });
+    const save = find(container, (n) => n.nodeName === "BUTTON" && (n.textContent as string).includes("Save locations to watch"))!;
+    await act(async () => {
+      void props(save).onClick();
+    });
+    await settle();
+
+    expect(posted).toEqual([
+      {
+        watchedLocations: ["accounts/1/locations/2", "accounts/1/locations/3"],
+        baseWatchedLocations: ["accounts/1/locations/3"],
+        workspaceId: "ws-1",
+      },
+    ]);
   }, 5_000);
 });
