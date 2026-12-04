@@ -43,11 +43,11 @@ Turn it on: in Vercel (project `vibesocials`, Production) add `PINTEREST_API_ENV
 
 Turn it off (once Pinterest grants Standard access; the full list, with what to check live, is in `docs/OPERATING.md`):
 
-1. Remove `PINTEREST_API_ENV` in Vercel. Every "still reviewing" text, the Settings card, /c and the photos-only rule follow it; nothing else in code needs changing.
+1. Remove `PINTEREST_API_ENV` in Vercel. Every "still reviewing" text, the dashboard's first step, the Settings card, /c and the photos-only rule follow it; nothing else in code needs changing.
 2. The Privacy page's Pinterest paragraph changes with it (no test area; the Pins' numbers are read), so release a commit that moves `PRIVACY_LAST_UPDATED` in `src/lib/legalLastUpdated.ts` to that day. Its deployment is the redeploy the variable needs.
 3. Run the Connection Health Sweep once from the Inngest dashboard (or wait for 04:45 UTC). It marks every test-mode connection for reconnecting, so customers see Reconnect.
 4. Reconnect Pinterest in Settings. If Reconnect is refused as a different account (see "Not yet confirmed" below), use Switch account in Settings; for a client who connected through a connect link, disconnect Pinterest in Settings and send them a new connect link (they cannot switch on /c).
-5. The dashboard's first step still leaves Pinterest out: `src/components/dashboard/getting-started.tsx` passes no Pinterest mode to `readyToConnectSentence`, and without one Pinterest is not promised (open item).
+5. The dashboard's first step names Pinterest from then on (it reads the Pinterest row's `testMode` from the connections list).
 
 Pins made in the sandbox are not moved to the real account. Pinterest's sandbox page says sandbox boards and Pins are visible to their owner on pinterest.com, and to no one else.
 

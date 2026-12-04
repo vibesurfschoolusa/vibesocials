@@ -81,7 +81,7 @@ LinkedIn refuses again: change nothing in code. Record the reasons in `docs/LINK
 4. Reconnect Pinterest in Settings and choose the board.
 5. If Reconnect is refused as a different account: it is not yet known whether Pinterest gives an account the same id in its sandbox as live. In Settings, use Switch account on the Pinterest card instead (it disconnects the test-mode connection and connects the account you sign in with). A client who connected through a connect link cannot switch on /c: the owner disconnects Pinterest in Settings, then sends the client a new connect link (Settings, Client connect link, Replace link). Write down in `docs/PINTEREST_SETUP.md` which of the two happened.
 6. Check on the live site: /help's Pinterest section has no note; the Settings card and /c show no "Test mode" line; the Privacy page shows the new paragraph and the new date; publish one photo Pin and one short video Pin and open both on pinterest.com signed out; after the next daily numbers run, the photo Pin's numbers show on its post.
-7. The dashboard's first step does not name Pinterest yet even after this: its component (`app/src/components/dashboard/getting-started.tsx`) does not pass Pinterest's mode to `readyToConnectSentence`, and without it Pinterest is never promised. Passing `{ pinterestTestMode }` from the connections it already has fixes that (open item from R88-A).
+7. Check the dashboard of a workspace with nothing connected: its first step now names Pinterest among the platforms that connect right away.
 8. Sales kit: `onboarding-checklist.md` and `README.md` (the same lines as TikTok's).
 9. Write the date into `docs/PINTEREST_SETUP.md` under "Status".
 
