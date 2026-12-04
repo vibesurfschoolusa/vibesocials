@@ -15,7 +15,7 @@ export const INSTAGRAM_MAX_ASPECT = 1.91;
 export const INSTAGRAM_MAX_WIDTH = 1440;
 
 /** The result's note for a feed photo cropped at publish. */
-export const INSTAGRAM_CROPPED_NOTE = "Instagram: photo cropped to fit Instagram's shape (4:5 to 1.91:1).";
+export const INSTAGRAM_CROPPED_NOTE = "Photo cropped to fit Instagram's shape (4:5 to 1.91:1).";
 
 /**
  * Create's line under Instagram's preview for a photo of this size, or null

@@ -170,8 +170,7 @@ export const PLATFORM_ACCEPTED_MEDIA: Record<Platform, readonly MediaKind[]> = {
 };
 
 /** Why Instagram is unticked for a GIF (R88-P). */
-export const INSTAGRAM_GIF_REASON =
-  "Instagram doesn't play GIFs: it would post only the first frame. Post it as a video instead.";
+export const INSTAGRAM_GIF_REASON = "GIFs post as a still frame";
 
 /**
  * Formats a platform refuses although it takes that kind of media, from the
@@ -421,7 +420,7 @@ export function platformSizeReason(
       typeof file.sizeBytes === "number" &&
       file.sizeBytes > X_GIF_MAX_BYTES
     ) {
-      return "X takes GIFs up to 5 MB from Vibe Socials. Make it smaller or post it as a video.";
+      return "GIFs up to 5 MB";
     }
     if (mediaKindOf(file.mimeType) !== "video") continue;
     if (platform === "pinterest" && context.pinterestTestMode) return "photos only while Pinterest is in test mode";
@@ -447,6 +446,8 @@ export function platformSizeReason(
  * Why `platform` refuses a video of this measured length, or null (R88-P). An
  * unknown length is sent as before. A Story's own length rule lives with the
  * placement (storyPlacement.ts), so a Story-only Instagram is not held to the Reel's.
+ * Judged in whole seconds, rounded (fix round 1): a phone's 30-second clip
+ * measures 30.03 s, and a platform counting whole seconds takes it.
  */
 function videoLengthReason(
   platform: Platform,
@@ -454,18 +455,17 @@ function videoLengthReason(
   context: SizeRuleContext,
 ): string | null {
   if (typeof durationSec !== "number" || !Number.isFinite(durationSec) || durationSec <= 0) return null;
-  if (platform === "google_business_profile" && durationSec > GBP_VIDEO_MAX_SEC) {
-    return "Google Business Profile takes videos up to 30 seconds.";
-  }
+  const seconds = Math.round(durationSec);
+  if (platform === "google_business_profile" && seconds > GBP_VIDEO_MAX_SEC) return "videos up to 30 seconds";
   if (
     platform === "instagram" &&
     !context.instagramStoryOnly &&
-    (durationSec < INSTAGRAM_REEL_MIN_SEC || durationSec > INSTAGRAM_REEL_MAX_SEC)
+    (seconds < INSTAGRAM_REEL_MIN_SEC || seconds > INSTAGRAM_REEL_MAX_SEC)
   ) {
-    return "Instagram Reels take videos from 3 seconds to 15 minutes.";
+    return "videos 3 seconds to 15 minutes";
   }
-  if (platform === "linkedin" && (durationSec < LINKEDIN_VIDEO_MIN_SEC || durationSec > LINKEDIN_VIDEO_MAX_SEC)) {
-    return "LinkedIn takes videos from 3 seconds to 30 minutes.";
+  if (platform === "linkedin" && (seconds < LINKEDIN_VIDEO_MIN_SEC || seconds > LINKEDIN_VIDEO_MAX_SEC)) {
+    return "videos 3 seconds to 30 minutes";
   }
   return null;
 }

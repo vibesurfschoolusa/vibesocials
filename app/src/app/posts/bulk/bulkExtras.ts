@@ -611,3 +611,30 @@ export function bulkRowNotes(input: {
       : null;
   return { shortened, width };
 }
+
+/**
+ * R88-P fix round 1: {@link bulkRowNotes} kept per row and worked out again only
+ * when that row's own inputs change, so a keystroke in one row does not rebuild
+ * every row's previews.
+ */
+export function bulkRowNotesCache(): (
+  rowId: string,
+  input: Parameters<typeof bulkRowNotes>[0],
+) => ReturnType<typeof bulkRowNotes> {
+  const kept = new Map<string, { key: string; notes: ReturnType<typeof bulkRowNotes> }>();
+  return (rowId, input) => {
+    const key = JSON.stringify([
+      input.caption,
+      input.mimeType,
+      input.videoWidth ?? null,
+      input.platforms,
+      input.stories,
+      input.footer ?? null,
+    ]);
+    const hit = kept.get(rowId);
+    if (hit && hit.key === key) return hit.notes;
+    const notes = bulkRowNotes(input);
+    kept.set(rowId, { key, notes });
+    return notes;
+  };
+}

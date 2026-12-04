@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { bulkRowNotes, rowPlatformsWithLimits } from "./bulkExtras";
+import { bulkRowNotes, bulkRowNotesCache, limitSkippedLine, rowPlatformsWithLimits } from "./bulkExtras";
 import { BulkPostRow } from "./bulk-post-row";
 import type { BulkRow } from "./bulk-posts-form";
 
@@ -76,8 +76,13 @@ describe("an Add many row's platforms", () => {
     const { platforms, limitSkipped } = rowPlatformsWithLimits(["x", "facebook_page"], { mimeType: "image/gif", sizeBytes: 6 * MB }, context);
     expect(platforms).toEqual(["facebook_page"]);
     expect(limitSkipped).toEqual([
-      { platform: "x", reason: "X takes GIFs up to 5 MB from Vibe Socials. Make it smaller or post it as a video." },
+      { platform: "x", reason: "GIFs up to 5 MB" },
     ]);
+  });
+
+  it("the skip line reads as a short phrase in brackets", () => {
+    const { limitSkipped } = rowPlatformsWithLimits(["x"], { mimeType: "image/gif", sizeBytes: 6 * MB }, context);
+    expect(limitSkippedLine(limitSkipped)).toBe("Skips X (GIFs up to 5 MB) for this file.");
   });
 
   it("a GIF skips Instagram", () => {
@@ -89,7 +94,7 @@ describe("an Add many row's platforms", () => {
   it("a 31-second video skips Google; an unknown length skips nothing", () => {
     const row = { mimeType: "video/mp4", sizeBytes: 10 * MB };
     expect(rowPlatformsWithLimits(["google_business_profile"], { ...row, durationSec: 31 }, context).limitSkipped).toEqual([
-      { platform: "google_business_profile", reason: "Google Business Profile takes videos up to 30 seconds." },
+      { platform: "google_business_profile", reason: "videos up to 30 seconds" },
     ]);
     expect(rowPlatformsWithLimits(["google_business_profile"], { ...row, durationSec: null }, context).platforms).toEqual([
       "google_business_profile",
@@ -182,5 +187,27 @@ describe("the row shows its notes", () => {
 
   it("nothing when there are none", () => {
     expect(render({ shortened: null, width: null })).not.toContain("Will be shortened");
+  });
+});
+
+// R88-P fix round 1: a keystroke in one row does not rebuild every row's notes.
+describe("bulkRowNotesCache", () => {
+  const input = { caption: LONG, mimeType: "image/jpeg", platforms: ["x"] as const, stories: feed };
+
+  it("gives a row the notes it already worked out while its inputs are the same", () => {
+    const notesOf = bulkRowNotesCache();
+    const first = notesOf("r1", { ...input, platforms: ["x"] });
+    expect(first.shortened).toBe("Will be shortened for X.");
+    expect(notesOf("r1", { ...input, platforms: ["x"] })).toBe(first);
+    notesOf("r2", { ...input, caption: "Other row", platforms: ["x"] });
+    expect(notesOf("r1", { ...input, platforms: ["x"] })).toBe(first);
+  });
+
+  it("works them out again when the row's own caption changes", () => {
+    const notesOf = bulkRowNotesCache();
+    const first = notesOf("r1", { ...input, platforms: ["x"] });
+    const next = notesOf("r1", { ...input, caption: "Short now", platforms: ["x"] });
+    expect(next).not.toBe(first);
+    expect(next.shortened).toBeNull();
   });
 });

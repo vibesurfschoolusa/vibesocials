@@ -166,22 +166,46 @@ export async function toInstagramJpeg(input: Buffer, fit: InstagramPhotoFit = "f
     .toBuffer();
 }
 
+/** R88-P item 3: how much of a stored photo is read for its size: its header is at the start. */
+export const INSTAGRAM_SHAPE_READ_BYTES = 64 * 1024;
+
 /**
- * R88-P item 3: does the feed copy of this stored photo get cropped? Read after
- * Instagram took the post, for the result's note, so a read that fails or runs
- * out of `timeoutMs` only means no note (false); it never fails the publish.
+ * R88-P item 3 (fix round 1): does the feed copy of this stored photo get
+ * cropped? Only the head of the photo is asked for (a ranged read of
+ * {@link INSTAGRAM_SHAPE_READ_BYTES}; a storage that sends the whole file is
+ * read no further) and its size read from the header. Any failure, or no
+ * answer within `timeoutMs`, is false: it only means no note.
  */
-export async function instagramPhotoIsCropped(src: string, timeoutMs: number): Promise<boolean> {
+export async function instagramPhotoWouldCrop(src: string, timeoutMs: number): Promise<boolean> {
   try {
-    const response = await fetchWithinLimit(src, {}, timeoutMs);
-    if (!response.ok) return false;
-    const declared = Number(response.headers.get("content-length") ?? "0");
-    if (declared > INSTAGRAM_PHOTO_MAX_SOURCE_BYTES) return false;
-    const source = Buffer.from(await response.arrayBuffer());
-    if (source.length > INSTAGRAM_PHOTO_MAX_SOURCE_BYTES) return false;
-    const { width, height } = orientedSize(await sharp(source, { failOn: "none" }).metadata());
+    const response = await fetchWithinLimit(
+      src,
+      { headers: { Range: `bytes=0-${INSTAGRAM_SHAPE_READ_BYTES - 1}` } },
+      timeoutMs,
+    );
+    if (!response.ok || !response.body) return false;
+    const head = await readHead(response.body, INSTAGRAM_SHAPE_READ_BYTES);
+    const { width, height } = orientedSize(await sharp(head, { failOn: "none" }).metadata());
     return width > 0 && height > 0 && instagramCropSize(width, height) !== null;
   } catch {
     return false;
   }
+}
+
+/** The first `max` bytes of a body; the rest is not read. */
+async function readHead(body: ReadableStream<Uint8Array>, max: number): Promise<Buffer> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.length;
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).subarray(0, max);
 }

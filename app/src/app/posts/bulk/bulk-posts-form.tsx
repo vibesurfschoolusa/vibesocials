@@ -103,7 +103,7 @@ import {
   type RowAiRequest,
   initialBulkGoogleMetadata,
   readAiCaptionsChoice,
-  bulkRowNotes,
+  bulkRowNotesCache,
   readVideoFacts,
   requestImprovedCaption,
   rowPlatformsWithLimits,
@@ -396,6 +396,8 @@ export function BulkPostsForm({
   skippedMedia?: number;
 }) {
   const [rows, setRows] = useState<BulkRow[]>([]);
+  // R88-P: each row's notes, worked out again only when that row changes.
+  const [rowNotes] = useState(bulkRowNotesCache);
   // The latest rows, for the async upload/caption/send loops (state read inside
   // them would be the value from when they started).
   const rowsRef = useRef<BulkRow[]>([]);
@@ -1550,7 +1552,7 @@ export function BulkPostsForm({
               aiCaptions={aiCaptions}
               skipped={rowTargets(row, batchCheck).skipped}
               limitSkipped={rowTargets(row, batchCheck).limitSkipped}
-              notes={bulkRowNotes({
+              notes={rowNotes(row.id, {
                 caption: row.caption,
                 mimeType: row.mimeType,
                 videoWidth: row.videoWidth,

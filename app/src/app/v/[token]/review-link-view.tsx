@@ -453,6 +453,8 @@ export function ReviewPostCard({
           {post.alsoStory ? <p className="mt-0.5 text-sm text-muted-foreground">{post.alsoStory}</p> : null}
         </div>
         <p className="whitespace-pre-wrap break-words text-sm">{post.caption}</p>
+        {/* R88-P: which platforms get a shortened caption; its own line, never part of the caption. */}
+        {post.shortened ? <p className="text-sm text-muted-foreground">{post.shortened}</p> : null}
         {post.platformCaptions.length > 0 ? (
           <ul className="space-y-2 rounded-[var(--radius)] border border-border bg-muted/40 p-3">
             {post.platformCaptions.map((entry) => (

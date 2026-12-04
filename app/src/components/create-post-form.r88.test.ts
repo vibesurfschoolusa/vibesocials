@@ -27,8 +27,8 @@ function reasons(input: { mimeType: string; sizeBytes?: number; durationSec?: nu
 describe("Create unticks what the platform would refuse or change", () => {
   it("a 6 MB GIF: X and Instagram unticked with their reasons", () => {
     const { view, by } = reasons({ mimeType: "image/gif", sizeBytes: 6 * MB });
-    expect(by.x).toBe("X takes GIFs up to 5 MB from Vibe Socials. Make it smaller or post it as a video.");
-    expect(by.instagram).toBe("Instagram doesn't play GIFs: it would post only the first frame. Post it as a video instead.");
+    expect(by.x).toBe("GIFs up to 5 MB");
+    expect(by.instagram).toBe("GIFs post as a still frame");
     expect(view.selected).not.toContain("x");
     expect(view.selected).not.toContain("instagram");
   });
@@ -39,15 +39,15 @@ describe("Create unticks what the platform would refuse or change", () => {
 
   it("a 31-second video: Google unticked; 30 seconds: ticked", () => {
     expect(reasons({ mimeType: "video/mp4", durationSec: 31 }).by.google_business_profile).toBe(
-      "Google Business Profile takes videos up to 30 seconds.",
+      "videos up to 30 seconds",
     );
     expect(reasons({ mimeType: "video/mp4", durationSec: 30 }).by.google_business_profile).toBeNull();
   });
 
   it("a 2-second video: the Reel and LinkedIn unticked", () => {
     const { by } = reasons({ mimeType: "video/mp4", durationSec: 2 });
-    expect(by.instagram).toBe("Instagram Reels take videos from 3 seconds to 15 minutes.");
-    expect(by.linkedin).toBe("LinkedIn takes videos from 3 seconds to 30 minutes.");
+    expect(by.instagram).toBe("videos 3 seconds to 15 minutes");
+    expect(by.linkedin).toBe("videos 3 seconds to 30 minutes");
   });
 
   it("an unknown length leaves all ticked", () => {

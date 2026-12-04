@@ -44,10 +44,10 @@ function postRow(baseCaption: string, targetPlatforms: string[]) {
   };
 }
 
-async function captionFor(baseCaption: string, targets: string[]): Promise<string> {
+async function cardFor(baseCaption: string, targets: string[]) {
   postFindManyMock.mockResolvedValueOnce([postRow(baseCaption, targets)]).mockResolvedValueOnce([]);
   const { posts } = await listReviewPosts("ws-1", NOW);
-  return posts[0].caption;
+  return posts[0];
 }
 
 beforeEach(() => {
@@ -57,15 +57,18 @@ beforeEach(() => {
   workspaceFindUniqueMock.mockReset().mockResolvedValue({ companyWebsite: null, defaultHashtags: null });
 });
 
-// R88-P item 6: the client's review page says when a platform gets a shortened caption.
-describe("the review page's caption", () => {
-  it("says which platforms get a shortened version", async () => {
-    expect(await captionFor(LONG, ["facebook_page", "x", "google_business_profile"])).toBe(
-      `${LONG}\n\nX and Google Business Profile get a shortened version.`,
-    );
+// R88-P item 6 (fix round 1): the client's review page says when a platform
+// gets a shortened caption, on its own line, never inside the caption.
+describe("the review page's shortened line", () => {
+  it("the caption is the post's caption exactly; the line is its own field", async () => {
+    const card = await cardFor(LONG, ["facebook_page", "x", "google_business_profile"]);
+    expect(card.caption).toBe(LONG);
+    expect(card.shortened).toBe("X and Google Business Profile get a shortened version.");
   });
 
-  it("says nothing when nothing is cut", async () => {
-    expect(await captionFor("Dawn patrol tomorrow", ["x", "google_business_profile"])).toBe("Dawn patrol tomorrow");
+  it("no line when nothing is cut", async () => {
+    const card = await cardFor("Dawn patrol tomorrow", ["x", "google_business_profile"]);
+    expect(card.caption).toBe("Dawn patrol tomorrow");
+    expect(card.shortened).toBeUndefined();
   });
 });

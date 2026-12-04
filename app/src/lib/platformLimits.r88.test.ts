@@ -14,7 +14,7 @@ const MB = 1024 * 1024;
 describe("an animated GIF on X (R88-P item 2)", () => {
   it("a 6 MB GIF unticks X with the reason", () => {
     expect(platformSizeReason("x", [{ mimeType: "image/gif", sizeBytes: 6 * MB }])).toBe(
-      "X takes GIFs up to 5 MB from Vibe Socials. Make it smaller or post it as a video.",
+      "GIFs up to 5 MB",
     );
   });
 
@@ -31,7 +31,7 @@ describe("a GIF on Instagram (R88-P item 4)", () => {
   it("unticks Instagram with the reason", () => {
     expect(platformAcceptsMedia("instagram", "image/gif")).toBe(false);
     expect(unsupportedMediaReason("instagram", "image/gif")).toBe(
-      "Instagram doesn't play GIFs: it would post only the first frame. Post it as a video instead.",
+      "GIFs post as a still frame",
     );
   });
 
@@ -45,13 +45,13 @@ describe("a video's measured length (R88-P item 5)", () => {
 
   it("Google: 31 s unticked, 30 s not", () => {
     expect(platformSizeReason("google_business_profile", video(31))).toBe(
-      "Google Business Profile takes videos up to 30 seconds.",
+      "videos up to 30 seconds",
     );
     expect(platformSizeReason("google_business_profile", video(30))).toBeNull();
   });
 
   it("an Instagram Reel: 2 s and 16 min unticked, 3 s and 15 min not", () => {
-    const reason = "Instagram Reels take videos from 3 seconds to 15 minutes.";
+    const reason = "videos 3 seconds to 15 minutes";
     expect(platformSizeReason("instagram", video(2))).toBe(reason);
     expect(platformSizeReason("instagram", video(16 * 60))).toBe(reason);
     expect(platformSizeReason("instagram", video(3))).toBeNull();
@@ -64,16 +64,27 @@ describe("a video's measured length (R88-P item 5)", () => {
 
   it("Feed and Story on Instagram still holds the Reel to its length", () => {
     expect(platformSizeReason("instagram", video(2), { instagramStory: true })).toBe(
-      "Instagram Reels take videos from 3 seconds to 15 minutes.",
+      "videos 3 seconds to 15 minutes",
     );
   });
 
   it("LinkedIn: 2 s and 31 min unticked, 3 s and 30 min not", () => {
-    const reason = "LinkedIn takes videos from 3 seconds to 30 minutes.";
+    const reason = "videos 3 seconds to 30 minutes";
     expect(platformSizeReason("linkedin", video(2))).toBe(reason);
     expect(platformSizeReason("linkedin", video(31 * 60))).toBe(reason);
     expect(platformSizeReason("linkedin", video(3))).toBeNull();
     expect(platformSizeReason("linkedin", video(30 * 60))).toBeNull();
+  });
+
+  // Fix round 1: judged in whole seconds, rounded.
+  it("Google: a phone's 30.03 s clip stays ticked, 30.6 s is unticked", () => {
+    expect(platformSizeReason("google_business_profile", video(30.03))).toBeNull();
+    expect(platformSizeReason("google_business_profile", video(30.6))).toBe("videos up to 30 seconds");
+  });
+
+  it("a Reel: 2.4 s unticked, 2.6 s ticked", () => {
+    expect(platformSizeReason("instagram", video(2.4))).toBe("videos 3 seconds to 15 minutes");
+    expect(platformSizeReason("instagram", video(2.6))).toBeNull();
   });
 
   it("an unknown length leaves every platform ticked", () => {

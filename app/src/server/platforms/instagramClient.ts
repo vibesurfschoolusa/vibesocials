@@ -28,7 +28,7 @@ import { META_GRAPH_BASE_URL } from "@/lib/metaGraph";
 import { MULTI_PHOTO_MIME_TYPES } from "@/lib/postMedia";
 import type { PostCover } from "@/lib/videoCover";
 import { INSTAGRAM_CROPPED_NOTE } from "@/lib/instagramShape";
-import { instagramImageUrl, instagramPhotoIsCropped } from "./instagramPhoto";
+import { instagramImageUrl, instagramPhotoWouldCrop } from "./instagramPhoto";
 import { classifyRateLimit } from "./rateLimited";
 
 /**
@@ -185,30 +185,28 @@ function withNotes(result: PublishResult, ...notes: (string | undefined)[]): Pub
   return note ? { ...result, note } : result;
 }
 
-/** R88-P item 3: the longest the after-publish read of the photos' shape may take, all photos together. */
-const CROP_CHECK_LIMIT_MS = 10_000;
+/**
+ * R88-P item 3 (fix round 1): the longest the shape read before a post may
+ * take, all its photos together. It runs before the first container is made,
+ * so it can only delay the post by this much, and never runs after it is live.
+ */
+const CROP_CHECK_LIMIT_MS = 3_000;
 
 /**
- * R88-P item 3: the result's note when a feed photo was cropped into
- * Instagram's shape, or undefined. Read after Instagram took the post (a
- * continuation is not a post yet), within its own short limit and never past
- * the step's, and only where Instagram fetched the app's cropped copy: the
- * stored photo handed over as is (no public address) is not cropped.
+ * Will Instagram get a cropped copy of any of these feed photos? Read from the
+ * head of each stored photo (instagramPhoto.ts instagramPhotoWouldCrop), only
+ * where Instagram fetches the app's cropped copy: the stored photo handed over
+ * as is (no public address) is not cropped. A failed or slow read is "no".
  */
-async function croppedNote(
-  result: PublishResult,
-  photoUrls: readonly string[],
-  deadline: number | undefined,
-): Promise<string | undefined> {
-  if (result.continuation) return undefined;
-  const until = Math.min(Date.now() + CROP_CHECK_LIMIT_MS, Date.now() + remainingMs(deadline) - MIN_REQUEST_WINDOW_MS);
+async function photosGetCropped(photoUrls: readonly string[], deadline: number | undefined): Promise<boolean> {
+  const until = Date.now() + Math.min(CROP_CHECK_LIMIT_MS, remainingMs(deadline) - MIN_REQUEST_WINDOW_MS);
   for (const url of photoUrls) {
-    if (instagramImageUrl(url, process.env.NEXTAUTH_URL) === url) return undefined;
+    if (instagramImageUrl(url, process.env.NEXTAUTH_URL) === url) return false;
     const left = until - Date.now();
-    if (left < 1_000) return undefined;
-    if (await instagramPhotoIsCropped(url, left)) return INSTAGRAM_CROPPED_NOTE;
+    if (left < 100) return false;
+    if (await instagramPhotoWouldCrop(url, left)) return true;
   }
-  return undefined;
+  return false;
 }
 
 function instagramCodedError(code: string, message: string): Error & { code: string } {
@@ -395,6 +393,8 @@ interface InstagramContainerState {
   coverSent?: boolean;
   /** V1: the cover was refused (at creation or by ERROR), so this container has none. */
   coverRefused?: boolean;
+  /** R88-P: a photo of this carousel is cropped into Instagram's shape, for the result's note. */
+  photoCropped?: boolean;
 }
 
 /**
@@ -416,6 +416,7 @@ function readContainerState(data: unknown): InstagramContainerState | null {
     checks,
     ...(coverSent ? { coverSent } : {}),
     ...(coverRefused ? { coverRefused } : {}),
+    ...((data as Record<string, unknown>).photoCropped === true ? { photoCropped: true } : {}),
   };
 }
 
@@ -1000,11 +1001,18 @@ async function publishInstagramCarousel(args: {
     }
 
     let containerId: string;
+    // R88-P: decided before the first container, and kept with the saved carousel.
+    let photoCropped: boolean;
     if (store && saved) {
       const pending = await checkSavedContainer({ state: saved, accessToken, connection, store, deadline });
       if (pending) return pending;
       containerId = saved.containerId;
+      photoCropped = saved.photoCropped === true;
     } else {
+      photoCropped = await photosGetCropped(
+        mediaItems.map((item) => item.storageLocation),
+        deadline,
+      );
       // One after another: each request has the single-photo path's own timeout,
       // clamped to the step budget.
       const children: string[] = [];
@@ -1039,7 +1047,12 @@ async function publishInstagramCarousel(args: {
       if (store) {
         // Saved before the check below, so a step that dies between that check and
         // media_publish resumes this carousel and never creates a second one.
-        const state: InstagramContainerState = { containerId, createdAt: new Date().toISOString(), checks: 0 };
+        const state: InstagramContainerState = {
+          containerId,
+          createdAt: new Date().toISOString(),
+          checks: 0,
+          ...(photoCropped ? { photoCropped } : {}),
+        };
         await store.save<InstagramContainerState>(INSTAGRAM_CONTAINER_STATE_KIND, { data: state });
 
         // Photos are usually ready at once: check now and publish in this step when
@@ -1055,7 +1068,7 @@ async function publishInstagramCarousel(args: {
       }
     }
 
-    return await publishInstagramContainer({
+    const published = await publishInstagramContainer({
       igAccountId,
       containerId,
       accessToken,
@@ -1064,6 +1077,7 @@ async function publishInstagramCarousel(args: {
       username,
       store,
     });
+    return withNotes(published, photoCropped ? INSTAGRAM_CROPPED_NOTE : undefined);
   } catch (error: unknown) {
     console.error("[Instagram] Carousel publish error", error);
     throw asCarouselError(error);
@@ -1115,12 +1129,7 @@ export const instagramClient: PlatformClient = {
         connection: socialConnection,
         username: metadata.username,
       });
-      const cropped = await croppedNote(
-        carousel,
-        ctx.mediaItems.map((item) => item.storageLocation),
-        deadline,
-      );
-      return withNotes(carousel, cropped, tagsNote, mentionsNote);
+      return withNotes(carousel, tagsNote, mentionsNote);
     }
 
     console.log("[Instagram] Starting media upload", {
@@ -1164,6 +1173,8 @@ export const instagramClient: PlatformClient = {
         cover: ctx.cover,
       };
 
+      // R88-P: whether the feed photo is cropped, read before its container is made.
+      const photoCropped = !isVideo && !story && (await photosGetCropped([mediaUrl], deadline));
       let containerId: string;
       let coverSent = false;
       let coverRefused = false;
@@ -1239,12 +1250,10 @@ export const instagramClient: PlatformClient = {
         username: metadata.username,
         store,
       });
-      // A Story keeps the photo's shape (instagramPhoto.ts), so only a feed photo is cropped.
-      const cropped = isVideo || story ? undefined : await croppedNote(published, [mediaUrl], deadline);
       return withNotes(
         published,
         coverRefused ? INSTAGRAM_COVER_REFUSED_NOTE : undefined,
-        cropped,
+        photoCropped ? INSTAGRAM_CROPPED_NOTE : undefined,
         tagsNote,
         mentionsNote,
       );

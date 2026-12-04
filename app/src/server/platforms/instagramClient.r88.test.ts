@@ -101,9 +101,11 @@ describe("a video Instagram could not process names every rule", () => {
   });
 });
 
-// R88-P item 3: a photo cropped into Instagram's shape is said on the result.
+// R88-P item 3, fix round 1: a photo cropped into Instagram's shape is said on
+// the result, decided BEFORE the first container from the head of each stored
+// photo (the media item stores no width or height), within 3 s for the post.
 describe("a feed photo Instagram gets cropped", () => {
-  const CROPPED = "Instagram: photo cropped to fit Instagram's shape (4:5 to 1.91:1).";
+  const CROPPED = "Photo cropped to fit Instagram's shape (4:5 to 1.91:1).";
 
   async function png(width: number, height: number): Promise<Uint8Array> {
     return new Uint8Array(
@@ -111,19 +113,53 @@ describe("a feed photo Instagram gets cropped", () => {
     );
   }
 
-  function stub(photo: Uint8Array) {
+  type Read = (init: RequestInit | undefined) => Promise<Response>;
+
+  /** Every request in order: "read <path> <range>" for the stored photo, else the Graph call's kind. */
+  function stub(read: Read) {
+    const requests: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn((input: string | URL) => {
+      vi.fn((input: string | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.startsWith("https://blob.example.com/")) return Promise.resolve(new Response(new Blob([photo as Uint8Array<ArrayBuffer>])));
-        if (url.includes("/media_publish")) return Promise.resolve(json({ id: "media-9" }));
-        if (url.includes("/ig-account-1/media")) return Promise.resolve(json({ id: "container-1" }));
-        if (url.includes("fields=status_code")) return Promise.resolve(json({ status_code: "FINISHED" }));
-        if (url.includes("fields=permalink")) return Promise.resolve(json({ permalink: "https://www.instagram.com/p/abc/" }));
+        if (url.startsWith("https://blob.example.com/")) {
+          const range = new Headers(init?.headers).get("Range");
+          requests.push(`read ${new URL(url).pathname} ${range}`);
+          return read(init);
+        }
+        if (url.includes("/media_publish")) {
+          requests.push("publish");
+          return Promise.resolve(json({ id: "media-9" }));
+        }
+        if (url.includes("/ig-account-1/media")) {
+          requests.push("container");
+          return Promise.resolve(json({ id: "container-1" }));
+        }
+        if (url.includes("fields=status_code")) {
+          requests.push("status");
+          return Promise.resolve(json({ status_code: "FINISHED" }));
+        }
+        if (url.includes("fields=permalink")) {
+          requests.push("permalink");
+          return Promise.resolve(json({ permalink: "https://www.instagram.com/p/abc/" }));
+        }
         throw new Error(`Unexpected fetch in test: ${url}`);
       }),
     );
+    return requests;
+  }
+
+  const answer = (bytes: Uint8Array) => () => Promise.resolve(new Response(new Blob([bytes as Uint8Array<ArrayBuffer>])));
+
+  function emptyStore() {
+    const kept = new Map<string, UploadSnapshot<unknown, unknown>>();
+    return {
+      load: vi.fn(async (kind: string) => kept.get(kind) ?? null),
+      save: vi.fn(async (kind: string, snapshot: UploadSnapshot<unknown, unknown>) => {
+        kept.set(kind, snapshot);
+      }),
+      clear: vi.fn(async () => kept.clear()),
+    } as unknown as UploadStateStore;
   }
 
   const publish = (count = 1) => {
@@ -142,41 +178,64 @@ describe("a feed photo Instagram gets cropped", () => {
     });
   };
 
-  function emptyStore() {
-    const kept = new Map<string, UploadSnapshot<unknown, unknown>>();
-    return {
-      load: vi.fn(async (kind: string) => kept.get(kind) ?? null),
-      save: vi.fn(async (kind: string, snapshot: UploadSnapshot<unknown, unknown>) => {
-        kept.set(kind, snapshot);
-      }),
-      clear: vi.fn(async () => kept.clear()),
-    } as unknown as UploadStateStore;
-  }
-
-  it("a 1:2 photo: published with the note", async () => {
-    stub(await png(500, 1000));
+  it("a 1:2 photo: one ranged read before the container, nothing after the post, and the note", async () => {
+    const requests = stub(answer(await png(500, 1000)));
     const result = await publish();
     expect(result.externalPostId).toBe("media-9");
     expect(result.note).toBe(CROPPED);
+    expect(requests).toEqual(["read /p0.png bytes=0-65535", "container", "status", "publish", "permalink"]);
   });
 
   it("a 4:5 photo: no note", async () => {
-    stub(await png(800, 1000));
+    stub(answer(await png(800, 1000)));
     const result = await publish();
     expect(result.externalPostId).toBe("media-9");
     expect(result.note).toBeUndefined();
+  });
+
+  it("a carousel: one ranged read per photo, all before the first container", async () => {
+    const requests = stub(answer(await png(800, 1000)));
+    const result = await publish(3);
+    expect(result.note).toBeUndefined();
+    expect(requests.slice(0, 4)).toEqual([
+      "read /p0.png bytes=0-65535",
+      "read /p1.png bytes=0-65535",
+      "read /p2.png bytes=0-65535",
+      "container",
+    ]);
+    expect(requests.filter((r) => r.startsWith("read"))).toHaveLength(3);
   });
 
   it("a carousel with a cropped photo gets the note", async () => {
-    stub(await png(2000, 500));
-    const result = await publish(2);
-    expect(result.note).toBe(CROPPED);
+    stub(answer(await png(2000, 500)));
+    expect((await publish(2)).note).toBe(CROPPED);
   });
 
-  it("a photo that can't be read: published, no note", async () => {
-    stub(new Uint8Array([1, 2, 3]));
+  it("a read that fails: no note, and the post goes out", async () => {
+    stub(() => Promise.reject(new TypeError("fetch failed")));
     const result = await publish();
     expect(result.externalPostId).toBe("media-9");
     expect(result.note).toBeUndefined();
   });
+
+  it("a photo that can't be read: no note, and the post goes out", async () => {
+    stub(answer(new Uint8Array([1, 2, 3])));
+    const result = await publish();
+    expect(result.externalPostId).toBe("media-9");
+    expect(result.note).toBeUndefined();
+  });
+
+  it("a read that never answers: given up after 3 s, no note, and the post goes out", async () => {
+    stub(
+      (init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }),
+    );
+    const started = performance.now();
+    const result = await publish();
+    expect(result.externalPostId).toBe("media-9");
+    expect(result.note).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(4_500);
+  }, 10_000);
 });

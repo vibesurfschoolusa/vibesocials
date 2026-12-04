@@ -105,7 +105,12 @@ function chosenPlatforms(publishMetadata: Prisma.JsonValue | null): Platform[] |
  * the feed one with `alsoStory`, the line that names its Story, and no card of
  * its own for the Story. Absent on every other card.
  */
-export type ReviewCardDTO = ReviewPostDTO & { alsoStory?: string };
+/**
+ * `shortened` (R88-P): the platforms that get a shortened caption ("X and
+ * Google Business Profile get a shortened version."), shown under the caption,
+ * apart from it; absent when nothing is cut.
+ */
+export type ReviewCardDTO = ReviewPostDTO & { alsoStory?: string; shortened?: string };
 
 type PairFacts = { id: string; storyOfPostJobId: string | null; scheduledFor: Date | null };
 
@@ -277,9 +282,7 @@ export async function listReviewPosts(
       id: row.id,
       scheduledFor: row.scheduledFor?.toISOString() ?? null,
       platforms: listing.platformLabels,
-      caption: listing.storyOnly
-        ? REVIEW_STORY_ONLY_LINE
-        : [buildCaptionWithFooter(caption, footer), shortened].filter(Boolean).join("\n\n"),
+      caption: listing.storyOnly ? REVIEW_STORY_ONLY_LINE : buildCaptionWithFooter(caption, footer),
       // Each platform's own text as that platform posts it: footer added, X
       // without @-mentions, cut to the platform's length (lib/platformPreview.ts).
       platformCaptions: platformCaptionEntries(listing.platformCaptions).map(({ platform, label, text }) => ({
@@ -298,6 +301,7 @@ export async function listReviewPosts(
       note: changeRequested ? row.clientNote : null,
       version: row.updatedAt.toISOString(),
       ...(story ? { alsoStory: alsoStoryLine(story) } : {}),
+      ...(shortened && !listing.storyOnly ? { shortened } : {}),
     };
   });
 
