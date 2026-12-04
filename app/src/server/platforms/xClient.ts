@@ -15,6 +15,7 @@ import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import { removeXMentions } from "@/lib/xMentions";
 import { truncateXWeighted } from "@/lib/xWeightedLength";
 import type { UploadSnapshot, UploadStateStore } from "@/server/jobs/uploadState";
+import { notifyOperator } from "@/server/notifications/operatorNotice";
 
 import { commitRequest, readCommitBody, requireCommitId } from "./commitCall";
 import { connectionTokenChangedError, flagRejectedToken } from "./connectionHealth";
@@ -641,11 +642,16 @@ export const X_CREDITS_EXHAUSTED_MESSAGE = X_APP_ACCESS_REFUSED_TEXT;
 const APP_ACCESS_ALERT_INTERVAL_MS = 60 * 60 * 1000;
 let appAccessAlertedAt: number | null = null;
 
-function alertAppAccessAtMostHourly(status: number, code: string): void {
+async function alertAppAccessAtMostHourly(status: number, code: string): Promise<void> {
   const now = Date.now();
   if (appAccessAlertedAt !== null && now - appAccessAlertedAt < APP_ACCESS_ALERT_INTERVAL_MS) return;
   appAccessAlertedAt = now;
   console.error("[X OAuth 1.0a] X refused the app's access: add X API credits at console.x.com", { status, code });
+  // R82-OP: the log line reached nobody; the operator's inbox does (bounded, never throws).
+  await notifyOperator("x-access", "X refused Vibe Socials' app: no X post can go out", [
+    `X answered ${status} (${code}).`,
+    "Add X API credits, or check the app's access plan, at console.x.com. Customers read that this is on our side.",
+  ]);
 }
 
 /**
@@ -674,7 +680,7 @@ export async function classifyXAccessError(
   } else {
     return null;
   }
-  alertAppAccessAtMostHourly(response.status, code);
+  await alertAppAccessAtMostHourly(response.status, code);
   const error = new Error(message) as Error & { code: string; status: number };
   error.code = code;
   error.status = response.status;

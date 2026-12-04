@@ -25,6 +25,7 @@ import {
 } from "@/server/jobs/failPendingResults";
 import {
   claimDueScheduledJobs,
+  giveUpLateScheduledJobs,
   MATERIALIZE_CHUNK_SIZE,
   materializeAndDispatchChunk,
   notifyGivenUpPosts,
@@ -56,6 +57,7 @@ import { deliverPostOutcomeNotification } from "@/server/notifications/postOutco
 import { notifyOwnersToReconnect, sendConnectionNotices } from "@/server/jobs/connectionNotices";
 import { collectProblemDigests, sendProblemDigests } from "@/server/jobs/problemDigest";
 import { runMonthlyReportEmails } from "@/server/jobs/monthlyReportEmail";
+import { runSelfCheck } from "@/server/jobs/selfCheck";
 import {
   checkReviewConnections,
   collectReviewAlertConnections,
@@ -84,7 +86,9 @@ import {
   type WorkspaceStatusFields,
 } from "@/lib/workspaceStatus";
 import { PUBLISH_UNCONFIRMED_CODE, PUBLISH_UNCONFIRMED_MESSAGE } from "@/lib/publishOutcomes";
-import { publishErrorMessage } from "@/lib/publishFailureText";
+import { errorHttpStatus, platformApiRefusedMessage, publishErrorMessage } from "@/lib/publishFailureText";
+import { platformLabel } from "@/lib/platforms";
+import { notifyOperator } from "@/server/notifications/operatorNotice";
 import { coverFromJob, type PostCover } from "@/lib/videoCover";
 import { sweepOldCovers } from "@/server/jobs/coverBlobs";
 import { orphanBlobSweep } from "@/server/jobs/orphanBlobSweep";
@@ -761,16 +765,25 @@ async function publishToPlatform({
     });
     // F1 L7: the user reads the client's own sentence, or the platform's plain one;
     // status lines, database and network text stay in the log above.
+    const errorMessage = publishErrorMessage(connectionRef.platform, {
+      message,
+      code: err.code,
+      status: (err as { status?: unknown }).status,
+      connectionNeedsReconnect: await refreshRefusedForGood(err.code, connectionRef.id),
+    });
     await finalizeClaimedResult(resultRecordId, runId, {
       status: "failed",
       errorCode: err.code ?? "PUBLISH_FAILED",
-      errorMessage: publishErrorMessage(connectionRef.platform, {
-        message,
-        code: err.code,
-        status: (err as { status?: unknown }).status,
-        connectionNeedsReconnect: await refreshRefusedForGood(err.code, connectionRef.id),
-      }),
+      errorMessage,
     });
+    // R82-OP: the platform refused the way we call it (a retired endpoint or
+    // API version): only the operator can fix that. Platform, code and status.
+    if (errorMessage === platformApiRefusedMessage(connectionRef.platform)) {
+      await notifyOperator("platform-api", `${platformLabel(connectionRef.platform)} refused the way Vibe Socials calls it`, [
+        `Platform: ${connectionRef.platform}, code ${err.code ?? "PUBLISH_FAILED"}, status ${errorHttpStatus({ message, status: (err as { status?: unknown }).status }) ?? "unknown"}`,
+        "A retired endpoint or API version: check the platform's changelog and the client in src/server/platforms. Customers read that it is on our side.",
+      ]);
+    }
     return { platform: connectionRef.platform, status: "failed", error: message };
   }
 
@@ -1980,6 +1993,16 @@ export const scheduledPostScanner = inngest.createFunction(
         logger.error("[Inngest] Reconciling stuck in_progress jobs failed (claiming anyway)", { error });
       }
 
+      // R82-OP: a post whose slot is more than SEND_GIVE_UP_MS ago is failed, not
+      // sent days late after Inngest resumes; before the notify pass below, so
+      // its owner is told in this tick. The claim never takes such a post, so a
+      // failure here only delays the give-up to the next tick.
+      try {
+        await giveUpLateScheduledJobs(new Date());
+      } catch (error) {
+        logger.error("[Inngest] Giving up late scheduled posts failed (next tick retries)", { error });
+      }
+
       // F1 second review: tell the owners of scheduled posts the reconciler gave
       // up on. Its own pass, read from the post rows, so it does not depend on
       // the reconcile above succeeding, and a failed send is retried next tick
@@ -2998,6 +3021,27 @@ export const billingReminders = inngest.createFunction(
   },
 );
 
+/**
+ * R82-OP: the operator's daily self-check (logic in selfCheck.ts): four grouped
+ * queries and, only when a line was crossed, one email to the operator. 07:35
+ * UTC is a free slot in the cadence map above (the hourly jobs run at :00,
+ * :15, :30 and :45, the scanner every 10 minutes). One step: two executions a
+ * day, about 62 a month. SEC: the step output is two counts.
+ */
+export const operatorSelfCheck = inngest.createFunction(
+  {
+    id: "operator-self-check",
+    name: "Operator Self Check",
+    singleton: { mode: "skip" },
+  },
+  { cron: "35 7 * * *" },
+  async ({ step }) => {
+    const summary = await step.run("check", () => runSelfCheck(new Date()));
+    logger.info("[Inngest] Operator self-check done", summary);
+    return summary;
+  },
+);
+
 export const inngestFunctions = [
   publishToAllPlatforms,
   mediaRetentionSweep,
@@ -3015,4 +3059,5 @@ export const inngestFunctions = [
   monthlyReportEmail,
   billingReminders,
   orphanBlobSweep,
+  operatorSelfCheck,
 ];

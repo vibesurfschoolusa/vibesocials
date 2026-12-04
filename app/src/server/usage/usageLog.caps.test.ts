@@ -29,6 +29,9 @@ const store = vi.hoisted(() => ({
 
 const sendEmailMock = vi.hoisted(() => vi.fn());
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
+// R82-OP: the operator's in-memory notice is its own suite (operatorNotice.test.ts).
+const notifyOperatorMock = vi.hoisted(() => vi.fn());
+vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
 
 function comparable(value: unknown): unknown {
   return value instanceof Date ? value.getTime() : value;
@@ -196,7 +199,9 @@ vi.mock("@/lib/db", () => {
 
 
 import {
+  FreeRunRefusedError,
   copyUsageBeforeDeletion,
+  resetPoolRefusedNoticeForTest,
   crossWorkspacePostRefusal,
   ownersPersonalUsage,
   recordRetry,
@@ -204,6 +209,7 @@ import {
   reserveRetry,
   sendRecorded,
   reserveFreeRuns,
+  reserveFreeRunsIn,
   withdrawRetry,
   withdrawSend,
 } from "./usageLog";
@@ -284,6 +290,9 @@ beforeEach(() => {
   store.limits = new Map();
   store.timeZones = {};
   sendEmailMock.mockReset();
+  notifyOperatorMock.mockReset();
+  notifyOperatorMock.mockResolvedValue(true);
+  resetPoolRefusedNoticeForTest();
   // sendEmail answers whether the email went; the once-a-day email keeps its day only when one did.
   sendEmailMock.mockResolvedValue(true);
   othersSent = 0;
@@ -436,6 +445,64 @@ describe("new and unconfirmed accounts have a pool of their own", () => {
     await expect(
       crossWorkspacePostRefusal({ workspaceId: "ws-fresh-3", workspace: {}, day: new Date(NOW.getTime() + 2 * DAY), mode: "schedule" }),
     ).resolves.toBeNull();
+  });
+});
+
+// R82-OP: the operator hears the FIRST time on a UTC day that the service's
+// limit refuses a free post, not only at the ceiling.
+describe("the operator hears of the day's first pool refusal", () => {
+  const poolNotices = () => notifyOperatorMock.mock.calls.filter((call) => call[0] === "pool-refused");
+
+  it("the first refusal of the main pool notifies once with the workspace, the numbers and the admin path; the second does not", async () => {
+    workspace("ws-customer", {}, [owner("customer")]);
+    await sentElsewhere(20, NOW);
+    for (let p = 1; p <= 3; p += 1) await due("ws-customer", `c-${p}`);
+    expect(poolNotices()).toHaveLength(0);
+
+    await expect(due("ws-customer", "c-4")).resolves.toBe(FULL_AT_SEND);
+    expect(poolNotices()).toHaveLength(1);
+    const text = (poolNotices()[0][2] as string[]).join(" | ");
+    expect(text).toContain("ws-customer");
+    expect(text).toContain("23 of 20");
+    expect(text).toContain("/admin/workspaces/ws-customer");
+    expect(text).not.toContain("@example.com");
+
+    await expect(due("ws-customer", "c-5")).resolves.toBe(FULL_AT_SEND);
+    expect(poolNotices()).toHaveLength(1);
+  });
+
+  it("goes again on the next UTC day", async () => {
+    workspace("ws-customer", {}, [owner("customer")]);
+    await sentElsewhere(20, NOW);
+    for (let p = 1; p <= 4; p += 1) await due("ws-customer", `c-${p}`);
+    expect(poolNotices()).toHaveLength(1);
+
+    const tomorrow = new Date(NOW.getTime() + DAY);
+    vi.setSystemTime(tomorrow);
+    await sentElsewhere(20, tomorrow);
+    for (let p = 1; p <= 4; p += 1) await due("ws-customer", `d-${p}`, tomorrow);
+    expect(poolNotices()).toHaveLength(2);
+  });
+
+  it("Post now's refusal (thrown from the create transaction) notifies through FreeRunRefusedError", async () => {
+    workspace("ws-customer", {}, [owner("customer")]);
+    await sentElsewhere(20, NOW);
+    for (let p = 1; p <= 3; p += 1) await due("ws-customer", `c-${p}`);
+    const { prisma } = await import("@/lib/db");
+    const reservation = await prisma.$transaction((tx) =>
+      reserveFreeRunsIn(tx as never, { workspaceId: "ws-customer", postJobIds: ["c-4"], at: NOW, check: "now" }),
+    );
+    expect(reservation.ok).toBe(false);
+    if (reservation.ok) return;
+    expect(poolNotices()).toHaveLength(0);
+    await new FreeRunRefusedError(reservation.refusal, null).notifyOperator();
+    expect(poolNotices()).toHaveLength(1);
+  });
+
+  it("a new account's small pool is not the service's limit: no notice", async () => {
+    for (let i = 1; i <= 6; i += 1) workspace(`ws-fresh-${i}`, {}, [fresh(`fresh-${i}`)]);
+    for (let i = 1; i <= 6; i += 1) await due(`ws-fresh-${i}`, `f-${i}`);
+    expect(poolNotices()).toHaveLength(0);
   });
 });
 

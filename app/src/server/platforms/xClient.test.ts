@@ -1,7 +1,12 @@
 import type { MediaItem, SocialConnection, User } from "@prisma/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { flagRejectedTokenMock } = vi.hoisted(() => ({ flagRejectedTokenMock: vi.fn() }));
+const { flagRejectedTokenMock, notifyOperatorMock } = vi.hoisted(() => ({
+  flagRejectedTokenMock: vi.fn(),
+  notifyOperatorMock: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
+}));
+// R82-OP: the hourly alert also emails the operator (operatorNotice.test.ts covers the send).
+vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperator: notifyOperatorMock }));
 vi.mock("./connectionHealth", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./connectionHealth")>()),
   flagRejectedToken: flagRejectedTokenMock,
@@ -3332,6 +3337,7 @@ describe("xClient: X refusing the app's access (no plan, credits used up)", () =
     // A later hour than any earlier test's refusal, so this test starts clean.
     vi.setSystemTime(Date.parse("2032-03-01T12:00:00Z"));
     errorLog.mockClear();
+    notifyOperatorMock.mockClear();
     expect(await post()).toMatchObject({ code: "X_CREDITS_EXHAUSTED" });
     status = 403;
     expect(await post()).toMatchObject({ code: "X_APP_NOT_ENROLLED" });
@@ -3339,12 +3345,18 @@ describe("xClient: X refusing the app's access (no plan, credits used up)", () =
     await post();
     expect(alerts()).toHaveLength(1);
     expect(JSON.stringify(alerts()[0])).toContain("X_CREDITS_EXHAUSTED");
+    // R82-OP: the same hourly alert reaches the operator's inbox, codes only.
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    expect(notifyOperatorMock.mock.calls[0][0]).toBe("x-access");
+    expect(JSON.stringify(notifyOperatorMock.mock.calls[0])).toContain("X_CREDITS_EXHAUSTED");
+    expect(JSON.stringify(notifyOperatorMock.mock.calls[0])).not.toMatch(/consumer-secret|"t"/);
     expect(JSON.stringify(errorLog.mock.calls)).not.toMatch(/consumer-secret|"t"/);
 
     vi.setSystemTime(Date.parse("2032-03-01T13:00:01Z"));
     await post();
     expect(alerts()).toHaveLength(2);
     expect(JSON.stringify(alerts()[1])).toContain("X_APP_NOT_ENROLLED");
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(2);
 
     vi.useRealTimers();
     vi.unstubAllGlobals();

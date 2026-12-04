@@ -238,6 +238,33 @@ export function platformRefusedMessage(platform: Platform): string {
 }
 
 /**
+ * R82-OP: the platform refused the way Vibe Socials called it (a retired
+ * endpoint or API version), so neither the post nor the account is the cause.
+ */
+export function platformApiRefusedMessage(platform: Platform): string {
+  return `${platformLabel(platform)} isn't taking posts from Vibe Socials right now. This is on our side, not your account, and nothing was posted. Try again later.`;
+}
+
+/**
+ * R82-OP: the statuses that mean our call, not the post: 426 (LinkedIn's
+ * "upgrade required" for a retired API version) and 410 (Gone: a retired
+ * endpoint). A 404 is not guessed at: it is as often the customer's own
+ * resource (a deleted page or board). Reads the status field or the message's
+ * status line, as publishErrorMessage does.
+ */
+export function platformRefusedCall(error: { message?: unknown; status?: unknown }): boolean {
+  const status = errorHttpStatus(error);
+  return status === 426 || status === 410;
+}
+
+/** An error's HTTP status: its status field, else its message's "(status NNN)" line; null when neither. */
+export function errorHttpStatus(error: { message?: unknown; status?: unknown }): number | null {
+  if (typeof error.status === "number") return error.status;
+  const statusLine = HTTP_STATUS_LINE.exec(typeof error.message === "string" ? error.message.trim() : "");
+  return statusLine ? Number(statusLine[1]) : null;
+}
+
+/**
  * A single photo or video our storage did not give back (R19 publishing L2):
  * nothing reached the platform, so its rules are not the cause. The words of
  * the several-photos sentence ("Photo 2 of 3 couldn't be read from storage").
@@ -380,6 +407,8 @@ export function publishErrorMessage(
   // The code is fetchWithTimeout's FETCH_TIMEOUT_CODE, written out so this text
   // module does not load it; publishFailureText.test.ts keeps the two equal.
   if (code === "FETCH_TIMEOUT") return notAnsweredInTimeMessage(platform);
+  // R82-OP: a retired endpoint or API version is ours, not the post's rules.
+  if (platformRefusedCall(error)) return platformApiRefusedMessage(platform);
   if (status !== null && status >= 400) return platformRefusedMessage(platform);
   return notReachedMessage(platform);
 }

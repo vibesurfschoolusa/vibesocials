@@ -85,6 +85,7 @@ vi.mock("@/server/jobs/failPendingResults", async (importOriginal) => ({
 import {
   claimDueScheduledJobs,
   DUE_SCAN_BATCH,
+  giveUpLateScheduledJobs,
   MATERIALIZE_CHUNK_SIZE,
   MATERIALIZE_RETRY_DELAYS_MS,
   MAX_DISPATCH_BYTES,
@@ -220,6 +221,72 @@ describe("claimDueScheduledJobs", () => {
     await claimDueScheduledJobs(NOW, 5);
     expect(claimValues()).toContain(5);
     expect(claimValues()).not.toContain(DUE_SCAN_BATCH);
+  });
+});
+
+// R82-OP: when Inngest stops and later resumes, nothing bounded how late a
+// claim could be, so every overdue post would go out in one burst. A post later
+// than SEND_GIVE_UP_MS is not sent: it fails with gaveUpAt set, as the
+// requeue's give-up does, so notifyGivenUpPosts tells its owner and Send again
+// (a failed post with no results, within 7 days) still sends it.
+describe("a scheduled post later than SEND_GIVE_UP_MS is given up, not sent", () => {
+  const sqlOf = (call: number) =>
+    (queryRawMock.mock.calls[call] as [TemplateStringsArray])[0].join("$").replace(/\s+/g, " ");
+  const valuesOf = (call: number) => (queryRawMock.mock.calls[call] as unknown[]).slice(1);
+  const CUTOFF = new Date(NOW.getTime() - SEND_GIVE_UP_MS);
+
+  it("the claim takes a post 10 minutes late, and nothing later than the give-up time", async () => {
+    queryRawMock.mockResolvedValue([{ id: "ten-minutes-late" }]);
+
+    expect(await claimDueScheduledJobs(NOW)).toEqual(["ten-minutes-late"]);
+
+    expect(sqlOf(0)).toMatch(/"scheduledFor" <= \(\$::timestamptz AT TIME ZONE 'UTC'\) AND "scheduledFor" >= \(\$::timestamptz AT TIME ZONE 'UTC'\)/);
+    expect(valuesOf(0)).toContainEqual(CUTOFF);
+    // 10 minutes late is inside the window.
+    expect(new Date(NOW.getTime() - 10 * 60_000).getTime()).toBeGreaterThanOrEqual(CUTOFF.getTime());
+  });
+
+  it("fails each still-scheduled post older than the give-up time in one statement, with gaveUpAt, so its owner is told", async () => {
+    queryRawMock.mockResolvedValueOnce([{ id: "late-feed" }, { id: "late-story" }]);
+
+    const gaveUp = await giveUpLateScheduledJobs(NOW);
+
+    expect(gaveUp).toBe(2);
+    expect(queryRawMock).toHaveBeenCalledTimes(1);
+    const sql = sqlOf(0);
+    expect(sql).toContain(`SET "status" = 'failed'::"PostJobStatus"`);
+    expect(sql).toContain(`"gaveUpAt" = ($::timestamptz AT TIME ZONE 'UTC')`);
+    expect(sql).toContain(`WHERE "status" = 'scheduled'::"PostJobStatus"`);
+    expect(sql).toContain(`AND "scheduledFor" < ($::timestamptz AT TIME ZONE 'UTC')`);
+    expect(sql).toContain('AND NOT ("submittedForApprovalAt" IS NOT NULL AND "approvedAt" IS NULL)');
+    expect(sql).toContain("FOR UPDATE SKIP LOCKED");
+    // Re-checked on the row itself, so a post moved out of scheduled meanwhile is left alone.
+    expect(sql).toMatch(/\) AND "status" = 'scheduled'::"PostJobStatus" RETURNING "id"/);
+    expect(valuesOf(0)).toContainEqual(CUTOFF);
+    expect(valuesOf(0)).toContainEqual(NOW);
+    // A Feed and Story pair shares its time, so both halves go together, and
+    // both keep their media for Send again (F1 H2).
+    expect(stampMediaMock.mock.calls.map((call) => call[1])).toEqual(["late-feed", "late-story"]);
+    // Nothing is sent and no post in the future (a series' later posts) is named.
+    expect(prepareDeferredMock).not.toHaveBeenCalled();
+    expect(sql).not.toContain(">=");
+  });
+
+  it("does nothing when no post is that late", async () => {
+    queryRawMock.mockResolvedValueOnce([]);
+    expect(await giveUpLateScheduledJobs(NOW)).toBe(0);
+    expect(stampMediaMock).not.toHaveBeenCalled();
+  });
+
+  it("a post given up here is told once by notifyGivenUpPosts, the existing sentence's path", async () => {
+    const gaveUpAt = NOW;
+    queryRawMock.mockResolvedValueOnce([{ id: "late-feed", userId: "user-1", gaveUpAt }]);
+    const send = vi.fn().mockResolvedValue(undefined);
+
+    expect(await notifyGivenUpPosts({ send })).toBe(1);
+    expect(send).toHaveBeenCalledWith([
+      { id: `notify-unsent-late-feed-${gaveUpAt.getTime()}`, name: "notification.requested", data: { userId: "user-1", postJobId: "late-feed" } },
+    ]);
   });
 });
 

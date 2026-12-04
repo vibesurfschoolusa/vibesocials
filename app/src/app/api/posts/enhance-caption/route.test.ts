@@ -11,6 +11,13 @@ const { getWorkspaceContextMock, checkRateLimitMock, postJobFindManyMock, member
   memberFindManyMock: vi.fn(),
 }));
 
+// R82-OP: a provider refusal that is ours tells the operator (operatorNotice.test.ts covers the send).
+const notifyOperatorMock = vi.hoisted(() => vi.fn());
+vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
+  notifyOperator: notifyOperatorMock,
+  notifyOperatorAfterResponse: notifyOperatorMock,
+}));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 // aiGuards reads the AI counters before spending any (R6-security L3).
@@ -535,7 +542,7 @@ describe("POST /api/posts/enhance-caption - failures a person reads", () => {
   const ADAPT_FAILED = "Couldn't adapt the caption for LinkedIn. Try again.";
   const body = { caption: "Fresh bread today" };
   const providerError = () =>
-    new Response(JSON.stringify({ error: { message: "Incorrect API key provided: xai-k***" } }), { status: 401 });
+    new Response(JSON.stringify({ error: { message: "Incorrect API key provided: xai-k***" } }), { status: 500 });
 
   function logged(): string {
     return JSON.stringify(vi.mocked(console.error).mock.calls, (_key, value) =>
@@ -680,5 +687,70 @@ describe("POST /api/posts/enhance-caption: the page's workspace id", () => {
       code: "WORKSPACE_CHANGED",
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// R82-OP: when the AI provider refuses our key or our credits, the failure is
+// ours: the person reads that, and the operator is told. An ordinary transient
+// failure keeps today's sentence.
+describe("POST /api/posts/enhance-caption - the provider refuses us", () => {
+  const body = { caption: "Fresh bread today" };
+  const OURS = "AI captions aren't available right now. This is on our side. Write the caption yourself for now.";
+  const TODAY = "The AI could not improve the caption. Try again.";
+  const refused = (status: number, error: Record<string, unknown> = { message: "Incorrect API key provided: xai-k***" }) =>
+    new Response(JSON.stringify({ error }), { status });
+
+  beforeEach(() => {
+    notifyOperatorMock.mockReset();
+    notifyOperatorMock.mockResolvedValue(true);
+  });
+
+  it.each([
+    ["401, our key", 401, { message: "Incorrect API key provided" }],
+    ["402, our credits", 402, { message: "Insufficient credits" }],
+    ["403, our project or region", 403, { message: "Project does not have access", code: "unsupported_country_region_territory" }],
+    ["429 for the quota", 429, { message: "You exceeded your current quota", type: "insufficient_quota", code: "insufficient_quota" }],
+    ["429 for billing", 429, { message: "You exceeded your current quota, please check your plan and billing details." }],
+    ["xAI's 400 for an invalid key", 400, "Incorrect API key provided: xa***yz. You can obtain an API key from https://console.x.ai."],
+    ["xAI's 400 for used-up credits", 400, "Your team doesn't have any credits. Purchase more credits."],
+  ])("%s: the new sentence and a notice to the operator", async (_name, status, error) => {
+    fetchMock.mockResolvedValue(
+      typeof error === "string"
+        ? new Response(JSON.stringify({ code: "Client specified an invalid argument", error }), { status: status as number })
+        : refused(status as number, error as Record<string, unknown>),
+    );
+
+    const response = await post(body);
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: OURS });
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, , lines] = notifyOperatorMock.mock.calls[0] as [string, string, string[]];
+    expect(kind).toBe("ai-provider");
+    expect(lines.join(" ")).toContain(String(status));
+    expect(lines.join(" ")).not.toContain("Fresh bread");
+  });
+
+  it("a 429 rate limit that is not the quota: today's sentence, no notice", async () => {
+    fetchMock.mockResolvedValue(
+      refused(429, { message: "Rate limit reached for gpt-4o-mini on tokens per min (TPM): Limit 200000", type: "tokens", code: "rate_limit_exceeded" }),
+    );
+    await expect((await post(body)).json()).resolves.toEqual({ error: TODAY });
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("a 5xx and an ordinary 400: today's sentence, no notice", async () => {
+    fetchMock.mockResolvedValue(refused(503, { message: "The server is overloaded" }));
+    await expect((await post(body)).json()).resolves.toEqual({ error: TODAY });
+    fetchMock.mockResolvedValue(refused(400, { message: "Invalid image URL", code: "invalid_image_url" }));
+    await expect((await post(body)).json()).resolves.toEqual({ error: TODAY });
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("a timeout: today's timeout sentence, no notice", async () => {
+    fetchMock.mockRejectedValue(new DOMException("The operation timed out.", "TimeoutError"));
+    const response = await post(body);
+    expect((await response.json()).error).not.toBe(OURS);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
   });
 });

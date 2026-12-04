@@ -20,6 +20,8 @@ import {
   NOT_SENT_MESSAGE,
   platformDownMessage,
   renewalRefusedMessage,
+  platformApiRefusedMessage,
+  platformRefusedCall,
   platformRefusedMessage,
   publishErrorMessage,
   reconnectRequiredMessage,
@@ -648,5 +650,42 @@ describe("hasInternalDetail on long crafted text", () => {
     "Reconnect LinkedIn in Settings, then retry.",
   ])("still lets a plain sentence through: %s", (text) => {
     expect(hasInternalDetail(text)).toBe(false);
+  });
+});
+
+// R82-OP: a retired endpoint or API version (LinkedIn's 426, any 410) is the
+// way Vibe Socials called the platform, not the post or the account: it says
+// so, and the publish run tells the operator. A 404 is not guessed at.
+describe("the platform refused the way Vibe Socials called it", () => {
+  const coded = (message: string, code: string, status?: number) =>
+    Object.assign(new Error(message), { code, ...(status === undefined ? {} : { status }) });
+
+  it("a 426 reads the new sentence", () => {
+    const error = coded("LinkedIn post failed (status 426)", "LINKEDIN_POST_FAILED");
+    expect(publishErrorMessage("linkedin", error)).toBe(platformApiRefusedMessage("linkedin"));
+    expect(platformApiRefusedMessage("linkedin")).toBe(
+      "LinkedIn isn't taking posts from Vibe Socials right now. This is on our side, not your account, and nothing was posted. Try again later.",
+    );
+    expect(platformRefusedCall(error)).toBe(true);
+  });
+
+  it("a 410 reads it too, from the status field", () => {
+    const error = coded("", "PINTEREST_PIN_FAILED", 410);
+    expect(publishErrorMessage("pinterest", error)).toBe(platformApiRefusedMessage("pinterest"));
+    expect(platformRefusedCall(error)).toBe(true);
+  });
+
+  it("a 400 keeps today's rules sentence, and a 404 is not guessed at", () => {
+    const bad = coded("LinkedIn post failed (status 400)", "LINKEDIN_POST_FAILED");
+    expect(publishErrorMessage("linkedin", bad)).toBe(platformRefusedMessage("linkedin"));
+    expect(platformRefusedCall(bad)).toBe(false);
+    const missing = coded("LinkedIn post failed (status 404)", "LINKEDIN_POST_FAILED");
+    expect(publishErrorMessage("linkedin", missing)).toBe(platformRefusedMessage("linkedin"));
+    expect(platformRefusedCall(missing)).toBe(false);
+  });
+
+  it("a sentence a client wrote for the user is kept", () => {
+    const written = coded("The Pinterest board this connection posts to no longer exists. Reconnect Pinterest in Settings and choose a board.", "PINTEREST_BOARD_GONE", 410);
+    expect(publishErrorMessage("pinterest", written)).toBe(written.message);
   });
 });

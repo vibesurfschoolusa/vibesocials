@@ -141,6 +141,12 @@ vi.mock("@/server/jobs/uploadState", async (importOriginal) => {
   return { ...actual, createUploadStateStore: uploadStateMocks.createStore };
 });
 vi.mock("@vercel/blob", () => ({ del: vi.fn() }));
+// R82-OP: a refusal of the way we call a platform tells the operator (operatorNotice.test.ts covers the send).
+const notifyOperatorMock = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
+  notifyOperator: notifyOperatorMock,
+}));
 // The hourly workspace heal has its own suite (resultWorkspaceHeal.test.ts); the
 // sweep tests only need to see when it runs and how its failure is handled.
 vi.mock("@/server/jobs/resultWorkspaceHeal", () => ({
@@ -3488,6 +3494,42 @@ describe("chunked uploads - continuation steps (jobs)", () => {
       });
       const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
       expect(logged).toContain("Plain failure (status 400)");
+    });
+
+    // R82-OP: a retired endpoint or API version (426, 410) is ours: the
+    // customer reads that, and the operator is told with the platform and code.
+    it("a 426 writes the on-our-side sentence and tells the operator; a 400 does not", async () => {
+      notifyOperatorMock.mockClear();
+      platformCalls({
+        x: () => {
+          throw Object.assign(new Error("Plain failure (status 426)"), { code: "X_TWEET_FAILED" });
+        },
+      });
+
+      await publishRun(["x"]);
+
+      expect(failedWrites()[0]).toMatchObject({
+        errorCode: "X_TWEET_FAILED",
+        errorMessage: "X isn't taking posts from Vibe Socials right now. This is on our side, not your account, and nothing was posted. Try again later.",
+      });
+      expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+      const [kind, , lines] = notifyOperatorMock.mock.calls[0] as unknown as [string, string, string[]];
+      expect(kind).toBe("platform-api");
+      expect(lines.join(" ")).toContain("X_TWEET_FAILED");
+      expect(lines.join(" ")).toContain("426");
+    });
+
+    it("a 400 tells nobody", async () => {
+      notifyOperatorMock.mockClear();
+      platformCalls({
+        x: () => {
+          throw Object.assign(new Error("Plain failure (status 400)"), { code: "X_TWEET_FAILED" });
+        },
+      });
+
+      await publishRun(["x"]);
+
+      expect(notifyOperatorMock).not.toHaveBeenCalled();
     });
 
     it("never stores a database error's text", async () => {
