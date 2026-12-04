@@ -401,7 +401,9 @@ function WatchReviewsAt({
                 checked={ticked.has(location.resourceName)}
                 onChange={() => toggle(location.resourceName)}
               />
-              {[location.title || location.resourceName, location.address].filter(Boolean).join(" · ")}
+              <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">
+                {[location.title || location.resourceName, location.address].filter(Boolean).join(" · ")}
+              </span>
             </label>
           ))}
           <div>

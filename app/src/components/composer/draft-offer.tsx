@@ -25,7 +25,7 @@ export function DraftOffer({
   return (
     <Alert variant="info">
       <div className="flex flex-col items-start gap-2">
-        <p className="break-words">{text}</p>
+        <p className="max-w-full [overflow-wrap:anywhere]">{text}</p>
         {onRestore && onDiscard ? (
           <div className="flex gap-2">
             <Button type="button" variant="primary" size="sm" onClick={onRestore}>

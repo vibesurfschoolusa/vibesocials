@@ -15,7 +15,7 @@ import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import { contactUsHref } from "@/lib/contactUs";
 import { newestAnswer, subscribeWorkspaceChange } from "@/lib/workspaceChangeEvent";
 import { Button } from "@/components/ui/button";
-import { confirmFailureText } from "@/components/ui/dialog";
+import { confirmFailureText, keepAtLeftEdge } from "@/components/ui/dialog";
 import { CharacterCount, refuseOverLimit } from "@/components/ui/character-count";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -425,8 +425,11 @@ export function AccountMenu() {
               id={panelId}
               role="group"
               aria-label="Account"
+              // R79: it holds the New workspace field, beside which an extension (Grammarly) adds
+              // its own elements; like a dialog, it never scrolls sideways.
+              onScroll={keepAtLeftEdge}
               // R77-U: never taller than the window (bar h-16 plus a gap); the list below scrolls first.
-              className="absolute right-0 z-50 mt-2 max-h-[calc(100dvh_-_5rem)] w-72 overflow-y-auto overscroll-contain rounded-[calc(var(--radius)+0.125rem)] border border-border bg-card p-1.5 text-card-foreground shadow-lg"
+              className="absolute right-0 z-50 mt-2 max-h-[calc(100dvh_-_5rem)] w-72 overflow-x-hidden overflow-y-auto overscroll-contain rounded-[calc(var(--radius)+0.125rem)] border border-border bg-card p-1.5 text-card-foreground shadow-lg"
             >
               <div className="px-2 py-2">
                 <p className="text-xs text-muted-foreground">Signed in as</p>

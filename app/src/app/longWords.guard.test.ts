@@ -76,3 +76,29 @@ describe("flex children that hold a long word may shrink", () => {
     expect(source.slice(box, at)).not.toContain("</div>");
   });
 });
+
+// R79: break-word only helps a box whose width is already set. A box that takes
+// its width from its content (a child of an items-start or items-center column,
+// or a flex child with no min-w-0) is still as wide as its longest word. Each
+// such place a review found carries the stronger rule itself.
+const SELF_SIZED: [file: string, anchor: string][] = [
+  ["../components/composer/draft-offer.tsx", "{text}</p>"],
+  ["./join/[token]/join-view.tsx", "You&apos;re already in {workspaceName}"],
+  ["./join/[token]/join-view.tsx", "Join {preview.workspaceName}?"],
+  ["./reviews/print-card/print-card.tsx", "{businessName}</h1>"],
+  ["./c/[token]/page.tsx", "{connection.ended"],
+  ["./settings/page.tsx", "<p>{oauthResult.message}</p>"],
+  ["../components/google-business-location-form.tsx", "{[location.title || location.resourceName, location.address]"],
+];
+
+describe("a box sized by its content still breaks a long word", () => {
+  it.each(SELF_SIZED)("%s: %s", (file, anchor) => {
+    const source = read(file);
+    const at = source.indexOf(anchor);
+    expect(at, anchor).toBeGreaterThan(-1);
+    // The nearest opening tag at or before the text (the text's own element, or its wrapper).
+    const before = source.slice(0, at + anchor.length);
+    const tags = [...before.matchAll(/<[a-zA-Z][^<>]*className="[^"]*"/g)].slice(-2).map((m) => m[0]);
+    expect(tags.some((tag) => tag.includes("[overflow-wrap:anywhere]")), tags.join(" | ")).toBe(true);
+  });
+});

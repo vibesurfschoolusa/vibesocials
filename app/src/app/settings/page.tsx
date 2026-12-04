@@ -324,7 +324,7 @@ export default async function SettingsPage({
       {oauthResult ? (
         <Alert variant={oauthResult.variant} className="mb-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0 max-w-full [overflow-wrap:anywhere]">
               <p>{oauthResult.message}</p>
               {oauthResult.variant === "danger" && oauthResult.platform && oauthResult.helpLink !== false ? (
                 <Link

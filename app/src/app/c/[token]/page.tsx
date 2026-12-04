@@ -295,7 +295,7 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
                   // R6 M1: it still works but can't be renewed and ends soon;
                   // the sign-in replaces it in place (server/connectLink/link.ts).
                   <div className="flex flex-wrap items-center justify-end gap-3">
-                    <span className="text-right text-sm text-muted-foreground">
+                    <span className="min-w-0 max-w-full [overflow-wrap:anywhere] text-right text-sm text-muted-foreground">
                       {connection.ended
                         ? `${name ? `${name}. ` : ""}It stopped working: press Reconnect.`
                         : // R8-pages L5: just reconnected with the same end date; the warning says what to do.

@@ -37,7 +37,7 @@ export function PrintCard({ businessName, url }: { businessName: string; url: st
     <div className="mx-auto max-w-xl px-4 py-8">
       <style>{PRINT_CSS}</style>
       <div className="review-print-card flex flex-col items-center gap-6 rounded-[var(--radius)] border border-border bg-white p-10 text-center text-black">
-        <h1 className="text-3xl font-bold">{businessName}</h1>
+        <h1 className="max-w-full [overflow-wrap:anywhere] text-3xl font-bold">{businessName}</h1>
         <p className="text-xl">Scan to review us on Google</p>
         <div
           className="w-full max-w-sm"

@@ -186,7 +186,7 @@ export function JoinAlreadyMember({ workspaceId, workspaceName }: { workspaceId:
   return (
     <div className="mx-auto max-w-md px-4 py-16">
       <Card className="flex flex-col items-center gap-3 p-6 text-center">
-        <h1 className="text-lg font-semibold text-foreground">You&apos;re already in {workspaceName}</h1>
+        <h1 className="max-w-full [overflow-wrap:anywhere] text-lg font-semibold text-foreground">You&apos;re already in {workspaceName}</h1>
         <p className="text-sm text-muted-foreground">You&apos;re already a member of this workspace.</p>
         <a href={workspaceLink(workspaceId, "/", null)} className={buttonVariants({ variant: "primary", className: "mt-2" })}>
           Go to dashboard
@@ -349,7 +349,7 @@ export function JoinView({ token, requiresApproval = false }: { token: string; r
     return (
       <div className="mx-auto max-w-md px-4 py-16">
         <Card className="flex flex-col items-center gap-3 p-6 text-center">
-          <h1 className="text-lg font-semibold text-foreground">
+          <h1 className="max-w-full [overflow-wrap:anywhere] text-lg font-semibold text-foreground">
             Join {preview.workspaceName}?
           </h1>
           <p className="text-sm text-muted-foreground">{joinPromise(requiresApproval)}</p>
