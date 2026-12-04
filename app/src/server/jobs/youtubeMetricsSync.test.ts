@@ -639,7 +639,7 @@ describe("refreshYouTubeChannelTitles", () => {
   }
   function serve(list: Row[]) {
     rows = list;
-    connectionFindManyMock.mockImplementation(async () => rows);
+    connectionFindManyMock.mockImplementation(async () => rows.map((r) => ({ ...r })));
     findUniqueMock.mockImplementation(async ({ where }: { where: { workspaceId_platform?: { workspaceId: string }; id?: string } }) => {
       const row = rows.find((r) => r.workspaceId === where.workspaceId_platform?.workspaceId || r.id === where.id);
       return row
@@ -649,11 +649,12 @@ describe("refreshYouTubeChannelTitles", () => {
             platform: "youtube",
             accessToken: `token-${row.workspaceId}`,
             refreshToken: "r",
-            expiresAt: FUTURE,
+            expiresAt: tokenExpired ? new Date(NOW_R.getTime() - 60_000) : FUTURE,
           }
         : null;
     });
   }
+  let tokenExpired = false;
   const channel = (ws: string, title: string) =>
     new Response(JSON.stringify({ items: [{ id: `UC-${ws}`, snippet: { title } }] }), { status: 200 });
   /** Answers each call with its own channel, read from the Bearer token. */
@@ -788,7 +789,7 @@ describe("refreshYouTubeChannelTitles", () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(connectionUpdateManyMock).toHaveBeenCalledWith({
-      where: { id: "conn-a", platform: "youtube", needsReconnect: true, updatedAt: UPDATED_AT },
+      where: { id: "conn-a", platform: "youtube", updatedAt: UPDATED_AT },
       data: { accountIdentifier: "YouTube channel", metadata: { channelId: "UC-a", channelTitle: "YouTube channel" } },
     });
     expect(result).toMatchObject({ cleared: 1, unitsUsed: 0 });
@@ -868,6 +869,168 @@ describe("refreshYouTubeChannelTitles", () => {
       metadata: { channelId: "UC-a", channelTitle: "Kim's Surf Channel", channelTitleReadAt: NOW_R.toISOString() },
     });
     expect(result).toMatchObject({ updated: 1, cleared: 0 });
+  });
+
+  // R86: every write is made against the row as it is just before the write. The
+  // fake database below honours the updatedAt guard and bumps updatedAt on every
+  // write, and the token refresh writes the row, as the real ones do.
+  describe("R86: writes after a token refresh, a Reconnect or a Disconnect during the step", () => {
+    const bump = (row: Row) => ({ ...row, updatedAt: new Date(row.updatedAt.getTime() + 1000) });
+    beforeEach(() => {
+      tokenExpired = true;
+      connectionUpdateManyMock.mockImplementation(
+        async ({ where, data }: { where: { id: string; updatedAt?: Date; needsReconnect?: boolean }; data: Partial<Row> }) => {
+          const row = rows.find((r) => r.id === where.id);
+          if (!row) return { count: 0 };
+          if (where.updatedAt && row.updatedAt.getTime() !== where.updatedAt.getTime()) return { count: 0 };
+          if (where.needsReconnect !== undefined && row.needsReconnect !== where.needsReconnect) return { count: 0 };
+          rows = rows.map((r) => (r.id === where.id ? bump({ ...r, ...data }) : r));
+          return { count: 1 };
+        },
+      );
+      // The refresh writes the new token to the row (googleTokens.ts), which moves updatedAt.
+      refreshGoogleTokenMock.mockImplementation(async (current: { id: string; workspaceId: string }) => {
+        rows = rows.map((r) => (r.id === current.id ? bump(r) : r));
+        return { ...current, accessToken: `token-${current.workspaceId}`, expiresAt: FUTURE };
+      });
+    });
+    afterEach(() => {
+      tokenExpired = false;
+    });
+    const titleOf = (id: string) => rows.find((r) => r.id === id);
+
+    it("the token is refreshed and the read fails: a title unread 31 days is cleared", async () => {
+      serve([connection("a", "Kim's Surf Channel", { readAt: daysAgo(31) })]);
+      fetchMock.mockResolvedValue(new Response(JSON.stringify({ items: [] }), { status: 200 }));
+
+      const result = await refresh(10);
+
+      expect(refreshGoogleTokenMock).toHaveBeenCalledTimes(1);
+      expect(titleOf("conn-a")).toMatchObject({
+        accountIdentifier: "YouTube channel",
+        metadata: { channelId: "UC-a", channelTitle: "YouTube channel" },
+      });
+      expect(result).toMatchObject({ failed: 1, cleared: 1 });
+    });
+
+    it("the token is refreshed and YouTube refuses the read (403): a title unread 31 days is cleared", async () => {
+      serve([connection("a", "Kim's Surf Channel", { readAt: daysAgo(31) })]);
+      fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: { errors: [{ reason: "forbidden" }] } }), { status: 403 }));
+
+      const result = await refresh(10);
+
+      expect(titleOf("conn-a")?.accountIdentifier).toBe("YouTube channel");
+      expect(result).toMatchObject({ cleared: 1 });
+    });
+
+    it("the token is refreshed and the read succeeds: the new title is written", async () => {
+      serve([connection("a", "Old name", { readAt: daysAgo(31) })]);
+      fetchMock.mockResolvedValue(channel("a", "New name"));
+
+      const result = await refresh(10);
+
+      expect(titleOf("conn-a")).toMatchObject({
+        accountIdentifier: "New name",
+        metadata: { channelId: "UC-a", channelTitle: "New name", channelTitleReadAt: NOW_R.toISOString() },
+      });
+      expect(result).toMatchObject({ updated: 1, cleared: 0 });
+    });
+
+    const reconnectDuringRead = (answer: Response) =>
+      fetchMock.mockImplementation(async () => {
+        const readAtReconnect = new Date(NOW_R.getTime() + 1000).toISOString();
+        rows = rows.map((r) =>
+          r.id === "conn-a"
+            ? bump({
+                ...r,
+                accountIdentifier: "Reconnected",
+                metadata: { channelId: "UC-a", channelTitle: "Reconnected", channelTitleReadAt: readAtReconnect },
+              })
+            : r,
+        );
+        return answer;
+      });
+
+    it("a Reconnect landing between the read and the write keeps its title when the read succeeds", async () => {
+      serve([connection("a", "Old name", { readAt: daysAgo(31) })]);
+      reconnectDuringRead(channel("a", "Older answer"));
+
+      await refresh(10);
+
+      expect(titleOf("conn-a")).toMatchObject({ accountIdentifier: "Reconnected", metadata: { channelTitle: "Reconnected" } });
+    });
+
+    it("a Reconnect landing between the read and the write keeps its title when the read fails", async () => {
+      serve([connection("a", "Old name", { readAt: daysAgo(31) })]);
+      reconnectDuringRead(new Response("{}", { status: 500 }));
+
+      const result = await refresh(10);
+
+      expect(titleOf("conn-a")).toMatchObject({ accountIdentifier: "Reconnected", metadata: { channelTitle: "Reconnected" } });
+      expect(result).toMatchObject({ cleared: 0 });
+    });
+
+    it("a Disconnect landing during the read recreates nothing", async () => {
+      serve([connection("a", "Old name", { readAt: daysAgo(31) })]);
+      fetchMock.mockImplementation(async () => {
+        rows = [];
+        return channel("a", "New name");
+      });
+
+      const result = await refresh(10);
+
+      expect(rows).toEqual([]);
+      expect(result).toMatchObject({ updated: 0, cleared: 0 });
+    });
+
+    it("a read that succeeded but whose write lost the guard 3 times is not cleared, though its read time is 31 days old", async () => {
+      serve([connection("a", "Kim's Surf Channel", { readAt: daysAgo(31) })]);
+      fetchMock.mockResolvedValue(channel("a", "Kim's Surf Channel"));
+      const realWrite = connectionUpdateManyMock.getMockImplementation()!;
+      let lost = 0;
+      connectionUpdateManyMock.mockImplementation(async (args: Parameters<typeof realWrite>[0]) => {
+        // Every title write loses to a token write; any other write goes through.
+        if (args.data.accountIdentifier !== "YouTube channel") {
+          lost += 1;
+          rows = rows.map((r) => (r.id === args.where.id ? bump(r) : r));
+          return { count: 0 };
+        }
+        return realWrite(args);
+      });
+
+      const result = await refresh(10);
+
+      expect(lost).toBe(3);
+      expect(titleOf("conn-a")?.accountIdentifier).toBe("Kim's Surf Channel");
+      expect(result).toMatchObject({ updated: 0, cleared: 0 });
+    });
+
+    it("the token is refreshed and the read fails: a title unread 29 days is kept", async () => {
+      serve([connection("a", "Kim", { readAt: daysAgo(29) })]);
+      fetchMock.mockResolvedValue(new Response("{}", { status: 500 }));
+
+      const result = await refresh(10);
+
+      expect(titleOf("conn-a")?.accountIdentifier).toBe("Kim");
+      expect(result).toMatchObject({ cleared: 0 });
+    });
+
+    it("a token written between the clearing's read and its write is kept, and the clearing still happens", async () => {
+      serve([connection("a", "Kim", { readAt: daysAgo(31) })]);
+      tokenExpired = false;
+      let writes = 0;
+      const realWrite = connectionUpdateManyMock.getMockImplementation()!;
+      connectionUpdateManyMock.mockImplementation(async (args: Parameters<typeof realWrite>[0]) => {
+        // The first attempt loses a race with a token write; the next one sees the new row.
+        if (writes++ === 0) rows = rows.map((r) => (r.id === "conn-a" ? bump({ ...r, accessTokenWritten: true } as Row) : r));
+        return realWrite(args);
+      });
+
+      const result = await refresh(0);
+
+      expect(titleOf("conn-a")).toMatchObject({ accountIdentifier: "YouTube channel", accessTokenWritten: true });
+      expect(result).toMatchObject({ cleared: 1 });
+    });
   });
 
   it("clears an old flagged title even when no units are left", async () => {
