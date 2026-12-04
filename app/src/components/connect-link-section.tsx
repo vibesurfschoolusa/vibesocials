@@ -132,9 +132,8 @@ const STILL_REVIEWING: readonly Platform[] = ["linkedin", "tiktok"];
  * Pinterest is named only while the link offers it and it runs in test mode.
  */
 export function clientLinkReviewNote(available: readonly Platform[], pinterestTestMode: boolean): string {
-  const names = [...STILL_REVIEWING, ...(pinterestTestMode && available.includes("pinterest") ? (["pinterest"] as const) : [])].map(
-    (platform) => PLATFORM_LABELS[platform],
-  );
+  const pinterestToo: readonly Platform[] = pinterestTestMode && available.includes("pinterest") ? ["pinterest"] : [];
+  const names = STILL_REVIEWING.concat(pinterestToo).map((platform) => PLATFORM_LABELS[platform]);
   const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `Anyone can connect Facebook and Instagram. ${list} are still reviewing this app, so they may refuse your client until they approve it.`;
 }
