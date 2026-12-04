@@ -2252,3 +2252,16 @@ describe("composerPageView with the size and mode rule", () => {
     expect(reasonOf(view({ mimeType: "video/webm", sizeBytes: 400 * MiB }), "instagram")).toBe("MP4 or MOV only");
   });
 });
+
+// R82-T item 1: the daily limits count UTC days, so a refused series keeps the
+// server's sentence, which names the full day in UTC; a local date can be the
+// day before or after the one holding the posts.
+describe("a series refused by the daily limit", () => {
+  const raw = readFileSync(new URL("./create-post-form.tsx", import.meta.url), "utf8");
+
+  it("shows the server's sentence, with the UTC day, not a local date", () => {
+    const refused = raw.slice(raw.indexOf("if (!outcome.resetForm) {"), raw.indexOf("setUploadLoading(false);", raw.indexOf("if (!outcome.resetForm) {")));
+    expect(refused).toContain("toast.error(withUtcDaySpan(outcome.toast, data, sentAt));");
+    expect(refused).not.toMatch(/toLocaleDateString|repeatRefusalText/);
+  });
+});

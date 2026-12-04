@@ -162,10 +162,10 @@ import {
   REPEAT_MIN_COUNT,
   REPEAT_STORY_MESSAGE,
   REPEAT_X_NOTE,
-  repeatRefusalText,
   repeatSchedule,
   type RepeatInterval,
 } from "@/lib/repeatSchedule";
+import { withUtcDaySpan } from "@/lib/utcDaySpan";
 import { nextFreeSlots } from "@/lib/postingSlots";
 import { readScheduledTimes, type ScheduledTimes } from "@/lib/scheduledTimesRead";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
@@ -3030,19 +3030,13 @@ function CreatePostFormInner({
 
       // Nothing was created: keep the form so the user can fix and resend.
       if (!outcome.resetForm) {
-        // A refused series names the date in the viewer's own zone.
-        const localRefusal =
-          "repeatAt" in repeatFields
-            ? repeatRefusalText(data, (date) =>
-                date.toLocaleDateString(undefined, {
-                  weekday: "long",
-                  day: "numeric",
-                  month: "long",
-                  year: "numeric",
-                }),
-              )
-            : null;
-        toast.error(localRefusal ?? outcome.toast);
+        // A refused series keeps the server's sentence: the limits count UTC
+        // days, so it names the full day in UTC. R82-T: a daily limit's refusal
+        // adds what that UTC day covers in this browser's time, from the time
+        // sent (a series' refused one is the answer's `date`).
+        const seriesDate = (data as { date?: unknown } | null)?.date;
+        const sentAt = typeof seriesDate === "string" ? seriesDate : deferred.scheduledFor;
+        toast.error(withUtcDaySpan(outcome.toast, data, sentAt));
         // 2026-11-01 audit (M3): the workspace was switched in another tab, so
         // pressing Post again can only 409 again until the page is reloaded.
         // A toast fades; pin the server's message in the form's error banner.

@@ -12,6 +12,7 @@ import { cn } from "@/lib/cn";
 import { platformLabel } from "@/lib/platforms";
 import { labelName } from "@/lib/queueLabelName";
 import { editOutcome, postActionRefusal, sendActionRequest, type JobPatch } from "@/lib/queueActions";
+import { withUtcDaySpan } from "@/lib/utcDaySpan";
 import {
   buildCalendarMonth,
   groupJobsByDay,
@@ -185,7 +186,8 @@ export function QueueCalendar({
       if (!response.ok) {
         const data = (await response.json().catch(() => null)) as unknown;
         const refusal = postActionRefusal(response.status, data, "Couldn't reschedule this post.");
-        toast.error(refusal.text);
+        // R82-T: a daily limit's UTC day, in this browser's time, from the time sent.
+        toast.error(withUtcDaySpan(refusal.text, data, nextIso));
         // R30 publishing L1, R31: the chip is stale (it started publishing, went out, is now a
         // draft, or is gone): re-sync, unless the page is for another workspace.
         if (refusal.reload) onReload();

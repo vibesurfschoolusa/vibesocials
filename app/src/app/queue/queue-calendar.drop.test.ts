@@ -134,3 +134,29 @@ describe("Queue calendar: a drop too soon says the shared sentence", () => {
     expect(alerts()).toEqual([]);
   });
 });
+
+// R82-T round 2: a move refused by a daily limit (a UTC day) says what that
+// day covers in this browser's time; any other refusal is the route's sentence alone.
+describe("Queue calendar: a move refused by the daily limit", () => {
+  const LIMIT = "That day (UTC) already has 15 posts, which is this workspace's daily limit. Pick another day.";
+  const refuse = (code: string) =>
+    fetchMock.mockImplementation(async () =>
+      new Response(JSON.stringify({ error: LIMIT, code }), { status: 429, headers: { "Content-Type": "application/json" } }),
+    );
+
+  it("the limit code: the route's sentence, then the UTC day in local time", async () => {
+    refuse("WORKSPACE_DAILY_POST_LIMIT");
+    await dragOnto(job(new Date(2026, 10, 21, 15, 0)), new Date(2026, 10, 23, 15, 0));
+    const shown = alerts().join(" ");
+    expect(shown).toContain(LIMIT);
+    expect(shown).toContain("That UTC day, ");
+    expect(shown).toContain(" your time.");
+  });
+
+  it("another code: the route's sentence alone", async () => {
+    refuse("SOMETHING_ELSE");
+    await dragOnto(job(new Date(2026, 10, 21, 15, 0)), new Date(2026, 10, 23, 15, 0));
+    expect(alerts().join(" ")).toContain(LIMIT);
+    expect(alerts().join(" ")).not.toContain("That UTC day");
+  });
+});

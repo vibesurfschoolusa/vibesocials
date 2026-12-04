@@ -76,7 +76,7 @@ export function UsageSection({ usage, timeZone = null }: { usage: WorkspaceUsage
     },
     ...personal,
     ...still,
-    { key: "xPostsPerMonth", kind: "xPostsPerMonth", label: "X posts this month", meter: usage.xPostsThisMonth, format: plain },
+    { key: "xPostsPerMonth", kind: "xPostsPerMonth", label: "X posts this month (UTC)", meter: usage.xPostsThisMonth, format: plain },
     {
       key: "youtubeUploadsPerDay",
       kind: "youtubeUploadsPerDay",

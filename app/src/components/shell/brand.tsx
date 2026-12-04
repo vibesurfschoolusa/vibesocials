@@ -9,9 +9,12 @@ import { cn } from "@/lib/cn";
  */
 export function Brand({
   className,
+  wordmarkClassName,
   onNavigate,
 }: {
   className?: string;
+  /** The words' own classes: the phone top bar shows only the mark. */
+  wordmarkClassName?: string;
   onNavigate?: () => void;
 }) {
   return (
@@ -24,7 +27,7 @@ export function Brand({
       )}
     >
       <BrandMark className="rounded-lg shadow-sm" />
-      <span className="text-base font-semibold tracking-tight text-foreground">
+      <span className={cn("whitespace-nowrap text-base font-semibold tracking-tight text-foreground", wordmarkClassName)}>
         Vibe Socials
       </span>
     </Link>

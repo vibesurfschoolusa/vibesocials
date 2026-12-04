@@ -15,15 +15,15 @@ const holder = { name: "Sam", coOwned: true, isViewer: false };
 
 const original = {
   wsNow: "This workspace has reached its limit of 20 posts for today. Schedule this post for another day, or try again in 9 hours.",
-  wsSched: "That day already has 20 posts, which is this workspace's daily limit. Pick another day.",
+  wsSched: "That day (UTC) already has 20 posts, which is this workspace's daily limit. Pick another day.",
   ownNow: "This workspace's owner has reached the limit of 15 posts a day across all the workspaces they own, and retries count toward it. Schedule this post for another day, or try again in 9 hours.",
-  ownSched: "That day already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). Pick another day.",
+  ownSched: "That day (UTC) already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). Pick another day.",
   ownNamedNow: "Sam, an owner of this workspace, has reached the limit of 15 posts a day across all the workspaces they own, and retries count toward it. Schedule this post for another day, or try again in 9 hours.",
-  ownNamedSched: "Sam, an owner of this workspace, already has 15 posts that day across the workspaces they own, which is the daily limit for one person (retries count toward it). Pick another day.",
+  ownNamedSched: "Sam, an owner of this workspace, already has 15 posts that day (UTC) across the workspaces they own, which is the daily limit for one person (retries count toward it). Pick another day.",
   svcNow: "Vibe Socials has reached its daily limit of posts for the whole service. Schedule this post for another day, or try again in 9 hours.",
-  svcSched: "That day is full: Vibe Socials has reached its daily limit of posts for the whole service. Pick another day.",
+  svcSched: "That day (UTC) is full: Vibe Socials has reached its daily limit of posts for the whole service. Pick another day.",
   poolNow: "Vibe Socials has reached today's limit of 5 posts shared by accounts made today (UTC) or with an unconfirmed email address. Schedule this post for another day, or try again in 9 hours. It stops applying from the day after the account was made (00:00 UTC), once the owner's email address is confirmed.",
-  poolSched: "That day is full: Vibe Socials has reached the limit of 5 posts a day shared by accounts made today (UTC) or with an unconfirmed email address. Pick another day. It stops applying from the day after the account was made (00:00 UTC), once the owner's email address is confirmed.",
+  poolSched: "That day (UTC) is full: Vibe Socials has reached the limit of 5 posts a day shared by accounts made today (UTC) or with an unconfirmed email address. Pick another day. It stops applying from the day after the account was made (00:00 UTC), once the owner's email address is confirmed.",
 };
 
 describe("the limit sentences other callers read are unchanged", () => {
@@ -79,21 +79,21 @@ const freeOwner = (day: string) =>
   `If this workspace's owner has another post still scheduled for ${day}, they can cancel or move it to make room.`;
 
 const WS_NOW = "This workspace has reached its limit of 20 posts for today.";
-const WS_DAY = "That day already has 20 posts, which is this workspace's daily limit.";
+const WS_DAY = "That day (UTC) already has 20 posts, which is this workspace's daily limit.";
 const OWN_NOW =
   "This workspace's owner has reached the limit of 15 posts a day across all the workspaces they own, and retries count toward it.";
 const OWN_DAY =
-  "That day already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it).";
+  "That day (UTC) already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it).";
 const SAM_NOW =
   "Sam, an owner of this workspace, has reached the limit of 15 posts a day across all the workspaces they own, and retries count toward it.";
 const SAM_DAY =
-  "Sam, an owner of this workspace, already has 15 posts that day across the workspaces they own, which is the daily limit for one person (retries count toward it).";
+  "Sam, an owner of this workspace, already has 15 posts that day (UTC) across the workspaces they own, which is the daily limit for one person (retries count toward it).";
 const SVC_NOW = "Vibe Socials has reached its daily limit of posts for the whole service.";
-const SVC_DAY = "That day is full: Vibe Socials has reached its daily limit of posts for the whole service.";
+const SVC_DAY = "That day (UTC) is full: Vibe Socials has reached its daily limit of posts for the whole service.";
 const POOLX_NOW =
   "Vibe Socials has reached today's limit of 5 posts shared by accounts made today (UTC) or with an unconfirmed email address.";
 const POOLX_DAY =
-  "That day is full: Vibe Socials has reached the limit of 5 posts a day shared by accounts made today (UTC) or with an unconfirmed email address.";
+  "That day (UTC) is full: Vibe Socials has reached the limit of 5 posts a day shared by accounts made today (UTC) or with an unconfirmed email address.";
 
 /** Every approval sentence, by limit and case: `now` (publish now), `today` (a slot later today), `future` (another day). */
 const approval = {

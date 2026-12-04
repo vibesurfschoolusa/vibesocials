@@ -148,3 +148,13 @@ describe("the picker's checkboxes", () => {
     expect(source).toContain("aria-label={`Choose ${pickerItemName(item, index + 1)}`}");
   });
 });
+
+// R82-T item 4: 60 tiles of original uploads; each is fetched only near the screen.
+describe("the picker's photo tiles load lazily", () => {
+  const source = readFileSync(new URL("./media-picker-dialog.tsx", import.meta.url), "utf8").replace(/\s+/g, " ");
+
+  it("each img is lazy and decoded off the main thread, inside its square box", () => {
+    expect(source).toContain('<span className="relative block aspect-square w-full bg-muted">');
+    expect(source).toMatch(/<img src=\{item\.storageLocation\} alt="" loading="lazy" decoding="async" /);
+  });
+});

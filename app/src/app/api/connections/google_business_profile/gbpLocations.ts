@@ -229,7 +229,10 @@ export async function listGbpLocationsWithToken(
     if (deadline !== undefined && now() > deadline) return Promise.reject(listingDeadlineError());
     return googleGet(url, used.accessToken);
   };
-  const listing = await readGbpLocations({ where, get, used: () => used, rethrow: isListingDeadline });
+  // R82-T: 3 accounts' location lists at once. Safe here: `get` holds one token
+  // and never renews it; the route renews (withGoogleTokenRetry) only once
+  // this listing has returned, with no list still in flight.
+  const listing = await readGbpLocations({ where, get, used: () => used, rethrow: isListingDeadline, concurrency: 3 });
   if (!listing.ok && isExpiredTokenFailure(listing.failure)) throw listing.failure;
   return listing;
 }

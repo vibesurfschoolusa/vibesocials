@@ -23,11 +23,19 @@ describe("mediaCountBadge", () => {
 describe("MediaThumb", () => {
   it("renders exactly as before without a count or with a count of 1", () => {
     const plain = render();
-    // React 19's static markup puts a preload <link> before an <img>.
-    expect(plain.replace(/^<link[^>]*>/, "")).toBe(
-      `<img src="${photo.url}" alt="" class="h-12 w-12 shrink-0 rounded-[var(--radius)] border border-border object-cover"/>`,
+    // R82-T item 4: fetched only when near the screen (the original upload, often
+    // 3-4 MB), its 48 px size given so nothing shifts when it arrives.
+    expect(plain).toBe(
+      `<img src="${photo.url}" alt="" loading="lazy" decoding="async" width="48" height="48" class="h-12 w-12 shrink-0 rounded-[var(--radius)] border border-border object-cover"/>`,
     );
     expect(render(1)).toBe(plain);
+  });
+
+  it("loads eagerly when asked (the printed report)", () => {
+    const html = renderToStaticMarkup(createElement(MediaThumb, { media: photo, eager: true }));
+    expect(html).toContain(`src="${photo.url}"`);
+    expect(html).not.toContain('loading="lazy"');
+    expect(html).toContain('width="48" height="48"');
   });
 
   it("adds a badge with the number for several photos", () => {

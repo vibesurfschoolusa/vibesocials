@@ -277,7 +277,7 @@ function PostMedia({ post }: { post: ReviewPostDTO }) {
         />
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- the post's already-public storage address, as media-thumb.tsx
-        <img src={post.media.url} alt="" className="max-h-[28rem] w-full object-contain" />
+        <img src={post.media.url} alt="" loading="lazy" decoding="async" className="max-h-[28rem] w-full object-contain" />
       )}
       {post.mediaCount > 1 ? (
         <span className="absolute right-2 top-2 rounded-full bg-slate-950/75 px-2 py-0.5 text-xs font-medium text-white">

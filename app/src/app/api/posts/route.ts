@@ -1284,8 +1284,9 @@ export async function POST(request: Request) {
           {
             error: `The post on ${day} (UTC) can't be scheduled. ${refusal.error}`,
             code: refusal.code,
-            // The Create page names this instant in the viewer's own zone,
-            // with `reason`; `error` is the sentence for other callers.
+            // Create shows `error` as it is (the limits count UTC days, so a
+            // local date could name the wrong day); `date` and `reason` are
+            // the refused instant and the refusal alone, for other callers.
             date: time.toISOString(),
             reason: refusal.error,
           },

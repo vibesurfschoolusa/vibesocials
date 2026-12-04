@@ -476,3 +476,14 @@ describe("MonthlyReportView: View post names its post", () => {
     expect(html).toContain('aria-label="View post 1 on Instagram Story &quot;Untitled post&quot; (opens in a new tab)"');
   });
 });
+
+// R82-T item 4, fix round 1: the report is the page people print, and a lazy
+// image that never scrolled into view prints blank in some browsers (Ctrl+P
+// gives no time to load it first), so its thumbnails load eagerly.
+describe("the report's thumbnails load eagerly, for printing", () => {
+  it("no thumbnail is lazy", () => {
+    const html = render(report());
+    expect(html).toContain('src="https://blob.example/a.jpg"');
+    expect(html).not.toContain('loading="lazy"');
+  });
+});

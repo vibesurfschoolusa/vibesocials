@@ -576,3 +576,93 @@ describe("a 403 whose body can't be read", () => {
     expect(googleFailureKind(error)).toBe("tryLater");
   });
 });
+
+// R82-T item 5: with `concurrency`, the accounts' location lists are read a
+// few at once; the result is the one the one-by-one reading gives.
+describe("readGbpLocations with concurrency", () => {
+  const ids = ["111", "222", "333", "444", "555", "666", "777"];
+  const ACCOUNTS = { accounts: ids.map((id) => ({ name: `accounts/${id}`, accountName: `Account ${id}` })) };
+  const accountOf = (url: string) => /accounts\/(\d+)\/locations/.exec(url)?.[1] ?? null;
+
+  /** Each account's list answers after a delay that makes later accounts finish first. */
+  function slowListing(
+    answer: (id: string) => Response | Error = (id) => jsonResponse({ locations: [{ name: `locations/${id}` }] }),
+    delay: (id: string) => number = (id) => 10 * (ids.length - ids.indexOf(id)),
+  ) {
+    let open = 0;
+    let most = 0;
+    const started: string[] = [];
+    const get = vi.fn(async (input: URL) => {
+      const id = accountOf(input.toString());
+      if (!id) return jsonResponse(ACCOUNTS);
+      started.push(id);
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((resolve) => setTimeout(resolve, delay(id)));
+      open -= 1;
+      const result = answer(id);
+      if (result instanceof Error) throw result;
+      return result;
+    });
+    return { get, started, most: () => most };
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    flagRejectedTokenMock.mockReset();
+  });
+
+  it("keeps the accounts' order, and has no more than 3 lists open at once", async () => {
+    const { get, most } = slowListing();
+    const result = await readGbpLocations({ where: "test", get, used: () => null, concurrency: 3 });
+    expect(result.ok && result.locations.map((l) => l.resourceName)).toEqual(
+      ids.map((id) => `accounts/${id}/locations/${id}`),
+    );
+    expect(result).toMatchObject({ ok: true, complete: true });
+    expect(most()).toBe(3);
+  }, 5_000);
+
+  it("reads one at a time without it, as before", async () => {
+    const { get, most } = slowListing();
+    await readGbpLocations({ where: "test", get, used: () => null });
+    expect(most()).toBe(1);
+  }, 5_000);
+
+  it("one account failing is skipped and said so, the rest listed in order, as one at a time", async () => {
+    const answer = (id: string) =>
+      id === "333" ? jsonResponse({ error: { status: "UNAVAILABLE" } }, 503) : jsonResponse({ locations: [{ name: `locations/${id}` }] });
+    const parallel = await readGbpLocations({ where: "test", get: slowListing(answer).get, used: () => null, concurrency: 3 });
+    const serial = await readGbpLocations({ where: "test", get: slowListing(answer).get, used: () => null });
+    expect(parallel).toEqual(serial);
+    expect(parallel).toMatchObject({ ok: true, complete: false, refusedOnly: false, unread: { access: false, failed: true } });
+    expect(parallel.ok && parallel.locations).toHaveLength(6);
+  }, 5_000);
+
+  it("a refused token on one account ends the whole list as before, and no list starts after it", async () => {
+    const used = { id: "conn-1", accessToken: "token-abc", refreshToken: "r" };
+    const answer = (id: string) =>
+      id === "222" ? jsonResponse({ error: { status: "UNAUTHENTICATED" } }, 401) : jsonResponse({ locations: [{ name: `locations/${id}` }] });
+    const parallel = slowListing(answer, (id) => (id === "222" ? 5 : 50));
+    const result = await readGbpLocations({ where: "test", get: parallel.get, used: () => used, concurrency: 3 });
+    const serial = await readGbpLocations({ where: "test", get: slowListing(answer).get, used: () => used });
+    expect(result).toEqual(serial);
+    expect(result).toMatchObject({ ok: false, kind: "reconnect" });
+    // 111, 222 and 333 were open together; 222 answers first and stops the rest.
+    expect(parallel.started).toEqual(["111", "222", "333"]);
+  }, 5_000);
+
+  it("an error `rethrow` keeps is thrown as before, the earliest account's first", async () => {
+    const deadline = Object.assign(new Error("deadline"), { code: "DEADLINE" });
+    const answer = (id: string) =>
+      id === "555" ? deadline : id === "666" ? new Error("other") : jsonResponse({ locations: [{ name: `locations/${id}` }] });
+    const read = readGbpLocations({
+      where: "test",
+      get: slowListing(answer).get,
+      used: () => null,
+      rethrow: (error) => (error as { code?: string }).code === "DEADLINE" || (error as Error).message === "other",
+      concurrency: 3,
+    });
+    await expect(read).rejects.toBe(deadline);
+  }, 5_000);
+});

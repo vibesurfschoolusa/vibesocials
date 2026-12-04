@@ -87,7 +87,8 @@ function PostPicture({ post }: { post: ReportPost }) {
       </div>
     );
   }
-  return <MediaThumb media={post.media} />;
+  // Eager: the report is the page people print (R82-T), and Ctrl+P leaves no time to load a lazy one.
+  return <MediaThumb media={post.media} eager />;
 }
 
 /**

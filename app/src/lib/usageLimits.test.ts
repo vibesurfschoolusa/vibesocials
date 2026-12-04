@@ -265,25 +265,25 @@ describe("sentences", () => {
 
   it("daily post limit, scheduling or moving", () => {
     expect(dailyPostLimitMessage(20, "schedule")).toBe(
-      "That day already has 20 posts, which is this workspace's daily limit. Pick another day.",
+      "That day (UTC) already has 20 posts, which is this workspace's daily limit. Pick another day.",
     );
   });
 
   it("X monthly limit names this month and the next", () => {
     expect(xMonthlyLimitMessage(30, new Date("2026-11-10T12:00:00Z"))).toBe(
-      "This X account has used its 30 X posts for November, counted across every workspace it posts from. X posts start again on December 1, 2026.",
+      "This X account has used its 30 X posts for November, counted across every workspace it posts from. The month is counted in UTC, so X posts start again on December 1, 2026.",
     );
   });
 
   it("X monthly limit in December names January", () => {
     expect(xMonthlyLimitMessage(30, new Date("2026-12-31T23:59:59Z"))).toBe(
-      "This X account has used its 30 X posts for December, counted across every workspace it posts from. X posts start again on January 1, 2027.",
+      "This X account has used its 30 X posts for December, counted across every workspace it posts from. The month is counted in UTC, so X posts start again on January 1, 2027.",
     );
   });
 
   it("X monthly limit uses the UTC month, not the local one", () => {
     expect(xMonthlyLimitMessage(5, new Date("2026-12-01T00:00:00Z"))).toBe(
-      "This X account has used its 5 X posts for December, counted across every workspace it posts from. X posts start again on January 1, 2027.",
+      "This X account has used its 5 X posts for December, counted across every workspace it posts from. The month is counted in UTC, so X posts start again on January 1, 2027.",
     );
   });
 
@@ -309,7 +309,7 @@ describe("sentences", () => {
     );
     // R9-pages L7: every date in the Usage card written the same way.
     expect(usageResetText("xPostsPerMonth", new Date("2027-01-01T00:00:00Z"))).toBe(
-      "Starts again on January 1, 2027.",
+      "Starts again on January 1, 2027 (UTC).",
     );
     expect(usageResetText("youtubeUploadsPerDay", new Date("2026-11-11T08:00:00Z"))).toBe(
       "Starts again at midnight Pacific time.",
@@ -334,7 +334,7 @@ describe("limit messages agree with their number", () => {
       `This workspace has reached its limit of ${n} ${word} for today. Schedule this post for another day, or try again in 9 hours.`,
     );
     expect(dailyPostLimitMessage(n, "schedule")).toBe(
-      `That day already has ${n} ${word}, which is this workspace's daily limit. Pick another day.`,
+      `That day (UTC) already has ${n} ${word}, which is this workspace's daily limit. Pick another day.`,
     );
   });
 
@@ -344,7 +344,7 @@ describe("limit messages agree with their number", () => {
     [10, "X posts"],
   ])("X posts: %i %s", (n, words) => {
     expect(xMonthlyLimitMessage(n, new Date("2026-11-10T12:00:00Z"))).toBe(
-      `This X account has used its ${n} ${words} for November, counted across every workspace it posts from. X posts start again on December 1, 2026.`,
+      `This X account has used its ${n} ${words} for November, counted across every workspace it posts from. The month is counted in UTC, so X posts start again on December 1, 2026.`,
     );
   });
 
@@ -493,7 +493,7 @@ describe("limits across workspaces", () => {
       "This workspace's owner has reached the limit of 15 posts a day across all the workspaces they own, and retries count toward it. Schedule this post for another day, or try again in 9 hours.",
     );
     expect(ownerDailyPostLimitMessage(15, "schedule")).toBe(
-      "That day already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). Pick another day.",
+      "That day (UTC) already has 15 posts across all the workspaces this workspace's owner owns, which is the daily limit for one person (retries count toward it). Pick another day.",
     );
     // R7-security L1: a retry is a run like a post.
     expect(ownerDailyPostLimitMessage(15, "retry")).toBe(
@@ -540,7 +540,7 @@ describe("limits across workspaces", () => {
       "This workspace's owner has reached the limit of 5 posts a day across all the workspaces they own, and retries count toward it. Schedule this post for another day, or try again in 9 hours. The limit is 15 once you confirm your email address.",
     );
     expect(ownerDailyPostLimitMessage(5, "schedule", "first_day", maria)).toBe(
-      "Maria, an owner of this workspace, already has 5 posts that day across the workspaces they own, which is the daily limit for one person (retries count toward it). Pick another day. Their limit is 15 from 00:00 UTC tomorrow.",
+      "Maria, an owner of this workspace, already has 5 posts that day (UTC) across the workspaces they own, which is the daily limit for one person (retries count toward it). Pick another day. Their limit is 15 from 00:00 UTC tomorrow.",
     );
     expect(ownerDailyPostLimitMessage(5, "retry", "first_day", maria)).toBe(
       "Maria, an owner of this workspace, has reached the limit of 5 posts a day across the workspaces they own, and retries count toward it. Retry in 9 hours, or schedule the post again for another day. Their limit is 15 from 00:00 UTC tomorrow.",
@@ -561,7 +561,7 @@ describe("limits across workspaces", () => {
       `Vibe Socials has reached today's limit of 5 posts shared by accounts made today (UTC) or with an unconfirmed email address. Schedule this post for another day, or try again in 9 hours. ${leave}`,
     );
     expect(newAccountPoolMessage("schedule")).toBe(
-      `That day is full: Vibe Socials has reached the limit of 5 posts a day shared by accounts made today (UTC) or with an unconfirmed email address. Pick another day. ${leave}`,
+      `That day (UTC) is full: Vibe Socials has reached the limit of 5 posts a day shared by accounts made today (UTC) or with an unconfirmed email address. Pick another day. ${leave}`,
     );
     expect(newAccountPoolMessage("retry")).toBe(
       `Vibe Socials has reached today's limit of 5 posts shared by accounts made today (UTC) or with an unconfirmed email address, and retries count toward it. Retry in 9 hours. ${leave}`,
@@ -576,7 +576,7 @@ describe("limits across workspaces", () => {
       "Vibe Socials has reached its daily limit of posts for the whole service. Schedule this post for another day, or try again in 9 hours.",
     );
     expect(serviceDailyPostLimitMessage("schedule")).toBe(
-      "That day is full: Vibe Socials has reached its daily limit of posts for the whole service. Pick another day.",
+      "That day (UTC) is full: Vibe Socials has reached its daily limit of posts for the whole service. Pick another day.",
     );
     expect(serviceDailyPostLimitMessage("retry")).toBe(
       "Vibe Socials has reached its daily limit of posts for the whole service, and retries count toward it. Retry in 9 hours.",
@@ -663,10 +663,10 @@ describe("limits across workspaces", () => {
         "This workspace's owner has reached the limit of 15 posts a day across their workspaces not yet paid for, and retries count toward it. Retry in 9 hours, or schedule the post again for another day.",
       );
       expect(ownerDailyPostLimitMessage(15, "schedule", null, null, {}, ON)).toBe(
-        "That day already has 15 posts across this workspace's owner's workspaces not yet paid for, which is the daily limit for one person (retries count toward it). Pick another day.",
+        "That day (UTC) already has 15 posts across this workspace's owner's workspaces not yet paid for, which is the daily limit for one person (retries count toward it). Pick another day.",
       );
       expect(ownerDailyPostLimitMessage(5, "schedule", null, { name: "Maria", coOwned: true, isViewer: false }, {}, ON)).toBe(
-        "Maria, an owner of this workspace, already has 5 posts that day across their workspaces not yet paid for, which is the daily limit for one person (retries count toward it). Pick another day.",
+        "Maria, an owner of this workspace, already has 5 posts that day (UTC) across their workspaces not yet paid for, which is the daily limit for one person (retries count toward it). Pick another day.",
       );
     });
 
