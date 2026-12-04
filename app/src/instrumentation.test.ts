@@ -241,7 +241,13 @@ describe("one Sentry rule on both inits", () => {
 // path, the method and the error's name and message cut to 200 characters,
 // never the request's headers or body.
 describe("onRequestError tells the operator", () => {
-  const CONTEXT = { routerKind: "App Router", routePath: "/reports", routeType: "render", renderSource: "react-server-components" } as const;
+  const CONTEXT = {
+    routerKind: "App Router",
+    routePath: "/reports",
+    routeType: "render",
+    renderSource: "react-server-components",
+    revalidateReason: undefined,
+  } as const;
 
   beforeEach(() => {
     notifyOperatorMock.mockReset();

@@ -47,9 +47,9 @@ function quiet() {
   countMock.mockResolvedValue(0);
   // Healthy traffic: some failures, but under the lines.
   resultGroupByMock.mockResolvedValue([
-    group("instagram", "published", null, 40),
+    group("instagram", "success", null, 40),
     group("instagram", "failed", "IG_MEDIA_REJECTED", 4),
-    group("x", "published", null, 2),
+    group("x", "success", null, 2),
     group("x", "failed", "X_TWEET_FAILED", 2),
   ]);
   connectionGroupByMock.mockResolvedValue([{ platform: "linkedin", _count: { _all: 2 } }]);
@@ -91,7 +91,7 @@ describe("runSelfCheck", () => {
     });
     expect(resultGroupByMock.mock.calls[0][0]).toMatchObject({
       by: ["platform", "status", "errorCode"],
-      where: { updatedAt: { gte: SINCE }, status: { in: ["published", "failed"] } },
+      where: { updatedAt: { gte: SINCE }, status: { in: ["success", "failed"] } },
     });
     expect(connectionGroupByMock.mock.calls[0][0]).toMatchObject({
       by: ["platform"],
@@ -114,9 +114,9 @@ describe("runSelfCheck", () => {
 
   it("(b) a platform with at least 5 failures AND at least half its attempts failed: one line by error code", async () => {
     resultGroupByMock.mockResolvedValue([
-      group("instagram", "published", null, 40),
+      group("instagram", "success", null, 40),
       group("instagram", "failed", "IG_MEDIA_REJECTED", 4),
-      group("x", "published", null, 4),
+      group("x", "success", null, 4),
       group("x", "failed", "X_CREDITS_EXHAUSTED", 5),
       group("x", "failed", "X_TWEET_FAILED", 1),
     ]);
@@ -142,13 +142,13 @@ describe("runSelfCheck", () => {
   it("(c) 3 or more connections of one platform flagged for reconnect: one line", async () => {
     connectionGroupByMock.mockResolvedValue([
       { platform: "linkedin", _count: { _all: 2 } },
-      { platform: "facebook", _count: { _all: 3 } },
+      { platform: "facebook_page", _count: { _all: 3 } },
     ]);
 
     await runSelfCheck(NOW);
 
     expect(lines()).toHaveLength(1);
-    expect(lines()[0]).toContain(`${platformLabel("facebook")}: 3`);
+    expect(lines()[0]).toContain(`${platformLabel("facebook_page")}: 3`);
     expect(lines()[0]).not.toContain(platformLabel("linkedin"));
   });
 

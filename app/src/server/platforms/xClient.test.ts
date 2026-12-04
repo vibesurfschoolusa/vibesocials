@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { flagRejectedTokenMock, notifyOperatorMock } = vi.hoisted(() => ({
   flagRejectedTokenMock: vi.fn(),
-  notifyOperatorMock: vi.fn(async () => true),
+  notifyOperatorMock: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
 }));
 // R82-OP: the hourly alert also emails the operator (operatorNotice.test.ts covers the send).
 vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperator: notifyOperatorMock }));

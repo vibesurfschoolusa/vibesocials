@@ -48,7 +48,7 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
     prisma.postJob.count({ where: { gaveUpAt: { gte: since } } }),
     prisma.postJobResult.groupBy({
       by: ["platform", "status", "errorCode"],
-      where: { updatedAt: { gte: since }, status: { in: ["published", "failed"] } },
+      where: { updatedAt: { gte: since }, status: { in: ["success", "failed"] } },
       _count: { _all: true },
     }),
     prisma.socialConnection.groupBy({

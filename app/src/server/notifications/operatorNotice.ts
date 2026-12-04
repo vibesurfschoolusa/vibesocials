@@ -84,7 +84,7 @@ function recipients(): string[] {
 /**
  * Emails the operator about `kind`, unless one went within the hour. True when
  * every recipient's send went. A send that fails, throws or outlasts the bound
- * is one logger.error (its error's name only) and nothing else.
+ * is one logger.error (the kind and why, never the error's text) and nothing else.
  */
 export async function notifyOperator(
   kind: OperatorNoticeKind,
@@ -108,7 +108,8 @@ export async function notifyOperator(
       // Settled here, so a send that fails after the bound is never an unhandled rejection.
     ).then(
       (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
-      (error: unknown) => (error instanceof Error ? error.name : "unknown"),
+      // The error itself is not logged: its message could hold an address.
+      () => "threw",
     );
     const bound = new Promise<string>((resolve) => {
       timer = setTimeout(() => resolve("timeout"), OPERATOR_NOTICE_SEND_BOUND_MS);
@@ -117,11 +118,8 @@ export async function notifyOperator(
     if (outcome === "sent") return true;
     logger.error("[operator] Couldn't email the operator", { kind, reason: outcome });
     return false;
-  } catch (error) {
-    logger.error("[operator] Couldn't email the operator", {
-      kind,
-      error: error instanceof Error ? error.name : "unknown",
-    });
+  } catch {
+    logger.error("[operator] Couldn't email the operator", { kind, reason: "threw" });
     return false;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
