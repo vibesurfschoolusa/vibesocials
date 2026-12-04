@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // vitest hoists vi.mock above imports. The DB and the transport are mocked;
 // the email BUILDER stays real so the assertions see the actual subject/body.
-const { memberFindManyMock, sendEmailMock, rateLimitUpsertMock } = vi.hoisted(() => ({
+const { memberFindManyMock, sendEmailMock, rateLimitUpsertMock, rateLimitDeleteManyMock } = vi.hoisted(() => ({
+  rateLimitDeleteManyMock: vi.fn(),
   memberFindManyMock: vi.fn(),
   sendEmailMock: vi.fn(),
   rateLimitUpsertMock: vi.fn(),
@@ -12,7 +13,7 @@ const { memberFindManyMock, sendEmailMock, rateLimitUpsertMock } = vi.hoisted(()
 vi.mock("@/lib/db", () => ({
   prisma: {
     workspaceMember: { findMany: memberFindManyMock },
-    rateLimitEntry: { upsert: rateLimitUpsertMock, deleteMany: vi.fn(async () => ({ count: 0 })) },
+    rateLimitEntry: { upsert: rateLimitUpsertMock, deleteMany: rateLimitDeleteManyMock },
   },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
@@ -39,13 +40,17 @@ beforeEach(() => {
     rateLimitRows.set(where.key, count);
     return { key: where.key, count };
   });
+  rateLimitDeleteManyMock.mockReset();
+  rateLimitDeleteManyMock.mockImplementation(async ({ where }: { where: { key?: string } }) => ({
+    count: where.key !== undefined && rateLimitRows.delete(where.key) ? 1 : 0,
+  }));
   memberFindManyMock.mockReset();
   sendEmailMock.mockReset();
   memberFindManyMock.mockResolvedValue([
     { user: { id: "owner-1", email: "owner1@example.com" } },
     { user: { id: "owner-2", email: "owner2@example.com" } },
   ]);
-  sendEmailMock.mockResolvedValue(undefined);
+  sendEmailMock.mockResolvedValue(true);
   process.env.NEXTAUTH_URL = "https://vibesocials.wtf";
 });
 
@@ -251,5 +256,66 @@ describe("notifyOwnersOfApprovalRequest - at most one email per 10 minutes", () 
     await notifyOwnersOfApprovalRequest(PARAMS);
     expect(sendEmailMock).toHaveBeenCalledTimes(2);
     logged.mockRestore();
+  });
+});
+
+// R73 review: the slot is spent only by an email that went. sendEmail answers
+// false (it doesn't throw) when Resend refuses or fails, and a failed first
+// email must not silence that member's next posts for 10 minutes.
+describe("notifyOwnersOfApprovalRequest - only a sent email uses the 10 minutes", () => {
+  const OWNER = { user: { id: "owner-1", email: "owner1@example.com", timeZone: null } };
+  const at = (iso: string) => vi.setSystemTime(Date.parse(iso));
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    at("2026-12-03T10:00:00Z");
+    memberFindManyMock.mockResolvedValue([OWNER]);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("a first send that answered false: the next post within the window sends", async () => {
+    sendEmailMock.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    at("2026-12-03T10:05:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a first send that threw: the next post within the window sends", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    sendEmailMock.mockRejectedValueOnce(new Error("socket hang up")).mockResolvedValue(true);
+    await expect(notifyOwnersOfApprovalRequest(PARAMS)).resolves.toBeUndefined();
+    at("2026-12-03T10:05:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(2);
+    logged.mockRestore();
+  });
+
+  it("a first send that went: the next post within the window is skipped", async () => {
+    sendEmailMock.mockResolvedValue(true);
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    at("2026-12-03T10:05:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a limiter that can't be read still sends", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    rateLimitUpsertMock.mockRejectedValue(new Error("store down"));
+    sendEmailMock.mockResolvedValue(true);
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+    logged.mockRestore();
+  });
+
+  it("two owners, one failing: only the failing owner's slot is free again", async () => {
+    memberFindManyMock.mockResolvedValue([OWNER, { user: { id: "owner-2", email: "owner2@example.com", timeZone: null } }]);
+    sendEmailMock.mockImplementation(async (email: { to: string }) => email.to !== "owner2@example.com");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    sendEmailMock.mockClear();
+    sendEmailMock.mockResolvedValue(true);
+    at("2026-12-03T10:05:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock.mock.calls.map((call) => call[0].to)).toEqual(["owner2@example.com"]);
   });
 });
