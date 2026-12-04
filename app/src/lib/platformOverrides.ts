@@ -246,3 +246,58 @@ export function queueOverridesToSend(input: {
   if (hasOwnCaption && platformOverridesEqual(current, saved)) return undefined;
   return cleanPlatformOverrides(current, mainCaption, platforms);
 }
+
+/** What the Queue's Edit dialog sends besides the time. */
+export type QueueEdits = { baseCaption?: string; perPlatformOverrides?: PlatformOverrides | null };
+
+/** R78-E: a platform caption edited while the dialog does not know how the post stores them. */
+export const QUEUE_OVERRIDES_UNREAD_TEXT =
+  "This post's platform captions couldn't be read, so they can't be saved. Press Cancel, then open Edit again.";
+
+/**
+ * R78-E: what the Queue's Edit dialog sends: only what the person changed in
+ * it, compared with what it opened with (or last saved), so a page left open
+ * never writes an older caption back beside the one change that was meant.
+ *
+ * `hasOwnCaption` is the dialog's own read of the post: null while it has not
+ * answered (or failed). Then the platform captions are never sent, since the
+ * shown ones may be the media item's; a change to one is refused rather than
+ * dropped unsaid. A post with no caption of its own (false) publishes the
+ * media item's captions: any change gives it its own, so the caption and the
+ * shown platform captions go together (queueOverridesToSend).
+ */
+export function queueEditToSend(input: {
+  /** The caption as typed, trimmed. */
+  caption: string;
+  savedCaption: string | null;
+  current: PlatformOverrides | null;
+  saved: PlatformOverrides | null;
+  platforms: readonly Platform[];
+  hasOwnCaption: boolean | null;
+}): { ok: true; edits: QueueEdits } | { ok: false; error: string } {
+  const { caption, savedCaption, current, saved, platforms, hasOwnCaption } = input;
+  const captionEdited = (savedCaption ?? "").trim() !== caption.trim();
+  const overridesEdited = !platformOverridesEqual(current, saved);
+  if (hasOwnCaption === null) {
+    if (overridesEdited) return { ok: false, error: QUEUE_OVERRIDES_UNREAD_TEXT };
+    return { ok: true, edits: captionEdited ? { baseCaption: caption } : {} };
+  }
+  if (!hasOwnCaption) {
+    if (!captionEdited && !overridesEdited) return { ok: true, edits: {} };
+    return {
+      ok: true,
+      edits: {
+        baseCaption: caption,
+        perPlatformOverrides: queueOverridesToSend({ current, saved, mainCaption: caption, platforms, hasOwnCaption }),
+      },
+    };
+  }
+  const overrides = queueOverridesToSend({ current, saved, mainCaption: caption, platforms, hasOwnCaption });
+  return {
+    ok: true,
+    edits: {
+      ...(captionEdited ? { baseCaption: caption } : {}),
+      ...(overrides !== undefined ? { perPlatformOverrides: overrides } : {}),
+    },
+  };
+}

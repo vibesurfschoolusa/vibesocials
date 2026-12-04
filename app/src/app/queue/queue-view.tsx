@@ -60,7 +60,7 @@ import { cn } from "@/lib/cn";
 import { cardName, wasScheduledDraft } from "@/lib/queueLabelName";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
-import { queueOverridesToSend, type PlatformOverrides } from "@/lib/platformOverrides";
+import { queueEditToSend, type PlatformOverrides } from "@/lib/platformOverrides";
 import {
   PLATFORM_CAPTIONS_HEADING,
   PLATFORM_ORDER,
@@ -138,7 +138,7 @@ export const REVIEW_LINK_MAYBE_OFF_MESSAGE = answerLostText(
 );
 
 /** A card patch from the edit dialog, which may also carry the saved per-platform captions. */
-type EditPatch = JobPatch & Partial<Pick<PostJobDTO, "platformCaptions">>;
+type EditPatch = JobPatch & Partial<Pick<PostJobDTO, "platformCaptions" | "updatedAt">>;
 
 function formatTimestamp(iso: string): string {
   const date = new Date(iso);
@@ -634,9 +634,12 @@ function QueueEditDialog({
   // Whether the post has a caption of its own. The list's `caption` and
   // `platformCaptions` fall back to the media item's for an older post that
   // has none (resolvePostCaptionSource); only the single-post read says which.
-  // Unknown (still loading, or the read failed) counts as "none", which sends
-  // the shown captions with the caption: the safe side.
-  const [hasOwnCaption, setHasOwnCaption] = useState(false);
+  // R78-E: null while that read has not answered (or failed): then the shown
+  // platform captions are never sent, since they may not be the post's own.
+  const [hasOwnCaption, setHasOwnCaption] = useState<boolean | null>(null);
+  // R78-E: the version this dialog shows (the list's), sent with each save so
+  // the write is pinned to it; a save moves it to the version it wrote.
+  const [shownUpdatedAt, setShownUpdatedAt] = useState(job.updatedAt);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -645,11 +648,11 @@ function QueueEditDialog({
         const data = (await response.json().catch(() => null)) as
           | { postJob?: { baseCaption?: unknown } }
           | null;
-        if (!cancelled && response.ok && typeof data?.postJob?.baseCaption === "string") {
-          setHasOwnCaption(true);
+        if (!cancelled && response.ok && data?.postJob && typeof data.postJob === "object") {
+          setHasOwnCaption(typeof data.postJob.baseCaption === "string");
         }
       } catch {
-        // Stays "none": the shown captions are sent with the caption.
+        // Stays unknown: no platform captions are sent.
       }
     })();
     return () => {
@@ -706,16 +709,28 @@ function QueueEditDialog({
     }
     const scheduledIso = timeCheck.iso;
 
-    // undefined = leave them out; `null` removes the last one (lib/platformOverrides.ts).
-    const overridesToSend = queueOverridesToSend({
+    // R78-E: only what was changed here goes (lib/platformOverrides.ts queueEditToSend).
+    const toSend = queueEditToSend({
+      caption: trimmed,
+      savedCaption,
       current: platformOverrides,
       saved: savedOverrides,
-      mainCaption: trimmed,
       platforms: editorPlatforms.sent,
       hasOwnCaption,
     });
+    if (!toSend.ok) {
+      setRefused(toSend.error);
+      return;
+    }
+    const { edits } = toSend;
+    // undefined = leave them out; `null` removes the last one.
+    const overridesToSend = edits.perPlatformOverrides;
     const overridesEdited = overridesToSend !== undefined;
     const overridesPatch: EditPatch = overridesEdited ? { platformCaptions: overridesToSend } : {};
+    if (scheduledIso === null && Object.keys(edits).length === 0) {
+      toast.info("Nothing to save.");
+      return;
+    }
 
     setSaving(true);
     try {
@@ -724,9 +739,9 @@ function QueueEditDialog({
         const answer = await sendActionRequest(
           `/api/posts/${job.id}`,
           cardRequest(job, "PATCH", workspaceId, {
-            baseCaption: trimmed,
+            ...edits,
             ...(scheduledIso ? { scheduledFor: scheduledIso } : {}),
-            ...(overridesEdited ? { perPlatformOverrides: overridesToSend } : {}),
+            shownUpdatedAt,
           }),
         );
         if (answer.kind === "not_sent") {
@@ -761,6 +776,7 @@ function QueueEditDialog({
         }
         const data = await response.json().catch(() => null);
         const outcome = editOutcome(data);
+        const written = (data as { updatedAt?: unknown } | null)?.updatedAt;
         toast.success(withPairNote(outcome.message, data));
         onSaved(
           {
@@ -768,6 +784,7 @@ function QueueEditDialog({
             ...(scheduledIso ? { scheduledFor: scheduledIso } : {}),
             ...overridesPatch,
             ...outcome.patch,
+            ...(typeof written === "string" ? { updatedAt: written } : {}),
           },
           data,
         );
@@ -788,6 +805,8 @@ function QueueEditDialog({
         jobId: job.id,
         caption: trimmed,
         originalCaption: savedCaption,
+        captionEdited: edits.baseCaption !== undefined,
+        shownUpdatedAt,
         scheduledForIso: scheduledIso,
         submitsForApproval: publishNeedsApproval(job, viewer),
         perPlatformOverrides: overridesToSend,
@@ -805,7 +824,9 @@ function QueueEditDialog({
             setSavedOverrides(overridesToSend);
             setPlatformOverrides(overridesToSend);
           }
-          onPartialSave({ caption: trimmed, ...overridesPatch }, pairFetch.lastAnswer());
+          const written = result.updatedAt ? { updatedAt: result.updatedAt } : {};
+          if (result.updatedAt) setShownUpdatedAt(result.updatedAt);
+          onPartialSave({ caption: trimmed, ...overridesPatch, ...written }, pairFetch.lastAnswer());
         }
         if (result.movedOn) {
           // R31 publishing L3: the same rule as a scheduled post's save, above. Once the

@@ -244,6 +244,11 @@ describe("Queue: a quiet reload keeps the pages loaded with Load more (R68 publi
     patchAnswer = () => new Response("Bad gateway", { status: 502 });
     const dialog = findAll(container, (n) => n.attributes?.["data-dialog"] === "edit")[0];
     if (!dialog) throw new Error("no Edit dialog");
+    // R78-E: a save sends only what changed, so the caption is changed first.
+    const captionField = findAll(dialog, (n) => n.attributes?.id === "queue-edit-caption")[0];
+    await act(async () => {
+      props(captionField!).onChange({ target: { value: "Edited caption" } });
+    });
     await click(findAll(dialog, (n) => n.tagName === "BUTTON" && n.textContent === "Save changes")[0], "Save changes");
 
     // The lost answer read the Queue again.

@@ -142,6 +142,11 @@ async function openEdit() {
   await click(button);
 }
 
+/** R78-E: a save sends only what changed, so each press first changes the caption. */
+async function typeCaption() {
+  await change(findAll(dialog(), (n) => n.attributes?.id === "queue-edit-caption")[0]!, "Edited caption");
+}
+
 function dialogButton(text: string): FakeNode {
   const button = findAll(dialog(), (n) => n.tagName === "BUTTON" && n.textContent === text)[0];
   if (!button) throw new Error(`no ${text} button`);
@@ -192,6 +197,7 @@ describe("Queue: the Edit dialog after a lost race", () => {
   it("a lost Save: copy your text, press Cancel, then open Edit again; Save stays off", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     patchAnswers.push(CHANGED);
     await click(dialogButton("Save changes"));
     expect(line()).toBe("This post changed in the meantime. Copy your text, press Cancel, then open Edit again.");
@@ -201,6 +207,7 @@ describe("Queue: the Edit dialog after a lost race", () => {
   it("a lost Save and schedule, its caption save lost: the same line", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     await change(findAll(dialog(), (n) => n.attributes?.id === "queue-edit-time")[0]!, "2099-01-01T10:00");
     patchAnswers.push(CHANGED);
     await click(dialogButton("Save and schedule"));
@@ -222,6 +229,7 @@ describe("Queue: the Edit dialog after a lost race", () => {
   it("a post that really moved on keeps its sentence and the copy step", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     patchAnswers.push(() =>
       Response.json(
         { error: "This post has started publishing, so it can't be edited. Check Activity to see how it goes.", code: "NOT_EDITABLE" },

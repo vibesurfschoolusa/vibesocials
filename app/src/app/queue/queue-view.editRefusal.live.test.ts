@@ -141,6 +141,11 @@ async function openEdit() {
   await click(button);
 }
 
+/** R78-E: a save sends only what changed, so each press first changes the caption. */
+async function typeCaption() {
+  await change(findAll(dialog(), (n) => n.attributes?.id === "queue-edit-caption")[0]!, "Edited caption");
+}
+
 function dialogButton(text: string): FakeNode {
   const button = findAll(dialog(), (n) => n.tagName === "BUTTON" && n.textContent === text)[0];
   if (!button) throw new Error(`no ${text} button`);
@@ -200,6 +205,7 @@ describe("Queue: the Edit dialog keeps a PATCH 400 on screen", () => {
   it("a 429 on save shows a toast and no line", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     patchAnswers.push(() => Response.json({ error: "Too many requests. Try again in a minute." }, { status: 429 }));
     await click(dialogButton("Save changes"));
     expect(line()).toBeNull();
@@ -209,6 +215,7 @@ describe("Queue: the Edit dialog keeps a PATCH 400 on screen", () => {
   it("a 400 on save shows no toast, only the line", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     patchAnswers.push(REFUSED);
     await click(dialogButton("Save changes"));
     expect(line()).toBe(X_REFUSAL);
@@ -229,6 +236,7 @@ describe("Queue: the Edit dialog keeps a PATCH 400 on screen", () => {
   it("the X refusal on a plain save shows in the dialog, with Save still on", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     patchAnswers.push(REFUSED);
     await click(dialogButton("Save changes"));
     expect(line()).toBe(X_REFUSAL);
@@ -279,6 +287,7 @@ describe("Queue: the Edit dialog locks the caption and time while Save runs", ()
   it("during the save, both are locked, and Save stays enabled", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     let answer: (response: Response) => void = () => {};
     patchAnswers.push((() => new Promise<Response>((resolve) => (answer = resolve))) as unknown as Answer);
     const save = dialogButton("Save changes");
@@ -292,6 +301,7 @@ describe("Queue: the Edit dialog locks the caption and time while Save runs", ()
   it("after a failed save, both are editable", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     patchAnswers.push(() => Response.json({ error: "Something went wrong." }, { status: 500 }));
     await click(dialogButton("Save changes"));
     expect(findAll(container, (n) => n.attributes?.["data-dialog"] === "edit")).toHaveLength(1);
@@ -301,6 +311,7 @@ describe("Queue: the Edit dialog locks the caption and time while Save runs", ()
   it("a 429: the toast as before, and both editable", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     patchAnswers.push(() => Response.json({ error: "Too many requests. Try again in a minute." }, { status: 429 }));
     await click(dialogButton("Save changes"));
     expect(line()).toBeNull();
@@ -311,6 +322,7 @@ describe("Queue: the Edit dialog locks the caption and time while Save runs", ()
   it("a 400: the line as before, and both editable", async () => {
     await mount();
     await openEdit();
+    await typeCaption();
     patchAnswers.push(REFUSED);
     await click(dialogButton("Save changes"));
     expect(line()).toBe(X_REFUSAL);

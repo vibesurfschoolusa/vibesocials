@@ -8,7 +8,8 @@ import { captionChanged, postActionRefusal, publishOutcome, queueMayHaveGoneThro
  * extracted from the component so the orchestration is table-testable with an
  * injected `fetch`:
  *
- *   1. PATCH the caption — only if it or the per-platform captions changed;
+ *   1. PATCH the caption — only if it or the per-platform captions changed,
+ *      sending only what changed, pinned to the version the dialog showed (R78-E);
  *   2. a failed PATCH stops here (publish is never called);
  *   3. POST `…/publish { scheduledFor }` — for a member in an approval
  *      workspace the server answers 202 pending (a submission) instead of 200
@@ -44,6 +45,8 @@ export type ScheduleDraftResult =
       message: string;
       /** The caption PATCH landed in this call. */
       captionSaved: boolean;
+      /** R78-E: the version the PATCH wrote, when it answered one. */
+      updatedAt?: string;
     }
   | {
       kind: "failed";
@@ -56,6 +59,8 @@ export type ScheduleDraftResult =
       error: string;
       /** The caption PATCH landed in this call (so the card's caption changed). */
       captionSaved: boolean;
+      /** R78-E: the version the PATCH wrote, when it landed and answered one. */
+      updatedAt?: string;
       /**
        * R31 publishing L3: the refusal means the post moved on (or the page is
        * for another workspace), by the shared rule (postActionRefusal): the
@@ -102,6 +107,13 @@ export async function scheduleDraft(input: {
   caption: string;
   /** The caption as last persisted, to decide whether a PATCH is needed. */
   originalCaption: string | null;
+  /**
+   * R78-E: whether the caption goes in the PATCH, when the dialog decided it
+   * (lib/platformOverrides.ts queueEditToSend); left out, only when it changed.
+   */
+  captionEdited?: boolean;
+  /** R78-E: the `updatedAt` the dialog showed; the PATCH is pinned to it. */
+  shownUpdatedAt?: string;
   /** UTC ISO of the chosen time (already validated by `checkScheduleTime`). */
   scheduledForIso: string;
   /** The server will treat this as a submission (member under approval) — only picks error wording. */
@@ -119,6 +131,8 @@ export async function scheduleDraft(input: {
     jobId,
     caption,
     originalCaption,
+    captionEdited = captionChanged(originalCaption, caption),
+    shownUpdatedAt,
     scheduledForIso,
     submitsForApproval,
     perPlatformOverrides,
@@ -126,6 +140,8 @@ export async function scheduleDraft(input: {
   } = input;
   const pageWorkspace = workspaceId ? { workspaceId } : {};
   let captionSaved = false;
+  let updatedAt: string | undefined;
+  const written = () => (updatedAt ? { updatedAt } : {});
   // Which request a lost answer belongs to, for what may have happened.
   let lost: "edit" | "schedule" | "submit" = "edit";
   const noAnswer = (): ScheduleDraftResult => ({
@@ -133,16 +149,18 @@ export async function scheduleDraft(input: {
     reason: "no_answer",
     error: queueMayHaveGoneThroughText(lost),
     captionSaved,
+    ...written(),
   });
 
   try {
-    if (captionChanged(originalCaption, caption) || perPlatformOverrides !== undefined) {
+    if (captionEdited || perPlatformOverrides !== undefined) {
       const patchResponse = await fetchFn(`/api/posts/${jobId}`, {
         method: "PATCH",
         headers: JSON_HEADERS,
         body: JSON.stringify({
-          baseCaption: caption,
+          ...(captionEdited ? { baseCaption: caption } : {}),
           ...(perPlatformOverrides !== undefined ? { perPlatformOverrides } : {}),
+          ...(shownUpdatedAt ? { shownUpdatedAt } : {}),
           ...pageWorkspace,
         }),
       });
@@ -152,6 +170,8 @@ export async function scheduleDraft(input: {
         return { kind: "failed", reason: "caption_save_failed", ...refusal, captionSaved: false };
       }
       captionSaved = true;
+      const answered = (await patchResponse.json().catch(() => null)) as { updatedAt?: unknown } | null;
+      if (typeof answered?.updatedAt === "string") updatedAt = answered.updatedAt;
     }
 
     lost = submitsForApproval ? "submit" : "schedule";
@@ -169,9 +189,16 @@ export async function scheduleDraft(input: {
       // Lead review: the post moved on after the caption landed: say it was saved, so
       // the dialog does not ask the person to copy text that is already kept.
       if (refusal.movedOn && captionSaved) {
-        return { kind: "failed", reason: "publish_failed", ...refusal, error: `${refusal.error} ${CAPTION_SAVED_NOTE}`, captionSaved };
+        return {
+          kind: "failed",
+          reason: "publish_failed",
+          ...refusal,
+          error: `${refusal.error} ${CAPTION_SAVED_NOTE}`,
+          captionSaved,
+          ...written(),
+        };
       }
-      return { kind: "failed", reason: "publish_failed", ...refusal, captionSaved };
+      return { kind: "failed", reason: "publish_failed", ...refusal, captionSaved, ...written() };
     }
 
     // A schedule request has exactly two successful answers: 200 scheduled (with
@@ -183,6 +210,7 @@ export async function scheduleDraft(input: {
         reason: "unreadable_response",
         error: UNREADABLE_PUBLISH_ERROR,
         captionSaved,
+        ...written(),
       };
     }
 
@@ -191,6 +219,7 @@ export async function scheduleDraft(input: {
       patch: { caption, ...outcome.patch },
       message: outcome.message,
       captionSaved,
+      ...written(),
     };
   } catch {
     return noAnswer();

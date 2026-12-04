@@ -422,6 +422,8 @@ describe("PATCH /api/posts/[postJobId]", () => {
         storyOfPostJobId: true,
         // R56 client-journey-2 L1: whether the edit withdraws a client approval.
         clientApprovedAt: true,
+        // R78-E: the version an Edit dialog's save is pinned to.
+        updatedAt: true,
       },
     });
   });
@@ -1444,5 +1446,138 @@ describe("PATCH and DELETE /api/posts/[postJobId]: a post that moved on", () => 
     const res = await DELETE(req({}), ctx("job-1"));
     expect(res.status).toBe(404);
     await expect(res.json()).resolves.toEqual({ error: "This post no longer exists." });
+  });
+});
+
+// R78-E: a stale Edit dialog never overwrites newer work. The Queue's Edit sends
+// the version it showed (`shownUpdatedAt`); the write is pinned to it, and a post
+// changed since answers POST_CHANGED with nothing written. A caller that sends no
+// version (the calendar drag, an old open page) is unchanged (the tests above).
+describe("PATCH /api/posts/[postJobId] - pinned to the version the dialog showed", () => {
+  const SHOWN = new Date("2026-12-01T08:00:00.000Z");
+  const NEWER = new Date("2026-12-01T09:30:00.000Z");
+  const AT = new Date(FUTURE);
+  const MOVED = new Date(Date.now() + 2 * 60 * 60 * 1000);
+
+  function row(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "job-1",
+      storyOfPostJobId: null,
+      status: "scheduled",
+      scheduledFor: AT,
+      submittedForApprovalAt: null,
+      approvedAt: null,
+      baseCaption: "Fixed by a teammate",
+      perPlatformOverrides: null,
+      publishMetadata: null,
+      mediaItem: { baseCaption: "media caption", perPlatformOverrides: null },
+      clientApprovedAt: null,
+      updatedAt: SHOWN,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    transactionMock.mockReset();
+    transactionMock.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(prisma));
+  });
+
+  it("the version still stored: the write is pinned to it, stamps a new one and answers it", async () => {
+    findFirstMock.mockResolvedValue(row());
+
+    const res = await PATCH(req({ scheduledFor: MOVED.toISOString(), shownUpdatedAt: SHOWN.toISOString() }), ctx("job-1"));
+
+    expect(res.status).toBe(200);
+    const [[call]] = updateManyMock.mock.calls as [[{ where: unknown; data: { updatedAt: Date } }]];
+    expect(call).toEqual({
+      where: { id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] }, updatedAt: SHOWN },
+      data: { scheduledFor: MOVED, updatedAt: expect.any(Date), clientApprovedAt: null },
+    });
+    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: call.data.updatedAt.toISOString() });
+  });
+
+  it("changed since the dialog opened: 409 POST_CHANGED and nothing written", async () => {
+    findFirstMock.mockResolvedValue(row({ updatedAt: NEWER }));
+
+    const res = await PATCH(req({ scheduledFor: MOVED.toISOString(), shownUpdatedAt: SHOWN.toISOString() }), ctx("job-1"));
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ error: "This post changed in the meantime. Try again.", code: "POST_CHANGED" });
+    expect(updateManyMock).not.toHaveBeenCalled();
+    expect(checkDailyPostLimitMock).not.toHaveBeenCalled();
+  });
+
+  it("changed between the read and the write: the pinned write misses and answers POST_CHANGED", async () => {
+    findFirstMock.mockResolvedValueOnce(row()).mockResolvedValueOnce({ status: "scheduled" });
+    updateManyMock.mockResolvedValue({ count: 0 });
+
+    const res = await PATCH(req({ baseCaption: "Old caption", shownUpdatedAt: SHOWN.toISOString() }), ctx("job-1"));
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("POST_CHANGED");
+  });
+
+  it.each([[42], ["not a time"]])("a version that is not a time (%s) is refused", async (shownUpdatedAt) => {
+    findFirstMock.mockResolvedValue(row());
+    const res = await PATCH(req({ baseCaption: "x", shownUpdatedAt }), ctx("job-1"));
+    expect(res.status).toBe(400);
+    expect(updateManyMock).not.toHaveBeenCalled();
+  });
+
+  it("a caption change still withdraws the client's approval", async () => {
+    findFirstMock.mockResolvedValue(row({ clientApprovedAt: new Date("2026-12-01T07:00:00Z") }));
+
+    const res = await PATCH(req({ baseCaption: "New words", shownUpdatedAt: SHOWN.toISOString() }), ctx("job-1"));
+
+    expect(res.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { baseCaption: "New words", updatedAt: expect.any(Date), clientApprovedAt: null } }),
+    );
+    expect(await res.json()).toEqual(expect.objectContaining({ clientApprovedAt: null }));
+  });
+
+  it("a member's edit under approval still re-holds, pinned to the status and the version", async () => {
+    getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext({ role: "member", requireApproval: true }));
+    findFirstMock.mockResolvedValue(row({ submittedForApprovalAt: SHOWN, approvedAt: SHOWN }));
+
+    const res = await PATCH(req({ baseCaption: "Unreviewed", shownUpdatedAt: SHOWN.toISOString() }), ctx("job-1"));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(expect.objectContaining({ status: "draft", approvalState: "pending", updatedAt: expect.any(String) }));
+    expect(updateManyMock).toHaveBeenCalledWith({
+      where: { id: "job-1", workspaceId: "ws-1", status: "scheduled", updatedAt: SHOWN },
+      data: expect.objectContaining({ baseCaption: "Unreviewed", status: "draft", updatedAt: expect.any(Date) }),
+    });
+  });
+
+  it("a held draft: its caption edit is pinned too", async () => {
+    findFirstMock.mockResolvedValue(row({ status: "draft", scheduledFor: null, submittedForApprovalAt: SHOWN }));
+
+    const res = await PATCH(req({ baseCaption: "Held text", shownUpdatedAt: SHOWN.toISOString() }), ctx("job-1"));
+
+    expect(res.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ updatedAt: SHOWN }) }),
+    );
+  });
+
+  it("a Feed and Story card: the feed post is pinned, its Story follows the pair rule with the same new version", async () => {
+    findFirstMock
+      .mockResolvedValueOnce(row())
+      .mockResolvedValueOnce(
+        row({ id: "story-1", storyOfPostJobId: "job-1", updatedAt: NEWER, publishMetadata: { instagram: { placement: "story" } } }),
+      );
+
+    const res = await PATCH(
+      req({ scheduledFor: MOVED.toISOString(), shownUpdatedAt: SHOWN.toISOString(), includePair: true }),
+      ctx("job-1"),
+    );
+
+    expect(res.status).toBe(200);
+    const calls = updateManyMock.mock.calls as [{ where: Record<string, unknown>; data: { updatedAt: Date } }][];
+    expect(calls).toHaveLength(2);
+    expect(calls[0]![0].where).toEqual({ id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] }, updatedAt: SHOWN });
+    expect(calls[1]![0].where).toEqual({ id: "story-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } });
+    expect(calls[1]![0].data.updatedAt).toEqual(calls[0]![0].data.updatedAt);
   });
 });
