@@ -18,7 +18,7 @@ import { WorkspaceLogoControl } from "./workspace-logo-control";
 const OLD = "https://abc.public.blob.vercel-storage.com/logos/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
 const NEWER = "https://abc.public.blob.vercel-storage.com/logos/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png";
 const CHANGED =
-  "The logo was changed on another page since this one loaded, so it was not removed. The current logo is shown now; remove it if you meant to.";
+  "The logo changed since this page loaded, so it was not removed. The current logo is shown now; remove it if you meant to.";
 
 let root: Root;
 let container: FakeNode;

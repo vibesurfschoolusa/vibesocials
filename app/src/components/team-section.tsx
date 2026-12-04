@@ -970,6 +970,9 @@ function OwnerView({
       }
       if (!response.ok || !data?.url || !data.expiresAt) {
         toast.error(inviteFailureText(response.status, data));
+        // R79-O fix round 1: a 5xx may follow the new link: read it, so the
+        // next press does not call the owner's own link "a newer" one.
+        if (response.status >= 500) setInviteAttempt((attempt) => attempt + 1);
         return;
       }
       // R27 MM3: "Create invite link" is replaced by the new link; focus goes to its Copy button.
@@ -985,6 +988,8 @@ function OwnerView({
     } catch (error) {
       const text = confirmFailureText(error, INVITE_MAYBE_MADE_MESSAGE);
       if (text) toast.error(text);
+      // R79-O fix round 1: no answer may still have made the link: read it again (as above).
+      setInviteAttempt((attempt) => attempt + 1);
     } finally {
       setInviteBusy(false);
     }

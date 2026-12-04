@@ -409,7 +409,7 @@ describe("the hourly limit names its wait", () => {
 describe("DELETE /api/workspaces/logo: only the logo the page shows", () => {
   const NEWER = "https://abc.public.blob.vercel-storage.com/logos/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png";
   const CHANGED =
-    "The logo was changed on another page since this one loaded, so it was not removed. The current logo is shown now; remove it if you meant to.";
+    "The logo changed since this page loaded, so it was not removed. The current logo is shown now; remove it if you meant to.";
   const removeShown = (logoUrl: unknown) =>
     new Request(address("ws-1"), {
       method: "DELETE",

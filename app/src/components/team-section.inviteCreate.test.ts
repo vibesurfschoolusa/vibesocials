@@ -25,3 +25,19 @@ describe("inviteCreateBody", () => {
     expect(inviteCreateBody("ws-1", { expiresAt: SHOWN.expiresAt, createdAt: SHOWN.createdAt }, false)).toEqual({ workspaceId: "ws-1" });
   });
 });
+
+// R79-O fix round 1: a Create whose answer was lost (or a 5xx) may have made
+// the link, so the card reads it again before the next press; otherwise that
+// press would call the owner's own new link "a newer invite link".
+describe("Create invite after a lost answer", () => {
+  it("reads the link again on no answer and on a 5xx, as on LINK_REPLACED", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const source = readFileSync(join(__dirname, "team-section.tsx"), "utf8");
+    const create = source.slice(source.indexOf("const createInvite"), source.indexOf("const revokeInvite"));
+    const rereads = create.split("setInviteAttempt((attempt) => attempt + 1)").length - 1;
+    expect(rereads).toBe(3);
+    expect(create).toMatch(/response\.status >= 500[^]*?setInviteAttempt\(\(attempt\) => attempt \+ 1\)/);
+    expect(create).toMatch(/catch \(error\) \{[^}]*setInviteAttempt\(\(attempt\) => attempt \+ 1\)/);
+  });
+});

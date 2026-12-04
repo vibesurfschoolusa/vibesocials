@@ -97,9 +97,9 @@ async function swapLogo(
   return null;
 }
 
-/** R79-O: Remove pressed on a page showing a logo a co-owner has since replaced. */
+/** R79-O: Remove pressed on a page whose logo was replaced since (a co-owner, or an upload whose answer was lost). */
 export const LOGO_CHANGED_MESSAGE =
-  "The logo was changed on another page since this one loaded, so it was not removed. The current logo is shown now; remove it if you meant to.";
+  "The logo changed since this page loaded, so it was not removed. The current logo is shown now; remove it if you meant to.";
 
 /** A file stored for a write that then failed: deleted now, or queued for the drain. */
 async function discardStoredFile(url: string, workspaceId: string) {
