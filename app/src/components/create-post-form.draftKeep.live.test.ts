@@ -87,6 +87,9 @@ const fetchMock = vi.fn((input: unknown, init?: { method?: string; body?: unknow
   }
   if (url.startsWith("/api/media/item-gone")) return Promise.resolve(Response.json({ error: "That item was deleted." }, { status: 404 }));
   if (url.startsWith("/api/media/item-1")) return Promise.resolve(Response.json({ item: REUSED_PHOTO }));
+  if (url.startsWith("/api/media/item-cap")) {
+    return Promise.resolve(Response.json({ item: { ...REUSED_PHOTO, id: "item-cap", baseCaption: "Same post" } }));
+  }
   return Promise.resolve(Response.json({}));
 });
 
@@ -739,5 +742,47 @@ describe("Create: two tabs", () => {
     expect(postBodies).toHaveLength(1);
     await afterSaveWait();
     expect(kept()?.caption).toBe("From another tab");
+  }, 15_000);
+});
+
+// R73-C B5 (found live 2 Dec): the offer left unanswered, the same post made
+// again from Media and sent: the kept copy of it goes, offer and all. A
+// different kept post stays.
+describe("Create: the same post sent while its kept copy is offered", () => {
+  async function sendSaved() {
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+  }
+
+  it("the same caption and Media item: the kept draft and the offer go", async () => {
+    keep({ caption: "Same post", media: { kind: "library", id: "item-cap" }, savedAt: Date.now() - 60_000 });
+    query.search = "mediaItemId=item-cap";
+    await mount();
+    expect(offerShown()).toBe(true);
+    expect(captionValue()).toBe("Same post");
+    await sendSaved();
+    expect(store.has(KEY)).toBe(false);
+    expect(offerShown()).toBe(false);
+  }, 15_000);
+
+  it("a different kept caption: kept, and still offered", async () => {
+    keep({ caption: "Another post", media: { kind: "library", id: "item-cap" } });
+    query.search = "mediaItemId=item-cap";
+    await mount();
+    await sendSaved();
+    expect(kept()?.caption).toBe("Another post");
+    expect(offerShown()).toBe(true);
+  }, 15_000);
+
+  it("a failed send: kept, and still offered", async () => {
+    postStatus = 500;
+    keep({ caption: "Same post", media: { kind: "library", id: "item-cap" } });
+    query.search = "mediaItemId=item-cap";
+    await mount();
+    await sendSaved();
+    expect(kept()?.caption).toBe("Same post");
+    expect(offerShown()).toBe(true);
   }, 15_000);
 });

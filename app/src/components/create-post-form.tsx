@@ -60,8 +60,10 @@ import {
   browserDraftStorage,
   clearCreateDraft,
   clearCreateDraftIfSavedAt,
+  clearCreateDraftIfSent,
   createDraftKey,
   draftFileAgainText,
+  draftMatchesSent,
   draftOfferText,
   draftToKeep,
   readCreateDraft,
@@ -1973,7 +1975,19 @@ function CreatePostFormInner({
     // second removal, which could take a draft another tab kept meanwhile.
     draftHadWorkRef.current = false;
     setDraftFileAgain(null);
-    if (draftKey) clearCreateDraftIfSavedAt(browserDraftStorage(), draftKey, draftWrittenAtRef.current);
+    // R73-C B5: the post just sent, as this press's render held it. A kept draft
+    // of the same caption and media goes, whichever tab or time kept it, and so
+    // does its offer: a sent post is never offered as unsent.
+    const sent = { caption: uploadCaption, media: draftMedia };
+    if (draftKey) {
+      const storage = browserDraftStorage();
+      clearCreateDraftIfSavedAt(storage, draftKey, draftWrittenAtRef.current);
+      clearCreateDraftIfSent(storage, draftKey, sent);
+    }
+    if (draftOffer && draftMatchesSent(draftOffer.draft, sent)) {
+      setDraftOffer(null);
+      setDraftSettled(true);
+    }
     draftWrittenAtRef.current = null;
   }
 

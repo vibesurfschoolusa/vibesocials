@@ -112,6 +112,39 @@ export function clearCreateDraftIfSavedAt(storage: DraftStorage | null, key: str
   return true;
 }
 
+/** What a send just sent, as a kept draft holds it. */
+export type SentPost = { caption: string; media: DraftMedia | null };
+
+function sameMedia(a: DraftMedia | null, b: DraftMedia | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "library" && b.kind === "library") return a.id === b.id;
+  if (a.kind === "file" && b.kind === "file") return a.name === b.name && a.type === b.type;
+  return false;
+}
+
+/** Does the kept draft hold the post just sent: the same caption and the same media? */
+export function draftMatchesSent(draft: Pick<CreateDraft, "caption" | "media">, sent: SentPost): boolean {
+  return draft.caption === sent.caption && sameMedia(draft.media, sent.media);
+}
+
+/**
+ * R73-C B5 (found live 2 Dec): after a successful send, the kept draft goes
+ * when it holds the post just sent, whichever tab or time kept it, so a sent
+ * post is never offered as unsent. A different kept draft stays.
+ */
+export function clearCreateDraftIfSent(storage: DraftStorage | null, key: string, sent: SentPost): boolean {
+  let draft: CreateDraft | null;
+  try {
+    const raw = storage?.getItem(key) ?? null;
+    draft = raw === null ? null : parseDraft(JSON.parse(raw));
+  } catch {
+    return false;
+  }
+  if (!draft || !draftMatchesSent(draft, sent)) return false;
+  clearCreateDraft(storage, key);
+  return true;
+}
+
 /** Every draft key in this storage, or none when it can't be listed. */
 function draftKeys(storage: DraftStorage | null): string[] {
   const keys: string[] = [];
