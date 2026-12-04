@@ -248,9 +248,15 @@ export function parseSettingsInput(body: unknown): SettingsValidationResult {
     data.requireApproval = record.requireApproval === true;
   }
 
-  // The two keys are one setting: either one present sets both. An empty or
+  // R77-G: a link alone cannot be checked, and reading its absent type as "no
+  // button" would clear a button nobody touched.
+  if (hasKey(record, "googleButtonUrl") && !hasKey(record, "googleButtonType")) {
+    return { ok: false, error: unreadableFieldText(`"Button link"`) };
+  }
+
+  // The two keys are one setting: the type present sets both. An empty or
   // null type is "no button" and clears the link too.
-  if (hasKey(record, "googleButtonType") || hasKey(record, "googleButtonUrl")) {
+  if (hasKey(record, "googleButtonType")) {
     const type = record.googleButtonType;
     if (type === undefined || type === null || type === "") {
       data.googleButtonType = null;
