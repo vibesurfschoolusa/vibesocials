@@ -37,6 +37,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { exemptFromBilling } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 
 import {
@@ -154,6 +155,21 @@ describe("serviceCapApplies: every plan state", () => {
     expect(serviceCapApplies(plan({ planStatus: "active" }), false, NOW, {})).toBe(true);
     expect(serviceCapApplies({ billingExempt: false }, false, NOW, {})).toBe(true);
     expect(serviceCapApplies({ billingExempt: true }, false, NOW, {})).toBe(false);
+  });
+
+  // R92-B: the pools leave out exactly the workspaces billed by hand (lib/billing.ts exemptFromBilling).
+  it("agrees with exemptFromBilling for the flag, an operator, both and neither, billing on or off", () => {
+    const free = { billingExempt: false, trialEndsAt: DAYS(5) };
+    for (const env of [{ BILLING_ENABLED: "true" }, {}]) {
+      for (const flag of [false, true]) {
+        for (const operatorOwned of [false, true]) {
+          const workspace = { ...free, billingExempt: flag };
+          expect(serviceCapApplies(workspace, operatorOwned, NOW, env), `${flag} ${operatorOwned}`).toBe(
+            !exemptFromBilling(workspace, operatorOwned),
+          );
+        }
+      }
+    }
   });
 
   it("never applies to a workspace an operator owns", () => {

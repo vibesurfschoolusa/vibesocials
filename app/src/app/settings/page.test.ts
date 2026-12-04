@@ -7,6 +7,7 @@ const {
   planSectionMock,
   billing,
   planActionsMock,
+  planWorkspaces,
   sectionProps,
   isPayerMock,
   findConnectionsMock,
@@ -30,6 +31,8 @@ const {
   isPayerMock: vi.fn(async () => false),
   // What the Plan section offers (planSectionActions); null: no plan action.
   planActionsMock: vi.fn<(role: string) => { choose: string[]; manage: boolean } | null>(() => null),
+  // R92-B: the workspace each Plan section decision was given.
+  planWorkspaces: { actions: null as unknown, label: null as unknown },
   // The props each section that writes was given, by section name.
   sectionProps: {} as Record<string, Record<string, unknown>>,
   // Stands in for billing on/off: with it off, planSectionLabel shows no plan.
@@ -75,12 +78,17 @@ vi.mock("@/components/planSectionView", () => ({
   PLAN_PORTAL_ONLY_LABEL: "Plan",
   planGrowthAddsShown: () => false,
   planReturnNotice: () => null,
-  planSectionActions: (role: string) => planActionsMock(role),
+  planSectionActions: (role: string, workspace: unknown) => {
+    planWorkspaces.actions = workspace;
+    return planActionsMock(role);
+  },
   planNoPlanYet: (...args: unknown[]) => noPlanYetMock(...args),
   planPersonalPostNote: (...args: unknown[]) => personalNoteMock(...args),
   // R13-new-customer L1: the viewer's zone, when the page passes one, shows in the label.
-  planSectionLabel: (role: string, _workspace: unknown, _now: unknown, _env: unknown, timeZone?: string | null) =>
-    role === "owner" && billing.on ? (timeZone ? `Studio plan in ${timeZone}` : "Studio plan") : null,
+  planSectionLabel: (role: string, workspace: unknown, _now: unknown, _env: unknown, timeZone?: string | null) => {
+    planWorkspaces.label = workspace;
+    return role === "owner" && billing.on ? (timeZone ? `Studio plan in ${timeZone}` : "Studio plan") : null;
+  },
 }));
 // The sections' own contents are tested beside them; here only the page's frame.
 vi.mock("@/components/settings-form", () => ({
@@ -919,6 +927,21 @@ describe("SettingsPage — the Plan section's per-person note and no-plan flag",
       expect.objectContaining({ where: { workspaceId: "ws-1", role: "owner" } }),
     );
     expect(personalNoteMock.mock.calls.at(-1)?.[2]).toBe(true);
+  });
+
+  // R92-B: the plan buttons and the label follow the same operator check, so an
+  // operator's workspace without the flag is not offered the plans.
+  it("the Plan section's label and buttons are decided with the workspace marked operator-owned", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.test");
+    findOwnersMock.mockResolvedValue([{ user: { email: "ops@example.test", emailVerifiedAt: new Date("2026-11-01T09:00:00Z") } }]);
+    await render("owner");
+    expect(planWorkspaces.actions).toMatchObject({ id: "ws-1", operatorOwned: true });
+    expect(planWorkspaces.label).toMatchObject({ id: "ws-1", operatorOwned: true });
+
+    findOwnersMock.mockResolvedValue([{ user: { email: "owner@example.test", emailVerifiedAt: new Date("2026-11-01T09:00:00Z") } }]);
+    await render("owner");
+    expect(planWorkspaces.actions).toMatchObject({ operatorOwned: false });
+    expect(planWorkspaces.label).toMatchObject({ operatorOwned: false });
   });
 });
 

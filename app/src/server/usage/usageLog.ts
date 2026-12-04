@@ -1,6 +1,13 @@
 import type { Prisma } from "@prisma/client";
 
-import { BILLING_FIELDS_SELECT, billingEnabled, billingFieldsSelect, paysForPlan, type BillingFields } from "@/lib/billing";
+import {
+  BILLING_FIELDS_SELECT,
+  billingEnabled,
+  billingFieldsSelect,
+  exemptFromBilling,
+  paysForPlan,
+  type BillingFields,
+} from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { isOperatorUser } from "@/lib/operator";
@@ -93,7 +100,7 @@ export function serviceCapApplies(
   now: Date,
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  if (operatorOwned || workspace.billingExempt) return false;
+  if (exemptFromBilling(workspace, operatorOwned)) return false;
   return !billingEnabled(env) || !paysForPlan(workspace, now);
 }
 
