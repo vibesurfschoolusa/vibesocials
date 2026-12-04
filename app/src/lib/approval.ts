@@ -1,4 +1,4 @@
-import type { PostJobStatus } from "@prisma/client";
+import type { PostJobStatus, Prisma } from "@prisma/client";
 
 import type { PostJobIntent } from "./scheduling";
 
@@ -170,6 +170,17 @@ export function isAwaitingApprovalDecision(job: ApprovalFacts): boolean {
     deriveApprovalState(job) === "pending"
   );
 }
+
+/**
+ * isAwaitingApprovalDecision as a query: a draft or scheduled
+ * row submitted for approval and never approved (cancelled ones are excluded by
+ * the status list, which is how deriveApprovalState tells "rejected" apart).
+ */
+export const AWAITING_APPROVAL: Prisma.PostJobWhereInput = {
+  status: { in: [...APPROVAL_DECIDABLE_STATUSES] },
+  submittedForApprovalAt: { not: null },
+  approvedAt: null,
+};
 
 /**
  * The columns that (re)hold a post for approval: back to a `draft`, freshly

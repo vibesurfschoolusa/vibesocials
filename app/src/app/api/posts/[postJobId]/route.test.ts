@@ -489,6 +489,7 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
       submitter: expect.objectContaining({ id: "member-1", name: "Sam" }),
       caption: "Unreviewed text",
       platformCaptions: null,
+      held: { feedPostJobId: "job-1" },
     });
   });
 

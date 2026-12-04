@@ -1454,6 +1454,8 @@ export async function POST(request: Request) {
         workspaceId: context.workspace.id,
         workspaceName: context.workspace.name,
         submitter: context.user,
+        // R74: the post just held (a series is held whole in this one call).
+        held: { feedPostJobId: postJobId, ...(series ? { seriesId: series.seriesId } : {}) },
         caption: baseCaptionRaw,
         // 2026-11-01 audit (M1): the job just snapshotted exactly these
         // overrides and targets (buildPostJobCreateData), so the owners are
