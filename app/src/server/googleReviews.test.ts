@@ -21,6 +21,7 @@ import {
   googleAccessRefusedMessage,
   fetchAllReviews,
   fetchNewReviewUri,
+  fetchReview,
   fetchReviews,
   reviewLinkReason,
   reviewLocationName,
@@ -649,5 +650,38 @@ describe("savedFirstWhenOver", () => {
   it("keeps the order over the limit when the saved one isn't watched or there is none", () => {
     expect(savedFirstWhenOver(names, "accounts/9/locations/9")).toEqual(names);
     expect(savedFirstWhenOver(names, null)).toEqual(names);
+  });
+});
+
+// R79-O: before a reply the route reads that one review, so a reply posted
+// since the page loaded is never overwritten.
+describe("fetchReview", () => {
+  const NAME = "accounts/1/locations/2/reviews/r1";
+
+  it("reads the one review by its resource name, with the token", async () => {
+    fetchMock.mockResolvedValue(
+      json({ name: NAME, updateTime: "2026-12-01T10:00:00Z", comment: "Great", starRating: "FIVE", reviewReply: { comment: "Thanks", updateTime: "2026-12-01T11:00:00Z" } }),
+    );
+    const review = await fetchReview("tok", NAME);
+    const [url, init] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string>; method?: string }];
+    expect(url).toBe(`https://mybusiness.googleapis.com/v4/${NAME}`);
+    expect(init.method ?? "GET").toBe("GET");
+    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(review).toEqual({
+      updateTime: "2026-12-01T10:00:00Z",
+      comment: "Great",
+      starRating: "FIVE",
+      reviewReply: { comment: "Thanks", updateTime: "2026-12-01T11:00:00Z" },
+    });
+  });
+
+  it("a review with no reply has none", async () => {
+    fetchMock.mockResolvedValue(json({ name: NAME, updateTime: "2026-12-01T10:00:00Z", starRating: "FOUR" }));
+    expect((await fetchReview("tok", NAME)).reviewReply).toBeUndefined();
+  });
+
+  it("a refusal throws with Google's status, as the other reads do", async () => {
+    fetchMock.mockResolvedValue(json({ error: { status: "NOT_FOUND" } }, 404));
+    await expect(fetchReview("tok", NAME)).rejects.toMatchObject({ status: 404 });
   });
 });

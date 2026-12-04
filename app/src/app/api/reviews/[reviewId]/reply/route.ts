@@ -17,6 +17,7 @@ import {
   reviewLocationName,
   savedLocationIn,
   savedLocationName,
+  type ReviewNow,
   type ReviewsReader,
 } from "@/server/googleReviews";
 import { googleRouteRateLimit, listGbpLocationsWithToken } from "@/app/api/connections/google_business_profile/gbpLocations";
@@ -51,6 +52,32 @@ function locationNotManagedBody(role: ReviewsReader) {
       };
 }
 
+/** R79-O: a reply posted since the page loaded, which a PUT would overwrite. */
+function repliedSinceMessage(existing: string): string {
+  return `This review already has a reply, posted since this page loaded, so yours wasn't sent: "${existing}" It shows under Replied now.`;
+}
+const REVIEW_CHANGED_MESSAGE =
+  "The reviewer changed this review since this page loaded, so your reply wasn't posted. Read the review as it is now, then post your reply again.";
+
+/**
+ * R79-O: why the review, as Google holds it now, is not the one the card
+ * showed, or null to post. A reply that is already this comment is a post
+ * again after a lost answer: sent. Otherwise a reply other than the shown one
+ * (none, or the reply the card showed) was posted since; with the
+ * reply as shown, a later review time is the reviewer's edit.
+ */
+function movedOn(now: ReviewNow, comment: string, shownReply: string | null, shownUpdateTime: string | null) {
+  const current = now.reviewReply?.comment.trim() ?? null;
+  if (current === comment) return null;
+  if (current !== (shownReply?.trim() ?? null)) {
+    return { error: repliedSinceMessage(now.reviewReply?.comment ?? ""), code: "REVIEW_REPLIED", review: now };
+  }
+  const shownAt = shownUpdateTime === null ? NaN : Date.parse(shownUpdateTime);
+  const nowAt = Date.parse(now.updateTime);
+  if (nowAt > shownAt) return { error: REVIEW_CHANGED_MESSAGE, code: "REVIEW_CHANGED", review: now };
+  return null;
+}
+
 /**
  * POST /api/reviews/[reviewId]/reply - Reply to a Google Business Profile
  * review. Any member may reply (Team Workspaces — design §1: "Reply to
@@ -58,6 +85,12 @@ function locationNotManagedBody(role: ReviewsReader) {
  *
  * R25 client-journey L3: a member answers only the workspace's saved location
  * (replies are public and never held for approval); an owner, any listed one.
+ *
+ * R79-O: `shownReply` (the reply the card showed, null for none) and
+ * `shownUpdateTime` (the review's updateTime it showed): the review is read
+ * once before the PUT, and a reply posted or a review edited since is a 409
+ * with the review as it is now; nothing is sent. A failed read refuses as any
+ * Google failure does, never posts blind. Without them: as before.
  */
 export async function POST(request: Request) {
   // R12 L1: who reads the answer. Until the context is read, nobody is offered a reconnect.
@@ -115,6 +148,16 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const pinned = "shownReply" in body;
+    if (
+      (pinned && body.shownReply !== null && typeof body.shownReply !== "string") ||
+      (body.shownUpdateTime !== undefined && typeof body.shownUpdateTime !== "string")
+    ) {
+      return NextResponse.json({ error: "Reload this page, then post your reply again." }, { status: 400 });
+    }
+    const shownReply = typeof body.shownReply === "string" ? body.shownReply : null;
+    const shownUpdateTime = typeof body.shownUpdateTime === "string" ? body.shownUpdateTime : null;
 
     // R1-security L5: the reply is sent to `<reviewName>/reply`, so only a
     // review's own resource name is sent on, and only on a location this
@@ -180,6 +223,12 @@ export async function POST(request: Request) {
         savedLocationIn(listing.locations, savedLocationName(connection.metadata))?.resourceName !== reviewLocation
       ) {
         return NextResponse.json({ error: MEMBER_OTHER_LOCATION_MESSAGE }, { status: 403 });
+      }
+
+      if (pinned) {
+        const { fetchReview } = await import("@/server/googleReviews");
+        const moved = movedOn(await fetchReview(accessToken, reviewName), comment.trim(), shownReply, shownUpdateTime);
+        if (moved) return NextResponse.json(moved, { status: 409 });
       }
 
       // Post reply to Google Business Profile API using full review name

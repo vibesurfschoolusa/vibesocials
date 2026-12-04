@@ -446,7 +446,8 @@ describe("ReviewsView loads only the selected location's reviews", () => {
 describe("ReviewsView when the page was drawn for another workspace", () => {
   it("sends the page's workspaceId on reply and draft", () => {
     const perform = source.slice(at("const performReply"), at("const handleDraftAI"));
-    expect(perform).toMatch(/body: JSON\.stringify\(\{\s*comment,\s*reviewName: review\.name,[^}]*workspaceId,\s*\}\)/);
+    // R79-O: and what the card showed (reply-pin.ts), so a reply posted since is never overwritten.
+    expect(perform).toMatch(/body: JSON\.stringify\(\{\s*comment,\s*reviewName: review\.name,[^}]*workspaceId,\s*\/\/[^\n]*\n\s*\.\.\.replyPinFields\(review\),\s*\}\)/);
     const draft = source.slice(at("const handleDraftAI"), at("const needsReplyReviews"));
     expect(draft).toMatch(/body: JSON\.stringify\(\{[^}]*workspaceId,\s*\}\)/);
   });

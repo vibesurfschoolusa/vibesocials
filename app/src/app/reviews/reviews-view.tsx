@@ -45,6 +45,7 @@ import {
   type ReplyBoxes,
 } from "@/components/reviews/reply-form";
 import { ReviewCard } from "@/components/reviews/review-card";
+import { replyPinFields, reviewMovedOn, reviewWithMovedOn } from "@/components/reviews/reply-pin";
 import {
   focusAfterReply,
   needsReplyEmptyTitle,
@@ -421,8 +422,24 @@ export function ReviewsView({
           comment,
           reviewName: review.name, // Pass full review name for API
           workspaceId,
+          // R79-O: what the card showed, so a reply posted since is never overwritten.
+          ...replyPinFields(review),
         }),
       });
+
+      const movedOn =
+        response.status === 409 ? reviewMovedOn(409, await response.clone().json().catch(() => null)) : null;
+      if (movedOn) {
+        // Nothing was sent to Google. The card shows the review as it is now:
+        // a reply posted since moves it under Replied; an edit keeps the box open.
+        setReviews((prev) => prev.map((r) => (r.reviewId === review.reviewId ? reviewWithMovedOn(r, movedOn.review) : r)));
+        toast.error(movedOn.message);
+        if (movedOn.review.reviewReply) {
+          openReply(null);
+          setPendingFocus({ reviewId: focusAfterReply(needsReplyReviews.map((r) => r.reviewId), review.reviewId) });
+        }
+        return;
+      }
 
       if (!response.ok) {
         throw await readApiError(response, REPLY_FAILED);

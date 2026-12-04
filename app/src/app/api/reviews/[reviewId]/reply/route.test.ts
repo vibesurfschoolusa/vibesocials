@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // F7 (R1-security L5): the reply route sent body.reviewName to Google unchecked.
-const { getWorkspaceContextMock, findFirstMock, replyToReviewMock, listGbpLocationsMock, checkRateLimitMock, flagRejectedTokenMock } =
+const { getWorkspaceContextMock, findFirstMock, replyToReviewMock, fetchReviewMock, listGbpLocationsMock, checkRateLimitMock, flagRejectedTokenMock } =
   vi.hoisted(() => ({
+    fetchReviewMock: vi.fn(),
     getWorkspaceContextMock: vi.fn(),
     findFirstMock: vi.fn(),
     replyToReviewMock: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { findFirst: findFirstM
 vi.mock("@/server/googleReviews", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/googleReviews")>()),
   replyToReview: replyToReviewMock,
+  fetchReview: fetchReviewMock,
   refreshAccessToken: vi.fn(),
 }));
 
@@ -547,5 +549,101 @@ describe("POST /api/reviews/[reviewId]/reply and a 401 on a token that ran out o
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// R79-O: a reply is a PUT that replaces any reply, and the Reviews page never
+// reloads, so posting from a card loaded in the morning overwrote a reply a
+// teammate (or someone in Google) posted at 10:00. The card sends what it
+// showed; the route reads the review once and refuses if it has moved on.
+describe("POST /api/reviews/[reviewId]/reply: pinned to what the card showed", () => {
+  const NAME = "accounts/1/locations/2/reviews/r1";
+  const SHOWN_TIME = "2026-12-01T08:00:00Z";
+  const REPLIED =
+    `This review already has a reply, posted since this page loaded, so yours wasn't sent: "We fixed it, thanks!" It shows under Replied now.`;
+  const EDITED =
+    "The reviewer changed this review since this page loaded, so your reply wasn't posted. Read the review as it is now, then post your reply again.";
+
+  beforeEach(() => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER);
+    fetchReviewMock.mockResolvedValue({ updateTime: SHOWN_TIME, comment: "Slow service", starRating: "TWO" });
+  });
+
+  it("no reply shown and none since: the review is read once, then the reply posted", async () => {
+    const response = await post({ comment: "Sorry!", reviewName: NAME, shownReply: null, shownUpdateTime: SHOWN_TIME });
+    expect(response.status).toBe(200);
+    expect(fetchReviewMock).toHaveBeenCalledTimes(1);
+    expect(fetchReviewMock).toHaveBeenCalledWith("tok", NAME);
+    expect(replyToReviewMock).toHaveBeenCalledWith("tok", NAME, "Sorry!");
+  });
+
+  it("a teammate replied since: 409 with their reply, and nothing is sent to Google", async () => {
+    fetchReviewMock.mockResolvedValue({
+      updateTime: SHOWN_TIME,
+      reviewReply: { comment: "We fixed it, thanks!", updateTime: "2026-12-01T10:00:00Z" },
+    });
+    const response = await post({ comment: "Sorry!", reviewName: NAME, shownReply: null, shownUpdateTime: SHOWN_TIME });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: REPLIED,
+      code: "REVIEW_REPLIED",
+      review: { updateTime: SHOWN_TIME, reviewReply: { comment: "We fixed it, thanks!", updateTime: "2026-12-01T10:00:00Z" } },
+    });
+    expect(replyToReviewMock).not.toHaveBeenCalled();
+  });
+
+  it("a card that showed a reply, which was changed since: 409, the newer reply stays", async () => {
+    fetchReviewMock.mockResolvedValue({ updateTime: SHOWN_TIME, reviewReply: { comment: "We fixed it, thanks!", updateTime: "2026-12-01T10:00:00Z" } });
+    const response = await post({ comment: "Edited", reviewName: NAME, shownReply: "Thanks", shownUpdateTime: SHOWN_TIME });
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("REVIEW_REPLIED");
+    expect(replyToReviewMock).not.toHaveBeenCalled();
+  });
+
+  it("a card that showed a reply, unchanged since: posted", async () => {
+    fetchReviewMock.mockResolvedValue({ updateTime: SHOWN_TIME, reviewReply: { comment: "Thanks", updateTime: "2026-12-01T09:00:00Z" } });
+    const response = await post({ comment: "Thanks a lot", reviewName: NAME, shownReply: "Thanks", shownUpdateTime: SHOWN_TIME });
+    expect(response.status).toBe(200);
+    expect(replyToReviewMock).toHaveBeenCalledWith("tok", NAME, "Thanks a lot");
+  });
+
+  it("posting again after a lost answer (the reply is already this one): posted", async () => {
+    fetchReviewMock.mockResolvedValue({ updateTime: "2026-12-01T12:00:00Z", reviewReply: { comment: "Sorry!", updateTime: "2026-12-01T12:00:00Z" } });
+    const response = await post({ comment: " Sorry! ", reviewName: NAME, shownReply: null, shownUpdateTime: SHOWN_TIME });
+    expect(response.status).toBe(200);
+    expect(replyToReviewMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("the reviewer edited the review since: 409, nothing sent", async () => {
+    fetchReviewMock.mockResolvedValue({ updateTime: "2026-12-01T12:00:00Z", comment: "Now it's worse", starRating: "ONE" });
+    const response = await post({ comment: "Sorry!", reviewName: NAME, shownReply: null, shownUpdateTime: SHOWN_TIME });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: EDITED,
+      code: "REVIEW_CHANGED",
+      review: { updateTime: "2026-12-01T12:00:00Z", comment: "Now it's worse", starRating: "ONE" },
+    });
+    expect(replyToReviewMock).not.toHaveBeenCalled();
+  });
+
+  it("the read fails: refused with the existing wording, nothing posted blind", async () => {
+    fetchReviewMock.mockRejectedValue(new TypeError("fetch failed"));
+    const response = await post({ comment: "Sorry!", reviewName: NAME, shownReply: null, shownUpdateTime: SHOWN_TIME });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Google Business Profile isn't answering for Vibe Socials right now. Try again later." });
+    expect(replyToReviewMock).not.toHaveBeenCalled();
+  });
+
+  it("without what the card showed (a page open across the release): no read, posted as before", async () => {
+    const response = await post({ comment: "Sorry!", reviewName: NAME });
+    expect(response.status).toBe(200);
+    expect(fetchReviewMock).not.toHaveBeenCalled();
+  });
+
+  it("a shown reply that is not a string or null is refused before Google is asked", async () => {
+    const response = await post({ comment: "Sorry!", reviewName: NAME, shownReply: 5 });
+    expect(response.status).toBe(400);
+    expect(fetchReviewMock).not.toHaveBeenCalled();
+    expect(replyToReviewMock).not.toHaveBeenCalled();
   });
 });
