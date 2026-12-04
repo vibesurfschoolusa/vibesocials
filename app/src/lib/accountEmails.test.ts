@@ -55,6 +55,13 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
+// R92-E: the send is the shared sender's; its day of email is tested in
+// server/notifications/emailAllowance.test.ts and always has room here.
+const { takeEmailAllowanceMock } = vi.hoisted(() => ({ takeEmailAllowanceMock: vi.fn<(kind: string) => Promise<boolean>>(async () => true) }));
+vi.mock("@/server/notifications/emailAllowance", () => ({
+  takeEmailAllowance: takeEmailAllowanceMock,
+  countResendQuotaRefusal: vi.fn(async () => {}),
+}));
 
 import {
   buildAccountDeletedEmail,
@@ -312,7 +319,7 @@ describe("deliverAccountEmail", () => {
 
     // R5 pages L1: the failure is logged without the recipient's address.
     const logged = JSON.stringify([consoleSpy.mock.calls, loggerErrorMock.mock.calls]);
-    expect(logged).toContain("Failed to send account email");
+    expect(logged).toContain("Failed to send email");
     expect(logged).not.toContain("user@example.com");
   });
 
@@ -329,8 +336,8 @@ describe("deliverAccountEmail", () => {
     await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
 
     expect(loggerErrorMock).toHaveBeenCalledTimes(1);
-    expect(loggerErrorMock).toHaveBeenCalledWith("[Account] Resend rejected account email", {
-      subject: "Hi",
+    expect(loggerErrorMock).toHaveBeenCalledWith("[Notifications] Resend rejected email", {
+      kind: "account-email",
       error: { name: "invalid_from_address", message: "Invalid `from` field.", statusCode: 422 },
     });
     expect(JSON.stringify(loggerErrorMock.mock.calls)).not.toContain("user@example.com");
@@ -342,6 +349,18 @@ describe("deliverAccountEmail", () => {
     await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(true);
 
     expect(loggerErrorMock).not.toHaveBeenCalled();
+  });
+
+  // R92-E: account emails count in the service's day of email like every other.
+  it("asks the day's email allowance, and sends nothing when the day is used", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    takeEmailAllowanceMock.mockClear();
+    takeEmailAllowanceMock.mockResolvedValueOnce(false);
+
+    await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
+
+    expect(takeEmailAllowanceMock).toHaveBeenCalledWith("account-email");
+    expect(sendMock).not.toHaveBeenCalled();
   });
 });
 

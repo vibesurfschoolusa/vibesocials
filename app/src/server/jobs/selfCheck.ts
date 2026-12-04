@@ -3,6 +3,7 @@ import type { Platform } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { platformLabel } from "@/lib/platforms";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
+import { emailAllowanceSelfCheckLine } from "@/server/notifications/emailAllowance";
 import { OPERATOR_LINE_MAX, notifyOperator } from "@/server/notifications/operatorNotice";
 
 /** Failures that are the workspace's own state, not the platform refusing us (R83). */
@@ -19,9 +20,10 @@ const WORKSPACE_OWN_CODES: ReadonlySet<string> = new Set([
 
 /**
  * R82-OP: the operator's daily self-check (the `operator-self-check` cron in
- * inngest-functions.ts). Four grouped queries, then ONE email, and only when a
- * line below was crossed. Counts, platforms and error codes only: nothing a
- * customer wrote and no address. docs/OPERATING.md says what each line means.
+ * inngest-functions.ts). Four grouped queries and one read of yesterday's email
+ * counts (R92-E), then ONE email, and only when a line below was crossed.
+ * Counts, platforms and error codes only: nothing a customer wrote and no
+ * address. docs/OPERATING.md says what each line means.
  */
 
 /** The window every line looks back over. */
@@ -43,7 +45,7 @@ function utcMinute(at: Date): string {
   return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
-/** The lines that crossed, in (a)-(e) order; empty when all is well. */
+/** The lines that crossed, in (a)-(f) order; empty when all is well. */
 export async function selfCheckLines(now: Date): Promise<string[]> {
   const since = new Date(now.getTime() - SELF_CHECK_WINDOW_MS);
   const [overdue, gaveUp, results, flagged] = await Promise.all([
@@ -143,6 +145,10 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
   if (refusedByLimit > 0) {
     lines.push(`${refusedByLimit} platform posts were refused by the service's daily limit in the last 24 hours. See the admin page's usage.`);
   }
+
+  // (f) R92-E: yesterday's (UTC) emails held for the day's allowance or refused by Resend.
+  const emailLine = await emailAllowanceSelfCheckLine(now);
+  if (emailLine) lines.push(emailLine);
 
   return lines;
 }

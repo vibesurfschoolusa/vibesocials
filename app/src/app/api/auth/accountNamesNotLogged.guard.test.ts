@@ -329,7 +329,6 @@ const SAFE: Record<string, string> = {
   "app/page.tsx name": ERROR_NAME,
   "app/posts/bulk/bulk-posts-form.tsx code": OWN_REFUSAL_CODE,
   "app/posts/bulk/bulkExtras.ts code": OWN_REFUSAL_CODE,
-  "lib/accountEmails.ts name": ERROR_NAME,
   "lib/assertOk.ts body": FAILED_REPLY,
   "lib/oauthCallbackGuard.ts stateUserId": `${OWN_USER_ID}: the one the OAuth state was signed for`,
   "lib/oauthCallbackGuard.ts sessionUserId": `${OWN_USER_ID}: the signed-in session's`,

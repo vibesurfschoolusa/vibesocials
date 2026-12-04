@@ -1,11 +1,10 @@
-import { Resend } from "resend";
-
 import { prisma } from "@/lib/db";
 import { normalizeEmail } from "@/lib/email";
 import { logger } from "@/lib/logger";
 import { consumeFixedWindow } from "@/lib/rateLimit";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import { accountEmailsPerDay, utcDayKey, utcDayRange } from "@/lib/usageLimits";
+import { sendEmailOutcome } from "@/server/notifications/email";
 import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
 
 /**
@@ -18,13 +17,11 @@ import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNoti
  * inside a URL FRAGMENT (`#<token>`, never `?token=`) so it is never sent to a
  * server, logged in access logs, or leaked via the Referer header (SEC-1).
  *
- * `deliverAccountEmail` mirrors `server/notifications/email.ts` deliberately
- * (env-gating, `NOTIFICATIONS_FROM` fallback, swallow-and-log) rather than
- * sharing an abstraction, but returns a boolean so auth routes can present a
- * uniform response without branching on whether email is actually configured.
+ * `deliverAccountEmail` sends with `server/notifications/email.ts`, the one
+ * sender (R92-E: so every account email counts in the service's day of email),
+ * and returns a boolean so auth routes can present a uniform response without
+ * branching on whether email is actually configured.
  */
-
-const DEFAULT_FROM = "Vibe Socials <onboarding@resend.dev>";
 
 export interface AccountEmail {
   subject: string;
@@ -336,14 +333,13 @@ async function accountEmailAllowed(
 }
 
 /**
- * Fail-safe account-email transport over Resend. Fully env-gated: with no
- * `RESEND_API_KEY` set (the default today) this is a complete no-op that
- * constructs no client and makes no network call, returning `false`. Every
- * failure mode (missing key, Resend construction/send error) is caught and
- * logged — it NEVER throws into the caller. Returns `true` only when Resend
- * accepted the send (a resolved `{ error }` result counts as a failure), so
- * callers can log/observe delivery without ever branching their user-facing
- * response on it (SEC-1: no existence oracle).
+ * Fail-safe account-email transport. Fully env-gated: with no `RESEND_API_KEY`
+ * set (the default today) this is a complete no-op that counts nothing and
+ * makes no network call, returning `false`. The send is sendEmailOutcome's
+ * (email.ts), which never throws without throwOnRetryable and never logs the
+ * recipient. Returns `true` only when Resend accepted the send, so callers can
+ * log/observe delivery without ever branching their user-facing response on it
+ * (SEC-1: no existence oracle).
  */
 export async function deliverAccountEmail(
   to: string,
@@ -351,9 +347,7 @@ export async function deliverAccountEmail(
   kind: AccountEmailKind,
   options: DeliverAccountEmailOptions = {},
 ): Promise<boolean> {
-  const apiKey = process.env.RESEND_API_KEY;
-
-  if (!apiKey) {
+  if (!process.env.RESEND_API_KEY) {
     console.log(
       "[Account] RESEND_API_KEY not set — account emails are disabled; skipping send.",
     );
@@ -362,35 +356,10 @@ export async function deliverAccountEmail(
 
   if (kind !== "notice" && !(await accountEmailAllowed(to, kind, options))) return false;
 
-  const from = process.env.NOTIFICATIONS_FROM || DEFAULT_FROM;
-
-  try {
-    const resend = new Resend(apiKey);
-    // Resend 6.x reports an API rejection (bad key, unverified sender,
-    // quota...) by RESOLVING { data: null, error } — it does not throw.
-    const { error } = await resend.emails.send({
-      from,
-      to,
-      subject: email.subject,
-      html: email.html,
-      text: email.text,
-    });
-    if (error) {
-      logger.error("[Account] Resend rejected account email", {
-        subject: email.subject,
-        error: { name: error.name, message: error.message, statusCode: error.statusCode },
-      });
-      return false;
-    }
-    return true;
-  } catch (error) {
-    // Best-effort: swallow + log. Never throw — an auth route must complete
-    // (and return its uniform response) regardless of email delivery.
-    // R5 pages L1: never the recipient's address, which is personal data.
-    logger.error("[Account] Failed to send account email", {
-      subject: email.subject,
-      error: error instanceof Error ? { name: error.name, message: error.message } : String(error),
-    });
-    return false;
-  }
+  // Every account email is essential in the service's day (emailAllowance.ts).
+  const outcome = await sendEmailOutcome(
+    { to, subject: email.subject, html: email.html, text: email.text },
+    { label: "account-email" },
+  );
+  return outcome.sent;
 }

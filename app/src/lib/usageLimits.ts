@@ -59,12 +59,35 @@ function envLimit(env: Record<string, string | undefined>, name: string): number
  * ALL email together (these, post results, approvals, digests, operator
  * notices), so this brake must engage before Resend's own limit does: 80 leaves
  * 20 for the rest. On a paid Resend plan, raise LIMIT_ACCOUNT_EMAILS_PER_DAY.
+ * These also count in the service's whole day, emailDailyLimit (R92-E).
  */
 export const DEFAULT_ACCOUNT_EMAILS_PER_DAY = 80;
 
 /** LIMIT_ACCOUNT_EMAILS_PER_DAY when it is a valid number (zero is a limit), else the default. */
 export function accountEmailsPerDay(env: Record<string, string | undefined> = process.env): number {
   return envLimit(env, "LIMIT_ACCOUNT_EMAILS_PER_DAY") ?? DEFAULT_ACCOUNT_EMAILS_PER_DAY;
+}
+
+/**
+ * R92-E: every email the service sends in a UTC day, all kinds together
+ * (server/notifications/emailAllowance.ts counts them). Resend's free plan
+ * sends 100 a day; on a paid plan set EMAIL_DAILY_LIMIT to its daily allowance.
+ */
+export const DEFAULT_EMAIL_DAILY_LIMIT = 100;
+
+/** EMAIL_DAILY_LIMIT when it is a whole number above zero (zero would stop password resets too), else 100. */
+export function emailDailyLimit(env: Record<string, string | undefined> = process.env): number {
+  const value = envLimit(env, "EMAIL_DAILY_LIMIT");
+  return value !== null && value > 0 ? value : DEFAULT_EMAIL_DAILY_LIMIT;
+}
+
+/**
+ * R92-E: routine emails (post successes, review alerts, upload notices) stop
+ * at 60% of the day, so a busy morning of successes leaves the rest for
+ * resets, failures and the operator's notices.
+ */
+export function routineEmailCeiling(dailyLimit: number): number {
+  return Math.floor(dailyLimit * 0.6);
 }
 
 function pick(

@@ -2,6 +2,7 @@ import { RetryAfterError } from "inngest";
 import { Resend } from "resend";
 
 import { logger } from "@/lib/logger";
+import { countResendQuotaRefusal, takeEmailAllowance } from "@/server/notifications/emailAllowance";
 import { htmlToPlainText } from "@/server/notifications/plainText";
 
 /**
@@ -23,6 +24,10 @@ import { htmlToPlainText } from "@/server/notifications/plainText";
  * step is retried instead of the email being dropped. Every other caller (auth,
  * approval and invite mail) calls without options and keeps the never-throws
  * contract.
+ *
+ * R92-E: every email the app sends goes through sendEmailOutcome (account
+ * emails included), so the day's allowance (emailAllowance.ts) is asked here,
+ * once per send, and a Resend quota refusal is counted here.
  */
 
 const DEFAULT_FROM = "Vibe Socials <onboarding@resend.dev>";
@@ -199,8 +204,9 @@ function emailKind(label: string | undefined, idempotencyKey: string | undefined
 
 /**
  * R41 lead review: whether the email went and, when it did not, why.
- * "try_later": a later send can go (a daily or monthly quota 429, or, without
- * throwOnRetryable, a swallowed 5xx, rate limit or network error).
+ * "try_later": a later send can go (the day's email allowance held it, a daily
+ * or monthly quota 429, or, without throwOnRetryable, a swallowed 5xx, rate
+ * limit or network error).
  * "not_configured": no key, a bad key (a constructor error, a 401 or 403) or
  * another error about our request or set-up (RESEND_4XX_NAMES): no send goes
  * until the set-up is fixed, then every one can.
@@ -240,6 +246,9 @@ export async function sendEmailOutcome(
     return NOT_CONFIGURED;
   }
 
+  // Held: not sent and not an error. A later day can send it, but nothing retries it.
+  if (!(await takeEmailAllowance(kind))) return TRY_LATER;
+
   const from = process.env.NOTIFICATIONS_FROM || DEFAULT_FROM;
 
   let resend: Resend;
@@ -276,6 +285,7 @@ export async function sendEmailOutcome(
   if (!error) return SENT;
 
   const failure = classifyResendFailure(error);
+  if (failure === "quota_exceeded") await countResendQuotaRefusal();
 
   if (failure === "already_sent") {
     // The key was already used for a send: the email went out on an earlier

@@ -45,6 +45,12 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: vi.fn(async () => {}) }));
+// R92-E: the day's email allowance always has room here; it is tested in
+// server/notifications/emailAllowance.test.ts.
+vi.mock("@/server/notifications/emailAllowance", () => ({
+  takeEmailAllowance: vi.fn(async () => true),
+  countResendQuotaRefusal: vi.fn(async () => {}),
+}));
 
 import { makeFakeAccountTokenStore } from "@/lib/accountToken.fakeStore";
 
