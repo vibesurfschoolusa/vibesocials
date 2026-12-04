@@ -4,6 +4,8 @@ import {
   HEIC_CONVERSION_FAILED_MESSAGE,
   HEIC_JPEG_QUALITY,
   HeicConverterNotLoadedError,
+  KEEP_SCREEN_ON_MESSAGE,
+  keepScreenOnWhileUploading,
   MAX_CANVAS_EDGE,
   convertHeicInBrowser,
   type HeicBrowserIo,
@@ -550,5 +552,14 @@ describe("convertHeicInBrowser", () => {
     await expect(convertHeicInBrowser(file("IMG.HEIC", "image/heic"), HEIC_JPEG_QUALITY, io)).rejects.toBeInstanceOf(
       HeicConverterNotLoadedError,
     );
+  });
+});
+
+// R92-U safari polish: one rule for /u and Create.
+describe("keepScreenOnWhileUploading", () => {
+  it("only for a file over 100 MB", () => {
+    expect(keepScreenOnWhileUploading(100 * 1024 * 1024 + 1)).toBe(true);
+    expect(keepScreenOnWhileUploading(100 * 1024 * 1024)).toBe(false);
+    expect(KEEP_SCREEN_ON_MESSAGE).toBe("Keep this screen on until the upload finishes.");
   });
 });

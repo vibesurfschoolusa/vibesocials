@@ -20,6 +20,18 @@ import { MAX_MEDIA_BYTES, UPLOAD_ALLOWED_CONTENT_TYPES } from "./mediaInput";
  * Videos, GIFs and photos under the limit pass through untouched.
  */
 
+/**
+ * R92-U safari polish: a phone that locks its screen stops the upload, which a
+ * file over this size gives time to do. One rule for /u and Create.
+ */
+const KEEP_SCREEN_ON_BYTES = 100 * 1024 * 1024;
+
+export const KEEP_SCREEN_ON_MESSAGE = "Keep this screen on until the upload finishes.";
+
+export function keepScreenOnWhileUploading(size: number): boolean {
+  return size > KEEP_SCREEN_ON_BYTES;
+}
+
 /** Photos above this are re-encoded: under the 5 MB X and Google allow, with margin. */
 export const MAX_UPLOAD_PHOTO_BYTES = 4_500_000;
 

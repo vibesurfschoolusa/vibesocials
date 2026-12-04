@@ -2293,3 +2293,13 @@ describe("a series refused by the daily limit", () => {
     expect(refused).not.toMatch(/toLocaleDateString|repeatRefusalText/);
   });
 });
+
+// R92-U safari polish: a phone that locks its screen stops a big video's upload.
+describe("Create's upload progress and a big file", () => {
+  it("asks to keep the screen on, by the same rule as /u", () => {
+    const source = readFileSync(new URL("./create-post-form.tsx", import.meta.url), "utf8").replace(/\s+/g, " ");
+    expect(source).toContain(
+      "{uploadFile && keepScreenOnWhileUploading(uploadFile.size) ? ( <p className=\"text-xs text-muted-foreground\">{KEEP_SCREEN_ON_MESSAGE}</p> ) : null}",
+    );
+  });
+});
