@@ -35,6 +35,7 @@ import {
   METRICS_MAX_PAGES_PER_RUN,
   METRICS_PAGE_SIZE,
   METRICS_UNITS_PER_RUN,
+  isDailyFullMetricsRun,
 } from "@/server/jobs/metricsScanner";
 import {
   syncYouTubeMetricsPage,
@@ -2149,6 +2150,10 @@ export const sendNotification = inngest.createFunction(
  *    fewer than a full page (the queue is drained), or on a quota refusal (`stop`), or when the
  *    units are spent. The units left come from the previous pages' step outputs,
  *    so a replay computes the same value.
+ *  - R77-Y: the pages read only videos finished in the last 60 days, except on
+ *    the run scheduled at METRICS_DAILY_FULL_HOUR_UTC, which reads the older
+ *    ones too (oldest-refreshed first), so their stored numbers stay inside
+ *    YouTube's 30 days and old monthly reports keep them.
  * `singleton: { mode: "skip" }` skips a tick that arrives while the previous run
  * is still going (https://www.inngest.com/docs/guides/singleton): two overlapping
  * runs would select the same pages and spend the quota twice. A run's work is
@@ -2167,7 +2172,11 @@ export const youtubePostMetricsSync = inngest.createFunction(
     singleton: { mode: "skip" },
   },
   { cron: "0 * * * *" },
-  async ({ step }) => {
+  async ({ event, step }) => {
+    // R77-Y: one run a day also reads videos past the 60-day cap. Decided from
+    // the cron event's time and passed into every page, so a late, replayed or
+    // retried run reads the same set.
+    const includeOlder = isDailyFullMetricsRun(event.ts);
     let unitsLeft = METRICS_UNITS_PER_RUN;
     let pages = 0;
     let attempted = 0;
@@ -2180,7 +2189,7 @@ export const youtubePostMetricsSync = inngest.createFunction(
     for (let i = 0; i < METRICS_MAX_PAGES_PER_RUN; i++) {
       const budget = unitsLeft;
       const page: MetricsPageResult = await step.run(`sync-page-${i}`, () =>
-        syncYouTubeMetricsPage({ unitsLeft: budget }),
+        syncYouTubeMetricsPage({ unitsLeft: budget, includeOlder }),
       );
       pages += 1;
       attempted += page.attempted;

@@ -386,9 +386,12 @@ export function usageResetText(kind: UsageLimitKind, resetsAt: Date | null): str
  * - Idle work, each scheduled run with nothing to do (1 for the run, 1 per
  *   step): the scanner every 10 minutes (144 x 2 = 288), media retention
  *   hourly (24 x 3 = 72), YouTube numbers hourly (24 x 2 = 48; R77-Y: a
- *   run costs 2 + floor(N / 200) executions, at most 11, where N is the
- *   successful YouTube videos finished in the last 60 days, so 48 a day up to
- *   199 such videos, then 24 more a day per 200, e.g. 192 for 1,200), the
+ *   run costs 2 + floor(N / 200) executions, at most 11. N is the successful
+ *   YouTube videos finished in the last 60 days for the 23 hourly runs, and
+ *   all of them for the one daily run at 06:00 UTC that keeps older numbers
+ *   inside YouTube's 30 days: a day is 23 x (2 + floor(recent / 200)) +
+ *   (2 + min(9, floor(all / 200))), so 48 up to 199 videos and 195 for 1,200
+ *   recent out of 7,300), the
  *   stale-post sweep hourly (24 x 3 = 72), the connection sweep (8), the
  *   token refreshes it fans out (about 1 a day, 1 x 2 = 2: free workspaces'
  *   refreshes run inline in the sweep's own step, one after another, and

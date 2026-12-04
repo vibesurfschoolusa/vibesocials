@@ -168,7 +168,15 @@ describe("syncYouTubeMetricsPage — batching and stamping", () => {
 
     await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW });
 
-    expect(selectMock).toHaveBeenCalledWith(METRICS_PAGE_SIZE, NOW);
+    expect(selectMock).toHaveBeenCalledWith(METRICS_PAGE_SIZE, NOW, { includeOlder: false });
+  });
+
+  it("R77-Y: the daily run's page asks for older videos too", async () => {
+    selectMock.mockResolvedValue([]);
+
+    await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW, includeOlder: true });
+
+    expect(selectMock).toHaveBeenCalledWith(METRICS_PAGE_SIZE, NOW, { includeOlder: true });
   });
 
   it("120 results of two workspaces: 3 calls (50, 20, 50), 3 units, one stamp of all 120 ids, one upsert per found video", async () => {

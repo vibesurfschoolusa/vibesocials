@@ -52,6 +52,25 @@ export const METRICS_MIN_REFRESH_MS = 3_000_000;
  */
 export const YOUTUBE_STATS_IDS_PER_CALL = 50;
 
+/**
+ * R77-Y: the UTC hour whose run also reads the videos past the 60-day cap.
+ * Once a day keeps every stored number refreshed well inside YouTube's 30 days
+ * (purgeStaleYouTubeMetrics deletes older ones), so old reports keep their
+ * numbers. 06:00 UTC: no other daily job runs then, and it is the last hour or
+ * two of YouTube's quota day (midnight Pacific is 07:00 or 08:00 UTC).
+ */
+export const METRICS_DAILY_FULL_HOUR_UTC = 6;
+
+/**
+ * Whether the run scheduled at `eventTs` (the cron event's time, in ms) is the
+ * daily one. From the event, not the clock in a step: a late, replayed or
+ * retried run makes the same choice. No time (a manual run) is an hourly run.
+ */
+export function isDailyFullMetricsRun(eventTs: number | undefined): boolean {
+  if (eventTs === undefined || !Number.isFinite(eventTs)) return false;
+  return new Date(eventTs).getUTCHours() === METRICS_DAILY_FULL_HOUR_UTC;
+}
+
 /** A successful, fetchable YouTube post result. Carries the denormalized identity
  * the metric row stores (userId/platform/externalPostId), so a later connection
  * or result deletion never strands the metric. */
@@ -79,7 +98,8 @@ export interface EligibleMetricResult {
  * Select one page of results eligible for a metric fetch right now: successful
  * `youtube` results with a non-null `externalPostId` (the video id) that were
  * never checked or were last checked more than {@link METRICS_MIN_REFRESH_MS}
- * before `now`, and finished within SOCIAL_METRICS_MAX_AGE_MS (60 days).
+ * before `now`, and finished within SOCIAL_METRICS_MAX_AGE_MS (60 days) unless
+ * `opts.includeOlder` (the daily run, {@link isDailyFullMetricsRun}).
  *
  * 2026-11-01 scale audit (jobs, YouTube metrics): ordered LEAST-RECENTLY-CHECKED
  * first (`metricsCheckedAt` ascending, never-checked first), then newest post
@@ -97,6 +117,7 @@ export interface EligibleMetricResult {
 export async function selectYouTubeMetricEligibleResults(
   take: number = METRICS_PAGE_SIZE,
   now: Date = new Date(),
+  opts: { includeOlder?: boolean } = {},
 ): Promise<EligibleMetricResult[]> {
   const rows = await prisma.postJobResult.findMany({
     where: {
@@ -108,12 +129,14 @@ export async function selectYouTubeMetricEligibleResults(
       // stay deleted after Switch account.
       socialConnectionId: { not: null },
       // R77-Y: the social sync's age cap, so the hourly selection (and its
-      // Inngest steps) no longer grows with every video ever posted. An older
-      // video keeps its last numbers until purgeStaleYouTubeMetrics deletes
-      // them 30 days after their last refresh, as YouTube's policy requires.
-      // updatedAt is when the result finished: the metrics stamp is a raw
-      // UPDATE that never moves it (youtubeMetricsSync.ts).
-      updatedAt: { gte: new Date(now.getTime() - SOCIAL_METRICS_MAX_AGE_MS) },
+      // Inngest steps) no longer grows with every video ever posted. The daily
+      // run (includeOlder) drops it: older videos, checked a day or more ago,
+      // sort before the recent ones checked within the hour, so they are read
+      // oldest-refreshed first. updatedAt is when the result finished: the
+      // metrics stamp is a raw UPDATE that never moves it (youtubeMetricsSync.ts).
+      ...(opts.includeOlder
+        ? {}
+        : { updatedAt: { gte: new Date(now.getTime() - SOCIAL_METRICS_MAX_AGE_MS) } }),
       OR: [
         { metricsCheckedAt: null },
         { metricsCheckedAt: { lt: new Date(now.getTime() - METRICS_MIN_REFRESH_MS) } },

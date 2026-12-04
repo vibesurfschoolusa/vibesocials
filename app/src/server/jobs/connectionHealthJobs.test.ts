@@ -104,7 +104,12 @@ import {
 } from "./connectionHealthSweep";
 import { PUBLISH_STEP_BUDGET_MS } from "@/server/platforms/publishBudget";
 import { EmailRetryableError } from "@/server/notifications/email";
-import { METRICS_MAX_PAGES_PER_RUN, METRICS_PAGE_SIZE, METRICS_UNITS_PER_RUN } from "@/server/jobs/metricsScanner";
+import {
+  METRICS_DAILY_FULL_HOUR_UTC,
+  METRICS_MAX_PAGES_PER_RUN,
+  METRICS_PAGE_SIZE,
+  METRICS_UNITS_PER_RUN,
+} from "@/server/jobs/metricsScanner";
 import type { MetricsPageResult as SyncPage } from "@/server/jobs/youtubeMetricsSync";
 
 type SentEvent = { id: string; name: string; data: Record<string, unknown> };
@@ -1346,9 +1351,9 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
 
     expect(step.order).toEqual(["run:sync-page-0", "run:sync-page-1", "run:sync-page-2"]);
     expect(syncPageMock.mock.calls.map((call) => call[0])).toEqual([
-      { unitsLeft: METRICS_UNITS_PER_RUN },
-      { unitsLeft: METRICS_UNITS_PER_RUN - 4 },
-      { unitsLeft: METRICS_UNITS_PER_RUN - 10 },
+      { unitsLeft: METRICS_UNITS_PER_RUN, includeOlder: false },
+      { unitsLeft: METRICS_UNITS_PER_RUN - 4, includeOlder: false },
+      { unitsLeft: METRICS_UNITS_PER_RUN - 10, includeOlder: false },
     ]);
     expect(summary).toEqual({
       pages: 3,
@@ -1409,6 +1414,73 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
     expect(step.order).toEqual(["run:sync-page-0", "run:sync-page-1", "run:sync-page-2"]);
     // ceil(450 / 50) videos.list calls: the same units as before, one step fewer.
     expect(summary).toMatchObject({ pages: 3, attempted: 450, unitsUsed: 9 });
+  });
+
+  // R77-Y: the run scheduled at METRICS_DAILY_FULL_HOUR_UTC also reads videos
+  // past the 60-day cap. Decided from the cron event's time, so a late or
+  // replayed run makes the same choice whatever the clock says.
+  const runAt = (iso: string, step: FakeStep = fakeStep()) =>
+    handlerOf<Summary>(youtubePostMetricsSync)({
+      event: { name: "inngest/scheduled.timer", data: { cron: "0 * * * *" }, ts: new Date(iso).getTime() },
+      step,
+    });
+  const dailyHour = String(METRICS_DAILY_FULL_HOUR_UTC).padStart(2, "0");
+  const otherHour = String(METRICS_DAILY_FULL_HOUR_UTC + 1).padStart(2, "0");
+
+  it("an hourly run at another hour reads recent videos only", async () => {
+    syncPageMock.mockResolvedValue(pageOf(0));
+
+    await runAt(`2026-12-04T${otherHour}:00:00.000Z`);
+
+    expect(syncPageMock.mock.calls.map((call) => call[0].includeOlder)).toEqual([false]);
+  });
+
+  it("the daily-hour run reads older videos too, on every page", async () => {
+    syncPageMock.mockResolvedValueOnce(pageOf(200)).mockResolvedValue(pageOf(3));
+
+    await runAt(`2026-12-04T${dailyHour}:00:00.000Z`);
+
+    expect(syncPageMock.mock.calls.map((call) => call[0].includeOlder)).toEqual([true, true]);
+  });
+
+  it("a late run (event time 59 minutes into the daily slot) is still the daily run, whatever the clock says", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(`2026-12-04T${otherHour}:30:00.000Z`));
+    try {
+      syncPageMock.mockResolvedValue(pageOf(0));
+
+      await runAt(`2026-12-04T${dailyHour}:59:00.000Z`);
+
+      expect(syncPageMock.mock.calls[0][0].includeOlder).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a replay after a step failed reuses the finished pages: none is read twice", async () => {
+    const outputs: Record<string, unknown> = {};
+    // Inngest's memoization: a finished step returns its stored output.
+    const memoStep = () => {
+      const step = fakeStep();
+      step.run.mockImplementation(async (id: string, cb: () => unknown) => {
+        step.order.push(`run:${id}`);
+        if (id in outputs) return outputs[id];
+        const out = JSON.parse(JSON.stringify(await cb()));
+        outputs[id] = out;
+        return out;
+      });
+      return step;
+    };
+    syncPageMock.mockResolvedValueOnce(pageOf(200)).mockRejectedValueOnce(new Error("page 1 crashed"));
+    await expect(runAt(`2026-12-04T${dailyHour}:00:00.000Z`, memoStep())).rejects.toThrow("page 1 crashed");
+    syncPageMock.mockResolvedValueOnce(pageOf(7));
+
+    const summary = await runAt(`2026-12-04T${dailyHour}:00:00.000Z`, memoStep());
+
+    // Page 0 once, page 1 twice (its retry), both as the daily run.
+    expect(syncPageMock).toHaveBeenCalledTimes(3);
+    expect(syncPageMock.mock.calls.map((call) => call[0].includeOlder)).toEqual([true, true, true]);
+    expect(summary).toMatchObject({ pages: 2, attempted: 207 });
   });
 
   it("stops right after a page that hit the YouTube quota", async () => {

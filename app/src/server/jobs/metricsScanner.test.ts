@@ -9,11 +9,13 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import {
+  METRICS_DAILY_FULL_HOUR_UTC,
   METRICS_MAX_PAGES_PER_RUN,
   METRICS_MIN_REFRESH_MS,
   METRICS_PAGE_SIZE,
   METRICS_UNITS_PER_RUN,
   YOUTUBE_STATS_IDS_PER_CALL,
+  isDailyFullMetricsRun,
   selectYouTubeMetricEligibleResults,
 } from "@/server/jobs/metricsScanner";
 import * as metricsScanner from "@/server/jobs/metricsScanner";
@@ -129,6 +131,27 @@ describe("selectYouTubeMetricEligibleResults", () => {
     });
   });
 
+  // R77-Y (coordinator ruling): the run at METRICS_DAILY_FULL_HOUR_UTC also
+  // reads the videos past the cap, so their stored numbers are refreshed well
+  // inside YouTube's 30 days and purgeStaleYouTubeMetrics never empties an old
+  // report while the video still exists.
+  describe("the daily run reads older videos too", () => {
+    it("drops the age cap when includeOlder is set, keeping the rest of the query and its order", async () => {
+      findManyMock.mockResolvedValue([]);
+
+      await selectYouTubeMetricEligibleResults(undefined, NOW, { includeOlder: true });
+      await selectYouTubeMetricEligibleResults(undefined, NOW);
+
+      const [daily, hourly] = findManyMock.mock.calls.map((call) => call[0]);
+      expect(daily.where).not.toHaveProperty("updatedAt");
+      const { updatedAt, ...rest } = hourly.where;
+      expect(updatedAt).toBeDefined();
+      expect(daily.where).toEqual(rest);
+      expect(daily.orderBy).toEqual(hourly.orderBy);
+      expect(daily.take).toBe(METRICS_PAGE_SIZE);
+    });
+  });
+
   it("honors a custom take (bounded batch)", async () => {
     findManyMock.mockResolvedValue([]);
     await selectYouTubeMetricEligibleResults(5, NOW);
@@ -170,5 +193,149 @@ describe("selectYouTubeMetricEligibleResults", () => {
     ]);
 
     expect(await selectYouTubeMetricEligibleResults(undefined, NOW)).toEqual([]);
+  });
+});
+
+describe("isDailyFullMetricsRun (R77-Y): from the run's scheduled time, not the clock", () => {
+  const at = (iso: string) => new Date(iso).getTime();
+  const hh = String(METRICS_DAILY_FULL_HOUR_UTC).padStart(2, "0");
+  const before = String(METRICS_DAILY_FULL_HOUR_UTC - 1).padStart(2, "0");
+  const after = String(METRICS_DAILY_FULL_HOUR_UTC + 1).padStart(2, "0");
+
+  it("is a fixed UTC hour with no other daily job on it", () => {
+    // Other daily crons (inngest-functions.ts): 04:45, 09:30, 10:45, 12:00, 13:00, 15:00, 16:00.
+    expect(METRICS_DAILY_FULL_HOUR_UTC).toBe(6);
+  });
+
+  it("the run scheduled for the hour is the daily run", () => {
+    expect(isDailyFullMetricsRun(at(`2026-12-04T${hh}:00:00.000Z`))).toBe(true);
+  });
+
+  it("a late run (event time 59 minutes into the slot) still counts", () => {
+    expect(isDailyFullMetricsRun(at(`2026-12-04T${hh}:59:00.000Z`))).toBe(true);
+  });
+
+  it("the runs of the hours around it are not", () => {
+    expect(isDailyFullMetricsRun(at(`2026-12-04T${before}:59:59.999Z`))).toBe(false);
+    expect(isDailyFullMetricsRun(at(`2026-12-04T${after}:00:00.000Z`))).toBe(false);
+  });
+
+  it("no event time (a manual run) is an ordinary hourly run", () => {
+    expect(isDailyFullMetricsRun(undefined)).toBe(false);
+    expect(isDailyFullMetricsRun(Number.NaN)).toBe(false);
+  });
+});
+
+/**
+ * R77-Y: a year of the sync against an in-memory table, with the real
+ * selection query evaluated by a tiny interpreter of the clauses it uses. Each
+ * run reads up to the per-run limit (METRICS_MAX_PAGES_PER_RUN pages of
+ * METRICS_PAGE_SIZE) and stamps what it read, as syncYouTubeMetricsPage does.
+ */
+describe("a year of one video a day from 20 workspaces: every number refreshed inside 30 days", () => {
+  const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
+  type Row = { id: string; updatedAt: Date; metricsCheckedAt: Date | null; ws: string };
+
+  function fakeTable(rows: Row[]) {
+    findManyMock.mockImplementation(
+      async (args: {
+        where: {
+          updatedAt?: { gte: Date };
+          OR: [unknown, { metricsCheckedAt: { lt: Date } }];
+        };
+        take: number;
+      }) => {
+        const gte = args.where.updatedAt?.gte;
+        const lt = args.where.OR[1].metricsCheckedAt.lt;
+        return rows
+          .filter((r) => (!gte || r.updatedAt >= gte) && (r.metricsCheckedAt === null || r.metricsCheckedAt < lt))
+          .sort(
+            (a, b) =>
+              (a.metricsCheckedAt?.getTime() ?? -Infinity) - (b.metricsCheckedAt?.getTime() ?? -Infinity) ||
+              b.updatedAt.getTime() - a.updatedAt.getTime(),
+          )
+          .slice(0, args.take)
+          .map((r) => ({
+            id: r.id,
+            externalPostId: `v-${r.id}`,
+            socialConnectionId: `c-${r.ws}`,
+            postJob: { userId: "u", workspaceId: r.ws },
+          }));
+      },
+    );
+  }
+
+  /** One run: pages until a short page or the page limit; stamps each page at `now`. */
+  async function runAt(rows: Row[], now: Date) {
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const includeOlder = isDailyFullMetricsRun(now.getTime());
+    let read = 0;
+    for (let i = 0; i < METRICS_MAX_PAGES_PER_RUN; i++) {
+      const page = await selectYouTubeMetricEligibleResults(METRICS_PAGE_SIZE, now, { includeOlder });
+      for (const item of page) byId.get(item.resultId)!.metricsCheckedAt = now;
+      read += page.length;
+      if (page.length < METRICS_PAGE_SIZE) break;
+    }
+    return read;
+  }
+
+  it("7,300 videos (20 x 365): the older ones cycle in 4 days, the oldest-refreshed first", async () => {
+    const start = new Date("2026-01-01T00:00:00.000Z");
+    const rows: Row[] = [];
+    // A year already posted, every video last read a year ago (worst start).
+    for (let d = 0; d < 365; d++) {
+      for (let w = 0; w < 20; w++) {
+        rows.push({ id: `${d}-${w}`, updatedAt: new Date(start.getTime() + d * DAY), metricsCheckedAt: start, ws: `w${w}` });
+      }
+    }
+    expect(rows).toHaveLength(7_300);
+    const day0 = new Date(start.getTime() + 365 * DAY);
+    fakeTable(rows);
+
+    const lastRead = new Map<string, number>();
+    let maxGapDays = 0;
+    for (let h = 0; h < 10 * 24; h++) {
+      const now = new Date(day0.getTime() + h * HOUR);
+      const before = new Map(rows.map((r) => [r.id, r.metricsCheckedAt?.getTime()]));
+      await runAt(rows, now);
+      for (const r of rows) {
+        if (r.metricsCheckedAt!.getTime() !== before.get(r.id)) {
+          const prev = lastRead.get(r.id);
+          if (prev !== undefined) maxGapDays = Math.max(maxGapDays, (now.getTime() - prev) / DAY);
+          lastRead.set(r.id, now.getTime());
+        }
+      }
+    }
+    // Every video was read within the 10 days, and none waited more than 4
+    // days between reads: 6,100 older videos / 2,000 a daily run = 4 days.
+    expect(lastRead.size).toBe(7_300);
+    expect(maxGapDays).toBeLessThanOrEqual(4);
+  }, 60_000);
+
+  it("an hourly run at another hour ignores a 90-day-old video; the daily-hour run reads it", async () => {
+    const now = new Date("2026-12-04T07:00:00.000Z");
+    const rows: Row[] = [
+      { id: "old", updatedAt: new Date(now.getTime() - 90 * DAY), metricsCheckedAt: new Date(now.getTime() - DAY), ws: "w" },
+    ];
+    fakeTable(rows);
+
+    expect(await runAt(rows, now)).toBe(0);
+    const daily = new Date(`2026-12-04T${String(METRICS_DAILY_FULL_HOUR_UTC).padStart(2, "0")}:00:00.000Z`);
+    expect(await runAt(rows, daily)).toBe(1);
+  });
+
+  it("a retried page right after a page stamped reads none of the same videos again", async () => {
+    const now = new Date("2026-12-04T06:00:00.000Z");
+    const rows: Row[] = Array.from({ length: 150 }, (_, i) => ({
+      id: `r${i}`,
+      updatedAt: new Date(now.getTime() - 100 * DAY),
+      metricsCheckedAt: new Date(now.getTime() - 3 * DAY),
+      ws: "w",
+    }));
+    fakeTable(rows);
+
+    expect(await runAt(rows, now)).toBe(150);
+    expect(await runAt(rows, new Date(now.getTime() + 60_000))).toBe(0);
   });
 });
