@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { upsertMock, updateMock, updateManyMock } = vi.hoisted(() => ({
+const { upsertMock, updateMock, updateManyMock, memberFindManyMock, workspaceFindUniqueMock } = vi.hoisted(() => ({
   upsertMock: vi.fn(),
   updateMock: vi.fn(),
   updateManyMock: vi.fn(),
+  memberFindManyMock: vi.fn(),
+  workspaceFindUniqueMock: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
-  prisma: { rateLimitEntry: { upsert: upsertMock, update: updateMock, updateMany: updateManyMock } },
+  prisma: {
+    rateLimitEntry: { upsert: upsertMock, update: updateMock, updateMany: updateManyMock },
+    workspaceMember: { findMany: memberFindManyMock },
+    workspace: { findUnique: workspaceFindUniqueMock },
+  },
 }));
 
 import {
@@ -15,9 +21,11 @@ import {
   UPLOAD_EMPTY_MESSAGE,
   UPLOAD_SIZE_MISSING_MESSAGE,
   UPLOAD_TOO_LARGE_MESSAGE,
+  NEW_ACCOUNT_UPLOAD_BYTES_PER_DAY,
   consumeUploadDayBytes,
   declaredUploadSize,
   releaseUploadDayBytes,
+  uploadDayAllowance,
 } from "./uploadBudget";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -139,5 +147,79 @@ describe("releaseUploadDayBytes", () => {
 
     updateManyMock.mockRejectedValue(new Error("db down"));
     await expect(releaseUploadDayBytes("user-1", MB, NOW)).resolves.toBeUndefined();
+  });
+});
+
+// R85-A: an unconfirmed throwaway account could park 20 GB a day in the Blob
+// store. A new account (isNewAccount) has 1 GB a day; established ones keep 20 GB.
+describe("uploadDayAllowance and a new account's 1 GB", () => {
+  const AT = new Date(NOW);
+  const OLD = new Date("2026-10-01T00:00:00Z");
+  const GB = 1024 * MB;
+  const person = (overrides: Record<string, unknown> = {}) => ({
+    id: "user-1",
+    email: "ana@example.com",
+    emailVerifiedAt: OLD as Date | null,
+    createdAt: OLD,
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    memberFindManyMock.mockReset();
+    memberFindManyMock.mockResolvedValue([{ user: { email: "ana@example.com", emailVerifiedAt: null } }]);
+    workspaceFindUniqueMock.mockReset();
+    workspaceFindUniqueMock.mockResolvedValue({ billingExempt: false });
+    vi.unstubAllEnvs();
+  });
+
+  it("is 1 GB a day", () => {
+    expect(NEW_ACCOUNT_UPLOAD_BYTES_PER_DAY).toBe(GB);
+  });
+
+  it("a confirmed account made on an earlier day keeps 20 GB", async () => {
+    await expect(uploadDayAllowance(person(), "ws-1", AT)).resolves.toEqual({
+      limitBytes: UPLOAD_BYTES_PER_DAY,
+      newAccount: null,
+    });
+  });
+
+  it("an unconfirmed account has 1 GB, and says why", async () => {
+    await expect(uploadDayAllowance(person({ emailVerifiedAt: null }), "ws-1", AT)).resolves.toEqual({
+      limitBytes: GB,
+      newAccount: "unconfirmed",
+    });
+  });
+
+  it("a confirmed account on its first day (UTC) has 1 GB", async () => {
+    const firstDay = person({ emailVerifiedAt: AT, createdAt: new Date(NOW - 60 * 60 * 1000) });
+    await expect(uploadDayAllowance(firstDay, "ws-1", AT)).resolves.toEqual({ limitBytes: GB, newAccount: "first_day" });
+  });
+
+  it("in a grandfathered (billing-exempt) workspace a new account keeps 20 GB", async () => {
+    workspaceFindUniqueMock.mockResolvedValue({ billingExempt: true });
+    await expect(uploadDayAllowance(person({ emailVerifiedAt: null }), "ws-1", AT)).resolves.toMatchObject({
+      limitBytes: UPLOAD_BYTES_PER_DAY,
+    });
+  });
+
+  it("in a workspace the operator owns a new account keeps 20 GB", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    memberFindManyMock.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: OLD } }]);
+    await expect(uploadDayAllowance(person({ emailVerifiedAt: null }), "ws-ops", AT)).resolves.toMatchObject({
+      limitBytes: UPLOAD_BYTES_PER_DAY,
+    });
+  });
+
+  it("a workspace that can't be read leaves a new account at 1 GB, never more", async () => {
+    memberFindManyMock.mockRejectedValue(new Error("db down"));
+    await expect(uploadDayAllowance(person({ emailVerifiedAt: null }), "ws-1", AT)).resolves.toMatchObject({ limitBytes: GB });
+  });
+
+  it("counts against the limit it is given: 1 GB refuses the file that 20 GB lets through", async () => {
+    countingStore();
+    await expect(consumeUploadDayBytes("user-1", 1000 * MB, NOW, GB)).resolves.toEqual({ allowed: true });
+    const refused = await consumeUploadDayBytes("user-1", 100 * MB, NOW, GB);
+    expect(refused).toMatchObject({ allowed: false, leftBytes: 24 * MB });
+    await expect(consumeUploadDayBytes("user-1", 100 * MB, NOW)).resolves.toEqual({ allowed: true });
   });
 });
