@@ -22,17 +22,33 @@ vi.mock("@/lib/rateLimit", () => ({
   checkRateLimit: vi.fn(async () => ({ allowed: true })),
   consumeFixedWindow: consumeFixedWindowMock,
 }));
+const { gapRows } = vi.hoisted(() => ({ gapRows: new Map<string, { key: string; count: number; expiresAt: Date }>() }));
 vi.mock("@/lib/db", () => ({
   prisma: {
     user: { findUnique: findUniqueUserMock },
     get accountToken() {
       return tokenTable.current;
     },
+    rateLimitEntry: {
+      updateMany: async ({ where, data }: { where: { key: string; expiresAt: { lte: Date } }; data: { count: number; expiresAt: Date } }) => {
+        const row = gapRows.get(where.key);
+        if (!row || row.expiresAt.getTime() > where.expiresAt.lte.getTime()) return { count: 0 };
+        gapRows.set(where.key, { ...row, ...data });
+        return { count: 1 };
+      },
+      create: async ({ data }: { data: { key: string; count: number; expiresAt: Date } }) => {
+        if (gapRows.has(data.key)) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+        gapRows.set(data.key, data);
+        return data;
+      },
+    },
   },
 }));
 vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: vi.fn(async () => {}) }));
 
 import { makeFakeAccountTokenStore } from "@/lib/accountToken.fakeStore";
+
+let store: ReturnType<typeof makeFakeAccountTokenStore>;
 
 import { POST } from "./route";
 
@@ -52,7 +68,9 @@ beforeEach(() => {
   sendMock.mockResolvedValue({ data: { id: "email_1" }, error: null });
   findUniqueUserMock.mockReset();
   findUniqueUserMock.mockResolvedValue({ id: "user-1", email: "ana@example.com" });
-  tokenTable.current = makeFakeAccountTokenStore().db.accountToken;
+  gapRows.clear();
+  store = makeFakeAccountTokenStore();
+  tokenTable.current = store.db.accountToken;
 });
 
 afterEach(() => {
@@ -74,5 +92,32 @@ describe("POST /api/auth/forgot-password: the caps per address", () => {
       await expect(response.json()).resolves.toEqual({ ok: true });
       expect(sendMock).toHaveBeenCalledTimes(Math.min(i + 1, 20));
     }
+  });
+
+  // R85-A fix round 2: past the 20, the holder is never without a working link
+  // for longer than one link's lifetime (60 minutes).
+  it("past 20, a request while the last link is live is skipped; after it expires one is sent; a used link counts as none", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const at = async (minutes: number) => {
+      vi.setSystemTime(new Date(START.getTime() + minutes * 60 * 1000));
+      const response = await POST(req("ana@example.com"));
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ ok: true });
+    };
+    for (let i = 0; i < 20; i += 1) await at(i * 2);
+    expect(sendMock).toHaveBeenCalledTimes(20);
+    // The 20th link (sent at minute 38) works until minute 98.
+    await at(40);
+    await at(97);
+    expect(sendMock).toHaveBeenCalledTimes(20);
+    await at(99);
+    expect(sendMock).toHaveBeenCalledTimes(21);
+    // That link is used: none is live, so the next request (2 minutes on) sends.
+    for (const row of store.rows) row.usedAt = new Date(START.getTime() + 100 * 60 * 1000);
+    await at(101);
+    expect(sendMock).toHaveBeenCalledTimes(22);
+    // A live one again: skipped.
+    await at(103);
+    expect(sendMock).toHaveBeenCalledTimes(22);
   });
 });

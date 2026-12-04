@@ -17,7 +17,7 @@ const EXPECTED: Record<string, string[]> = {
   "account/route.ts": ["notice"],
 };
 
-/** The last string argument of each deliverAccountEmail(...) call in `source`. */
+/** The kind named in each deliverAccountEmail(...) call in `source`. */
 function kindsIn(source: string): string[] {
   const kinds: string[] = [];
   for (const match of source.matchAll(/deliverAccountEmail\(/g)) {
@@ -28,7 +28,7 @@ function kindsIn(source: string): string[] {
       if (source[end] === ")" && --depth === 0) break;
     }
     const call = source.slice(match.index!, end + 1);
-    kinds.push(call.match(/"([a-z-]+)",?\s*\)$/)?.[1] ?? "?");
+    kinds.push(call.match(/"(notice|password-reset|verify|email-change)"/)?.[1] ?? "?");
   }
   return kinds;
 }

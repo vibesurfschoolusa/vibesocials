@@ -34,6 +34,26 @@ const { consumeFixedWindowMock, counts, notifyOperatorMock } = vi.hoisted(() => 
   return { consumeFixedWindowMock, counts, notifyOperatorMock: vi.fn(async () => {}) };
 });
 vi.mock("@/lib/rateLimit", () => ({ consumeFixedWindow: consumeFixedWindowMock }));
+
+// R85-A fix round 2: the 2-minute gap is a row holding when the gap ends.
+const { gapRows } = vi.hoisted(() => ({ gapRows: new Map<string, { key: string; count: number; expiresAt: Date }>() }));
+vi.mock("@/lib/db", () => ({
+  prisma: {
+    rateLimitEntry: {
+      updateMany: async ({ where, data }: { where: { key: string; expiresAt: { lte: Date } }; data: { count: number; expiresAt: Date } }) => {
+        const row = gapRows.get(where.key);
+        if (!row || row.expiresAt.getTime() > where.expiresAt.lte.getTime()) return { count: 0 };
+        gapRows.set(where.key, { ...row, ...data });
+        return { count: 1 };
+      },
+      create: async ({ data }: { data: { key: string; count: number; expiresAt: Date } }) => {
+        if (gapRows.has(data.key)) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+        gapRows.set(data.key, data);
+        return data;
+      },
+    },
+  },
+}));
 vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
 
 import {
@@ -339,6 +359,7 @@ describe("deliverAccountEmail: caps by kind", () => {
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
     vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "");
     counts.clear();
+    gapRows.clear();
     consumeFixedWindowMock.mockClear();
     notifyOperatorMock.mockClear();
     sendMock.mockReset();
@@ -377,6 +398,38 @@ describe("deliverAccountEmail: caps by kind", () => {
     await expect(deliverAccountEmail(" Ana@Example.com", email, "password-reset")).resolves.toBe(false);
     await expect(deliverAccountEmail("bo@example.com", email, "password-reset")).resolves.toBe(true);
     expect(sendMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("the 2-minute gap is a true gap: counted from the last reset, not from a clock window", async () => {
+    vi.setSystemTime(new Date("2026-12-04T06:01:59.000Z"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
+    vi.setSystemTime(new Date("2026-12-04T06:02:01.000Z"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(false);
+    vi.setSystemTime(new Date("2026-12-04T06:03:58.000Z"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(false);
+    vi.setSystemTime(new Date("2026-12-04T06:04:00.000Z"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
+    expect(sendMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("past the 20 a day, a reset still goes when the holder has no live reset link (the gap still applies)", async () => {
+    await resets(20, 2);
+    const at = (minutes: number) => vi.setSystemTime(new Date(START.getTime() + minutes * MINUTE));
+    at(40);
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => true })).resolves.toBe(false);
+    at(41);
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => false })).resolves.toBe(false);
+    at(42);
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => false })).resolves.toBe(true);
+    // Without a way to look, past the cap nothing goes.
+    at(44);
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(false);
+    // A look that fails sends nothing past the cap.
+    at(46);
+    await expect(
+      deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => Promise.reject(new Error("db down")) }),
+    ).resolves.toBe(false);
+    expect(sendMock).toHaveBeenCalledTimes(21);
   });
 
   it("the holder's own security notices always go, even after 30 resets to the address", async () => {
@@ -434,9 +487,17 @@ describe("deliverAccountEmail: caps by kind", () => {
     expect(counts.get(SERVICE_KEY)).toBe(3);
   });
 
+  it("a gap store that fails lets the reset go (fails open)", async () => {
+    const { prisma } = await import("@/lib/db");
+    const spy = vi.spyOn(prisma.rateLimitEntry, "updateMany").mockRejectedValueOnce(new Error("db down"));
+    await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
+    spy.mockRestore();
+  });
+
   it("the counters fail open (no failClosed): a store that can't count lets the email go", async () => {
     await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
-    expect(consumeFixedWindowMock).toHaveBeenCalledTimes(3);
+    expect(consumeFixedWindowMock).toHaveBeenCalledTimes(2);
+    expect(gapRows.size).toBe(1);
     for (const [options] of consumeFixedWindowMock.mock.calls) {
       expect(options).not.toHaveProperty("failClosed", true);
     }

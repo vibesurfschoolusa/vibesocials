@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { buildPasswordResetEmail, deliverAccountEmail } from "@/lib/accountEmails";
-import { issueAccountToken } from "@/lib/accountToken";
+import { hasLiveAccountToken, hashAccountToken, issueAccountToken } from "@/lib/accountToken";
 import { prisma } from "@/lib/db";
 import { isEmailShaped, normalizeEmail } from "@/lib/email";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
@@ -94,6 +94,9 @@ export async function POST(request: Request) {
           user.email,
           buildPasswordResetEmail({ to: user.email, rawToken, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
           "password-reset",
+          // R85-A: past the address's daily resets one still goes when no
+          // other link works (this one, just made, is left out).
+          { hasLiveResetLink: () => hasLiveAccountToken(prisma, user.id, "password_reset", new Date(), hashAccountToken(rawToken)) },
         ),
       );
     }

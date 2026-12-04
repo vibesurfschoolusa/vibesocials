@@ -114,3 +114,28 @@ export async function issueAccountToken(
   });
   return true;
 }
+
+/**
+ * R85-A fix round 2: whether `userId` holds an unused, unexpired link of `type`
+ * right now, leaving out `exceptTokenHash` (the link being sent). Read only;
+ * forgot-password asks it once the address's daily cap is reached, so the
+ * holder is never without a working reset link for longer than one lifetime.
+ */
+export async function hasLiveAccountToken(
+  db: { accountToken: { count: PrismaClient["accountToken"]["count"] } },
+  userId: string,
+  type: AccountTokenType,
+  now: Date = new Date(),
+  exceptTokenHash?: string,
+): Promise<boolean> {
+  const live = await db.accountToken.count({
+    where: {
+      userId,
+      type,
+      usedAt: null,
+      expiresAt: { gt: now },
+      ...(exceptTokenHash ? { tokenHash: { not: exceptTokenHash } } : {}),
+    },
+  });
+  return live > 0;
+}

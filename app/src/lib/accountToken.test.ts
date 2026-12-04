@@ -7,6 +7,7 @@ import {
   PASSWORD_RESET_TTL_MS,
   generateAccountToken,
   createAccountToken,
+  hasLiveAccountToken,
   hashAccountToken,
   issueAccountToken,
 } from "./accountToken";
@@ -206,5 +207,33 @@ describe("issueAccountToken", () => {
     store.seed({ userId: "u2", type: "email_verify", tokenHash: "other" });
     await issueAccountToken(store.db, "u1", "email_verify", async () => true);
     expect(store.hashes()).toEqual(expect.arrayContaining(["reset", "other"]));
+  });
+});
+
+// R85-A fix round 2: whether the holder still has a reset link that works, so
+// the forgot-password daily cap never leaves them without one.
+describe("hasLiveAccountToken", () => {
+  const NOW = new Date("2026-11-20T00:30:00.000Z");
+  const LATER = new Date(NOW.getTime() + 10 * 60 * 1000);
+
+  it("is true for an unused, unexpired link of the type", async () => {
+    const store = makeFakeAccountTokenStore();
+    store.seed({ userId: "u1", type: "password_reset", tokenHash: "h1", expiresAt: LATER });
+    await expect(hasLiveAccountToken(store.db, "u1", "password_reset", NOW)).resolves.toBe(true);
+  });
+
+  it("an expired link, a used link, another type or another person's is no live link", async () => {
+    const store = makeFakeAccountTokenStore();
+    store.seed({ userId: "u1", type: "password_reset", tokenHash: "old", expiresAt: NOW });
+    store.seed({ userId: "u1", type: "password_reset", tokenHash: "used", expiresAt: LATER, usedAt: NOW });
+    store.seed({ userId: "u1", type: "email_verify", tokenHash: "verify", expiresAt: LATER });
+    store.seed({ userId: "u2", type: "password_reset", tokenHash: "theirs", expiresAt: LATER });
+    await expect(hasLiveAccountToken(store.db, "u1", "password_reset", NOW)).resolves.toBe(false);
+  });
+
+  it("leaves out the link being sent right now", async () => {
+    const store = makeFakeAccountTokenStore();
+    store.seed({ userId: "u1", type: "password_reset", tokenHash: "new", expiresAt: LATER });
+    await expect(hasLiveAccountToken(store.db, "u1", "password_reset", NOW, "new")).resolves.toBe(false);
   });
 });
