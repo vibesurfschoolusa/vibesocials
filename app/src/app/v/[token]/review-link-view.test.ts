@@ -571,3 +571,10 @@ describe("reviewCardName", () => {
     expect(b).toBe(`Sunday session, ${at("2026-11-27T15:00:00.000Z")}`);
   });
 });
+
+// R82-T item 4: up to 100 cards on a client's phone; each photo loads near the screen.
+describe("ReviewPostCard: the photo loads lazily", () => {
+  it("has loading=lazy and decoding=async", () => {
+    expect(render(post())).toMatch(/<img src="https:\/\/x\.example\/a\.jpg" alt="" loading="lazy" decoding="async"/);
+  });
+});

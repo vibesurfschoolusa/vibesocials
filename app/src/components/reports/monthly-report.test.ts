@@ -476,3 +476,10 @@ describe("MonthlyReportView: View post names its post", () => {
     expect(html).toContain('aria-label="View post 1 on Instagram Story &quot;Untitled post&quot; (opens in a new tab)"');
   });
 });
+
+// R82-T item 4: up to 200 thumbnails, each loaded near the screen (the Print button loads the rest first).
+describe("the report's thumbnails load lazily", () => {
+  it("each post's thumbnail is lazy", () => {
+    expect(render(report())).toMatch(/<img src="https:\/\/blob\.example\/a\.jpg" alt="" loading="lazy" decoding="async"/);
+  });
+});

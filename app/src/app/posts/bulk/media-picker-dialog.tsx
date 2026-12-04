@@ -221,7 +221,7 @@ export function MediaPickerDialog({ workspaceId, open, onOpenChange, addedIds, r
                           </>
                         ) : (
                           // eslint-disable-next-line @next/next/no-img-element -- a stored public file; decorative next to its name
-                          <img src={item.storageLocation} alt="" className="h-full w-full object-cover" />
+                          <img src={item.storageLocation} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                         )}
                       </span>
                       <span className="absolute left-1 top-1 rounded bg-background/90 p-1">
