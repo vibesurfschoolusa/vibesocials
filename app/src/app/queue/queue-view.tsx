@@ -1253,6 +1253,15 @@ export const QUEUE_OFFLINE_TEXT =
   "We couldn't reach Vibe Socials to load your queue. Check your connection and try again.";
 export const QUEUE_FAILED_TEXT = "We couldn't load your queue. Try again in a moment.";
 
+/**
+ * R77-Q: the list pages newest-created first while the Queue shows soonest-due
+ * first, and no one database order matches the Queue's groups (client changes,
+ * then awaiting approval, then scheduled by time, then drafts), so a post due
+ * soon can still be on a later page. While one exists, the Queue says so. It
+ * names no count: page 1 also carries client-change drafts and pair halves.
+ */
+export const MORE_PAGES_NOTE = "Showing the most recently created posts. Load more to see all planned posts.";
+
 /** Reads the Queue's first page (or the page at `cursor`), or the sentence that says why it couldn't. */
 export async function readQueuePage(
   workspaceId: string | null,
@@ -1828,6 +1837,7 @@ export function QueueView({
                 BOTH views. */}
             {nextCursor !== null ? (
               <div className="mt-4 flex flex-col items-center gap-2">
+                <p className="text-center text-sm text-muted-foreground">{MORE_PAGES_NOTE}</p>
                 <LoadMoreButton error={loadMoreError} loading={loadingMore} onLoadMore={loadMore} />
               </div>
             ) : null}
