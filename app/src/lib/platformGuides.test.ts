@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { PLATFORM_LABELS } from "@/lib/platforms";
 import { STILL_REVIEWING } from "@/lib/platformApproval";
@@ -124,6 +124,26 @@ describe("readyToConnectSentence", () => {
 
   it("is null when every offered platform has a review open", () => {
     expect(readyToConnectSentence([...STILL_REVIEWING])).toBeNull();
+  });
+
+  // R90-F fix round 1: the cases above read STILL_REVIEWING, so they alone would
+  // not see an approved platform left out. Here the list is fixed at ["tiktok"].
+  it("with only TikTok reviewing, LinkedIn is named among those that connect right away and TikTok is not", async () => {
+    vi.resetModules();
+    vi.doMock("@/lib/platformApproval", () => ({
+      STILL_REVIEWING: ["tiktok"],
+      appReviewOpen: (platform: string, mode?: { pinterestTestMode: boolean }) =>
+        platform === "pinterest" ? (mode?.pinterestTestMode ?? true) : platform === "tiktok",
+    }));
+    try {
+      const guides = await import("./platformGuides");
+      expect(guides.readyToConnectSentence(["tiktok", "youtube", "x", "linkedin"])).toBe(
+        "YouTube, X and LinkedIn connect right away today; the others are explained in the",
+      );
+    } finally {
+      vi.doUnmock("@/lib/platformApproval");
+      vi.resetModules();
+    }
   });
 });
 

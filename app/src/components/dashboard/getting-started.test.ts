@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Platform } from "@prisma/client";
 import type { ConnectionStatus } from "@/lib/connectionsDto";
@@ -33,6 +33,29 @@ describe("GettingStarted", () => {
     );
     expect(html).toContain("YouTube, Instagram, X, Facebook Page and Google Business Profile connect right away today; the others are explained in the");
     expect(html).toMatch(/<a [^>]*href="\/help"[^>]*>setup guide<\/a>\./);
+  });
+
+  // R90-F fix round 1: OFFERED reads STILL_REVIEWING, so the case above alone
+  // would not see an approved platform left out. Here the list is fixed at ["tiktok"].
+  it("with only TikTok reviewing, the first step names LinkedIn among those that connect right away, and not TikTok", async () => {
+    vi.resetModules();
+    vi.doMock("@/lib/platformApproval", () => ({
+      STILL_REVIEWING: ["tiktok"],
+      appReviewOpen: (platform: string, mode?: { pinterestTestMode: boolean }) =>
+        platform === "pinterest" ? (mode?.pinterestTestMode ?? true) : platform === "tiktok",
+    }));
+    try {
+      const { GettingStarted: Fresh } = await import("./getting-started");
+      const offered: Platform[] = ["tiktok", "youtube", "instagram", "x", "linkedin", "facebook_page", "google_business_profile"];
+      const html = renderToStaticMarkup(createElement(Fresh, { connections: [], jobs: [], setup: OWNER, availablePlatforms: offered }));
+      expect(html).toContain(
+        "YouTube, Instagram, X, LinkedIn, Facebook Page and Google Business Profile connect right away today; the others are explained in the",
+      );
+      expect(html).not.toContain("TikTok");
+    } finally {
+      vi.doUnmock("@/lib/platformApproval");
+      vi.resetModules();
+    }
   });
 
   it("does not name Pinterest, configured or not (its access is still on trial)", () => {
