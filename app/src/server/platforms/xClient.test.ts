@@ -444,8 +444,9 @@ describe("xClient.publishVideo — rate limits (RATE_LIMITED)", () => {
   });
 
   // 2026-11-08 live post: X answered exactly this when the developer app had no
-  // pay-per-use access. The user must add credits in console.x.com.
-  it("a v2 403 client-not-enrolled says to add API credits (X_APP_NOT_ENROLLED)", async () => {
+  // pay-per-use access. R73: the app is ours, so the customer is told it is on
+  // our side; we add the credits in console.x.com.
+  it("a v2 403 client-not-enrolled says it is on our side (X_APP_NOT_ENROLLED)", async () => {
     stubX({
       v2: () =>
         json(
@@ -469,7 +470,7 @@ describe("xClient.publishVideo — rate limits (RATE_LIMITED)", () => {
     expect(error?.message).not.toContain("31885817");
   });
 
-  it("a v2 402 says the X API credits ran out (X_CREDITS_EXHAUSTED)", async () => {
+  it("a v2 402 (credits used up) says it is on our side (X_CREDITS_EXHAUSTED)", async () => {
     stubX({ v2: () => json({ title: "CreditsDepleted" }, 402) });
 
     const error = await failure(ctx("image/jpeg"));
@@ -3275,5 +3276,78 @@ describe("computeTweetText cuts at a whole word", () => {
 
   it("a script with no spaces keeps the plain cut", () => {
     expect(computeTweetText(`Surf school ${"波".repeat(300)}`)).toBe(`Surf school ${"波".repeat(132)}...`);
+  });
+});
+
+// R73: every X call is signed with Vibe Socials' own app keys, so the customer
+// can't add X API credits; the texts say it is on our side, and the step to add
+// credits goes to our log, at most once an hour.
+describe("xClient: X refusing the app's access (no plan, credits used up)", () => {
+  const json = (body: unknown, status: number) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  it.each([
+    ["no API plan", X_APP_NOT_ENROLLED_MESSAGE],
+    ["credits used up", X_CREDITS_EXHAUSTED_MESSAGE],
+  ])("the %s text names no console and no credits step, and says what to do", (_label, text) => {
+    expect(text).not.toMatch(/console/i);
+    expect(text).not.toMatch(/credit/i);
+    expect(text).toContain("X isn't taking posts from Vibe Socials right now");
+    expect(text).toContain("nothing was posted to X");
+    expect(text).toContain("hello@vibesocials.wtf");
+  });
+
+  it.each([
+    ["no API plan", X_APP_NOT_ENROLLED_MESSAGE],
+    ["credits used up", X_CREDITS_EXHAUSTED_MESSAGE],
+  ])("the %s text is the same for a member: it asks for no owner step", (_label, text) => {
+    expect(sentenceForRecipient(text, "x", "member")).toBe(text);
+  });
+
+  it("the alert to add credits is logged at most once an hour per process, naming the code", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubEnv("X_CONSUMER_KEY", "consumer-key");
+    vi.stubEnv("X_CONSUMER_SECRET", "consumer-secret");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    let status = 402;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        status === 402 ? json({ title: "CreditsDepleted" }, 402) : json({ reason: "client-not-enrolled" }, 403),
+      ),
+    );
+    const post = () =>
+      xClient
+        .publishText!({
+          user: { id: "user-1" } as unknown as User,
+          socialConnection: { id: "conn-x", platform: "x", accessToken: "t", refreshToken: "s" } as unknown as SocialConnection,
+          caption: "Hi",
+          baseCaption: "Hi",
+        })
+        .catch((e: unknown) => e as { code?: string });
+    const alerts = () => errorLog.mock.calls.filter(([message]) => String(message).includes("add X API credits at console.x.com"));
+
+    // A later hour than any earlier test's refusal, so this test starts clean.
+    vi.setSystemTime(Date.parse("2032-03-01T12:00:00Z"));
+    errorLog.mockClear();
+    expect(await post()).toMatchObject({ code: "X_CREDITS_EXHAUSTED" });
+    status = 403;
+    expect(await post()).toMatchObject({ code: "X_APP_NOT_ENROLLED" });
+    vi.setSystemTime(Date.parse("2032-03-01T12:59:00Z"));
+    await post();
+    expect(alerts()).toHaveLength(1);
+    expect(JSON.stringify(alerts()[0])).toContain("X_CREDITS_EXHAUSTED");
+    expect(JSON.stringify(errorLog.mock.calls)).not.toMatch(/consumer-secret|"t"/);
+
+    vi.setSystemTime(Date.parse("2032-03-01T13:00:01Z"));
+    await post();
+    expect(alerts()).toHaveLength(2);
+    expect(JSON.stringify(alerts()[1])).toContain("X_APP_NOT_ENROLLED");
+
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 });

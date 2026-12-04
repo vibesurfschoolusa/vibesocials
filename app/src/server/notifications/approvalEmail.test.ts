@@ -26,6 +26,15 @@ describe("buildApprovalRequestedEmail", () => {
     expect(email.html).toContain("Sunset session this Friday");
   });
 
+  // R73: one email per owner per submitter per 10 minutes (approvalRequested.ts),
+  // so the text must stay true when the member submitted several.
+  it("stays true for one post or many: one is waiting, more may be, the Queue has them all", () => {
+    const text = htmlToPlainText(email.html);
+    expect(text).toContain("Sam has a post waiting for your approval in Klaus Schroder's workspace, and may have more.");
+    expect(text).toMatch(/Open the Queue\b.* to see every post waiting for you\./);
+    expect(text).not.toMatch(/submitted a post|Review it/);
+  });
+
   it("links to the Queue through /go, so it opens this workspace (F4)", () => {
     expect(email.html).toContain('href="https://vibesocials.wtf/go?w=ws_1&amp;to=%2Fqueue"');
   });

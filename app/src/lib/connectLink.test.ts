@@ -288,6 +288,23 @@ describe("the sentence the visitor reads after a flow", () => {
     );
   });
 
+  // R73: a correctly signed state that ran out (the callback can tell it from a forged one).
+  it("a sign-in that took over 10 minutes says so, and how to finish", () => {
+    expect(describe_({ error: "tiktok_sign_in_too_long" })).toEqual({
+      variant: "danger",
+      message: "The TikTok sign-in took too long, so nothing was connected. Press Connect and finish within 10 minutes.",
+    });
+    expect(describe_({ error: "google_business_profile_sign_in_too_long" })?.message).toBe(
+      "The Google Business Profile sign-in took too long, so nothing was connected. Press Connect and finish within 10 minutes.",
+    );
+  });
+
+  it("the same with a Reconnect row: its connection is unchanged, and the row's button", () => {
+    expect(
+      describeConnectLinkResult(new URLSearchParams({ error: "tiktok_sign_in_too_long" }), { shown: () => "reconnect" })?.message,
+    ).toBe("The TikTok sign-in took too long, so your TikTok connection is unchanged. Press Reconnect and finish within 10 minutes.");
+  });
+
   it("nothing to say without an outcome", () => {
     expect(describe_({})).toBeNull();
   });

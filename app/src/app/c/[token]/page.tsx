@@ -28,6 +28,7 @@ import {
 } from "@/lib/differentAccount";
 import { LINKEDIN_SIGN_OUT_URL, linkedInAccountDialogCopy } from "@/lib/linkedinAccount";
 import { differentAccountBanner, shownControl, signInButton } from "@/lib/oauthResult";
+import { pinterestApiEnv } from "@/lib/pinterestApi";
 import { PLATFORM_LABELS, PLATFORM_ORDER } from "@/lib/platforms";
 import { firstQueryValue } from "@/lib/queryValue";
 import { utcDisplayDateTime } from "@/lib/usageLimits";
@@ -190,6 +191,8 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
     if (shown) choiceButtons[platform] = shown;
   }
   const action = `/api/connect-link/${encodeURIComponent(token)}/start`;
+  // R73: as on Settings, the client is told while Pinterest's Pins go to its test area.
+  const pinterestTestMode = pinterestApiEnv() === "sandbox";
 
   return (
     <ClientPageShell workspace={{ name: link.workspaceName, logoUrl }} title="Connect your accounts">
@@ -277,7 +280,17 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
               );
             return (
               <li key={platform} className="flex min-h-14 items-center justify-between gap-3 px-4 py-3">
-                <span className="font-medium">{PLATFORM_LABELS[platform]}</span>
+                {platform === "pinterest" && pinterestTestMode ? (
+                  <div className="min-w-0">
+                    <span className="font-medium">{PLATFORM_LABELS[platform]}</span>
+                    <p className="mt-1 break-words text-xs text-muted-foreground">
+                      Test mode: Pins go to Pinterest&apos;s test area, where only the connected account sees them, and
+                      only photos are pinned, until Pinterest approves Vibe Socials.
+                    </p>
+                  </div>
+                ) : (
+                  <span className="font-medium">{PLATFORM_LABELS[platform]}</span>
+                )}
                 {working && connection.reconnectSoon ? (
                   // R6 M1: it still works but can't be renewed and ends soon;
                   // the sign-in replaces it in place (server/connectLink/link.ts).

@@ -3,7 +3,13 @@ import { timingSafeEqual } from "crypto";
 import { after, NextResponse } from "next/server";
 import type { Platform } from "@prisma/client";
 
-import { alreadyConnectedCode, cancelledCode, connectFailedCode, type ConnectLinkFlow } from "@/lib/connectLink";
+import {
+  alreadyConnectedCode,
+  cancelledCode,
+  connectFailedCode,
+  signInTooLongCode,
+  type ConnectLinkFlow,
+} from "@/lib/connectLink";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { looksLikeConnectLinkState, readConnectLinkState, readExpiredConnectLinkState } from "@/lib/oauthState";
@@ -124,7 +130,8 @@ async function runLinkFlow<R extends Request>(
   // thing. Nothing is exchanged: the state still fails.
   if (!claimed.linkId && claimed.expiredLinkId && cookie && sameText(cookie.linkId, claimed.expiredLinkId)) {
     logger.warn("[connect-link] A link flow came back after its state ran out", { platform });
-    const code = platformRefusal(platform, request) === "cancelled" ? cancelledCode(platform) : connectFailedCode(platform);
+    // R73: the signature held and only the time ran out, so the page says so.
+    const code = platformRefusal(platform, request) === "cancelled" ? cancelledCode(platform) : signInTooLongCode(platform);
     return ending(withError(visitorPage(origin, cookie.token), code));
   }
   if (

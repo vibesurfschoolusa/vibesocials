@@ -1,4 +1,5 @@
 import { FETCH_TIMEOUT_CODE } from "@/lib/fetchWithTimeout";
+import { pinterestApiEnv, pinterestConnectionApiEnv } from "@/lib/pinterestApi";
 
 // Roadmap Phase 4: connection health / reconnect flag.
 //
@@ -231,4 +232,49 @@ export async function readOAuthErrorCode(response: Response): Promise<string | u
     // Not JSON (e.g. a proxy's HTML error page): no OAuth error code.
   }
   return undefined;
+}
+
+/** The code a Pinterest connection is flagged with (pinterestClient.ts uses it too). */
+export const PINTEREST_RECONNECT_CODE = "PINTEREST_RECONNECT_REQUIRED";
+
+/**
+ * Was this Pinterest connection made in the other API mode than the current
+ * one (lib/pinterestApi.ts; no `apiEnv` means live)? Its token works only where
+ * it was issued, so it must be reconnected. The one rule for the client's check
+ * before a call and for the daily sweep's flag.
+ */
+export function pinterestApiEnvDiffers(
+  metadata: unknown,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return pinterestConnectionApiEnv(metadata) !== pinterestApiEnv(env);
+}
+
+/**
+ * R73: the daily sweep flags every unflagged Pinterest connection made in the
+ * other mode, so Settings, Create, the client page, Needs you and the digest
+ * show Reconnect as soon as test mode is switched on or off, not when a post
+ * first fails on it. No Pinterest call: the rule reads the saved metadata only.
+ * One read (id and metadata, no token) and at most one write (the flag fields
+ * only, as markConnectionNeedsReconnect writes them), limited to rows unchanged
+ * since the read, so a reconnect in between is not flagged. Returns the count
+ * flagged; the sweep's connection-notices pass emails their owners.
+ */
+export async function flagPinterestApiEnvMismatches(
+  now: Date,
+  env: Record<string, string | undefined> = process.env,
+): Promise<number> {
+  const { prisma } = await import("@/lib/db");
+  const readAt = new Date();
+  const rows = await prisma.socialConnection.findMany({
+    where: { platform: "pinterest", needsReconnect: false },
+    select: { id: true, metadata: true },
+  });
+  const ids = rows.filter((row) => pinterestApiEnvDiffers(row.metadata, env)).map((row) => row.id);
+  if (ids.length === 0) return 0;
+  const flagged = await prisma.socialConnection.updateMany({
+    where: { id: { in: ids }, needsReconnect: false, updatedAt: { lte: readAt } },
+    data: { needsReconnect: true, lastRefreshErrorCode: PINTEREST_RECONNECT_CODE, refreshFailedAt: now },
+  });
+  return flagged.count;
 }

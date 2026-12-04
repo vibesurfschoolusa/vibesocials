@@ -31,6 +31,8 @@ import {
   connectionTokenChangedError,
   flagRejectedToken,
   flagTerminalRefreshFailure,
+  PINTEREST_RECONNECT_CODE,
+  pinterestApiEnvDiffers,
   rethrowFetchTimeout,
   type TokenSnapshot,
 } from "./connectionHealth";
@@ -76,8 +78,6 @@ import type { PlatformClient, PublishContext, PublishResult } from "./types";
 // token (400 is taken as that; see refreshPinterestToken). A Trial app may not
 // create Pins in production (403, code 29, 2 Dec 2026), hence test mode
 // (lib/pinterestApi.ts pinterestApiEnv; docs/PINTEREST_SETUP.md).
-
-const PINTEREST_RECONNECT_CODE = "PINTEREST_RECONNECT_REQUIRED";
 
 /** Treat an access token within 5 minutes of expiry as expired. */
 const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
@@ -145,13 +145,12 @@ async function assertSameApiEnv(
   connection: SocialConnection,
   flag: "refresh" | "call",
 ): Promise<void> {
+  if (!pinterestApiEnvDiffers(connection.metadata)) return;
   const savedIn = pinterestConnectionApiEnv(connection.metadata);
-  const current = pinterestApiEnv();
-  if (savedIn === current) return;
   console.warn("[Pinterest] Connection was made in the other API mode; reconnect needed", {
     connectionId: connection.id,
     savedIn,
-    apiEnv: current,
+    apiEnv: pinterestApiEnv(),
   });
   if (flag === "refresh") {
     await flagTerminalRefreshFailure(connection, PINTEREST_RECONNECT_CODE);

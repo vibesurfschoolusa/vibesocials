@@ -150,6 +150,14 @@ export function connectFailedCode(platform: Platform): string {
   return `${platform}_connect_failed`;
 }
 
+/**
+ * R73: the error code for a link flow whose correctly signed state outlived its
+ * 10 minutes (server/connectLink/callback.ts); a forged state never gets it.
+ */
+export function signInTooLongCode(platform: Platform): string {
+  return `${platform}_sign_in_too_long`;
+}
+
 /** Longest prefix wins, so google_business_profile_* is not read as some shorter name. */
 function platformOfCode(code: string): Platform | null {
   return (
@@ -223,6 +231,15 @@ export function describeConnectLinkResult(
       return {
         variant: "danger",
         message: rowShown === "connect" ? `You cancelled. ${left[0].toUpperCase()}${left.slice(1)}.` : `You cancelled, so ${left}.`,
+      };
+    }
+    if (platform && error === signInTooLongCode(platform)) {
+      const button = signInButton(rowShown);
+      return {
+        variant: "danger",
+        message: `The ${label} sign-in took too long, so ${signInLeft(rowShown, label)}. ${
+          button ? `Press ${button} and finish within 10 minutes.` : "Finish the sign-in within 10 minutes."
+        }`,
       };
     }
     if (platform && error === alreadyConnectedCode(platform)) {

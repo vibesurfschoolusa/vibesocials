@@ -42,7 +42,7 @@ const UPLOAD = `https://mybusiness.googleapis.com/upload/v1/media/${RESOURCE}?up
 const CREATE = `https://mybusiness.googleapis.com/v4/${LOCATION}/media`;
 const MIB = 1024 * 1024;
 const VIDEO_REFUSED =
-  "Google didn't accept this video for your Business Profile, so nothing was posted there. Google takes videos up to 30 seconds and 75 MB, at 720p or higher. If yours fits, press Retry; if it fails again, post it as a photo or skip Google for this post.";
+  "Google didn't accept this video for your Business Profile, so nothing was posted there. Google takes videos up to 30 seconds and 75 MB, at 720p or higher. If yours fits, retry it in Activity; if it fails again, post it as a photo or skip Google for this post.";
 
 function videoContext(overrides: { sizeBytes?: number | null; deadline?: number; expiresAt?: Date | null } = {}): PublishContext {
   const bytes = overrides.sizeBytes === undefined ? 2048 : overrides.sizeBytes;

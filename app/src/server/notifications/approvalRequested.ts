@@ -2,9 +2,38 @@ import type { Platform } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { consumeFixedWindow, rateLimitWindow } from "@/lib/rateLimit";
 import { personLabel } from "@/lib/usageLimits";
 import { buildApprovalRequestedEmail } from "@/server/notifications/approvalEmail";
 import { sendEmail } from "@/server/notifications/email";
+import { releaseOnceADayKey } from "@/server/notifications/onceADay";
+
+/**
+ * R73: at most one approval email per owner, per submitter, per workspace, per
+ * this window (lib/rateLimit.ts's fixed window). A member's Add many sends one
+ * request per row, so 20 rows were 20 emails to each owner; the Queue lists
+ * every waiting post. A skipped email is not an error, and a limiter that
+ * fails lets the email go (consumeFixedWindow fails open).
+ */
+export const APPROVAL_EMAIL_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * Sends one owner's email if their slot is free. Only an email that went keeps
+ * the slot (R73 review): sendEmail answers false when Resend refuses or fails,
+ * and then, as after a throw, the slot is given back (releaseOnceADayKey), so
+ * the member's next post tells the owner instead of 10 silent minutes.
+ */
+async function sendWithinWindow(ownerId: string, workspaceId: string, submitterId: string, send: () => Promise<boolean>): Promise<void> {
+  const slot = rateLimitWindow(ownerId, `approval-requested-email/${workspaceId}/${submitterId}`, APPROVAL_EMAIL_WINDOW_MS);
+  const claim = await consumeFixedWindow({ key: slot.key, limit: 1, resetAt: slot.resetAt });
+  if (!claim.allowed) return;
+  let sent = false;
+  try {
+    sent = await send();
+  } finally {
+    if (!sent) await releaseOnceADayKey(slot.key);
+  }
+}
 
 /**
  * Tell every OWNER of the workspace that a member's post is waiting for their
@@ -17,6 +46,9 @@ import { sendEmail } from "@/server/notifications/email";
  * review requests. Never emails the submitter. Never throws: a lookup or mail
  * failure is logged and swallowed, because the submission is already
  * committed and must not fail over a notification.
+ *
+ * R73: at most one email per owner, per submitter, per workspace, per
+ * APPROVAL_EMAIL_WINDOW_MS, kept only by an email that went (sendWithinWindow).
  */
 export async function notifyOwnersOfApprovalRequest(params: {
   workspaceId: string;
@@ -38,7 +70,7 @@ export async function notifyOwnersOfApprovalRequest(params: {
   try {
     const owners = await prisma.workspaceMember.findMany({
       where: { workspaceId: params.workspaceId, role: "owner", userId: { not: params.submitter.id } },
-      select: { user: { select: { email: true, timeZone: true } } },
+      select: { user: { select: { id: true, email: true, timeZone: true } } },
     });
     if (owners.length === 0) return;
 
@@ -61,10 +93,10 @@ export async function notifyOwnersOfApprovalRequest(params: {
       });
 
     await Promise.all(
-      owners.map((owner) => sendEmail(
+      owners.map((owner) => sendWithinWindow(owner.user.id, params.workspaceId, params.submitter.id, () => sendEmail(
           { to: owner.user.email, ...emailFor(owner.user.timeZone ?? null) },
           { label: "approval-requested" },
-        )),
+        ))),
     );
   } catch (error) {
     logger.error("[Notifications] Failed to notify owners of an approval request", {

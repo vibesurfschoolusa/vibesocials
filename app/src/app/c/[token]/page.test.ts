@@ -805,3 +805,43 @@ describe("LinkedIn on the client's page", () => {
     expect(h.findConnection).not.toHaveBeenCalled();
   });
 });
+
+// R73: Pinterest's test mode is said on the client's page as on Settings, so a
+// client who connects Pinterest knows the Pins stay in the test area for now.
+describe("the connect link page in Pinterest's test mode", () => {
+  const TEST_MODE_LINE =
+    "Test mode: Pins go to Pinterest's test area, where only the connected account sees them, and only photos are pinned, until Pinterest approves Vibe Socials.";
+  const text = (html: string) => html.replace(/&#x27;/g, "'");
+
+  beforeEach(() => {
+    vi.stubEnv("PINTEREST_APP_ID", "k");
+    vi.stubEnv("PINTEREST_APP_SECRET", "s");
+    vi.stubEnv("PINTEREST_REDIRECT_URI", "r");
+    h.findLink.mockResolvedValue({ ...LINK, platforms: ["instagram", "pinterest"] });
+  });
+
+  it("test mode: the Pinterest row says it, once, not yet connected", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    const html = text(await render());
+    expect(html.split(TEST_MODE_LINE)).toHaveLength(2);
+    // In the Pinterest row, after its label.
+    expect(html.indexOf(TEST_MODE_LINE)).toBeGreaterThan(html.indexOf(">Pinterest<"));
+  });
+
+  it("test mode: the line stays once Pinterest is connected", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    h.listConnections.mockResolvedValue([
+      { platform: "pinterest", needsReconnect: false, accountIdentifier: "acct", metadata: { username: "surfco", apiEnv: "sandbox" } },
+    ]);
+    const html = text(await render());
+    expect(html).toContain("Connected");
+    expect(html.split(TEST_MODE_LINE)).toHaveLength(2);
+  });
+
+  it("live mode: no test-mode line", async () => {
+    vi.stubEnv("PINTEREST_API_ENV", "");
+    const html = text(await render());
+    expect(html).toContain('aria-label="Connect Pinterest"');
+    expect(html).not.toContain("Test mode");
+  });
+});

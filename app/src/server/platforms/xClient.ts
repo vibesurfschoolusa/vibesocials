@@ -11,6 +11,7 @@ import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit, fetchWithTimeout } from "@/
 import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
 import { STORAGE_READ_CODES, asStorageReadFailure, hasInternalDetail } from "@/lib/publishFailureText";
 import { X_MAX_PHOTOS } from "@/lib/postMedia";
+import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import { removeXMentions } from "@/lib/xMentions";
 import { truncateXWeighted } from "@/lib/xWeightedLength";
 import type { UploadSnapshot, UploadStateStore } from "@/server/jobs/uploadState";
@@ -627,11 +628,25 @@ async function waitForVideoProcessing(
   }
 }
 
-export const X_APP_NOT_ENROLLED_MESSAGE =
-  "X refused the post because the X developer app has no API access plan. Posting through X's API is pay-per-use: sign in at console.x.com with the account that owns the app, add API credits, then retry.";
+// R73: every X call is signed with Vibe Socials' own app keys, so only we can
+// fix these two (credits in console.x.com, said in our log); the customer is
+// told it is on our side.
+const X_APP_ACCESS_REFUSED_TEXT = `X isn't taking posts from Vibe Socials right now. This is a problem on our side, not your account, and nothing was posted to X. Try again later, or write to ${SUPPORT_EMAIL} if it keeps happening.`;
 
-export const X_CREDITS_EXHAUSTED_MESSAGE =
-  "X refused the post because the X API credits are used up or the spending limit was reached. Add credits at console.x.com, then retry.";
+export const X_APP_NOT_ENROLLED_MESSAGE = X_APP_ACCESS_REFUSED_TEXT;
+
+export const X_CREDITS_EXHAUSTED_MESSAGE = X_APP_ACCESS_REFUSED_TEXT;
+
+/** The add-credits alert goes out at most once an hour per process, not once per post. */
+const APP_ACCESS_ALERT_INTERVAL_MS = 60 * 60 * 1000;
+let appAccessAlertedAt: number | null = null;
+
+function alertAppAccessAtMostHourly(status: number, code: string): void {
+  const now = Date.now();
+  if (appAccessAlertedAt !== null && now - appAccessAlertedAt < APP_ACCESS_ALERT_INTERVAL_MS) return;
+  appAccessAlertedAt = now;
+  console.error("[X OAuth 1.0a] X refused the app's access: add X API credits at console.x.com", { status, code });
+}
 
 /**
  * X's account-level refusals of a post, which no retry fixes (found in a live
@@ -659,7 +674,7 @@ export async function classifyXAccessError(
   } else {
     return null;
   }
-  console.error("[X OAuth 1.0a] X refused the post at the account level", { status: response.status, code });
+  alertAppAccessAtMostHourly(response.status, code);
   const error = new Error(message) as Error & { code: string; status: number };
   error.code = code;
   error.status = response.status;

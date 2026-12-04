@@ -17,7 +17,9 @@ const {
   claims,
   reached,
   consumeMock,
+  flagPinterestMock,
 } = vi.hoisted(() => ({
+    flagPinterestMock: vi.fn(),
     claims: new Map<string, Date>(),
     reached: new Set<string>(),
     consumeMock: vi.fn(),
@@ -52,6 +54,11 @@ vi.mock("@/lib/db", () => ({
     },
   },
 }));
+// R73: the Pinterest mode check is its own suite (connectionHealth.test.ts); here only its call.
+vi.mock("@/server/platforms/connectionHealth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/platforms/connectionHealth")>()),
+  flagPinterestApiEnvMismatches: flagPinterestMock,
+}));
 // R43 review: each owner's claim (sendOncePer) is an in-memory set here.
 vi.mock("@/lib/rateLimit", () => ({ consumeFixedWindow: consumeMock }));
 vi.mock("@/server/notifications/email", async (importOriginal) => ({
@@ -59,6 +66,7 @@ vi.mock("@/server/notifications/email", async (importOriginal) => ({
   sendEmailOutcome: sendEmailMock,
 }));
 
+import { logger } from "@/lib/logger";
 import { EmailRetryableError } from "@/server/notifications/email";
 import { htmlToPlainText } from "@/server/notifications/plainText";
 import { expiryNoticeWhere } from "./connectionHealthSweep";
@@ -128,6 +136,8 @@ beforeEach(() => {
   table.clear();
   claims.clear();
   reached.clear();
+  flagPinterestMock.mockReset();
+  flagPinterestMock.mockResolvedValue(0);
   consumeMock.mockReset();
   consumeMock.mockImplementation(async ({ key, resetAt }: { key: string; resetAt: Date }) => {
     if (claims.has(key)) return { allowed: false, retryAfterSeconds: 60 };
@@ -806,4 +816,33 @@ describe("the client line follows the workspace's client links", () => {
       for (const [args] of workspaceFindUniqueMock.mock.calls) expect(args.select).toMatchObject({ name: true, pausedAt: true, pausedReason: true });
     });
   }
+});
+
+// R73: a Pinterest connection made in the other API mode is flagged by the
+// sweep, first, so the same run's notices email its owners.
+describe("Pinterest connections made in the other API mode", () => {
+  const run = () => sendConnectionNotices(NOW.toISOString(), DAY);
+
+  it("are flagged before the notices are worked out, so this run emails their owners", async () => {
+    row("pin-1", { platform: "pinterest", refreshToken: "r", expiresAt: new Date(NOW.getTime() + 20 * DAY_MS) });
+    flagPinterestMock.mockImplementation(async (now: Date) => {
+      Object.assign(table.get("pin-1")!, { needsReconnect: true, lastRefreshErrorCode: "PINTEREST_RECONNECT_REQUIRED", refreshFailedAt: now });
+      return 1;
+    });
+
+    expect(await run()).toEqual({ warned: 0, lapsed: 0, reconnectEmails: 2 });
+    expect(flagPinterestMock).toHaveBeenCalledTimes(1);
+    expect(flagPinterestMock.mock.calls[0][0]).toEqual(NOW);
+    expect(sendEmailMock.mock.calls[0][0].subject).toBe("Action needed: reconnect Pinterest in Acme");
+  });
+
+  it("a failure of that flagging is logged, and the rest of the notices still run", async () => {
+    const logged = vi.spyOn(logger, "error").mockImplementation(() => {});
+    flagPinterestMock.mockRejectedValue(new Error("connection refused"));
+    row("lapsed", { expiresAt: new Date(NOW.getTime() - DAY_MS) });
+
+    expect(await run()).toEqual({ warned: 0, lapsed: 1, reconnectEmails: 2 });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining("Pinterest"), expect.anything());
+    logged.mockRestore();
+  });
 });

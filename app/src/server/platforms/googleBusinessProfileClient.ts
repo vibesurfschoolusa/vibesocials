@@ -65,7 +65,7 @@ const GBP_TEXT_REFUSED_TEXT =
 // 43.9 MB, 24.8 s video. Google's 75 MB limit is for an uploaded file, so every
 // video is now uploaded as bytes (uploadVideo), and this text is accurate again.
 const GBP_VIDEO_REFUSED_TEXT =
-  "Google didn't accept this video for your Business Profile, so nothing was posted there. Google takes videos up to 30 seconds and 75 MB, at 720p or higher. If yours fits, press Retry; if it fails again, post it as a photo or skip Google for this post.";
+  "Google didn't accept this video for your Business Profile, so nothing was posted there. Google takes videos up to 30 seconds and 75 MB, at 720p or higher. If yours fits, retry it in Activity; if it fails again, post it as a photo or skip Google for this post.";
 
 /** Google's video limit, read as MiB so a video Google accepts is never blocked. */
 const GBP_VIDEO_MAX_BYTES = 75 * 1024 * 1024;

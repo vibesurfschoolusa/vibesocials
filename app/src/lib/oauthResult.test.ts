@@ -186,7 +186,8 @@ describe("describeOAuthResult — real callback-route codes", () => {
     ]) {
       const result = describeOAuthResult({ error, success: null });
       expect(result?.variant).toBe("danger");
-      expect(result?.message).toContain("couldn't be completed securely");
+      expect(result?.message).toContain("couldn't be completed, so nothing was connected.");
+      expect(result?.message).toContain("This can happen when the sign-in takes more than 10 minutes.");
     }
   });
 
@@ -365,7 +366,8 @@ describe("describeOAuthResult — real callback-route codes", () => {
     const result = describeOAuthResult({ error: "invalid_state", success: null });
     expect(result).toMatchObject({
       variant: "danger",
-      message: "The sign-in couldn't be completed securely. Please try connecting again.",
+      message:
+        "The sign-in couldn't be completed, so nothing was connected. This can happen when the sign-in takes more than 10 minutes. Click Connect and try again.",
     });
     expect(result?.message.startsWith("The sign-in")).toBe(true);
   });
@@ -745,7 +747,7 @@ describe("describeOAuthResult — every sentence names only the button the row s
     // With no row, as before.
     expect(describe_("youtube_connect_failed", "connect")).toBe("YouTube couldn't be connected. Please try again.");
     expect(describe_("linkedin_missing_params", "connect")).toBe(
-      "The LinkedIn sign-in couldn't be completed securely. Please try connecting again.",
+      "The LinkedIn sign-in couldn't be completed, so nothing was connected. This can happen when the sign-in takes more than 10 minutes. Click Connect and try again.",
     );
   });
 

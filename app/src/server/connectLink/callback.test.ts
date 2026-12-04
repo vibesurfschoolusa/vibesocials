@@ -535,13 +535,14 @@ describe("withConnectLink: a correctly signed state that is too old", () => {
     return state;
   }
 
-  it("11 minutes old with the browser's cookie: the client's page with the failed code, callback not called", async () => {
+  // R73: the code says the sign-in took too long, so the page says to finish within 10 minutes.
+  it("11 minutes old with the browser's cookie: the client's page with the took-too-long code, callback not called", async () => {
     const handler = handlerAnswering("/settings?success=tiktok_connected");
 
     const res = await withConnectLink("tiktok", handler)(stateRequest(oldLinkState(), cookieFor()));
 
     expect(handler).not.toHaveBeenCalled();
-    expect(location(res).toString()).toBe(`${ORIGIN}/c/${TOKEN}?error=tiktok_connect_failed`);
+    expect(location(res).toString()).toBe(`${ORIGIN}/c/${TOKEN}?error=tiktok_sign_in_too_long`);
     expect(setCookie(res)).toMatch(/^vs_connect=;/);
     expect(h.notifyConnect).not.toHaveBeenCalled();
   });
