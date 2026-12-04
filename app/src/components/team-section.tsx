@@ -176,6 +176,22 @@ export function inviteRevokeBody(workspaceId: string, invite: InviteMeta | null)
   return invite?.id ? { workspaceId, id: invite.id } : { workspaceId };
 }
 
+/**
+ * R79-O: Create's body: the invite link shown (`replacesId`, null for none),
+ * so the route never turns off a newer link a co-owner made (it answers
+ * LINK_REPLACED). After a failed read nothing is known, and a link from an
+ * older answer has no id: none sent, as before.
+ */
+export function inviteCreateBody(
+  workspaceId: string,
+  invite: InviteMeta | null,
+  unknown: boolean,
+): { workspaceId: string; replacesId?: string | null } {
+  if (unknown) return { workspaceId };
+  if (invite === null) return { workspaceId, replacesId: null };
+  return invite.id ? { workspaceId, replacesId: invite.id } : { workspaceId };
+}
+
 /** Why the invite link couldn't be read; `retry` when asking again may work. */
 export type InviteReadFailure = { text: string; retry: boolean };
 
@@ -939,11 +955,19 @@ function OwnerView({
       const response = await fetchOrNoAnswer("/api/workspaces/invites", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId }),
+        body: JSON.stringify(inviteCreateBody(workspaceId, invite, inviteUnknown)),
       });
       const data = (await response.json().catch(() => null)) as
-        | { url?: string; expiresAt?: string; id?: unknown; error?: string }
+        | { url?: string; expiresAt?: string; id?: unknown; error?: string; code?: unknown }
         | null;
+      if (response.status === 409 && data?.code === "LINK_REPLACED") {
+        // R79-O: a co-owner made a new link meanwhile; it stays on. The card
+        // reads the link again to show it.
+        toast.error(data.error ?? "A newer invite link was made since this page loaded. Check the link shown now.");
+        setFreshUrl(null);
+        setInviteAttempt((attempt) => attempt + 1);
+        return;
+      }
       if (!response.ok || !data?.url || !data.expiresAt) {
         toast.error(inviteFailureText(response.status, data));
         return;
