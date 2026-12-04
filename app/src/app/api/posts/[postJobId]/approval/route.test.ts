@@ -291,16 +291,38 @@ describe("POST /api/posts/[postJobId]/approval", () => {
     expect(body).toHaveProperty("clientApprovedAt", null);
   });
 
-  it("publishing now or rejecting clears nothing, and the answer says nothing about it", async () => {
+  // R77-L item 1: a post approved to go out now is sent, so the change request ends with it.
+  it("approving to publish now clears all three client fields in the claim", async () => {
+    findFirstMock.mockResolvedValue(pendingJob({ scheduledFor: null }));
+    const res = await POST(req({ decision: "approve" }), ctx("job-1"));
+    expect(res.status).toBe(200);
+    expect(updateManyMock.mock.calls[0][0].data).toMatchObject({
+      status: "in_progress",
+      clientApprovedAt: null,
+      clientChangeRequestedAt: null,
+      clientNote: null,
+    });
+  });
+
+  it("approving into a kept slot clears all three client fields in the claim", async () => {
+    findFirstMock.mockResolvedValue(pendingJob({ scheduledFor: FUTURE }));
+    await POST(req({ decision: "approve" }), ctx("job-1"));
+    expect(updateManyMock.mock.calls[0][0].data).toMatchObject({
+      status: "scheduled",
+      clientApprovedAt: null,
+      clientChangeRequestedAt: null,
+      clientNote: null,
+    });
+  });
+
+  it("publishing now or rejecting says nothing about the client's approval in the answer", async () => {
     findFirstMock.mockResolvedValue(pendingJob({ scheduledFor: null }));
     expect(await (await POST(req({ decision: "approve" }), ctx("job-1"))).json()).not.toHaveProperty("clientApprovedAt");
     findFirstMock.mockResolvedValue(pendingJob({ scheduledFor: FUTURE }));
     expect(await (await POST(req({ decision: "reject" }), ctx("job-1"))).json()).not.toHaveProperty("clientApprovedAt");
   });
 
-  it("publishing now or rejecting leaves the client's marks: the post leaves the client's page", async () => {
-    findFirstMock.mockResolvedValue(pendingJob({ scheduledFor: null }));
-    await POST(req({ decision: "approve" }), ctx("job-1"));
+  it("rejecting leaves the client's marks: the post leaves the client's page", async () => {
     findFirstMock.mockResolvedValue(pendingJob({ scheduledFor: FUTURE }));
     await POST(req({ decision: "reject" }), ctx("job-1"));
     for (const [{ data }] of updateManyMock.mock.calls) {
@@ -323,6 +345,9 @@ describe("POST /api/posts/[postJobId]/approval", () => {
         approvedAt: expect.any(Date),
         approvedByUserId: "user-1",
         scheduledFor: expect.any(Date),
+        clientApprovedAt: null,
+        clientChangeRequestedAt: null,
+        clientNote: null,
       },
     });
     expect(prepareDispatchMock).toHaveBeenCalledWith("job-1", { reserved: true });
@@ -799,6 +824,9 @@ describe("POST /api/posts/[postJobId]/approval — a scheduled row still awaitin
         approvedAt: expect.any(Date),
         approvedByUserId: "user-1",
         scheduledFor: expect.any(Date),
+        clientApprovedAt: null,
+        clientChangeRequestedAt: null,
+        clientNote: null,
       },
     });
     expect(prepareDispatchMock).toHaveBeenCalledWith("job-1", { reserved: true });

@@ -5,6 +5,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { accessBlockResponse } from "@/lib/workspaceStatus";
 import { noConnectionsMessage, nothingSentMessage } from "@/lib/ownerStepAnswers";
+import { CLIENT_MARKS_CLEARED } from "@/lib/clientMarks";
 import { prisma } from "@/lib/db";
 import {
   holdForApprovalData,
@@ -333,9 +334,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
             data: {
               status: "scheduled",
               scheduledFor: validation.date,
-              clientApprovedAt: null,
-              clientChangeRequestedAt: null,
-              clientNote: null,
+              ...CLIENT_MARKS_CLEARED,
               ...releaseApprovalHoldData(row),
             },
           })
@@ -477,10 +476,12 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
         // was turned off since it was submitted) stops being "awaiting approval"
         // in the same write as its claim (ruling R10). Send again sets
         // retriedAt like Retry, so Activity keeps the post on "Had a problem"
-        // (review round 2, item 5).
+        // (review round 2, item 5). Sending the post ends the client's change
+        // request, as scheduling it does (R77-L).
         data: {
           status: "in_progress",
           scheduledFor: publishedAt,
+          ...CLIENT_MARKS_CLEARED,
           ...releaseApprovalHoldData(row),
           ...(rowUnsent ? { retriedAt: publishedAt } : {}),
         },

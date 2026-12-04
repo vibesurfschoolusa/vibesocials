@@ -517,7 +517,7 @@ describe("POST /api/posts/[postJobId]/retry", () => {
     expect(postJobUpdateMock).toHaveBeenCalledTimes(1);
     expect(postJobUpdateMock).toHaveBeenCalledWith({
       where: { id: "job-1" },
-      data: { status: "in_progress", retriedAt: expect.any(Date) },
+      data: { status: "in_progress", retriedAt: expect.any(Date), clientApprovedAt: null, clientChangeRequestedAt: null, clientNote: null },
     });
     // 2026-11-01 scale audit (jobs H6 + H1): the event id is unique per REQUEST
     // (Inngest keeps an id for 24 h, so a fixed per-job id would swallow a
@@ -1084,10 +1084,25 @@ describe("POST /api/posts/[postJobId]/retry - retriedAt (N3)", () => {
     expect(postJobUpdateMock).toHaveBeenCalledTimes(1);
     const [arg] = postJobUpdateMock.mock.calls[0] as [{ where: unknown; data: { status: string; retriedAt: Date } }];
     expect(arg.where).toEqual({ id: "job-1" });
-    expect(Object.keys(arg.data).sort()).toEqual(["retriedAt", "status"]);
+    expect(Object.keys(arg.data).sort()).toEqual(["clientApprovedAt", "clientChangeRequestedAt", "clientNote", "retriedAt", "status"]);
     expect(arg.data.status).toBe("in_progress");
     expect(arg.data.retriedAt.getTime()).toBeGreaterThanOrEqual(before);
     expect(arg.data.retriedAt.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  // R77-L item 1: every write that sends a post clears the client's marks.
+  it("clears all three client fields in the update that sends the post again", async () => {
+    postJobFindFirstMock.mockResolvedValue(makeJob([{ platform: "tiktok", status: "failed" }]));
+    resultUpdateManyMock.mockResolvedValue({ count: 1 });
+
+    await POST(req({ retryAllFailed: true }), ctx("job-1"));
+
+    expect(postJobUpdateMock.mock.calls[0][0].data).toMatchObject({
+      status: "in_progress",
+      clientApprovedAt: null,
+      clientChangeRequestedAt: null,
+      clientNote: null,
+    });
   });
 
   it("sets nothing on a 409 NOTHING_TO_RETRY", async () => {

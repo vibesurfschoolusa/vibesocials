@@ -9,6 +9,7 @@ import {
   isAwaitingApprovalDecision,
 } from "@/lib/approval";
 import { connectionStepSentence, type ConnectionStep } from "@/lib/connectionSteps";
+import { CLIENT_MARKS_CLEARED } from "@/lib/clientMarks";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -298,11 +299,10 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
     // the day the limit was checked for above, not its creation day or a
     // slot that passed during review.
     ...(outcome === "publish_now" ? { scheduledFor: now } : {}),
-    // Client review link: every write that schedules a post clears the
-    // client's marks, so the client looks it over as a new post.
-    ...(nextStatus === "scheduled"
-      ? { clientApprovedAt: null, clientChangeRequestedAt: null, clientNote: null }
-      : {}),
+    // Client review link: every write that schedules or sends a post clears
+    // the client's marks, so the client looks it over as a new post and a
+    // change request ends when the post goes out (R77-L).
+    ...CLIENT_MARKS_CLEARED,
   };
   const result = await applyToPair({
     main: { ...job, id: postJobId },
