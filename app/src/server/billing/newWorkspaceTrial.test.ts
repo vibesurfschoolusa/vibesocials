@@ -40,26 +40,22 @@ afterEach(() => {
 });
 
 describe("newWorkspaceBillingData", () => {
-  it("with billing off and no operator listed, writes nothing and reads nothing", async () => {
+  it("with billing off, writes nothing and reads nothing", async () => {
     vi.stubEnv("BILLING_ENABLED", "");
-    vi.stubEnv("ADMIN_EMAILS", "");
     const { tx, findUnique, updateMany } = fakeTx(CUSTOMER);
     expect(await newWorkspaceBillingData(tx, "user-1", NOW)).toEqual({});
     expect(findUnique).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
   });
 
-  // R92-B: so the operator's workspaces are exempt by their flag once billing is switched on.
-  it("with billing off, an operator's workspace is flagged exempt, and a customer's gets nothing and no trial", async () => {
+  // R92-B fix round 3: not flagged. While the operator owns it, exemptFromBilling
+  // covers it; a flag would stay after a client takes the workspace over.
+  it("with billing off, an operator's new workspace is not flagged either, and nothing is read", async () => {
     vi.stubEnv("BILLING_ENABLED", "");
-    const ops = fakeTx({ email: "ops@example.com", emailVerifiedAt: NOW, trialStartedAt: null });
-    expect(await newWorkspaceBillingData(ops.tx, "ops-1", NOW)).toEqual({ billingExempt: true });
-    expect(ops.updateMany).not.toHaveBeenCalled();
-
-    const customer = fakeTx(CUSTOMER);
-    expect(await newWorkspaceBillingData(customer.tx, "user-1", NOW)).toEqual({});
-    expect(customer.updateMany).not.toHaveBeenCalled();
-    expect(customer.row?.trialStartedAt).toBeNull();
+    const { tx, findUnique, updateMany } = fakeTx({ email: "ops@example.com", emailVerifiedAt: NOW, trialStartedAt: null });
+    expect(await newWorkspaceBillingData(tx, "ops-1", NOW)).toEqual({});
+    expect(findUnique).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
   });
 
   it("a new user's first workspace: a trial of N days, and trialStartedAt set to now", async () => {

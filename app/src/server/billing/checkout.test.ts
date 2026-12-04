@@ -13,17 +13,6 @@ type Row = {
   planPaidAt?: Date | null;
 };
 
-/** R92-B: what forgetting a customer Stripe does not have writes: the ids and every column its subscription wrote, not the trial date. */
-const FORGET_CUSTOMER = {
-  stripeCustomerId: null,
-  stripeSubscriptionId: null,
-  plan: null,
-  planStatus: null,
-  currentPeriodEnd: null,
-  planEndsAt: null,
-  planPaidAt: null,
-};
-
 const m = vi.hoisted(() => ({
   row: null as Row | null,
   writes: [] as unknown[],
@@ -73,8 +62,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { paysForPlan, planState } from "@/lib/billing";
-import { NO_PLAN_YET_LABEL, planSectionLabel } from "@/components/planSectionView";
+import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 
 import { StripeApiError } from "./stripeApi";
 import { CHECKOUT_MESSAGES, openPortal, startCheckout } from "./checkout";
@@ -352,9 +340,10 @@ describe("startCheckout", () => {
 });
 
 /**
- * R92-B: ids written under the sandbox keys name nothing under the live ones.
- * Stripe's resource_missing for the stored customer makes it a new customer;
- * every other error keeps the 502.
+ * R92-B (fix round 3): resource_missing means "not in this key's account and
+ * mode", not "never paid": with another account's key the stored plan may be
+ * real. So nothing is cleared; the owner is told to write to support, and the
+ * operator clears the link in /admin once it is known to be a test.
  */
 describe("a stored customer Stripe no longer has", () => {
   const missing = () => new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error");
@@ -364,23 +353,16 @@ describe("a stored customer Stripe no longer has", () => {
     m.createCustomer.mockResolvedValue({ id: "cus_live" });
   });
 
-  it("clears both stored ids, guarded on the missing customer, then checks out as a new customer", async () => {
-    m.listCustomerSubscriptions.mockImplementation(async (customer: string) => {
-      if (customer === "cus_sandbox") throw missing();
-      return [];
-    });
-    const result = await startCheckout(input(), ENV);
-    expect(result).toEqual({ ok: true, url: "https://checkout.stripe.com/c/pay/cs_1" });
-    expect(m.writes[0]).toEqual({
-      where: { id: "ws_1", stripeCustomerId: "cus_sandbox" },
-      data: FORGET_CUSTOMER,
-    });
-    expect(m.writes[1]).toEqual({ where: { id: "ws_1", stripeCustomerId: null }, data: { stripeCustomerId: "cus_live" } });
-    expect(m.writes).toHaveLength(2);
-    // A key of its own, so a customer deleted at Stripe within a day is not replayed.
-    expect(m.createCustomer.mock.calls[0][1]).toBe("vs-customer-ws_1-replaces-cus_sandbox");
-    expect(m.createCheckoutSession.mock.calls[0][0].customer).toBe("cus_live");
-    expect(m.updateCustomerEmail).not.toHaveBeenCalled();
+  it("answers a plain sentence that names support, clears nothing and makes no new customer", async () => {
+    m.listCustomerSubscriptions.mockRejectedValue(missing());
+    expect(await startCheckout(input(), ENV)).toEqual({ ok: false, status: 409, error: CHECKOUT_MESSAGES.linkMissing });
+    expect(CHECKOUT_MESSAGES.linkMissing).toBe(
+      `This workspace's billing is linked to a record our payment provider can't find. Nothing was charged. Write to ${SUPPORT_EMAIL} and we'll sort it out.`,
+    );
+    expect(m.writes).toEqual([]);
+    expect(m.row).toMatchObject({ stripeCustomerId: "cus_sandbox", stripeSubscriptionId: "sub_sandbox", plan: "starter" });
+    expect(m.createCustomer).not.toHaveBeenCalled();
+    expect(m.createCheckoutSession).not.toHaveBeenCalled();
   });
 
   it("any other Stripe error reading the customer keeps the 502 and writes nothing", async () => {
@@ -590,8 +572,8 @@ describe("openPortal", () => {
     expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ ok: false, status: 502 });
   });
 
-  // R92-B: a customer stored under the sandbox keys, read under the live ones.
-  it("when Stripe has no such customer, clears the stored ids and answers as for a workspace with no customer", async () => {
+  // R92-B: a customer this key's account does not have.
+  it("when Stripe has no such customer, answers the plain sentence and clears nothing", async () => {
     m.row = trialRow({ stripeCustomerId: "cus_sandbox", stripeSubscriptionId: "sub_sandbox" });
     m.createPortalSession.mockRejectedValue(
       new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error"),
@@ -599,16 +581,14 @@ describe("openPortal", () => {
     expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toEqual({
       ok: false,
       status: 409,
-      error: CHECKOUT_MESSAGES.noCustomer,
+      error: CHECKOUT_MESSAGES.linkMissing,
     });
-    expect(m.writes).toEqual([
-      { where: { id: "ws_1", stripeCustomerId: "cus_sandbox" }, data: FORGET_CUSTOMER },
-    ]);
+    expect(m.writes).toEqual([]);
   });
 
-  // R92-B fix round 1: a plan the sandbox's webhook wrote, still marked active
-  // and paid, names a customer the live keys cannot see. Checkout sends the
-  // owner to Manage plan without asking Stripe; Manage plan clears it.
+  // R92-B: a plan stored as active and paid whose customer this key's account
+  // does not have. Checkout sends the owner to Manage plan without asking
+  // Stripe; Manage plan tells them to write to support; nothing is cleared.
   describe("a stored active sandbox plan", () => {
     const sandboxPlan = (trialEndsAt: Date | null) =>
       trialRow({
@@ -630,25 +610,17 @@ describe("openPortal", () => {
       expect(m.writes).toEqual([]);
     });
 
-    it("Manage plan clears the plan columns and keeps the trial date: no plan yet, not paying", async () => {
-      const ON = { ...ENV, BILLING_ENABLED: "true" };
+    it("Manage plan answers the plain sentence and leaves the stored plan as it was", async () => {
       m.row = sandboxPlan(null);
-      expect(paysForPlan(m.row, NOW)).toBe(true);
+      const before = { ...m.row };
       m.createPortalSession.mockRejectedValue(missing());
-      expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ status: 409 });
-      expect(m.row).toMatchObject({ ...FORGET_CUSTOMER, trialEndsAt: null });
-      expect(paysForPlan(m.row!, NOW)).toBe(false);
-      expect(planSectionLabel("owner", m.row!, NOW, ON)).toBe(NO_PLAN_YET_LABEL);
-
-      // With a trial date, the trial is what is left.
-      const trialEnd = new Date(NOW.getTime() + 5 * DAY);
-      m.row = sandboxPlan(trialEnd);
-      m.writes = [];
-      await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV);
-      expect(m.row).toMatchObject({ ...FORGET_CUSTOMER, trialEndsAt: trialEnd });
-      expect(paysForPlan(m.row!, NOW)).toBe(false);
-      expect(planState(m.row!, NOW)).toBe("trial");
-      expect(planSectionLabel("owner", m.row!, NOW, ON)).toMatch(/^Free trial until /);
+      expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toEqual({
+        ok: false,
+        status: 409,
+        error: CHECKOUT_MESSAGES.linkMissing,
+      });
+      expect(m.writes).toEqual([]);
+      expect(m.row).toEqual(before);
     });
 
     it("any other Stripe error clears nothing", async () => {

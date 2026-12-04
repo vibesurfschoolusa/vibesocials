@@ -27,6 +27,7 @@ vi.mock("./workspaces/[id]/admin-controls", () => ({
   AdminLimitsForm: () => null,
   AdminPauseControls: () => null,
   AdminDisconnectControls: () => null,
+  AdminStripeLinkControls: () => null,
 }));
 
 import AdminPage from "./page";

@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
   startTrial: vi.fn(),
   endTrialNow: vi.fn(),
   disconnectWorkspacePlatform: vi.fn(),
+  clearWorkspaceStripeLink: vi.fn(),
   NOT_FOUND: "NEXT_NOT_FOUND (test)",
 }));
 
@@ -74,6 +75,7 @@ vi.mock("@/server/admin/actions", async (importOriginal) => ({
   startTrial: h.startTrial,
   endTrialNow: h.endTrialNow,
   disconnectWorkspacePlatform: h.disconnectWorkspacePlatform,
+  clearWorkspaceStripeLink: h.clearWorkspaceStripeLink,
 }));
 
 import { adminOtherMethods } from "@/lib/operator";
@@ -109,6 +111,8 @@ const OPERATOR_CASES: Record<string, { body?: unknown; expectStatus?: number }> 
   "app/api/admin/workspaces/[id]/trial/route.ts POST": { body: { trialEndsAt: TOMORROW }, expectStatus: 200 },
   "app/api/admin/workspaces/[id]/end-trial/route.ts POST": { body: {}, expectStatus: 200 },
   "app/api/admin/workspaces/[id]/disconnect/route.ts POST": { body: { platform: "instagram", connectionId: "conn-1" }, expectStatus: 200 },
+  // R92-B: Clear the Stripe link.
+  "app/api/admin/workspaces/[id]/stripe-link/route.ts POST": { body: { confirm: "clear" }, expectStatus: 200 },
 };
 
 const ARGS = { params: Promise.resolve({ id: "ws-1" }), searchParams: Promise.resolve({}) };
@@ -181,6 +185,7 @@ beforeEach(() => {
     h.startTrial,
     h.endTrialNow,
     h.disconnectWorkspacePlatform,
+    h.clearWorkspaceStripeLink,
   ]) {
     mock.mockReset();
   }
@@ -229,10 +234,11 @@ beforeEach(() => {
   h.startTrial.mockResolvedValue({ status: "changed" });
   h.endTrialNow.mockResolvedValue({ status: "changed" });
   h.disconnectWorkspacePlatform.mockResolvedValue({ status: "changed", actionId: "act-3", workspaceName: "Surf Co" });
+  h.clearWorkspaceStripeLink.mockResolvedValue({ status: "changed" });
 });
 
 describe("the admin files", () => {
-  it("are the two pages and the seven routes, each with an operator case", async () => {
+  it("are the two pages and the eight routes, each with an operator case", async () => {
     expect(PAGE_FILES.map(key).sort()).toEqual(["app/admin/page.tsx", "app/admin/workspaces/[id]/page.tsx"]);
     const real = (await entries()).filter((entry) => entry.real).map((entry) => entry.name);
     expect(real.sort()).toEqual(Object.keys(OPERATOR_CASES).sort());
@@ -270,6 +276,7 @@ describe.each(NON_OPERATORS)("for %s", (_label, arrange) => {
       h.startTrial,
       h.endTrialNow,
       h.disconnectWorkspacePlatform,
+      h.clearWorkspaceStripeLink,
       h.after,
     ]) {
       expect(mock).not.toHaveBeenCalled();

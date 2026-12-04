@@ -1,29 +1,37 @@
-import { prisma } from "@/lib/db";
-import { logger } from "@/lib/logger";
+import type { Prisma } from "@prisma/client";
 
 import { StripeApiError } from "./stripeApi";
 
 /**
- * R92-B: Stripe ids stored on a workspace that Stripe says do not exist, as
- * for ids written under the sandbox keys and read under the live ones. The
- * one rule for checkout, the customer portal and deleting a workspace.
+ * R92-B: Stripe ids stored on a workspace that the account the keys belong to
+ * does not have.
+ *
+ * resource_missing means "not in this key's account and mode", not "never
+ * paid": with another account's key (or the sandbox key put back) the stored
+ * plan may be real and still charged. So the app never clears on its own.
+ * Checkout, the portal and deletion refuse with a sentence that sends the
+ * owner to support, and the operator clears the link in /admin ("Clear the
+ * Stripe link") once it is known to be a test.
  */
 
 /**
  * Stripe's own answer that the object asked for does not exist. Nothing
- * broader: an outage or any other refusal keeps everything stored.
+ * broader: an outage or any other refusal keeps today's answers.
  */
 export function isResourceMissing(error: unknown): boolean {
   return error instanceof StripeApiError && error.code === "resource_missing";
 }
 
 /**
- * Every column the webhook writes from a subscription (subscriptionSync.ts
- * PlanWrite and planPaidAtWrite) apart from the trial date, which the app's
- * own trial wrote first and which the workspace keeps: it then reads "no plan
- * yet", or its trial, and paysForPlan is false.
+ * What clearing the link writes: the two ids and every column the webhook
+ * writes from a subscription (subscriptionSync.ts PlanWrite and
+ * planPaidAtWrite), apart from the trial date, which the app's own trial wrote
+ * first and which the workspace keeps. It then reads "no plan yet", or its
+ * trial, and paysForPlan is false.
  */
-const PLAN_FROM_SUBSCRIPTION = {
+export const STRIPE_LINK_CLEARED = {
+  stripeCustomerId: null,
+  stripeSubscriptionId: null,
   plan: null,
   planStatus: null,
   currentPeriodEnd: null,
@@ -32,35 +40,16 @@ const PLAN_FROM_SUBSCRIPTION = {
 } as const;
 
 /**
- * Forgets what Stripe does not have. Without `subscriptionId`: the customer
- * is missing, so its id, its subscription's id and that plan are cleared.
- * With it: only that subscription is missing, so the customer stays and the
- * subscription and its plan are cleared, if it is the stored one.
- *
- * One conditional update on the ids it found, the webhook's guard: when
- * another request stored a different customer or subscription meanwhile, the
- * where matches nothing and that newer state is kept. True when it cleared.
+ * Clears the link, guarded on the ids the caller read (the webhook's guard):
+ * if either changed meanwhile, nothing is written. True when it cleared.
  */
-export async function forgetMissingStripeIds(input: {
-  workspaceId: string;
-  customerId: string;
-  subscriptionId?: string;
-}): Promise<boolean> {
-  const { workspaceId, customerId, subscriptionId } = input;
-  const { count } = subscriptionId
-    ? await prisma.workspace.updateMany({
-        where: { id: workspaceId, stripeCustomerId: customerId, stripeSubscriptionId: subscriptionId },
-        data: { stripeSubscriptionId: null, ...PLAN_FROM_SUBSCRIPTION },
-      })
-    : await prisma.workspace.updateMany({
-        where: { id: workspaceId, stripeCustomerId: customerId },
-        data: { stripeCustomerId: null, stripeSubscriptionId: null, ...PLAN_FROM_SUBSCRIPTION },
-      });
-  if (count > 0) {
-    logger.warn("[billing] Stripe has no such object; the workspace's stored Stripe ids and plan were cleared", {
-      workspaceId,
-      missing: subscriptionId ? "subscription" : "customer",
-    });
-  }
+export async function clearStripeLink(
+  db: { workspace: Pick<Prisma.TransactionClient["workspace"], "updateMany"> },
+  stored: { workspaceId: string; customerId: string | null; subscriptionId: string | null },
+): Promise<boolean> {
+  const { count } = await db.workspace.updateMany({
+    where: { id: stored.workspaceId, stripeCustomerId: stored.customerId, stripeSubscriptionId: stored.subscriptionId },
+    data: STRIPE_LINK_CLEARED,
+  });
   return count > 0;
 }

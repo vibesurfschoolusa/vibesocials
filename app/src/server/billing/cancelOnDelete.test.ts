@@ -15,7 +15,7 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     workspace: {
       findMany: m.findMany,
-      // R92-B: forgetting ids Stripe does not have.
+      // R92-B: so a test sees that nothing is written.
       updateMany: async (args: unknown) => {
         m.writes.push(args);
         return { count: 1 };
@@ -31,8 +31,11 @@ vi.mock("./stripeApi", async (importOriginal) => ({
 }));
 
 import { StripeApiError } from "./stripeApi";
+import { SUPPORT_EMAIL } from "@/lib/siteInfo";
+
 import {
   CANCEL_FAILED_MESSAGE,
+  CANCEL_LINK_MISSING_MESSAGE,
   CANCEL_PHASE_BUDGET_MS,
   cancelSubscriptionsBeforeDelete,
   partialCancelMessage,
@@ -163,45 +166,41 @@ describe("cancelSubscriptionsBeforeDelete", () => {
     expect(await run(["ws_1"])).toEqual({ ok: true, cancelled: 1 });
   });
 
-  // R92-B: ids stored under the sandbox keys name nothing under the live ones.
+  // R92-B (fix round 3): resource_missing means "not in this key's account and
+  // mode". The plan may be real and charged under another account, so the
+  // deletion is refused, nothing is cleared, and the owner is sent to support.
   describe("when Stripe answers that the customer or subscription does not exist (resource_missing)", () => {
     const missing = () => new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error");
 
-    it("a missing customer has nothing live to cancel: the deletion goes ahead", async () => {
+    it("the sentence names support and says nothing was deleted", () => {
+      expect(CANCEL_LINK_MISSING_MESSAGE).toBe(
+        `Your plan is linked to a record our payment provider can't find, so nothing was deleted. Write to ${SUPPORT_EMAIL} and we'll sort it out.`,
+      );
+    });
+
+    it("a customer Stripe does not have, on a workspace with a plan: refused, nothing cancelled or cleared", async () => {
       m.findMany.mockResolvedValue([row("ws_1"), row("ws_2")]);
       m.listCustomerSubscriptions.mockImplementation(async (customer: string) => {
         if (customer === "cus_ws_1") throw missing();
         return [{ id: "sub_ws_2", status: "active" }];
       });
-      expect(await run(["ws_1", "ws_2"])).toEqual({ ok: true, cancelled: 1 });
-      expect(m.calls).toEqual(["cancel:sub_ws_2"]);
-      // Its stale ids and plan are forgotten, the trial date kept, in case the deletion is refused after.
-      expect(m.writes).toEqual([
-        {
-          where: { id: "ws_1", stripeCustomerId: "cus_ws_1" },
-          data: {
-            stripeCustomerId: null,
-            stripeSubscriptionId: null,
-            plan: null,
-            planStatus: null,
-            currentPeriodEnd: null,
-            planEndsAt: null,
-            planPaidAt: null,
-          },
-        },
-      ]);
+      expect(await run(["ws_1", "ws_2"])).toEqual({ ok: false, status: 409, error: CANCEL_LINK_MISSING_MESSAGE });
+      expect(m.calls).toEqual([]);
+      expect(m.writes).toEqual([]);
     });
 
-    it("a missing subscription counts as already cancelled, and only it is forgotten (the customer stays)", async () => {
+    it("a customer that never subscribed still deletes, as for any error reading it", async () => {
+      m.findMany.mockResolvedValue([row("ws_1", { plan: null, stripeSubscriptionId: null })]);
+      m.listCustomerSubscriptions.mockRejectedValue(missing());
+      expect(await run(["ws_1"])).toEqual({ ok: true, cancelled: 0 });
+      expect(m.writes).toEqual([]);
+    });
+
+    it("a subscription Stripe does not have at the cancel: refused, nothing cleared", async () => {
       m.cancelSubscription.mockRejectedValue(missing());
       m.retrieveSubscription.mockRejectedValue(missing());
-      expect(await run(["ws_1"])).toEqual({ ok: true, cancelled: 1 });
-      expect(m.writes).toEqual([
-        {
-          where: { id: "ws_1", stripeCustomerId: "cus_ws_1", stripeSubscriptionId: "sub_ws_1" },
-          data: { stripeSubscriptionId: null, plan: null, planStatus: null, currentPeriodEnd: null, planEndsAt: null, planPaidAt: null },
-        },
-      ]);
+      expect(await run(["ws_1"])).toEqual({ ok: false, status: 409, error: CANCEL_LINK_MISSING_MESSAGE });
+      expect(m.writes).toEqual([]);
     });
 
     it("any other error code keeps today's refusal", async () => {

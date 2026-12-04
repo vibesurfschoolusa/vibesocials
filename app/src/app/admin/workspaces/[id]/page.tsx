@@ -22,6 +22,7 @@ import {
   AdminDisconnectControls,
   AdminLimitsForm,
   AdminPauseControls,
+  AdminStripeLinkControls,
   type LimitFieldView,
 } from "./admin-controls";
 import { adminBillingLines, adminPaidInvoiceValue } from "./billingSentence";
@@ -47,6 +48,8 @@ function describeAction(action: string, detail: unknown): string {
   if (action === "pause") return `Paused: ${String(d.new?.pausedReason ?? "")}`;
   if (action === "resume") return "Resumed";
   if (action === "exempt") return "Exempted from billing";
+  // R92-B: the old Stripe ids stay in this record's detail, never on the page.
+  if (action === "stripe-unlink") return "Cleared the Stripe link (the old Stripe ids are kept in this record)";
   if (action === "disconnect") {
     const platform = (d.old?.platform ?? d.new?.platform) as Platform | undefined;
     return `Disconnected ${platform ? platformLabel(platform) : "a platform"} at the account holder's request`;
@@ -334,6 +337,7 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
             exempt={detail.billing.billingExempt}
             trialEndDate={detail.billing.trialEndsAt ? detail.billing.trialEndsAt.toISOString().slice(0, 10) : null}
           />
+          <AdminStripeLinkControls workspaceId={workspace.id} linked={stripe.hasCustomer || stripe.hasSubscription} />
         </Card>
       </section>
 

@@ -405,3 +405,81 @@ export function AdminDisconnectControls({
     </div>
   );
 }
+
+/** R92-B: the typed word must be "clear", ignoring case and outer spaces (actions.ts CLEAR_STRIPE_LINK_WORD). */
+export function stripeLinkClearConfirmed(typed: string): boolean {
+  return typed.trim().toLowerCase() === "clear";
+}
+
+/**
+ * R92-B: "Clear the Stripe link", shown only while a Stripe customer or
+ * subscription is stored. For ids the account the keys belong to does not
+ * have (the sandbox tests): it clears them and the plan Stripe wrote, keeps
+ * the trial date, and keeps the old ids in Admin actions. The operator types
+ * "clear" to confirm.
+ */
+export function AdminStripeLinkControls({ workspaceId, linked }: { workspaceId: string; linked: boolean }) {
+  const router = useRouter();
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function clearLink() {
+    if (!stripeLinkClearConfirmed(typed)) {
+      setMessage("Type clear to confirm.");
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    const result = await post(`/api/admin/workspaces/${encodeURIComponent(workspaceId)}/stripe-link`, { confirm: typed });
+    setBusy(false);
+    if (!result.ok) {
+      setMessage(result.error ?? null);
+      return;
+    }
+    setMessage(
+      result.changed
+        ? "The Stripe link is cleared. The old ids are kept in Admin actions."
+        : "No Stripe link was stored. Nothing changed.",
+    );
+    setTyped("");
+    router.refresh();
+  }
+
+  // The status line is there from the first render (statusLines guard), so what a clear did stays on screen.
+  return (
+    <div className="flex flex-col gap-3">
+      {linked ? (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Only for a link Stripe cannot find under the current keys, such as one from the sandbox tests. Check in
+            Stripe that this workspace is not paying first. This clears the Stripe ids and the plan, keeps the trial
+            date, and keeps the old ids in Admin actions.
+          </p>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="stripe-link-confirm">Type clear to confirm</Label>
+            <Input
+              id="stripe-link-confirm"
+              value={typed}
+              autoComplete="off"
+              onChange={(event) => setTyped(event.target.value)}
+              disabled={busy}
+            />
+          </div>
+          <div>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={clearLink}
+              loading={busy}
+              disabled={!stripeLinkClearConfirmed(typed)}
+            >
+              Clear the Stripe link
+            </Button>
+          </div>
+        </>
+      ) : null}
+      <p role="status" className="text-sm text-muted-foreground empty:sr-only">{message}</p>
+    </div>
+  );
+}

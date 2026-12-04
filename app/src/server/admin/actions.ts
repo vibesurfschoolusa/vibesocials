@@ -4,13 +4,14 @@ import { MAX_TRIAL_DAYS } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import type { Operator } from "@/lib/operator";
 import { utcDateLabel } from "@/lib/usageLimits";
+import { clearStripeLink } from "@/server/billing/missingStripeIds";
 import { trialEmailClaimsWhere } from "@/server/billing/reminders";
 import { disconnectDeletes } from "@/server/connections/disconnectDeletes";
 
 /**
  * What the operator can change on /admin (2026-11-10): a workspace's limit
  * overrides, pause / resume, (21a) exempting it or starting its trial, and
- * (R85-S) disconnecting a platform. Each change and its AdminAction record are
+ * (R85-S) disconnecting a platform, and (R92-B) clearing a Stripe link. Each change and its AdminAction record are
  * written in one transaction that first takes the Workspace row lock, so two
  * operators (or two clicks) cannot both see "not paused" and both record a
  * pause. Only the disconnect deletes anything: what the owner's Disconnect does.
@@ -109,6 +110,21 @@ export function validateDisconnectBody(
   return { ok: true, platform: body.platform as Platform, connectionId: body.connectionId };
 }
 
+/** R92-B: the word the operator types to clear a Stripe link, as Disconnect takes the platform's name. */
+export const CLEAR_STRIPE_LINK_WORD = "clear";
+
+/** R92-B: `{ confirm: "clear" }`, ignoring case and outer spaces. */
+export function validateClearStripeLinkBody(body: unknown): { ok: true } | Invalid {
+  if (
+    isPlainObject(body) &&
+    typeof body.confirm === "string" &&
+    body.confirm.trim().toLowerCase() === CLEAR_STRIPE_LINK_WORD
+  ) {
+    return { ok: true };
+  }
+  return { ok: false, error: `Type ${CLEAR_STRIPE_LINK_WORD} to confirm.` };
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -190,7 +206,7 @@ function record(
   tx: Prisma.TransactionClient,
   operator: Operator,
   row: LockedRow,
-  action: "limits" | "pause" | "resume" | "exempt" | "trial" | "disconnect",
+  action: "limits" | "pause" | "resume" | "exempt" | "trial" | "disconnect" | "stripe-unlink",
   detail: { old: Prisma.InputJsonObject; new: Prisma.InputJsonObject },
 ) {
   return tx.adminAction.create({
@@ -393,5 +409,61 @@ export async function disconnectWorkspacePlatform(args: {
       new: { platform: args.platform, connected: false },
     });
     return { status: "changed" as const, actionId: action.id, workspaceName: row.name };
+  });
+}
+
+/** R92-B: what "Clear the Stripe link" reads under the lock, and records as it was. */
+const STRIPE_LINK_SELECT = {
+  stripeCustomerId: true,
+  stripeSubscriptionId: true,
+  plan: true,
+  planStatus: true,
+  currentPeriodEnd: true,
+  planEndsAt: true,
+  planPaidAt: true,
+} satisfies Prisma.WorkspaceSelect;
+
+/**
+ * R92-B: "Clear the Stripe link". Stripe ids that name nothing in the account
+ * the keys belong to (the sandbox tests, once the live keys are in) make
+ * checkout, the portal and deletion refuse. Once the operator has checked the
+ * workspace was a test, this clears the ids and the plan columns the webhook
+ * wrote from the subscription, keeping the trial date (missingStripeIds.ts),
+ * and records every old value, the ids included, so they can be put back by
+ * hand. Nothing stored: nothing written or recorded.
+ */
+export async function clearWorkspaceStripeLink(args: { operator: Operator; workspaceId: string }): Promise<ChangeResult> {
+  return withLockedWorkspace(args.workspaceId, async (tx, row) => {
+    const stored = await tx.workspace.findUnique({ where: { id: row.id }, select: STRIPE_LINK_SELECT });
+    if (!stored || (!stored.stripeCustomerId && !stored.stripeSubscriptionId)) return { status: "unchanged" as const };
+
+    const cleared = await clearStripeLink(tx, {
+      workspaceId: row.id,
+      customerId: stored.stripeCustomerId,
+      subscriptionId: stored.stripeSubscriptionId,
+    });
+    if (!cleared) return { status: "unchanged" as const };
+    const iso = (date: Date | null) => date?.toISOString() ?? null;
+    await record(tx, args.operator, row, "stripe-unlink", {
+      old: {
+        stripeCustomerId: stored.stripeCustomerId,
+        stripeSubscriptionId: stored.stripeSubscriptionId,
+        plan: stored.plan,
+        planStatus: stored.planStatus,
+        currentPeriodEnd: iso(stored.currentPeriodEnd),
+        planEndsAt: iso(stored.planEndsAt),
+        planPaidAt: iso(stored.planPaidAt),
+      },
+      new: {
+        stripeCustomerId: null,
+        stripeSubscriptionId: null,
+        plan: null,
+        planStatus: null,
+        currentPeriodEnd: null,
+        planEndsAt: null,
+        planPaidAt: null,
+      },
+    });
+    return { status: "changed" as const };
   });
 }

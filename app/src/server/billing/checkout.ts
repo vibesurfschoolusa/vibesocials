@@ -11,6 +11,7 @@ import {
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { isOperatorUser, parseAdminEmails } from "@/lib/operator";
+import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import type { PlanKey } from "@/lib/plans";
 import { workspaceLink } from "@/server/notifications/links";
 
@@ -26,7 +27,7 @@ import {
   updateCustomerEmail,
   type StripeSubscription,
 } from "./stripeApi";
-import { forgetMissingStripeIds, isResourceMissing } from "./missingStripeIds";
+import { isResourceMissing } from "./missingStripeIds";
 import { reportDuplicatePriceIds } from "./priceConfig";
 import { isLiveSubscriptionStatus } from "./subscriptionSync";
 
@@ -34,9 +35,7 @@ import { isLiveSubscriptionStatus } from "./subscriptionSync";
  * Starting a Stripe Checkout for a plan, and opening the customer portal
  * (21b). The routes check the owner, the rate limit and that payments are
  * configured; these decide and call Stripe. Neither writes a plan column:
- * only the webhook does that. The only writes are the new customer's id, the
- * payer, and (R92-B) forgetting stored Stripe ids that Stripe says do not
- * exist, with the plan they wrote (missingStripeIds.ts).
+ * only the webhook does that. The only write is the new customer's id.
  */
 
 export const CHECKOUT_MESSAGES = {
@@ -49,6 +48,8 @@ export const CHECKOUT_MESSAGES = {
   noWorkspace: "This workspace no longer exists.",
   stripeDown: "We could not reach the payment page. Nothing was charged. Try again in a minute.",
   alreadyPaid: "You already have a plan. It appears here within a minute.",
+  // R92-B: Stripe does not have the stored customer in this key's account (missingStripeIds.ts).
+  linkMissing: `This workspace's billing is linked to a record our payment provider can't find. Nothing was charged. Write to ${SUPPORT_EMAIL} and we'll sort it out.`,
 } as const;
 
 /**
@@ -86,6 +87,12 @@ export async function operatorOwnsWorkspace(workspaceId: string, env: BillingEnv
     select: { user: { select: { email: true, emailVerifiedAt: true } } },
   });
   return owners.some((owner) => isOperatorUser(owner.user, env));
+}
+
+/** R92-B: the stored customer is not in this key's account; nothing is cleared (missingStripeIds.ts). */
+function linkMissing(what: string, workspaceId: string, error: unknown): CheckoutResult {
+  logStripeFailure(`${what} (the stored Stripe customer is not in this account; clear it in /admin if it is a test)`, workspaceId, error);
+  return { ok: false, status: 409, error: CHECKOUT_MESSAGES.linkMissing };
 }
 
 /**
@@ -139,27 +146,19 @@ export async function startCheckout(
   }
 
   let customer = workspace.stripeCustomerId;
-  let replaced: string | null = null;
   try {
     if (customer) {
       // The webhook may not have written a subscription paid for a moment ago.
-      let subscriptions: StripeSubscription[] | null = null;
+      let subscriptions: StripeSubscription[];
       try {
         subscriptions = await listCustomerSubscriptions(customer, env);
       } catch (error) {
-        if (!isResourceMissing(error)) throw error;
+        if (isResourceMissing(error)) return linkMissing("Starting a checkout", input.workspaceId, error);
+        throw error;
       }
-      if (subscriptions === null) {
-        // R92-B: Stripe has no such customer, so none of its subscriptions can
-        // be live: go on as for a workspace that never had one.
-        await forgetMissingStripeIds({ workspaceId: input.workspaceId, customerId: customer });
-        replaced = customer;
-        customer = null;
-      } else if (subscriptions.some((s) => isLiveSubscriptionStatus(s.status))) {
+      if (subscriptions.some((s) => isLiveSubscriptionStatus(s.status))) {
         return { ok: false, status: 409, error: CHECKOUT_MESSAGES.subscribed };
       }
-    }
-    if (customer) {
       // R6-new-customer L2: the customer still carries the email of whoever
       // first paid. Another owner starting checkout becomes the payer, so the
       // receipts follow them: the email is set before the session, and no
@@ -176,9 +175,7 @@ export async function startCheckout(
     } else {
       const created = await createCustomer(
         { workspaceId: input.workspaceId, email: input.ownerEmail },
-        // R92-B: replacing a missing customer has a key of its own, so a
-        // customer deleted at Stripe within the key's day is not replayed.
-        stripeIdempotencyKey(["customer", input.workspaceId, ...(replaced ? ["replaces", replaced] : [])]),
+        stripeIdempotencyKey(["customer", input.workspaceId]),
         env,
       );
       const saved = await prisma.workspace.updateMany({
@@ -266,12 +263,7 @@ export async function startCheckout(
   }
 }
 
-/**
- * The customer portal for the workspace's Stripe customer; refused when it has
- * none, and (R92-B) when Stripe says the stored one does not exist, which is
- * then forgotten with its plan. A stored plan checkout refuses ("Use Manage
- * plan") is cleared here, so checkout itself asks Stripe nothing more.
- */
+/** The customer portal for the workspace's Stripe customer; refused when it has none. */
 export async function openPortal(
   input: { workspaceId: string; now: Date; baseUrl: string },
   env: BillingEnv = process.env,
@@ -293,10 +285,7 @@ export async function openPortal(
     return { ok: true, url: session.url };
   } catch (error) {
     if (!(error instanceof StripeApiError)) throw error;
-    if (isResourceMissing(error)) {
-      await forgetMissingStripeIds({ workspaceId: input.workspaceId, customerId: workspace.stripeCustomerId });
-      return { ok: false, status: 409, error: CHECKOUT_MESSAGES.noCustomer };
-    }
+    if (isResourceMissing(error)) return linkMissing("Opening the customer portal", input.workspaceId, error);
     logStripeFailure("Opening the customer portal", input.workspaceId, error);
     return stripeDown();
   }

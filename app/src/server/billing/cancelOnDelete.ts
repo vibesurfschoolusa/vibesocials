@@ -1,6 +1,7 @@
 import { stripeReachable, type BillingEnv } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 
 import {
   cancelSubscription,
@@ -9,7 +10,7 @@ import {
   STRIPE_TIMEOUT_MS,
   StripeApiError,
 } from "./stripeApi";
-import { forgetMissingStripeIds, isResourceMissing } from "./missingStripeIds";
+import { isResourceMissing } from "./missingStripeIds";
 import { isLiveSubscriptionStatus } from "./subscriptionSync";
 
 /**
@@ -28,16 +29,16 @@ import { isLiveSubscriptionStatus } from "./subscriptionSync";
  * sentence says how many plans were cancelled; a retry skips those, because
  * Stripe no longer lists them as live.
  *
- * R92-B: Stripe's resource_missing for a stored customer or subscription (an
- * id written under the sandbox keys, read under the live ones) means there is
- * nothing to cancel: it counts as already cancelled, and the ids and the plan
- * they wrote are forgotten (missingStripeIds.ts), in case the deletion is
- * refused after. Any other error refuses.
+ * R92-B: Stripe's resource_missing for a stored customer or subscription
+ * means it is not in this key's account, not that nothing is paid (another
+ * account's key could be in): the deletion is refused with
+ * CANCEL_LINK_MISSING_MESSAGE and nothing is cleared (missingStripeIds.ts).
  */
 
 export const CANCEL_FAILED_MESSAGE =
   "We could not cancel your plan, so nothing was deleted. Try again, or cancel it under Settings, Plan first.";
 /** Put before a refusal's own sentence when the refusal comes after a cancel. */
+export const CANCEL_LINK_MISSING_MESSAGE = `Your plan is linked to a record our payment provider can't find, so nothing was deleted. Write to ${SUPPORT_EMAIL} and we'll sort it out.`;
 export const CANCELLED_WORKSPACE_KEPT_PREFIX = "Your plan was cancelled but the workspace could not be deleted.";
 export const CANCELLED_WORKSPACE_KEPT_MESSAGE = `${CANCELLED_WORKSPACE_KEPT_PREFIX} Try again.`;
 export const CANCELLED_ACCOUNT_KEPT_PREFIX = "Your plan was cancelled but your account could not be deleted.";
@@ -88,7 +89,7 @@ export async function cancelSubscriptionsBeforeDelete(
     error: cancelled > 0 ? partialCancelMessage(cancelled) : CANCEL_FAILED_MESSAGE,
   });
 
-  const live: Array<{ workspaceId: string; customerId: string; subscriptionId: string }> = [];
+  const live: Array<{ workspaceId: string; subscriptionId: string }> = [];
   for (const workspace of workspaces) {
     if (budget() <= 0) {
       logger.error("[billing] Ran out of time reading subscriptions before deletion", { workspaceId: workspace.id });
@@ -97,18 +98,9 @@ export async function cancelSubscriptionsBeforeDelete(
     try {
       const subscriptions = await listCustomerSubscriptions(workspace.stripeCustomerId!, env, budget());
       for (const s of subscriptions) {
-        if (isLiveSubscriptionStatus(s.status)) {
-          live.push({ workspaceId: workspace.id, customerId: workspace.stripeCustomerId!, subscriptionId: s.id });
-        }
+        if (isLiveSubscriptionStatus(s.status)) live.push({ workspaceId: workspace.id, subscriptionId: s.id });
       }
     } catch (error) {
-      if (isResourceMissing(error)) {
-        logger.warn("[billing] Stripe has no such customer, so it has no plan to cancel; deleting anyway", {
-          workspaceId: workspace.id,
-        });
-        await forgetMissingStripeIds({ workspaceId: workspace.id, customerId: workspace.stripeCustomerId! });
-        continue;
-      }
       // Never subscribed (only a customer from an unfinished checkout): an
       // outage must not stop the deletion (fix round 1).
       if (!workspace.stripeSubscriptionId && !workspace.plan) {
@@ -118,7 +110,7 @@ export async function cancelSubscriptionsBeforeDelete(
         continue;
       }
       logFailure("Reading the subscriptions", workspace.id, error);
-      return failed(0);
+      return isResourceMissing(error) ? { ok: false, status: 409, error: CANCEL_LINK_MISSING_MESSAGE } : failed(0);
     }
   }
   if (live.length === 0) return { ok: true, cancelled: 0 };
@@ -127,7 +119,7 @@ export async function cancelSubscriptionsBeforeDelete(
   if (refusal) return { ok: false, status: 409, error: refusal };
 
   let cancelled = 0;
-  for (const { workspaceId, customerId, subscriptionId } of live) {
+  for (const { workspaceId, subscriptionId } of live) {
     if (budget() <= 0) {
       logger.error("[billing] Ran out of time cancelling subscriptions before deletion", { workspaceId, cancelled });
       return failed(cancelled);
@@ -135,17 +127,14 @@ export async function cancelSubscriptionsBeforeDelete(
     try {
       await cancelSubscription(subscriptionId, env, budget());
     } catch (error) {
-      // Already cancelled (by the owner, or a retry of this request) counts as
-      // done, and so does one Stripe does not have (R92-B).
-      if (isResourceMissing(error)) {
-        await forgetMissingStripeIds({ workspaceId, customerId, subscriptionId });
-      } else {
-        const left = budget();
-        const current = left > 0 ? await retrieveSubscription(subscriptionId, env, left).catch(() => null) : null;
-        if (!current || isLiveSubscriptionStatus(current.status)) {
-          logFailure("Cancelling a subscription", workspaceId, error);
-          return failed(cancelled);
-        }
+      // Already cancelled (by the owner, or a retry of this request) counts as done.
+      const left = budget();
+      const current = left > 0 ? await retrieveSubscription(subscriptionId, env, left).catch(() => null) : null;
+      if (!current || isLiveSubscriptionStatus(current.status)) {
+        logFailure("Cancelling a subscription", workspaceId, error);
+        return cancelled === 0 && isResourceMissing(error)
+          ? { ok: false, status: 409, error: CANCEL_LINK_MISSING_MESSAGE }
+          : failed(cancelled);
       }
     }
     cancelled++;

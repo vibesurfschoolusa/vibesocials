@@ -102,7 +102,7 @@ Today billing is off: `BILLING_ENABLED` is `"false"` in production and the Strip
 | `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_GROWTH`, `STRIPE_PRICE_PRO` | Each plan's monthly Stripe price id. One id, or several separated by commas: the first is the one a new checkout uses and Settings shows, the others are older prices whose subscribers are still recognised. A plan without a price is not offered. |
 | `STRIPE_PRICE_STARTER_YEARLY`, `STRIPE_PRICE_GROWTH_YEARLY`, `STRIPE_PRICE_PRO_YEARLY` | The same for the yearly prices. Optional: a plan without one is offered monthly only. An id listed under two variables is a mistake, is logged as an error and maps to no plan. |
 | `NEXTAUTH_URL` | Already set. The address the trial and failed-payment emails link to. |
-| `ADMIN_EMAILS` | Already set. A workspace with an operator (a confirmed address on this list) among its owners is billed by hand: it is never offered a plan and checkout refuses it, flagged Exempt or not. |
+| `ADMIN_EMAILS` | Already set. A workspace with an operator (a confirmed address on this list) among its owners is billed by hand while the operator stays an owner: it is offered no plan and checkout refuses it, flagged Exempt or not. |
 
 The plan buttons and the trial emails need all of these at once: `BILLING_ENABLED` `"true"`, both Stripe secrets, and at least one monthly price.
 
@@ -122,11 +122,11 @@ Copy the endpoint's signing secret into `STRIPE_WEBHOOK_SECRET`.
 
 ### Switching on, in this order
 
-1. **Clear what the sandbox left.** Open /admin for each workspace used in the sandbox test (its page says whether it is linked to Stripe). Best: cancel its subscription in the Stripe sandbox now, while the sandbox keys are still set, so the webhook writes the cancel. Anything left is forgotten on its own once the live keys are in: when Stripe answers that the stored customer or subscription does not exist, Manage plan, checkout and deleting the workspace clear the stored Stripe ids and the plan the sandbox wrote (plan, status, period, paid date), keeping the trial date, so the workspace reads "no plan yet" or its trial. A workspace still marked on a sandbox plan is refused checkout with "Use Manage plan to change it."; its owner presses Manage plan, which clears it, and can then choose a plan.
-2. **Prices.** In live mode create the three plans' prices ($19, $39 and $79 a month; yearly ones if offered). In Settings, Billing, Customer portal, save the portal settings once in live mode, allowing customers to cancel and to switch between the plans' prices (Settings tells owners to switch plans there).
-3. **Keys and prices in Vercel.** Set `STRIPE_SECRET_KEY` to the live secret key and the six price variables to the live price ids.
-4. **Webhook.** Add the endpoint above and set `STRIPE_WEBHOOK_SECRET`.
-5. **Free workspaces.** Workspaces an operator owns need nothing. A done-for-you client's workspace where no operator is an owner must be marked Exempt in /admin, or its owner is offered the plans.
+1. **Prices.** In live mode create the three plans' prices ($19, $39 and $79 a month; yearly ones if offered). In Settings, Billing, Customer portal, save the portal settings once in live mode, allowing customers to cancel and to switch between the plans' prices (Settings tells owners to switch plans there).
+2. **Keys and prices in Vercel.** Set `STRIPE_SECRET_KEY` to the live secret key and the six price variables to the live price ids.
+3. **Webhook.** Add the endpoint above and set `STRIPE_WEBHOOK_SECRET`.
+4. **Sandbox links.** Before setting `BILLING_ENABLED` to `"true"`: in /admin, find every workspace that shows "Has a Stripe customer" or "Has a Stripe subscription" from the sandbox tests, check it is a test, and press Clear the Stripe link (type `clear`; the old ids are kept in Admin actions). It clears the Stripe ids and the plan Stripe wrote, and keeps the trial date. The app never clears a link on its own: when Stripe cannot find a stored customer or subscription, checkout, Manage plan and deleting the workspace refuse, and the owner is asked to write to the support address.
+5. **Free workspaces.** A workspace is billed by hand (offered no plan, refused at checkout, left out of the free pools) only while it is marked Exempt in /admin or an operator is among its owners. Mark Exempt every done-for-you client's workspace that is to stay free, including the ones an operator owns today: once the client takes it over and no operator is an owner, an unmarked workspace is offered the plans.
 6. **Billing on.** Set `BILLING_ENABLED` to `"true"` (and `BILLING_TRIAL_DAYS` if not 14), then redeploy production.
 
 ### Check it live
@@ -141,6 +141,8 @@ Stripe's test clocks need a customer created on the clock, and the app makes its
 ### Switching off again
 
 Set `BILLING_ENABLED` to `"false"` and redeploy. The plan buttons, the trial emails and the trial for new workspaces stop. Keep both Stripe secrets set while any subscription is live: Stripe goes on charging until each plan is cancelled, the webhook keeps the plan columns true, Manage plan stays, and deleting a workspace still cancels its plan first. With billing off every workspace that is not exempt counts toward the free pools again, paying or not, so tell paying customers, or cancel their plans in Stripe.
+
+Never put another Stripe account's keys in while real customers have plans. Under the other account their stored ids name nothing: checkout, Manage plan and deleting refuse those workspaces, the webhook no longer hears about their plans, and the old account goes on charging them. Moving to a new Stripe account (for example the LLC's) is a migration to plan first, not a key swap.
 
 ## A deletion or disconnect request
 

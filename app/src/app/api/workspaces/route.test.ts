@@ -225,23 +225,11 @@ describe("POST /api/workspaces", () => {
       user: { id: "ops-1", email: "ops@example.com", emailVerifiedAt: new Date("2026-11-01T00:00:00Z") },
     });
     creationRefusalMock.mockResolvedValue({ error: "no", code: "WORKSPACE_CREATION_LIMIT" });
-    // R92-B: with an operator listed, creation reads the creator to flag an operator's workspace, billing on or off.
-    const operatorRow = { email: "ops@example.com", emailVerifiedAt: new Date("2026-11-01T00:00:00Z"), trialStartedAt: null };
-    transactionMock.mockImplementation(async (fn: (tx: unknown) => unknown) =>
-      fn({
-        workspace: { create: workspaceCreateMock },
-        workspaceMember: { create: memberCreateMock },
-        user: { findUnique: async () => operatorRow },
-        usageEvent: {},
-      }),
-    );
 
     const response = await POST(createRequest({ name: "Client nine" }));
 
     expect(response.status).toBe(201);
     expect(creationRefusalMock).not.toHaveBeenCalled();
-    // This file does not switch billing on: the operator's workspace is flagged exempt all the same.
-    expect(workspaceCreateMock).toHaveBeenCalledWith({ data: { name: "Client nine", billingExempt: true } });
   });
 
   // R45 new-customer L1: a name the route refuses spends none of the 10 tries an hour.
