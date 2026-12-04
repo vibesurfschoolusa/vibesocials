@@ -124,6 +124,21 @@ export const REPLACE_NONE_OFFERED_MESSAGE =
 
 const REPLACE_NONE_ID = "connect-link-replace-none";
 
+/** Platforms whose review of the app is still open: remove each when it approves. */
+const STILL_REVIEWING: readonly Platform[] = ["linkedin", "tiktok"];
+
+/**
+ * R73-T: who may refuse a client today. Meta approved the app (26 Nov 2026);
+ * Pinterest is named only while the link offers it and it runs in test mode.
+ */
+export function clientLinkReviewNote(available: readonly Platform[], pinterestTestMode: boolean): string {
+  const names = [...STILL_REVIEWING, ...(pinterestTestMode && available.includes("pinterest") ? (["pinterest"] as const) : [])].map(
+    (platform) => PLATFORM_LABELS[platform],
+  );
+  const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `Anyone can connect Facebook and Instagram. ${list} are still reviewing this app, so they may refuse your client until they approve it.`;
+}
+
 export interface ConnectLinkViewProps {
   available: Platform[];
   link: ConnectLinkDto | null;
@@ -152,6 +167,8 @@ export interface ConnectLinkViewProps {
   pausedByPlan?: boolean;
   /** R21: the owner GET's sentence when the workspace is paused or its plan has ended. */
   workspaceBlocked?: string | null;
+  /** Pinterest's test mode (PINTEREST_API_ENV=sandbox), read by Settings on the server. */
+  pinterestTestMode?: boolean;
 }
 
 export function ConnectLinkSectionView({
@@ -173,6 +190,7 @@ export function ConnectLinkSectionView({
   dialog = null,
   pausedByPlan = false,
   workspaceBlocked = null,
+  pinterestTestMode = false,
 }: ConnectLinkViewProps) {
   return (
     <Card>
@@ -287,10 +305,7 @@ export function ConnectLinkSectionView({
             </Button>
           </>
         )}
-        <p className="text-xs text-muted-foreground">
-          Anyone can connect Facebook and Instagram. LinkedIn, TikTok and Pinterest are still reviewing this
-          app, so they may refuse your client until they approve it.
-        </p>
+        <p className="text-xs text-muted-foreground">{clientLinkReviewNote(available, pinterestTestMode)}</p>
       </CardContent>
       {dialog}
     </Card>
@@ -348,7 +363,7 @@ function isConnectLinkAnswer(data: unknown): data is ConnectLinkAnswer {
  * (the viewer's role or workspace changed) asks for a reload
  * (readClientLinkCard), as the upload-link card does.
  */
-function ConnectLinkPanel({ workspaceId }: { workspaceId: string }) {
+function ConnectLinkPanel({ workspaceId, pinterestTestMode }: { workspaceId: string; pinterestTestMode: boolean }) {
   const toast = useToast();
   const [state, setState] = useState<"loading" | "ready" | "changed" | "failed">("loading");
   const [changedMessage, setChangedMessage] = useState("");
@@ -528,6 +543,7 @@ function ConnectLinkPanel({ workspaceId }: { workspaceId: string }) {
   return (
     <ConnectLinkSectionView
       available={available}
+      pinterestTestMode={pinterestTestMode}
       link={link}
       selected={selected}
       busy={busy}
@@ -583,6 +599,14 @@ function ConnectLinkPanel({ workspaceId }: { workspaceId: string }) {
 }
 
 /** Owners only: a member gets nothing at all. */
-export function ConnectLinkSection({ workspaceId, isOwner }: { workspaceId: string; isOwner: boolean }) {
-  return isOwner ? <ConnectLinkPanel workspaceId={workspaceId} /> : null;
+export function ConnectLinkSection({
+  workspaceId,
+  isOwner,
+  pinterestTestMode = false,
+}: {
+  workspaceId: string;
+  isOwner: boolean;
+  pinterestTestMode?: boolean;
+}) {
+  return isOwner ? <ConnectLinkPanel workspaceId={workspaceId} pinterestTestMode={pinterestTestMode} /> : null;
 }

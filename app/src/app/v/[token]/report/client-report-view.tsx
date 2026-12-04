@@ -121,6 +121,15 @@ export function ClientReportView({ token, month }: { token: string; month: strin
               Try again
             </Button>
           )}
+          {/* R73-T: the link stopped working after the page loaded; the links page.tsx's not-active page has. */}
+          {inactive ? (
+            <p className="mt-8 text-center text-xs text-muted-foreground">
+              {/* Plain links: a page leaving a dead link needs no client-side prefetch. */}
+              <a href="/terms" className="underline underline-offset-2 hover:text-foreground">Terms</a>
+              {" · "}
+              <a href="/privacy" className="underline underline-offset-2 hover:text-foreground">Privacy Policy</a>
+            </p>
+          ) : null}
         </div>
       ) : report === null ? (
         <div className="space-y-3">

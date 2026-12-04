@@ -224,6 +224,19 @@ describe("/v report: why the first load failed", () => {
     expect(find(container, (n) => n.nodeName === "BUTTON")).toBeNull();
   });
 
+  // R73-T fix round 1: the same Terms and Privacy links as the server's not-active page.
+  it("a 404: the Terms and Privacy links", async () => {
+    await firstLoad(async () => Response.json({ error: "This link is not active. Ask for a new one." }, { status: 404 }));
+    const link = (label: string) => find(container, (n) => n.nodeName === "A" && n.textContent === label);
+    expect(link("Terms")?.attributes.href).toBe("/terms");
+    expect(link("Privacy Policy")?.attributes.href).toBe("/privacy");
+  });
+
+  it("another failure: no legal links (the page is not the not-active one)", async () => {
+    await firstLoad(async () => Response.json({ error: UNCHECKED }, { status: 500 }));
+    expect(find(container, (n) => n.nodeName === "A")).toBeNull();
+  });
+
   it("a 401: Try again stays", async () => {
     expect(await firstLoad(async () => Response.json({ error: "Signed out." }, { status: 401 }))).toBe("Signed out.");
     expect(find(container, (n) => n.nodeName === "BUTTON")).not.toBeNull();
