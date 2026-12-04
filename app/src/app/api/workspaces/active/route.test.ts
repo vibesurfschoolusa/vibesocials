@@ -447,7 +447,7 @@ describe("DELETE /api/workspaces/active", () => {
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({
-      error: "A post is publishing right now. Try again in a few minutes.",
+      error: "A post is still being sent. If a platform asked us to wait, this can take up to a day. You can delete once it has finished. Check Activity to see how it goes.",
     });
     nothingWritten();
   });

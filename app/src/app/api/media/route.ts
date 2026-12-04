@@ -17,6 +17,7 @@ import { accessBlockResponse } from "@/lib/workspaceStatus";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 import type { Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
+import { TERMINAL_POST_JOB_STATUSES } from "@/server/jobs/mediaRetention";
 
 /**
  * Library page size: both the default and the maximum `?limit=`. 60 items at
@@ -115,6 +116,17 @@ export async function GET(request: Request) {
       lastUsedAt: true,
       // Client upload link (2026-11-10): the DTO reads only the sender's name and note from it.
       metadata: true,
+      // R77-L: what the retention sweep reads of the file's posts, so the card
+      // counts down only for a file the sweep will remove. Read for the whole
+      // page with the rows (a post with several photos uses its later photos
+      // through PostJobMedia), never one query per file.
+      _count: { select: { postJobs: true, postJobMedia: true } },
+      postJobs: { where: { status: { notIn: [...TERMINAL_POST_JOB_STATUSES] } }, select: { id: true }, take: 1 },
+      postJobMedia: {
+        where: { postJob: { status: { notIn: [...TERMINAL_POST_JOB_STATUSES] } } },
+        select: { id: true },
+        take: 1,
+      },
     },
   });
 
@@ -123,7 +135,16 @@ export async function GET(request: Request) {
   const last = page[page.length - 1];
   const nextCursor = hasMore && last ? encodePostsCursor(last.createdAt, last.id) : null;
 
-  return NextResponse.json({ items: page.map(toMediaItemDto), nextCursor }, { status: 200 });
+  const items = page.map(({ _count, postJobs, postJobMedia, ...row }) =>
+    toMediaItemDto({
+      ...row,
+      postUse: {
+        hasAnyJob: _count.postJobs + _count.postJobMedia > 0,
+        hasNonTerminalJob: postJobs.length > 0 || postJobMedia.length > 0,
+      },
+    }),
+  );
+  return NextResponse.json({ items, nextCursor }, { status: 200 });
 }
 
 export async function POST(request: Request) {

@@ -19,6 +19,7 @@ import {
   uploadLinkStoragePrefix,
   uploadLinkUrl,
 } from "./uploadLink";
+import { UPLOAD_ALLOWED_CONTENT_TYPES } from "./mediaInput";
 
 const HOST = "https://store1.public.blob.vercel-storage.com";
 
@@ -78,9 +79,14 @@ describe("isUploadLinkPathname (the shape the upload route writes)", () => {
   });
 
   it("accepts every path uploadLinkPathname makes", () => {
-    for (const name of ["IMG 5252 (1).jpg", "../x/evil.jpg", "", "..", `${"a".repeat(300)}.jpg`, "ñandú.mov"]) {
-      expect(isUploadLinkPathname(uploadLinkPathname("link-1", name, HEX), "link-1"), name).toBe(true);
+    for (const type of [...UPLOAD_ALLOWED_CONTENT_TYPES, "text/html"]) {
+      expect(isUploadLinkPathname(uploadLinkPathname("link-1", type, HEX), "link-1"), type).toBe(true);
     }
+  });
+
+  // R77-L item 2: files stored before the change keep their old address.
+  it("still accepts the old shape, which ends in the client's own file name", () => {
+    expect(isUploadLinkPathname(`ul/link-1/${HEX}-Maria_Lopez_passport.jpg`, "link-1")).toBe(true);
   });
 
   it("refuses anything else", () => {
@@ -171,44 +177,32 @@ describe("uploadLinkIdOfBlobUrl (the cheap check before any limit)", () => {
   });
 });
 
+// R77-L item 2: the stored address carries no part of the client's file name
+// (a deleted file's row keeps it), only the link, a random part and an
+// extension taken from the file's allowed type.
 describe("uploadLinkPathname", () => {
-  it("puts the file under the link's prefix with a random part and a safe name", () => {
-    expect(uploadLinkPathname("link-1", "IMG 5252 (1).jpg", "r4nd0m")).toBe(
-      "ul/link-1/r4nd0m-IMG_5252__1_.jpg",
-    );
+  it("is ul/<link>/<random>-file.<extension of the type>", () => {
+    expect(uploadLinkPathname("link-1", "image/jpeg", HEX)).toBe(`ul/link-1/${HEX}-file.jpg`);
+    expect(uploadLinkPathname("link-1", "video/quicktime", HEX)).toBe(`ul/link-1/${HEX}-file.mov`);
   });
 
-  it("keeps only the last part of a path the browser sent", () => {
-    expect(uploadLinkPathname("link-1", "../ul/link-2/evil.jpg", "r")).toBe("ul/link-1/r-evil.jpg");
-    expect(uploadLinkPathname("link-1", "C:\\photos\\a.png", "r")).toBe("ul/link-1/r-a.png");
-  });
-
-  // R47 lead review: a long name keeps only a real extension (the extensionOf
-  // rule) when it is cut; a date's ".2026" is part of the name.
-  it("cuts a long name and keeps only a real extension", () => {
-    const real = uploadLinkPathname("link-1", `${"a".repeat(300)}.jpeg`, "r");
-    expect(real.endsWith("a.jpeg")).toBe(true);
-    expect(real.length).toBe("ul/link-1/r-".length + 100);
-    const date = uploadLinkPathname("link-1", `${"a".repeat(300)} 19.11.2026`, "r");
-    expect(date).toBe(`ul/link-1/r-${"a".repeat(100)}`);
-  });
-
-  // R47 review: a cut name never ends in a dot.
-  it("a cut name ends without a dot, and a name of dots is \"file\"", () => {
-    expect(uploadLinkPathname("link-1", `${"x".repeat(99)}.2026`, "r")).toBe(`ul/link-1/r-${"x".repeat(99)}`);
-    expect(uploadLinkPathname("link-1", `${"x".repeat(98)}...${"y".repeat(10)}`, "r")).toBe(`ul/link-1/r-${"x".repeat(98)}`);
-    expect(uploadLinkPathname("link-1", ".".repeat(150), "r")).toBe("ul/link-1/r-file");
-    expect(uploadLinkPathname("link-1", "...", "r")).toBe("ul/link-1/r-file");
-  });
-
-  it("falls back to a plain name and caps a long one", () => {
-    expect(uploadLinkPathname("link-1", "", "r")).toBe("ul/link-1/r-file");
-    expect(uploadLinkPathname("link-1", "..", "r")).toBe("ul/link-1/r-file");
-    const long = `${"a".repeat(300)}.jpg`;
-    const result = uploadLinkPathname("link-1", long, "r");
-    expect(result.startsWith("ul/link-1/r-")).toBe(true);
-    expect(result.length).toBeLessThanOrEqual("ul/link-1/r-".length + 100);
-    expect(result.endsWith(".jpg")).toBe(true);
+  it("takes the extension only from the allow-list of types", () => {
+    expect(
+      Object.fromEntries(
+        UPLOAD_ALLOWED_CONTENT_TYPES.map((type) => [type, uploadLinkPathname("link-1", type, HEX).split(".").pop()]),
+      ),
+    ).toEqual({
+      "image/jpeg": "jpg",
+      "image/png": "png",
+      "image/gif": "gif",
+      "image/webp": "webp",
+      "video/mp4": "mp4",
+      "video/quicktime": "mov",
+      "video/webm": "webm",
+    });
+    for (const type of ["text/html", "image/svg+xml", "application/x-php", "", "image/jpeg/../x"]) {
+      expect(uploadLinkPathname("link-1", type, HEX), type).toBe(`ul/link-1/${HEX}-file`);
+    }
   });
 });
 

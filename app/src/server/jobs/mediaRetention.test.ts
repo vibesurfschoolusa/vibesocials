@@ -4,6 +4,7 @@ import {
   RETENTION_DAYS,
   TERMINAL_POST_JOB_STATUSES,
   isMediaSweepEligible,
+  retentionStart,
   type MediaSweepEligibilityInput,
 } from "./mediaRetention";
 
@@ -112,5 +113,32 @@ describe("retention constants", () => {
       "completed",
       "failed",
     ]);
+  });
+});
+
+// R77-L item 3: the one rule the sweep and the Media card's countdown share.
+describe("retentionStart", () => {
+  it("is null while a post that hasn't gone out uses the file, and for a file no post refers to", () => {
+    expect(retentionStart(input({ hasNonTerminalJob: true }))).toBeNull();
+    expect(retentionStart(input({ hasAnyJob: false }))).toBeNull();
+  });
+
+  it("is the last use, else the upload time, as the sweep counts", () => {
+    expect(retentionStart(input())).toEqual(daysAgo(45));
+    expect(retentionStart(input({ lastUsedAt: null }))).toEqual(daysAgo(60));
+  });
+
+  it("decides the sweep: eligible exactly when the window from it has passed", () => {
+    for (const overrides of [
+      {},
+      { hasNonTerminalJob: true },
+      { hasAnyJob: false },
+      { lastUsedAt: daysAgo(29) },
+      { lastUsedAt: null, createdAt: daysAgo(31) },
+    ] as Partial<MediaSweepEligibilityInput>[]) {
+      const start = retentionStart(input(overrides));
+      const due = start !== null && start.getTime() < NOW.getTime() - RETENTION_DAYS * DAY;
+      expect(isMediaSweepEligible(input(overrides)), JSON.stringify(overrides)).toBe(due);
+    }
   });
 });

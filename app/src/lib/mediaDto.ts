@@ -1,5 +1,7 @@
 import type { MediaItem } from "@prisma/client";
 
+import { retentionStart } from "@/server/jobs/mediaRetention";
+
 /**
  * Display-only projection of a `MediaItem` for `GET /api/media` and the media
  * library UI (Roadmap Phase 1; reused by the delete/reuse phases).
@@ -37,6 +39,13 @@ export interface MediaItemDto {
   clientSenderName?: string | null;
   /** The note sent with a client upload link file, or null; present only on such a file. */
   clientNote?: string | null;
+  /**
+   * R77-L: ISO time the retention sweep counts this file's 30 days from, or
+   * null when the sweep will not remove it as things stand (a post that hasn't
+   * gone out uses it, or no post refers to it). Present only where the caller
+   * read the file's posts (GET /api/media). See {@link daysUntilRemoval}.
+   */
+  removalCountsFrom?: string | null;
 }
 
 /**
@@ -62,6 +71,8 @@ export type MediaItemDtoSource = Pick<
   lastUsedAt?: MediaItem["lastUsedAt"];
   /** Optional like lastUsedAt: a caller that does not select it gets no client fields. */
   metadata?: MediaItem["metadata"];
+  /** R77-L: what the retention sweep reads of the file's posts; without it the DTO says nothing about removal. */
+  postUse?: { hasAnyJob: boolean; hasNonTerminalJob: boolean };
 };
 
 /** The sender's name and note of a client upload link file, or null for any other file. */
@@ -90,21 +101,32 @@ export function toMediaItemDto(item: MediaItemDtoSource): MediaItemDto {
     createdAt: item.createdAt.toISOString(),
     lastUsedAt: item.lastUsedAt?.toISOString() ?? null,
     ...clientUploadFields(item.metadata),
+    ...(item.postUse
+      ? {
+          removalCountsFrom:
+            retentionStart({
+              ...item.postUse,
+              lastUsedAt: item.lastUsedAt ?? null,
+              createdAt: item.createdAt,
+            })?.toISOString() ?? null,
+        }
+      : {}),
   };
 }
 
 /**
- * Days until the retention sweep may remove a POSTED item's blob, or null when
- * the item has never been used in a post (never-posted uploads are exempt —
- * see server/jobs/mediaRetention.ts). 0 means "eligible now".
+ * Days until the retention sweep may remove an item's blob, counted from
+ * `countsFrom` ({@link MediaItemDto.removalCountsFrom}), or null when the sweep
+ * will not remove it (see retentionStart in server/jobs/mediaRetention.ts).
+ * 0 means "eligible now".
  */
 export function daysUntilRemoval(
-  lastUsedAt: string | null,
+  countsFrom: string | null,
   retentionDays: number,
   now: Date,
 ): number | null {
-  if (!lastUsedAt) return null;
-  const last = new Date(lastUsedAt).getTime();
+  if (!countsFrom) return null;
+  const last = new Date(countsFrom).getTime();
   if (Number.isNaN(last)) return null;
   const msLeft = last + retentionDays * 24 * 60 * 60 * 1000 - now.getTime();
   return Math.max(0, Math.ceil(msLeft / (24 * 60 * 60 * 1000)));

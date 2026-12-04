@@ -9,6 +9,7 @@ import {
   toMediaItemDto,
   type MediaItemDtoSource,
 } from "./mediaDto";
+import { RETENTION_DAYS } from "@/server/jobs/mediaRetention";
 
 function makeSource(overrides: Partial<MediaItemDtoSource> = {}): MediaItemDtoSource {
   return {
@@ -87,6 +88,44 @@ describe("toMediaItemDto — files sent through a client upload link", () => {
       expect(dto, JSON.stringify(metadata)).not.toHaveProperty("clientSenderName");
       expect(dto).not.toHaveProperty("clientNote");
     }
+  });
+});
+
+// R77-L item 3: the Media card counts down only for a file the retention sweep
+// will remove, from the time the sweep counts from (one shared rule,
+// retentionStart in server/jobs/mediaRetention.ts).
+describe("toMediaItemDto — when the sweep removes the file", () => {
+  const NOW = new Date("2026-12-04T12:00:00Z");
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const daysAgo = (n: number) => new Date(NOW.getTime() - n * DAY_MS);
+  const countdown = (source: MediaItemDtoSource) =>
+    daysUntilRemoval(toMediaItemDto(source).removalCountsFrom ?? null, RETENTION_DAYS, NOW);
+
+  it("a file a scheduled post six weeks ahead uses has no countdown", () => {
+    const source = makeSource({ lastUsedAt: daysAgo(29), postUse: { hasAnyJob: true, hasNonTerminalJob: true } });
+    expect(toMediaItemDto(source).removalCountsFrom).toBeNull();
+    expect(countdown(source)).toBeNull();
+  });
+
+  it("a file only a deleted draft used has no countdown", () => {
+    const source = makeSource({ lastUsedAt: daysAgo(10), postUse: { hasAnyJob: false, hasNonTerminalJob: false } });
+    expect(countdown(source)).toBeNull();
+  });
+
+  it("a file posted 25 days ago has 5 days left, as before", () => {
+    const source = makeSource({ lastUsedAt: daysAgo(25), postUse: { hasAnyJob: true, hasNonTerminalJob: false } });
+    expect(toMediaItemDto(source).removalCountsFrom).toBe(daysAgo(25).toISOString());
+    expect(countdown(source)).toBe(5);
+  });
+
+  it("a never-posted file has none; a posted one with no use time counts from its upload, as the sweep does", () => {
+    expect(countdown(makeSource({ lastUsedAt: null, postUse: { hasAnyJob: false, hasNonTerminalJob: false } }))).toBeNull();
+    const legacy = makeSource({ createdAt: daysAgo(28), lastUsedAt: null, postUse: { hasAnyJob: true, hasNonTerminalJob: false } });
+    expect(countdown(legacy)).toBe(2);
+  });
+
+  it("says nothing about removal when the caller did not read the file's posts", () => {
+    expect(toMediaItemDto(makeSource({ lastUsedAt: daysAgo(25) }))).not.toHaveProperty("removalCountsFrom");
   });
 });
 

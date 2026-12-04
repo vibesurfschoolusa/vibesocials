@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { NextResponse, type NextRequest } from "next/server";
 
+import { CLIENT_MARKS_CLEARED } from "@/lib/clientMarks";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { inngest } from "@/lib/inngest";
@@ -378,8 +379,9 @@ export async function POST(request: NextRequest, context: RetryRouteContext) {
     // Parent job re-enters the running state while the retried platforms publish.
     await prisma.postJob.update({
       where: { id: postJobId },
-      // retriedAt keeps the post on Activity's "Had a problem" tab (N3).
-      data: { status: "in_progress", retriedAt: new Date() },
+      // retriedAt keeps the post on Activity's "Had a problem" tab (N3). Sending
+      // the post again ends any client mark left on it (R77-L).
+      data: { status: "in_progress", retriedAt: new Date(), ...CLIENT_MARKS_CLEARED },
     });
 
     // Hand off to the background retry function for exactly the claimed platforms.

@@ -94,7 +94,7 @@ import { POST } from "./route";
 const FUTURE = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 const SUBMITTED = new Date("2026-11-01T09:00:00Z");
 const UPDATED = new Date("2026-11-01T09:30:00Z");
-/** Scheduling a post again clears every client mark: it is a new post to look over (client review link). */
+/** Scheduling or sending a post clears every client mark: it is a new post to look over (client review link, R77-L). */
 const CLEAR_CLIENT_CHANGE = { clientApprovedAt: null, clientChangeRequestedAt: null, clientNote: null };
 
 /** The ownership/approval read's row; defaults to a plain draft. */
@@ -327,7 +327,7 @@ describe("POST /api/posts/[postJobId]/publish", () => {
     expect(res.status).toBe(202);
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } },
-      data: { status: "in_progress", scheduledFor: expect.any(Date) },
+      data: { status: "in_progress", scheduledFor: expect.any(Date), ...CLEAR_CLIENT_CHANGE },
     });
     expect(prepareDispatchMock).toHaveBeenCalledWith("job-1", { reserved: true });
     // 2026-11-01 scale audit (jobs H6 + H1): stable event id, the workspace for
@@ -336,6 +336,21 @@ describe("POST /api/posts/[postJobId]/publish", () => {
       id: "publish-job-1",
       name: "post/publish.requested",
       data: expect.objectContaining({ postJobId: "job-1", workspaceId: "ws-1", immediate: true }),
+    });
+  });
+
+  // R77-L item 1: a change request ends when the post goes out, as Privacy says.
+  it("publishing a draft the client asked to change now clears all three client fields in the claim", async () => {
+    findFirstMock.mockResolvedValue(jobRow());
+
+    const res = await POST(req({}), ctx("job-1"));
+
+    expect(res.status).toBe(202);
+    expect(updateManyMock.mock.calls[0][0].data).toMatchObject({
+      status: "in_progress",
+      clientApprovedAt: null,
+      clientChangeRequestedAt: null,
+      clientNote: null,
     });
   });
 
@@ -515,7 +530,7 @@ describe("POST /api/posts/[postJobId]/publish", () => {
       expect(res.status).toBe(202);
       expect(updateManyMock).toHaveBeenCalledWith({
         where: { id: "job-1", workspaceId: "ws-1", status: "failed", results: { none: {} }, updatedAt: UPDATED },
-        data: { status: "in_progress", scheduledFor: expect.any(Date), retriedAt: expect.any(Date) },
+        data: { status: "in_progress", scheduledFor: expect.any(Date), retriedAt: expect.any(Date), ...CLEAR_CLIENT_CHANGE },
       });
       expect(prepareDispatchMock).toHaveBeenCalledWith("job-1", { reserved: true });
       expect(inngestSendMock).toHaveBeenCalledTimes(1);
@@ -630,7 +645,7 @@ describe("POST /api/posts/[postJobId]/publish", () => {
 
       expect(updateManyMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: { status: "in_progress", scheduledFor: expect.any(Date), retriedAt: expect.any(Date) },
+          data: { status: "in_progress", scheduledFor: expect.any(Date), retriedAt: expect.any(Date), ...CLEAR_CLIENT_CHANGE },
         }),
       );
     });
@@ -967,7 +982,7 @@ describe("POST /api/posts/[postJobId]/publish — approval enforcement (2026-11-
         status: { in: ["scheduled", "draft"] },
         updatedAt: UPDATED,
       },
-      data: { status: "in_progress", scheduledFor: expect.any(Date) },
+      data: { status: "in_progress", scheduledFor: expect.any(Date), ...CLEAR_CLIENT_CHANGE },
     });
   });
 
@@ -1121,6 +1136,7 @@ describe("POST /api/posts/[postJobId]/publish — held posts (ruling R10)", () =
         data: {
           status: "in_progress",
           scheduledFor: expect.any(Date),
+          ...CLEAR_CLIENT_CHANGE,
           submittedForApprovalAt: null,
           approvedAt: null,
         },
@@ -1169,7 +1185,7 @@ describe("POST /api/posts/[postJobId]/publish — held posts (ruling R10)", () =
         status: { in: ["scheduled", "draft"] },
         updatedAt: UPDATED,
       },
-      data: { status: "in_progress", scheduledFor: expect.any(Date) },
+      data: { status: "in_progress", scheduledFor: expect.any(Date), ...CLEAR_CLIENT_CHANGE },
     });
   });
 
@@ -1410,13 +1426,13 @@ describe("POST /api/posts/[postJobId]/publish - a Feed and Story card", () => {
       [
         {
           where: { id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] }, updatedAt: UPDATED },
-          data: { status: "in_progress", scheduledFor: expect.any(Date) },
+          data: { status: "in_progress", scheduledFor: expect.any(Date), ...CLEAR_CLIENT_CHANGE },
         },
       ],
       [
         {
           where: { id: "story-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] }, updatedAt: STORY_UPDATED },
-          data: { status: "in_progress", scheduledFor: expect.any(Date) },
+          data: { status: "in_progress", scheduledFor: expect.any(Date), ...CLEAR_CLIENT_CHANGE },
         },
       ],
     ]);

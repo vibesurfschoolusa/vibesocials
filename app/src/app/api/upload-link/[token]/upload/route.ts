@@ -150,7 +150,8 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
   }
 
   const prefix = uploadLinkStoragePrefix(link.id);
-  const pathname = uploadLinkPathname(link.id, payload.pathname, crypto.randomBytes(8).toString("hex"));
+  // R77-L: the address is named from the checked type, never the client's file name.
+  const pathname = uploadLinkPathname(link.id, contentType, crypto.randomBytes(8).toString("hex"));
   const tokenBody = {
     type: "blob.generate-client-token",
     payload: { pathname, clientPayload: null, multipart: payload.multipart === true },
@@ -165,7 +166,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
         if (!signedPathname.startsWith(prefix)) {
           throw new Error("Upload path outside the link's prefix");
         }
-        // R69: the key ends in the client's file name, so only ul/<link>/<16 hex> is logged.
+        // R69: only ul/<link>/<16 hex> is logged (a key of a file stored before R77-L ended in the client's file name).
         logger.info("[upload-link] Generating token", {
           key: signedPathname.match(/^ul\/[^/]+\/[0-9a-f]{16}/)?.[0],
           linkId: link.id,

@@ -63,6 +63,23 @@ export interface MediaSweepEligibilityInput {
 }
 
 /**
+ * R77-L: the time the retention window of a live item counts from, or null when
+ * the sweep will not remove it as things stand: a post that hasn't gone out
+ * uses it, or no post refers to it (never posted, or only by a post since
+ * deleted). The one rule the sweep ({@link isMediaSweepEligible}) and the Media
+ * card's countdown (lib/mediaDto.ts) share.
+ */
+export function retentionStart(
+  input: Pick<MediaSweepEligibilityInput, "hasNonTerminalJob" | "hasAnyJob" | "lastUsedAt" | "createdAt">,
+): Date | null {
+  // An active/scheduled post may still publish this blob — keep it.
+  if (input.hasNonTerminalJob) return null;
+  // Never-posted library upload — exempt from age-based sweeping.
+  if (!input.hasAnyJob) return null;
+  return input.lastUsedAt ?? input.createdAt;
+}
+
+/**
  * Pure predicate: may this media item's blob be removed by the retention sweep?
  *
  * Eligible only when ALL hold:
@@ -79,27 +96,13 @@ export interface MediaSweepEligibilityInput {
  * transaction against fresh data to close the check-then-act race.
  */
 export function isMediaSweepEligible(input: MediaSweepEligibilityInput): boolean {
-  const {
-    deletedAt,
-    hasNonTerminalJob,
-    hasAnyJob,
-    lastUsedAt,
-    createdAt,
-    now,
-    retentionDays,
-  } = input;
-
   // Blob already removed — nothing to sweep.
-  if (deletedAt !== null) return false;
+  if (input.deletedAt !== null) return false;
 
-  // An active/scheduled post may still publish this blob — keep it.
-  if (hasNonTerminalJob) return false;
-
-  // Never-posted library upload — exempt from age-based sweeping.
-  if (!hasAnyJob) return false;
+  const ageBasis = retentionStart(input);
+  if (ageBasis === null) return false;
 
   // Posted-and-stale: age basis strictly older than the retention window.
-  const ageBasis = lastUsedAt ?? createdAt;
-  const cutoff = now.getTime() - retentionDays * MS_PER_DAY;
+  const cutoff = input.now.getTime() - input.retentionDays * MS_PER_DAY;
   return ageBasis.getTime() < cutoff;
 }

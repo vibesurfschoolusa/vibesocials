@@ -261,6 +261,18 @@ describe("the request body", () => {
     expect(transactionMock).not.toHaveBeenCalled();
   });
 
+  // R77-L item 2: new files are stored as <16 hex>-file.<ext>; files stored
+  // before that keep their old address, which ends in the client's file name.
+  it("registers a new-shape address and an old-shape one, each stored as sent", async () => {
+    const shapes = [`ul/link-1/${HEX}-file.mov`, `ul/link-1/fedcba9876543210-Maria_Lopez_beach.jpg`];
+    for (const pathname of shapes) {
+      headMock.mockResolvedValueOnce(headResult({ pathname, url: `${HOST}/${pathname}` }));
+      const response = await call(mediaRequest(goodBody({ blobUrl: `${HOST}/${pathname}` })));
+      expect(response.status, pathname).toBe(201);
+    }
+    expect(rows.map((row) => row.storageLocation)).toEqual(shapes.map((pathname) => `${HOST}/${pathname}`));
+  });
+
   it("ignores the client's type and size: what storage reports is written", async () => {
     await call(
       mediaRequest(goodBody({ mimeType: `image/${"x".repeat(4_000_000)}`, sizeBytes: 1 })),
