@@ -53,8 +53,21 @@ export function WorkspaceLogoControl({
       const response = await fetchOrNoAnswer(logoEndpoint(workspaceId), {
         method,
         ...(file ? { body: file, headers: { "Content-Type": file.type || "application/octet-stream" } } : {}),
+        // R79-O: Remove names the logo shown, so a co-owner's newer one is never removed.
+        ...(method === "DELETE" && current
+          ? { body: JSON.stringify({ logoUrl: current }), headers: { "Content-Type": "application/json" } }
+          : {}),
       });
-      const data = (await response.json().catch(() => null)) as { logoUrl?: string | null; error?: string } | null;
+      const data = (await response.json().catch(() => null)) as
+        | { logoUrl?: string | null; error?: string; code?: unknown }
+        | null;
+      if (response.status === 409 && data?.code === "LOGO_CHANGED" && typeof data.logoUrl === "string") {
+        // The newer logo stays; the control shows it with the route's sentence.
+        setCurrent(data.logoUrl);
+        setError(logoFailureText(method, response.status, data));
+        router.refresh();
+        return;
+      }
       if (!response.ok || !data || data.logoUrl === undefined) {
         setError(logoFailureText(method, response.ok ? 500 : response.status, data));
         return;

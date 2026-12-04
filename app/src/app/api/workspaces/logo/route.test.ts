@@ -402,3 +402,55 @@ describe("the hourly limit names its wait", () => {
     });
   });
 });
+
+// R79-O: Remove deleted whatever logo was stored, so a Settings page left open
+// removed the newer logo a co-owner had just uploaded. The control sends the
+// logo it shows; the route removes only if that is still the stored one.
+describe("DELETE /api/workspaces/logo: only the logo the page shows", () => {
+  const NEWER = "https://abc.public.blob.vercel-storage.com/logos/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png";
+  const CHANGED =
+    "The logo was changed on another page since this one loaded, so it was not removed. The current logo is shown now; remove it if you meant to.";
+  const removeShown = (logoUrl: unknown) =>
+    new Request(address("ws-1"), {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ logoUrl }),
+    });
+
+  it("still the stored logo: removed as before", async () => {
+    const response = await DELETE(removeShown(OLD));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ logoUrl: null });
+    expect(m.log).toEqual(["begin", "lock workspace", `queue in tx ${OLD} true`, "save null", "commit"]);
+  });
+
+  it("a co-owner uploaded a newer logo since: 409 with the current logo, nothing changed", async () => {
+    m.queryRaw.mockResolvedValue([{ logoUrl: NEWER }]);
+    const response = await DELETE(removeShown(OLD));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: CHANGED, code: "LOGO_CHANGED", logoUrl: NEWER });
+    expect(m.txQueueCreate).not.toHaveBeenCalled();
+    expect(m.workspaceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("removed since by a co-owner: ok, nothing to do", async () => {
+    m.queryRaw.mockResolvedValue([{ logoUrl: null }]);
+    const response = await DELETE(removeShown(OLD));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ logoUrl: null });
+    expect(m.workspaceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("without the shown logo (a page open across the release): removed as before", async () => {
+    m.queryRaw.mockResolvedValue([{ logoUrl: NEWER }]);
+    const response = await DELETE(remove());
+    expect(response.status).toBe(200);
+    expect(m.workspaceUpdate).toHaveBeenCalledWith({ where: { id: "ws-1" }, data: { logoUrl: null } });
+  });
+
+  it("a shown logo that is not a string is refused", async () => {
+    const response = await DELETE(removeShown(5));
+    expect(response.status).toBe(400);
+    expect(m.transaction).not.toHaveBeenCalled();
+  });
+});
