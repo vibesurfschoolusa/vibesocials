@@ -211,8 +211,8 @@ describe("Privacy: the TikTok permissions are the ones the app asks for", () => 
 
   it("carries the date of this change", () => {
     // R73-T item 6 moved the date on again (December 3).
-    expect(privacyLastUpdated(false)).toBe("December 3, 2026");
-    expect(text()).toContain("Last updated: December 3, 2026");
+    expect(privacyLastUpdated(false)).toBe("December 4, 2026");
+    expect(text()).toContain("Last updated: December 4, 2026");
   });
 });
 
@@ -230,7 +230,7 @@ describe("Privacy: the time zone", () => {
 
   it("carries the date of this change, from the shared constant", async () => {
     const { PRIVACY_LAST_UPDATED } = await import("@/lib/legalLastUpdated");
-    expect(PRIVACY_LAST_UPDATED).toBe("December 3, 2026");
+    expect(PRIVACY_LAST_UPDATED).toBe("December 4, 2026");
     expect(privacyLastUpdated(false)).toBe(PRIVACY_LAST_UPDATED);
     expect(text()).toContain(`Last updated: ${PRIVACY_LAST_UPDATED}`);
   });

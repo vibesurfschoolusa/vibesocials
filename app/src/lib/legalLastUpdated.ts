@@ -56,7 +56,7 @@ export function billingOnLastUpdated(
  * 2026-11-20 (R52 pages-a L6): section 1 lists the time zone the browser sends, for times in the app and emails.
  * 2026-12-03 (R73-T item 6): Pinterest's paragraph says when a board is made and when Pin numbers are read.
  */
-export const PRIVACY_LAST_UPDATED = "December 3, 2026";
+export const PRIVACY_LAST_UPDATED = "December 4, 2026";
 
 /** The Terms' own text date. 2026-12-03 (R73-T item 5): section 1 names Pinterest. */
 export const TERMS_LAST_UPDATED = "December 3, 2026";

@@ -426,7 +426,7 @@ export function AccountMenu() {
               role="group"
               aria-label="Account"
               // R77-U: never taller than the window (bar h-16 plus a gap); the list below scrolls first.
-              className="absolute right-0 z-50 mt-2 max-h-[calc(100dvh_-_5rem)] w-72 overflow-y-auto rounded-[calc(var(--radius)+0.125rem)] border border-border bg-card p-1.5 text-card-foreground shadow-lg"
+              className="absolute right-0 z-50 mt-2 max-h-[calc(100dvh_-_5rem)] w-72 overflow-y-auto overscroll-contain rounded-[calc(var(--radius)+0.125rem)] border border-border bg-card p-1.5 text-card-foreground shadow-lg"
             >
               <div className="px-2 py-2">
                 <p className="text-xs text-muted-foreground">Signed in as</p>
@@ -465,7 +465,7 @@ export function AccountMenu() {
                     aria-label="Switch workspace"
                     // Scrolls on its own so Sign out stays in view; 31rem is the rest of
                     // the panel, and 4rem keeps two rows on a short window.
-                    className="mt-2 flex max-h-[max(4rem,calc(100dvh_-_31rem))] flex-col gap-0.5 overflow-y-auto"
+                    className="mt-2 flex max-h-[max(4rem,calc(100dvh_-_31rem))] flex-col gap-0.5 overflow-y-auto overscroll-contain"
                   >
                     {workspaces.map((workspace) => (
                       <button

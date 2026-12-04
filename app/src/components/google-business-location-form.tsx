@@ -625,7 +625,7 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
             id="gbp-location"
             aria-describedby="gbp-save-status"
             name="locationName"
-            className="font-mono text-xs"
+            className="font-mono text-base sm:text-xs"
             placeholder="accounts/{accountId}/locations/{locationId}, or a store code"
             value={locationName}
             onChange={(event) => setLocationName(event.target.value)}

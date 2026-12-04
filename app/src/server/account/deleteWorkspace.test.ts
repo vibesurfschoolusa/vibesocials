@@ -415,7 +415,7 @@ describe("workspaceDeletionRefusal", () => {
   // quota stays in progress up to about a day, so "a few minutes" was untrue.
   it("says the post is still being sent, that a platform's wait can take up to a day, and when deleting works", () => {
     expect(POST_PUBLISHING_MESSAGE).toBe(
-      "A post is still being sent. If a platform asked us to wait, this can take up to a day. You can delete once it has finished. Check Activity to see how it goes.",
+      "A post is still being sent. If a platform asked us to wait, this can take up to a day. You can delete once it has finished. Activity, in the workspace the post belongs to, shows how it is going.",
     );
   });
 

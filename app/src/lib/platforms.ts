@@ -105,7 +105,7 @@ export function metricsMaturityNote(available: readonly Platform[]): string {
   // only those the site offers (Pinterest needs its app set: advertisedPlatforms).
   const daily = DAILY_METRIC_NAMES.filter(([platform]) => available.includes(platform)).map(([, name]) => name);
   const list = daily.length > 1 ? `${daily.slice(0, -1).join(", ")} and ${daily[daily.length - 1]}` : daily.join("");
-  return `YouTube numbers update every hour. ${list} numbers update once a day and show on each post in Activity.`;
+  return `YouTube numbers update every hour (once a day for videos older than 60 days). ${list} numbers update once a day and show on each post in Activity.`;
 }
 
 /**
