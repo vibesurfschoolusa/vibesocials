@@ -411,6 +411,14 @@ describe("workspaceDeletionRefusal", () => {
     await expect(workspaceDeletionRefusal("ws-1", "u-1")).resolves.toBe(POST_PUBLISHING_MESSAGE);
   });
 
+  // R77-L item 4: a post waiting out a platform's rate limit or YouTube's daily
+  // quota stays in progress up to about a day, so "a few minutes" was untrue.
+  it("says the post is still being sent, that a platform's wait can take up to a day, and when deleting works", () => {
+    expect(POST_PUBLISHING_MESSAGE).toBe(
+      "A post is still being sent. If a platform asked us to wait, this can take up to a day. You can delete once it has finished. Check Activity to see how it goes.",
+    );
+  });
+
   it("refuses the user's last workspace", async () => {
     setup({ memberships: 1 });
 

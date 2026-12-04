@@ -19,7 +19,14 @@ import { deleteBlobsWithTimeout } from "@/server/jobs/pendingBlobDeletion";
 
 export const OTHER_OWNER_MESSAGE =
   "This workspace has another owner. Only a workspace with one owner can be deleted.";
-export const POST_PUBLISHING_MESSAGE = "A post is publishing right now. Try again in a few minutes.";
+/**
+ * R77-L: a post waiting out a platform's rate limit or YouTube's daily quota
+ * stays in progress up to about a day, so the sentence does not promise minutes.
+ * One sentence for both kinds of send: the account route also checks inside its
+ * own transaction and answers with this constant.
+ */
+export const POST_PUBLISHING_MESSAGE =
+  "A post is still being sent. If a platform asked us to wait, this can take up to a day. You can delete once it has finished. Check Activity to see how it goes.";
 export const LAST_WORKSPACE_MESSAGE =
   "This is your only workspace. To leave Vibe Socials, delete your account instead.";
 export const WORKSPACE_DELETE_FAILED_MESSAGE =
