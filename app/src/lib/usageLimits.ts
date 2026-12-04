@@ -355,7 +355,7 @@ export function usageResetText(kind: UsageLimitKind, resetsAt: Date | null): str
     return `Starts again at ${utcResetMoment(resetsAt)}.`;
   }
   if (kind === "xPostsPerMonth") {
-    return `Starts again on ${utcDisplayDate(resetsAt)}.`;
+    return `Starts again on ${utcDisplayDate(resetsAt)} (UTC).`;
   }
   return "Starts again at midnight Pacific time.";
 }

@@ -309,7 +309,7 @@ describe("sentences", () => {
     );
     // R9-pages L7: every date in the Usage card written the same way.
     expect(usageResetText("xPostsPerMonth", new Date("2027-01-01T00:00:00Z"))).toBe(
-      "Starts again on January 1, 2027.",
+      "Starts again on January 1, 2027 (UTC).",
     );
     expect(usageResetText("youtubeUploadsPerDay", new Date("2026-11-11T08:00:00Z"))).toBe(
       "Starts again at midnight Pacific time.",

@@ -51,7 +51,9 @@ describe("UsageSection", () => {
       "5 on the account&#x27;s first day (UTC), 15 from Saturday, 7:00 PM EST (00:00 UTC) once you confirm your email address.",
     );
     expect(render(usage([person]))).toContain("15 from 00:00 UTC tomorrow once you confirm your email address.");
-    expect(html).toContain("Starts again on December 1, 2026.");
+    expect(html).toContain("Starts again on December 1, 2026 (UTC).");
+    // R82-T item 2: the X month is a UTC month, like the daily row's UTC day.
+    expect(html).toContain("X posts this month (UTC)");
     expect(html).toContain("Starts again at 00:00 UTC on November 15, 2026.");
   });
 
