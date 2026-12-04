@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { MonthlyReport } from "@/lib/monthlyReport";
+import { summarizePostNumbers, type MonthlyReport, type ReportPost } from "@/lib/monthlyReport";
 
 import { buildMonthlyReportEmail } from "./monthlyReportEmail";
 
@@ -50,6 +50,25 @@ describe("buildMonthlyReportEmail", () => {
     expect(html).toContain("Views: 5,400 across 9 posts");
     expect(html).toContain("Likes: 312 across 1 post");
     expect(html).not.toContain("Comments");
+  });
+
+  it("R85: says Views for YouTube's and Impressions for LinkedIn's and Pinterest's, as the report does", () => {
+    const one = (platform: string, numbers: ReportPost["platforms"][number]["numbers"]): ReportPost => ({
+      publishedAt: "2026-10-12T10:00:00.000Z",
+      caption: "x",
+      media: null,
+      mediaCount: 0,
+      platforms: [{ platform, story: false, url: null, numbers }],
+    });
+    const posts = [one("YouTube", { views: 500 }), one("LinkedIn", { impressions: 300 }), one("Pinterest", { impressions: 40 })];
+    const { html } = build(report({ posts, postCount: 3, totals: { resultsByPlatform: [], numbers: summarizePostNumbers(posts) } }));
+    expect(html).toContain("Views: 500 across 1 post");
+    expect(html).toContain("Impressions: 340 across 2 posts");
+
+    const linkedInOnly = posts.slice(1, 2);
+    const only = build(report({ posts: linkedInOnly, postCount: 1, totals: { resultsByPlatform: [], numbers: summarizePostNumbers(linkedInOnly) } })).html;
+    expect(only).toContain("Impressions: 300 across 1 post");
+    expect(only).not.toContain("Views");
   });
 
   it("gives the Google listing's four numbers with their coverage only when the report has them", () => {

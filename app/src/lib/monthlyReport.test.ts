@@ -13,6 +13,7 @@ import {
   publicMonthlyReport,
   reportCaption,
   reportMonths,
+  reportNumbersOf,
   showingLine,
   summarizeListingMonth,
   summarizePostNumbers,
@@ -143,6 +144,26 @@ describe("summarizePostNumbers", () => {
       { key: "likes", label: "Likes", sum: 17, posts: 2 },
       { key: "comments", label: "Comments", sum: 1, posts: 1 },
     ]);
+  });
+
+  it("R85: totals Views and Impressions apart, each with the posts it covers, and leaves out a kind no post has", () => {
+    const yt = { ...post([{ views: 500 }]), platforms: [{ platform: "YouTube", story: false, url: null, numbers: { views: 500 } }] };
+    const li = { ...post([]), platforms: [{ platform: "LinkedIn", story: false, url: null, numbers: { impressions: 300 } }] };
+    const pin = { ...post([]), platforms: [{ platform: "Pinterest", story: false, url: null, numbers: { impressions: 40 } }] };
+    expect(summarizePostNumbers([yt, li, pin])).toEqual([
+      { key: "views", label: "Views", sum: 500, posts: 1 },
+      { key: "impressions", label: "Impressions", sum: 340, posts: 2 },
+    ]);
+    expect(summarizePostNumbers([li]).map((t) => t.key)).toEqual(["impressions"]);
+    expect(summarizePostNumbers([yt]).map((t) => t.key)).toEqual(["views"]);
+  });
+
+  it("R85: reads the stored views column as impressions for LinkedIn and Pinterest only", () => {
+    const row = { views: 9, likes: 2, comments: null, shares: null, clicks: null, saves: null };
+    expect(reportNumbersOf("youtube", row)).toEqual({ views: 9, likes: 2 });
+    expect(reportNumbersOf("linkedin", row)).toEqual({ impressions: 9, likes: 2 });
+    expect(reportNumbersOf("pinterest", row)).toEqual({ impressions: 9, likes: 2 });
+    expect(reportNumbersOf("instagram", undefined)).toEqual({});
   });
 
   it("counts a zero as a number the post has", () => {

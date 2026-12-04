@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { MonthlyReport } from "@/lib/monthlyReport";
+import { summarizePostNumbers, type MonthlyReport, type ReportPost } from "@/lib/monthlyReport";
 
 import { MonthlyReportView, ReportMonthPicker } from "./monthly-report";
 
@@ -101,6 +101,26 @@ describe("MonthlyReportView", () => {
     const html = render(report());
     expect(html).toContain("Posts published");
     expect(totalCards(html)).toContainEqual(["Likes", "4", "across 1 post"]);
+  });
+
+  it("R85: shows Views for YouTube only and Impressions for LinkedIn and Pinterest, as tiles and on rows", () => {
+    const one = (platform: string, numbers: ReportPost["platforms"][number]["numbers"]): ReportPost => ({
+      ...report().posts[1],
+      platforms: [{ platform, story: false, url: null, numbers }],
+    });
+    const posts = [one("YouTube", { views: 500 }), one("LinkedIn", { impressions: 300 }), one("Pinterest", { impressions: 40 })];
+    const html = render(report({ posts, postCount: 3, totals: { resultsByPlatform: [], numbers: summarizePostNumbers(posts) } }));
+    expect(totalCards(html)).toContainEqual(["Views", "500", "across 1 post"]);
+    expect(totalCards(html)).toContainEqual(["Impressions", "340", "across 2 posts"]);
+    expect(html).toContain("Views 500");
+    expect(html).toContain("Impressions 300");
+    expect(html).toContain("Impressions 40");
+
+    const noYouTube = posts.slice(1);
+    const cards = totalCards(
+      render(report({ posts: noYouTube, totals: { resultsByPlatform: [], numbers: summarizePostNumbers(noYouTube) } })),
+    );
+    expect(cards.map((card) => card[0])).toEqual(["Posts published", "Impressions"]);
   });
 
   it("says when only the 200 most recent are shown", () => {

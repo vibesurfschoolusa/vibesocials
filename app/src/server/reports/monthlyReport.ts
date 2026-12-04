@@ -4,15 +4,14 @@ import { billingFieldsSelect } from "@/lib/billing";
 import { countPostsOnce, type PairableJob } from "@/lib/countOnce";
 import { prisma } from "@/lib/db";
 import {
-  REPORT_NUMBER_KEYS,
   REPORT_POST_MAX,
   monthBounds,
   reportCaption,
+  reportNumbersOf,
   shiftMonth,
   summarizeListingMonth,
   summarizePostNumbers,
   type MonthlyReport,
-  type ReportNumberKey,
   type ReportPost,
 } from "@/lib/monthlyReport";
 import { planIncludes } from "@/lib/planFeatures";
@@ -220,11 +219,7 @@ export async function buildMonthlyReport(
         platforms: results.map((r) => {
           const story = stories.includes(r.platform);
           const metric = r.externalPostId ? metricByPost.get(metricKey(r.platform, r.externalPostId)) : undefined;
-          const numbers: Partial<Record<ReportNumberKey, number>> = {};
-          for (const key of REPORT_NUMBER_KEYS) {
-            const value = metric?.[key];
-            if (typeof value === "number") numbers[key] = value;
-          }
+          const numbers = reportNumbersOf(r.platform, metric);
           return {
             platform: platformLabel(r.platform),
             story,

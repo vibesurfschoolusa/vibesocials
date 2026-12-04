@@ -295,6 +295,32 @@ describe("buildMonthlyReport", () => {
     ]);
   });
 
+  it("R85: counts YouTube's views as Views and LinkedIn's and Pinterest's as Impressions, per row and in their own totals", async () => {
+    m.postFindMany.mockResolvedValue([
+      job({ id: "post-yt", results: [result({ platform: "youtube", externalPostId: "yt-1", externalPostUrl: null })] }),
+      job({ id: "post-li", results: [result({ platform: "linkedin", externalPostId: "urn:li:share:2", externalPostUrl: null })] }),
+      job({ id: "post-pin", results: [result({ platform: "pinterest", externalPostId: "pin-1", externalPostUrl: null })] }),
+    ]);
+    serveRecent([{ postJobId: "post-yt" }, { postJobId: "post-li" }, { postJobId: "post-pin" }]);
+    m.metricFindMany.mockResolvedValue([
+      { workspaceId: WS, platform: "youtube", externalPostId: "yt-1", views: 500, likes: 5, comments: null, shares: null, clicks: null, saves: null },
+      { workspaceId: WS, platform: "linkedin", externalPostId: "urn:li:share:2", views: 300, likes: null, comments: null, shares: null, clicks: null, saves: null },
+      { workspaceId: WS, platform: "pinterest", externalPostId: "pin-1", views: 40, likes: null, comments: null, shares: null, clicks: null, saves: 2 },
+    ]);
+
+    const report = await buildMonthlyReport(WS, "2026-10", NOW);
+    const numbersOf = (name: string) => report.posts.flatMap((p) => p.platforms).find((p) => p.platform === name)?.numbers;
+    expect(numbersOf("YouTube")).toEqual({ views: 500, likes: 5 });
+    expect(numbersOf("LinkedIn")).toEqual({ impressions: 300 });
+    expect(numbersOf("Pinterest")).toEqual({ impressions: 40, saves: 2 });
+    expect(report.totals.numbers).toEqual([
+      { key: "views", label: "Views", sum: 500, posts: 1 },
+      { key: "impressions", label: "Impressions", sum: 340, posts: 2 },
+      { key: "likes", label: "Likes", sum: 5, posts: 1 },
+      { key: "saves", label: "Saves", sum: 2, posts: 1 },
+    ]);
+  });
+
   it("counts results per platform and failed posts per platform, with no detail", async () => {
     m.resultGroupBy.mockResolvedValue([
       { platform: "instagram", status: "success", _count: { _all: 3 } },
