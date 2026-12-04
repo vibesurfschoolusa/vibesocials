@@ -10,10 +10,13 @@ import { makeWorkspaceContext } from "../../__test-helpers__/workspaceContextMoc
 
 type Row = Record<string, unknown>;
 
-const { state, getWorkspaceContextMock, checkRateLimitMock } = vi.hoisted(() => ({
+const { state, getWorkspaceContextMock, checkRateLimitMock, afterMock, notifyOperatorMock, recentlySentMock } = vi.hoisted(() => ({
   state: { jobs: [] as Row[], connections: [] as Row[], calls: [] as string[] },
   getWorkspaceContextMock: vi.fn(),
   checkRateLimitMock: vi.fn(),
+  afterMock: vi.fn(),
+  notifyOperatorMock: vi.fn(),
+  recentlySentMock: vi.fn(),
 }));
 
 function matchValue(value: unknown, cond: unknown): boolean {
@@ -122,6 +125,15 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
+// R82-OP: the overdue check runs after the response (after()), collected here.
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: afterMock,
+}));
+vi.mock("@/server/notifications/operatorNotice", () => ({
+  notifyOperator: notifyOperatorMock,
+  operatorNoticeRecentlySent: recentlySentMock,
+}));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 
 import {
@@ -179,7 +191,17 @@ beforeEach(() => {
   getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext());
   checkRateLimitMock.mockReset();
   checkRateLimitMock.mockResolvedValue({ allowed: true });
+  afterMock.mockReset();
+  notifyOperatorMock.mockReset();
+  notifyOperatorMock.mockResolvedValue(true);
+  recentlySentMock.mockReset();
+  recentlySentMock.mockReturnValue(false);
 });
+
+/** Runs what the route left for after the response, as Next does. */
+async function runAfter() {
+  for (const [task] of afterMock.mock.calls) await (task as () => Promise<void>)();
+}
 
 // R32 publishing L1: a page drawn for another workspace (another tab switched)
 // gets the switch sentence, never this workspace's numbers.
@@ -477,5 +499,62 @@ describe("GET /api/dashboard/summary", () => {
       expect(text).not.toContain("job-");
       expect(text).not.toContain("ws-1");
     });
+  });
+});
+
+// R82-OP: Inngest cannot report that Inngest is dead. When the dashboard sees a
+// post still scheduled more than 30 minutes after its time, the operator is
+// told, after the response, at most once an hour, with one cheap read.
+describe("GET /api/dashboard/summary - a post overdue tells the operator", () => {
+  const minutesAgo = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
+
+  it("a post 31 minutes overdue and still scheduled: the operator is told after the response, with the workspace id", async () => {
+    state.jobs = [job({ status: "scheduled", scheduledFor: minutesAgo(31) })];
+
+    const { status } = await summary();
+    expect(status).toBe(200);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+    expect(afterMock).toHaveBeenCalledTimes(1);
+
+    await runAfter();
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, , lines] = notifyOperatorMock.mock.calls[0] as [string, string, string[]];
+    expect(kind).toBe("scanner-overdue");
+    expect(lines.join(" ")).toContain("ws-1");
+    expect(lines.join(" ")).not.toContain("secret caption");
+  });
+
+  it("a post 10 minutes past its time is the scanner's normal wait: nobody is told", async () => {
+    state.jobs = [job({ status: "scheduled", scheduledFor: minutesAgo(10) })];
+    await summary();
+    await runAfter();
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("a post held for approval is never due: nobody is told", async () => {
+    state.jobs = [job({ status: "scheduled", scheduledFor: minutesAgo(90), submittedForApprovalAt: minutesAgo(120) })];
+    await summary();
+    await runAfter();
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("within the hour of a notice it reads nothing more", async () => {
+    recentlySentMock.mockReturnValue(true);
+    state.jobs = [job({ status: "scheduled", scheduledFor: minutesAgo(31) })];
+    await summary();
+    const before = state.calls.length;
+    await runAfter();
+    expect(state.calls.length).toBe(before);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("one read at most, and a failing read or notice never fails the response", async () => {
+    state.jobs = [job({ status: "scheduled", scheduledFor: minutesAgo(31) })];
+    notifyOperatorMock.mockRejectedValue(new Error("down"));
+    const { status } = await summary();
+    expect(status).toBe(200);
+    const before = state.calls.filter((call) => call === "postJob.findFirst").length;
+    await expect(runAfter()).resolves.toBeUndefined();
+    expect(state.calls.filter((call) => call === "postJob.findFirst").length).toBe(before + 1);
   });
 });

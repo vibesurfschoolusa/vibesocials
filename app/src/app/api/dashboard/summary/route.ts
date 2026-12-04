@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import type { Prisma } from "@prisma/client";
 
 import { withoutPairedStories } from "@/lib/countOnce";
@@ -11,10 +11,44 @@ import { planIncludes } from "@/lib/planFeatures";
 import type { DashboardSummary } from "@/lib/needsYou";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
+import { notifyOperator, operatorNoticeRecentlySent } from "@/server/notifications/operatorNotice";
 
 export const dynamic = "force-dynamic";
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A post still scheduled this long after its time was not claimed by the 10-minute scanner. */
+const OVERDUE_AFTER_MS = 30 * 60 * 1000;
+
+/**
+ * R82-OP: Inngest cannot report that Inngest is dead, but the dashboard can.
+ * After the response, unless the operator was told within the hour: one
+ * indexed read for this workspace's oldest post still scheduled more than 30
+ * minutes after its time (a held post is never due), and the notice when
+ * there is one. Never throws: a failure is the notice's own log line.
+ */
+async function tellOperatorIfOverdue(workspaceId: string, now: Date): Promise<void> {
+  try {
+    if (operatorNoticeRecentlySent("scanner-overdue")) return;
+    const overdue = await prisma.postJob.findFirst({
+      where: {
+        workspaceId,
+        status: "scheduled",
+        scheduledFor: { lt: new Date(now.getTime() - OVERDUE_AFTER_MS) },
+        NOT: AWAITING_APPROVAL,
+      },
+      orderBy: { scheduledFor: "asc" },
+      select: { scheduledFor: true },
+    });
+    if (!overdue?.scheduledFor) return;
+    await notifyOperator("scanner-overdue", "Scheduled posts are not being sent", [
+      `Workspace ${workspaceId} has a post still scheduled for ${overdue.scheduledFor.toISOString()}, more than 30 minutes ago.`,
+      "The scheduled-post-scanner (every 10 minutes) is not claiming due posts. Check that Inngest is running and the app is synced.",
+    ]);
+  } catch {
+    // Best-effort: the dashboard has answered already.
+  }
+}
 
 /** A draft or scheduled post a client asked to change (the review link sets the time). */
 const CLIENT_CHANGE_REQUESTED: Prisma.PostJobWhereInput = {
@@ -123,6 +157,8 @@ export async function GET(request: Request) {
         : await prisma.socialConnection.count({ where: { workspaceId } });
     nextScheduled = { scheduledFor: next.scheduledFor.toISOString(), platformCount };
   }
+
+  after(() => tellOperatorIfOverdue(workspaceId, now));
 
   const body: DashboardSummary = {
     problemsLast7Days,
