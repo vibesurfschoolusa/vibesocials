@@ -9,6 +9,7 @@ import {
   STRIPE_TIMEOUT_MS,
   StripeApiError,
 } from "./stripeApi";
+import { forgetMissingStripeIds, isResourceMissing } from "./missingStripeIds";
 import { isLiveSubscriptionStatus } from "./subscriptionSync";
 
 /**
@@ -29,7 +30,9 @@ import { isLiveSubscriptionStatus } from "./subscriptionSync";
  *
  * R92-B: Stripe's resource_missing for a stored customer or subscription (an
  * id written under the sandbox keys, read under the live ones) means there is
- * nothing to cancel: it counts as already cancelled. Any other error refuses.
+ * nothing to cancel: it counts as already cancelled, and the ids and the plan
+ * they wrote are forgotten (missingStripeIds.ts), in case the deletion is
+ * refused after. Any other error refuses.
  */
 
 export const CANCEL_FAILED_MESSAGE =
@@ -48,8 +51,6 @@ export function partialCancelMessage(cancelled: number): string {
 }
 
 export type CancelResult = { ok: true; cancelled: number } | { ok: false; status: 409 | 502; error: string };
-
-const isResourceMissing = (error: unknown) => error instanceof StripeApiError && error.code === "resource_missing";
 
 function logFailure(what: string, workspaceId: string, error: unknown) {
   logger.error(`[billing] ${what} before deletion failed`, {
@@ -87,7 +88,7 @@ export async function cancelSubscriptionsBeforeDelete(
     error: cancelled > 0 ? partialCancelMessage(cancelled) : CANCEL_FAILED_MESSAGE,
   });
 
-  const live: Array<{ workspaceId: string; subscriptionId: string }> = [];
+  const live: Array<{ workspaceId: string; customerId: string; subscriptionId: string }> = [];
   for (const workspace of workspaces) {
     if (budget() <= 0) {
       logger.error("[billing] Ran out of time reading subscriptions before deletion", { workspaceId: workspace.id });
@@ -96,13 +97,16 @@ export async function cancelSubscriptionsBeforeDelete(
     try {
       const subscriptions = await listCustomerSubscriptions(workspace.stripeCustomerId!, env, budget());
       for (const s of subscriptions) {
-        if (isLiveSubscriptionStatus(s.status)) live.push({ workspaceId: workspace.id, subscriptionId: s.id });
+        if (isLiveSubscriptionStatus(s.status)) {
+          live.push({ workspaceId: workspace.id, customerId: workspace.stripeCustomerId!, subscriptionId: s.id });
+        }
       }
     } catch (error) {
       if (isResourceMissing(error)) {
         logger.warn("[billing] Stripe has no such customer, so it has no plan to cancel; deleting anyway", {
           workspaceId: workspace.id,
         });
+        await forgetMissingStripeIds({ workspaceId: workspace.id, customerId: workspace.stripeCustomerId! });
         continue;
       }
       // Never subscribed (only a customer from an unfinished checkout): an
@@ -123,7 +127,7 @@ export async function cancelSubscriptionsBeforeDelete(
   if (refusal) return { ok: false, status: 409, error: refusal };
 
   let cancelled = 0;
-  for (const { workspaceId, subscriptionId } of live) {
+  for (const { workspaceId, customerId, subscriptionId } of live) {
     if (budget() <= 0) {
       logger.error("[billing] Ran out of time cancelling subscriptions before deletion", { workspaceId, cancelled });
       return failed(cancelled);
@@ -133,7 +137,9 @@ export async function cancelSubscriptionsBeforeDelete(
     } catch (error) {
       // Already cancelled (by the owner, or a retry of this request) counts as
       // done, and so does one Stripe does not have (R92-B).
-      if (!isResourceMissing(error)) {
+      if (isResourceMissing(error)) {
+        await forgetMissingStripeIds({ workspaceId, customerId, subscriptionId });
+      } else {
         const left = budget();
         const current = left > 0 ? await retrieveSubscription(subscriptionId, env, left).catch(() => null) : null;
         if (!current || isLiveSubscriptionStatus(current.status)) {

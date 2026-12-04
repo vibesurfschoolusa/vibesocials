@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   findMany: vi.fn(),
+  writes: [] as unknown[],
   listCustomerSubscriptions: vi.fn(),
   cancelSubscription: vi.fn(),
   retrieveSubscription: vi.fn(),
@@ -10,7 +11,18 @@ const m = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/logger", () => ({ logger: m.logger }));
-vi.mock("@/lib/db", () => ({ prisma: { workspace: { findMany: m.findMany } } }));
+vi.mock("@/lib/db", () => ({
+  prisma: {
+    workspace: {
+      findMany: m.findMany,
+      // R92-B: forgetting ids Stripe does not have.
+      updateMany: async (args: unknown) => {
+        m.writes.push(args);
+        return { count: 1 };
+      },
+    },
+  },
+}));
 vi.mock("./stripeApi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./stripeApi")>()),
   listCustomerSubscriptions: m.listCustomerSubscriptions,
@@ -48,6 +60,7 @@ const now = () => clock;
 beforeEach(() => {
   clock = 1_000_000;
   m.calls = [];
+  m.writes = [];
   m.findMany.mockReset();
   m.findMany.mockResolvedValue([row("ws_1")]);
   m.listCustomerSubscriptions.mockReset();
@@ -162,12 +175,33 @@ describe("cancelSubscriptionsBeforeDelete", () => {
       });
       expect(await run(["ws_1", "ws_2"])).toEqual({ ok: true, cancelled: 1 });
       expect(m.calls).toEqual(["cancel:sub_ws_2"]);
+      // Its stale ids and plan are forgotten, the trial date kept, in case the deletion is refused after.
+      expect(m.writes).toEqual([
+        {
+          where: { id: "ws_1", stripeCustomerId: "cus_ws_1" },
+          data: {
+            stripeCustomerId: null,
+            stripeSubscriptionId: null,
+            plan: null,
+            planStatus: null,
+            currentPeriodEnd: null,
+            planEndsAt: null,
+            planPaidAt: null,
+          },
+        },
+      ]);
     });
 
-    it("a missing subscription counts as already cancelled", async () => {
+    it("a missing subscription counts as already cancelled, and only it is forgotten (the customer stays)", async () => {
       m.cancelSubscription.mockRejectedValue(missing());
       m.retrieveSubscription.mockRejectedValue(missing());
       expect(await run(["ws_1"])).toEqual({ ok: true, cancelled: 1 });
+      expect(m.writes).toEqual([
+        {
+          where: { id: "ws_1", stripeCustomerId: "cus_ws_1", stripeSubscriptionId: "sub_ws_1" },
+          data: { stripeSubscriptionId: null, plan: null, planStatus: null, currentPeriodEnd: null, planEndsAt: null, planPaidAt: null },
+        },
+      ]);
     });
 
     it("any other error code keeps today's refusal", async () => {
@@ -177,6 +211,7 @@ describe("cancelSubscriptionsBeforeDelete", () => {
       m.cancelSubscription.mockRejectedValue(new StripeApiError("Stripe answered 404", 404));
       m.retrieveSubscription.mockRejectedValue(new StripeApiError("Stripe answered 404", 404));
       expect(await run(["ws_1"])).toEqual({ ok: false, status: 502, error: CANCEL_FAILED_MESSAGE });
+      expect(m.writes).toEqual([]);
     });
   });
 

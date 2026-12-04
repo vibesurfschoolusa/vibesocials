@@ -9,6 +9,19 @@ type Row = {
   stripeCustomerId: string | null;
   stripeSubscriptionId: string | null;
   billingUserId?: string | null;
+  planEndsAt?: Date | null;
+  planPaidAt?: Date | null;
+};
+
+/** R92-B: what forgetting a customer Stripe does not have writes: the ids and every column its subscription wrote, not the trial date. */
+const FORGET_CUSTOMER = {
+  stripeCustomerId: null,
+  stripeSubscriptionId: null,
+  plan: null,
+  planStatus: null,
+  currentPeriodEnd: null,
+  planEndsAt: null,
+  planPaidAt: null,
 };
 
 const m = vi.hoisted(() => ({
@@ -59,6 +72,9 @@ vi.mock("@/lib/db", () => ({
     },
   },
 }));
+
+import { paysForPlan, planState } from "@/lib/billing";
+import { NO_PLAN_YET_LABEL, planSectionLabel } from "@/components/planSectionView";
 
 import { StripeApiError } from "./stripeApi";
 import { CHECKOUT_MESSAGES, openPortal, startCheckout } from "./checkout";
@@ -357,7 +373,7 @@ describe("a stored customer Stripe no longer has", () => {
     expect(result).toEqual({ ok: true, url: "https://checkout.stripe.com/c/pay/cs_1" });
     expect(m.writes[0]).toEqual({
       where: { id: "ws_1", stripeCustomerId: "cus_sandbox" },
-      data: { stripeCustomerId: null, stripeSubscriptionId: null },
+      data: FORGET_CUSTOMER,
     });
     expect(m.writes[1]).toEqual({ where: { id: "ws_1", stripeCustomerId: null }, data: { stripeCustomerId: "cus_live" } });
     expect(m.writes).toHaveLength(2);
@@ -586,8 +602,63 @@ describe("openPortal", () => {
       error: CHECKOUT_MESSAGES.noCustomer,
     });
     expect(m.writes).toEqual([
-      { where: { id: "ws_1", stripeCustomerId: "cus_sandbox" }, data: { stripeCustomerId: null, stripeSubscriptionId: null } },
+      { where: { id: "ws_1", stripeCustomerId: "cus_sandbox" }, data: FORGET_CUSTOMER },
     ]);
+  });
+
+  // R92-B fix round 1: a plan the sandbox's webhook wrote, still marked active
+  // and paid, names a customer the live keys cannot see. Checkout sends the
+  // owner to Manage plan without asking Stripe; Manage plan clears it.
+  describe("a stored active sandbox plan", () => {
+    const sandboxPlan = (trialEndsAt: Date | null) =>
+      trialRow({
+        plan: "growth",
+        planStatus: "active",
+        currentPeriodEnd: new Date(NOW.getTime() + 20 * DAY),
+        planEndsAt: null,
+        planPaidAt: new Date(NOW.getTime() - 10 * DAY),
+        stripeCustomerId: "cus_sandbox",
+        stripeSubscriptionId: "sub_sandbox",
+        trialEndsAt,
+      });
+    const missing = () => new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error");
+
+    it("checkout refuses it without a Stripe call, with a sentence that sends the owner to Manage plan", async () => {
+      m.row = sandboxPlan(null);
+      expect(await startCheckout(input(), ENV)).toEqual({ ok: false, status: 409, error: "Use Manage plan to change it." });
+      expect(m.listCustomerSubscriptions).not.toHaveBeenCalled();
+      expect(m.writes).toEqual([]);
+    });
+
+    it("Manage plan clears the plan columns and keeps the trial date: no plan yet, not paying", async () => {
+      const ON = { ...ENV, BILLING_ENABLED: "true" };
+      m.row = sandboxPlan(null);
+      expect(paysForPlan(m.row, NOW)).toBe(true);
+      m.createPortalSession.mockRejectedValue(missing());
+      expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ status: 409 });
+      expect(m.row).toMatchObject({ ...FORGET_CUSTOMER, trialEndsAt: null });
+      expect(paysForPlan(m.row!, NOW)).toBe(false);
+      expect(planSectionLabel("owner", m.row!, NOW, ON)).toBe(NO_PLAN_YET_LABEL);
+
+      // With a trial date, the trial is what is left.
+      const trialEnd = new Date(NOW.getTime() + 5 * DAY);
+      m.row = sandboxPlan(trialEnd);
+      m.writes = [];
+      await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV);
+      expect(m.row).toMatchObject({ ...FORGET_CUSTOMER, trialEndsAt: trialEnd });
+      expect(paysForPlan(m.row!, NOW)).toBe(false);
+      expect(planState(m.row!, NOW)).toBe("trial");
+      expect(planSectionLabel("owner", m.row!, NOW, ON)).toMatch(/^Free trial until /);
+    });
+
+    it("any other Stripe error clears nothing", async () => {
+      m.row = sandboxPlan(null);
+      const before = { ...m.row };
+      m.createPortalSession.mockRejectedValue(new StripeApiError("Stripe answered 503", 503));
+      expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ status: 502 });
+      expect(m.writes).toEqual([]);
+      expect(m.row).toEqual(before);
+    });
   });
 
   it("any other Stripe error keeps the 502 and clears nothing", async () => {

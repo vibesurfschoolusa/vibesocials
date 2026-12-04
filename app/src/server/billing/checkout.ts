@@ -26,6 +26,7 @@ import {
   updateCustomerEmail,
   type StripeSubscription,
 } from "./stripeApi";
+import { forgetMissingStripeIds, isResourceMissing } from "./missingStripeIds";
 import { reportDuplicatePriceIds } from "./priceConfig";
 import { isLiveSubscriptionStatus } from "./subscriptionSync";
 
@@ -34,7 +35,8 @@ import { isLiveSubscriptionStatus } from "./subscriptionSync";
  * (21b). The routes check the owner, the rate limit and that payments are
  * configured; these decide and call Stripe. Neither writes a plan column:
  * only the webhook does that. The only writes are the new customer's id, the
- * payer, and (R92-B) clearing stored Stripe ids that Stripe says do not exist.
+ * payer, and (R92-B) forgetting stored Stripe ids that Stripe says do not
+ * exist, with the plan they wrote (missingStripeIds.ts).
  */
 
 export const CHECKOUT_MESSAGES = {
@@ -84,26 +86,6 @@ export async function operatorOwnsWorkspace(workspaceId: string, env: BillingEnv
     select: { user: { select: { email: true, emailVerifiedAt: true } } },
   });
   return owners.some((owner) => isOperatorUser(owner.user, env));
-}
-
-/**
- * R92-B: Stripe's own answer that the object asked for does not exist, as for
- * an id written under the sandbox keys and read under the live ones. Nothing
- * broader: an outage or any other refusal keeps the stored ids.
- */
-const isResourceMissing = (error: unknown) => error instanceof StripeApiError && error.code === "resource_missing";
-
-/**
- * R92-B: forgets the customer Stripe does not have, and its subscription with
- * it. Guarded on that customer, as the webhook's writes are, so a customer
- * another request saved meanwhile is kept.
- */
-async function forgetMissingCustomer(workspaceId: string, customer: string): Promise<void> {
-  await prisma.workspace.updateMany({
-    where: { id: workspaceId, stripeCustomerId: customer },
-    data: { stripeCustomerId: null, stripeSubscriptionId: null },
-  });
-  logger.warn("[billing] Stripe has no such customer; the workspace's stored Stripe ids were cleared", { workspaceId });
 }
 
 /**
@@ -170,7 +152,7 @@ export async function startCheckout(
       if (subscriptions === null) {
         // R92-B: Stripe has no such customer, so none of its subscriptions can
         // be live: go on as for a workspace that never had one.
-        await forgetMissingCustomer(input.workspaceId, customer);
+        await forgetMissingStripeIds({ workspaceId: input.workspaceId, customerId: customer });
         replaced = customer;
         customer = null;
       } else if (subscriptions.some((s) => isLiveSubscriptionStatus(s.status))) {
@@ -287,7 +269,8 @@ export async function startCheckout(
 /**
  * The customer portal for the workspace's Stripe customer; refused when it has
  * none, and (R92-B) when Stripe says the stored one does not exist, which is
- * then forgotten.
+ * then forgotten with its plan. A stored plan checkout refuses ("Use Manage
+ * plan") is cleared here, so checkout itself asks Stripe nothing more.
  */
 export async function openPortal(
   input: { workspaceId: string; now: Date; baseUrl: string },
@@ -311,7 +294,7 @@ export async function openPortal(
   } catch (error) {
     if (!(error instanceof StripeApiError)) throw error;
     if (isResourceMissing(error)) {
-      await forgetMissingCustomer(input.workspaceId, workspace.stripeCustomerId);
+      await forgetMissingStripeIds({ workspaceId: input.workspaceId, customerId: workspace.stripeCustomerId });
       return { ok: false, status: 409, error: CHECKOUT_MESSAGES.noCustomer };
     }
     logStripeFailure("Opening the customer portal", input.workspaceId, error);
