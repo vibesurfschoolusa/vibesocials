@@ -303,6 +303,10 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
     // the client's marks, so the client looks it over as a new post and a
     // change request ends when the post goes out (R77-L).
     ...CLIENT_MARKS_CLEARED,
+    // R78-E: an approval that keeps the slot leaves the card on the Queue, so
+    // the post's new version (one for both halves, set by hand: Prisma keeps
+    // an explicit value) goes back to it for its next Edit.
+    ...(nextStatus === "scheduled" ? { updatedAt: now } : {}),
   };
   const result = await applyToPair({
     main: { ...job, id: postJobId },
@@ -510,7 +514,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
       scheduledFor: scheduledForIso,
       // R57 client-journey L1: approveData cleared the client's approval (both
       // halves of a pair), so the Queue card drops its badge.
-      ...(approving && nextStatus === "scheduled" ? { clientApprovedAt: null } : {}),
+      ...(approving && nextStatus === "scheduled" ? { clientApprovedAt: null, updatedAt: now.toISOString() } : {}),
       authorEmail,
       ...(partial ? { message: `Approved. ${partial}` } : {}),
       // R2's answer, still read by a tab running the old Queue.

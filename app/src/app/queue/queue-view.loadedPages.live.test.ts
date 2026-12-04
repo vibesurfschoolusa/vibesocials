@@ -125,6 +125,8 @@ const fetchMock = vi.fn(async (input: unknown, init?: { method?: string }) => {
     store = store.filter((job) => job.id !== id);
     return Response.json({ ok: true });
   }
+  // R78-E: the Edit dialog's own read of the post: it has a caption of its own.
+  if (method === "GET" && /^\/api\/posts\/[^/?]+(\?|$)/.test(url)) return Response.json({ postJob: { baseCaption: "stored" }, results: [] });
   if (method === "PATCH") return (patchAnswer ?? (() => Response.json({ ok: true })))();
   return Response.json({});
 });

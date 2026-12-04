@@ -213,12 +213,31 @@ describe("Queue Edit: only what changed, pinned to the version shown", () => {
     expect(patches).toEqual([]);
   }, 10_000);
 
-  it("the dialog's own read failed: a caption change sends no platform captions", async () => {
+  // R78-E fix round 1: unread, which captions the platforms get is not known,
+  // so Save reads the post again first; still unread, nothing is sent.
+  it("the dialog's own read failed and fails again at Save: the caption change is refused, nothing sent", async () => {
     readAnswer = () => Response.json({ error: "Something went wrong." }, { status: 500 });
     await mount();
     await openEdit();
     await change(field("queue-edit-caption"), "Fixed caption");
     await save();
+    expect(patches).toEqual([]);
+    expect(line()).toBe("This post's captions are still loading, so your changes weren't saved. Try again in a moment.");
+  }, 10_000);
+
+  it("the dialog's own read failed and answers at Save: the caption goes, the platform captions stay as stored", async () => {
+    let reads = 0;
+    readAnswer = () => {
+      reads += 1;
+      return reads === 1
+        ? Response.json({ error: "Something went wrong." }, { status: 500 })
+        : Response.json({ postJob: { baseCaption: "Morning caption" }, results: [] });
+    };
+    await mount();
+    await openEdit();
+    await change(field("queue-edit-caption"), "Fixed caption");
+    await save();
+    expect(reads).toBe(2);
     expect(patches).toEqual([{ baseCaption: "Fixed caption", shownUpdatedAt: SHOWN, workspaceId: "ws-1" }]);
   }, 10_000);
 

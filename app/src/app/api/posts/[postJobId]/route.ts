@@ -292,12 +292,6 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     );
   }
 
-  // R78-E: changed since the dialog showed it. Nothing is written; the dialog
-  // asks the person to open Edit again, which reads the newer post.
-  if (shownVersion && existing.updatedAt.getTime() !== shownVersion.getTime()) {
-    return NextResponse.json({ error: POST_CHANGED_TEXT, code: POST_CHANGED_CODE }, { status: 409 });
-  }
-
   if (body.scheduledFor !== undefined) {
     if (existing.status !== "scheduled") {
       return NextResponse.json(
@@ -315,6 +309,14 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
     data.scheduledFor = validation.date;
+  }
+
+  // R78-E: changed since the dialog showed it. Nothing is written; the dialog
+  // asks the person to open Edit again, which reads the newer post. After the
+  // specific refusals above (started publishing, cancelled, now a draft), so a
+  // post a client sent back says what happened to it.
+  if (shownVersion && existing.updatedAt.getTime() !== shownVersion.getTime()) {
+    return NextResponse.json({ error: POST_CHANGED_TEXT, code: POST_CHANGED_CODE }, { status: 409 });
   }
 
   // R62 review low 2: an edit can no more leave X an empty text than POST could
@@ -425,10 +427,11 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     }
   }
 
-  // R78-E: a pinned edit stamps its own new version, so the answer can hand it
-  // back and the dialog's next save is pinned to what it just wrote. Both
-  // halves of a pair get the same one. An unpinned edit is left as it was.
-  const writtenAt = shownVersion ? { updatedAt: new Date() } : {};
+  // R78-E: every edit stamps its own new version (Prisma keeps an explicit
+  // value), so the answer hands it to the card and the next Edit there, after
+  // a calendar drag as after a save, is pinned to what was just written. Both
+  // halves of a pair get the same one.
+  const writtenAt = { updatedAt: new Date() };
 
   // Atomic write: still mutable at write time (guards the cron-claim race).
   // A member under approval is pinned to the status the effect was decided
@@ -465,7 +468,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     return NextResponse.json(lostRaceAnswer(now, "edited", { code: "NOT_EDITABLE" }), { status: 409 });
   }
   const pairAnswer = result.pair ? { otherHalf: result.pair } : {};
-  const versionAnswer = writtenAt.updatedAt ? { updatedAt: writtenAt.updatedAt.toISOString() } : {};
+  const versionAnswer = { updatedAt: writtenAt.updatedAt.toISOString() };
   // R56 client-journey-2 L1: the write withdrew the client's approval (dataFor)
   // from a post that had one, so the Queue card drops its "Client approved"
   // badge without a reload.

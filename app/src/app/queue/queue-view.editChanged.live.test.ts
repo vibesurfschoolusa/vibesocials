@@ -77,6 +77,8 @@ const fetchMock = vi.fn(async (input: unknown, init?: { method?: string }) => {
     if (!next) throw new Error("no publish answer queued");
     return next();
   }
+  // R78-E: the Edit dialog's own read of the post: it has a caption of its own.
+  if (method === "GET" && /^\/api\/posts\/[^/?]+(\?|$)/.test(url)) return Response.json({ postJob: { baseCaption: "stored" }, results: [] });
   if (url.startsWith("/api/posts")) {
     return Response.json({
       jobs: [draft("job-a", "First post")],

@@ -632,20 +632,21 @@ describe("queueEditToSend", () => {
     });
   });
 
-  it("the read has not answered: an unchanged editor sends no platform captions", () => {
+  // R78-E fix round 1: unread, the dialog cannot know which captions the
+  // platforms get (a post with no caption of its own uses the media item's),
+  // so a caption change is refused too rather than sent without them.
+  const UNREAD = "This post's captions are still loading, so your changes weren't saved. Try again in a moment.";
+
+  it("the read has not answered: only a time change goes (nothing caption-related is sent)", () => {
     expect(queueEditToSend({ ...base, hasOwnCaption: null })).toEqual({ ok: true, edits: {} });
-    expect(queueEditToSend({ ...base, hasOwnCaption: null, caption: "New main" })).toEqual({
-      ok: true,
-      edits: { baseCaption: "New main" },
-    });
+  });
+
+  it("the read has not answered and the caption changed: refused, nothing sent", () => {
+    expect(queueEditToSend({ ...base, hasOwnCaption: null, caption: "New main" })).toEqual({ ok: false, error: UNREAD });
   });
 
   it("the read has not answered and a platform caption was changed: refused, nothing sent", () => {
-    const answer = queueEditToSend({ ...base, hasOwnCaption: null, current: { ...saved, x: "Newer X" } });
-    expect(answer).toEqual({
-      ok: false,
-      error: "This post's platform captions couldn't be read, so they can't be saved. Press Cancel, then open Edit again.",
-    });
+    expect(queueEditToSend({ ...base, hasOwnCaption: null, current: { ...saved, x: "Newer X" } })).toEqual({ ok: false, error: UNREAD });
   });
 
   it("an older post with no caption of its own: any change sends the caption with what the dialog shows", () => {

@@ -254,7 +254,7 @@ describe("POST /api/posts/[postJobId]/publish", () => {
     expect(body).toHaveProperty("clientApprovedAt", null);
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: "draft" },
-      data: { status: "scheduled", scheduledFor: new Date(FUTURE), ...CLEAR_CLIENT_CHANGE },
+      data: { status: "scheduled", scheduledFor: new Date(FUTURE), ...CLEAR_CLIENT_CHANGE, updatedAt: expect.any(Date) },
     });
     // Scheduling sends no event now — the cron dispatches when due.
     expect(inngestSendMock).not.toHaveBeenCalled();
@@ -785,6 +785,7 @@ describe("POST /api/posts/[postJobId]/publish — approval enforcement (2026-11-
       status: "draft",
       approvalState: "pending",
       scheduledFor: null,
+      updatedAt: expect.any(String),
     });
     // One conditional write, pinned to the version that was read.
     expect(updateManyMock).toHaveBeenCalledTimes(1);
@@ -796,6 +797,7 @@ describe("POST /api/posts/[postJobId]/publish — approval enforcement (2026-11-
         approvedAt: null,
         approvedByUserId: null,
         scheduledFor: null,
+        updatedAt: expect.any(Date),
       },
     });
     // Nothing is dispatched.
@@ -883,6 +885,7 @@ describe("POST /api/posts/[postJobId]/publish — approval enforcement (2026-11-
       status: "draft",
       approvalState: "pending",
       scheduledFor: new Date(FUTURE).toISOString(),
+      updatedAt: expect.any(String),
     });
     expect(updateManyMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1106,6 +1109,7 @@ describe("POST /api/posts/[postJobId]/publish — held posts (ruling R10)", () =
         scheduledFor: new Date(FUTURE).toISOString(),
         // R57 client-journey L1: scheduling it cleared the client's approval.
         clientApprovedAt: null,
+        updatedAt: expect.any(String),
       });
       expect(updateManyMock).toHaveBeenCalledTimes(1);
       expect(updateManyMock).toHaveBeenCalledWith({
@@ -1113,6 +1117,7 @@ describe("POST /api/posts/[postJobId]/publish — held posts (ruling R10)", () =
         data: {
           status: "scheduled",
           scheduledFor: new Date(FUTURE),
+          updatedAt: expect.any(Date),
           ...CLEAR_CLIENT_CHANGE,
           submittedForApprovalAt: null,
           approvedAt: null,
@@ -1166,7 +1171,7 @@ describe("POST /api/posts/[postJobId]/publish — held posts (ruling R10)", () =
     expect(res.status).toBe(200);
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: "draft", updatedAt: UPDATED },
-      data: { status: "scheduled", scheduledFor: new Date(FUTURE), ...CLEAR_CLIENT_CHANGE },
+      data: { status: "scheduled", scheduledFor: new Date(FUTURE), ...CLEAR_CLIENT_CHANGE, updatedAt: expect.any(Date) },
     });
   });
 
@@ -1408,6 +1413,30 @@ describe("POST /api/posts/[postJobId]/publish - a Feed and Story card", () => {
       ok: true,
       event: { postJobId: id, userId: "user-1", workspaceId: "ws-1", mediaItemId: "m1", baseCaption: "c", perPlatformOverrides: null },
     }));
+  });
+
+  // R78-E fix round 1: a write that leaves the card on the Queue answers the
+  // post's new version, the same on both halves, so the next Edit is pinned to it.
+  it("scheduling a draft pair: both halves get one new version, and the answer carries it", async () => {
+    findFirstMock.mockResolvedValueOnce(jobRow({ storyOfPostJobId: null })).mockResolvedValueOnce(storyRow());
+    const res = await POST(req({ scheduledFor: FUTURE, includePair: true }), ctx("job-1"));
+    const calls = updateManyMock.mock.calls as [{ data: { updatedAt?: Date } }][];
+    const stamp = calls[0]![0].data.updatedAt;
+    expect(stamp).toBeInstanceOf(Date);
+    expect(calls[1]![0].data.updatedAt).toEqual(stamp);
+    expect((await res.json()).updatedAt).toBe(stamp!.toISOString());
+  });
+
+  it("a member's submission of a pair: the same", async () => {
+    getWorkspaceContextMock.mockResolvedValue(memberInApprovalWorkspace());
+    findFirstMock.mockResolvedValueOnce(jobRow({ storyOfPostJobId: null })).mockResolvedValueOnce(storyRow());
+    const res = await POST(req({ includePair: true }), ctx("job-1"));
+    expect(res.status).toBe(202);
+    const calls = updateManyMock.mock.calls as [{ data: { updatedAt?: Date } }][];
+    const stamp = calls[0]![0].data.updatedAt;
+    expect(stamp).toBeInstanceOf(Date);
+    expect(calls[1]![0].data.updatedAt).toEqual(stamp);
+    expect((await res.json()).updatedAt).toBe(stamp!.toISOString());
   });
 
   it("publish now claims both halves once each, in one transaction, and sends both events in one send", async () => {
@@ -1743,13 +1772,13 @@ describe("POST /api/posts/[postJobId]/publish - a Feed and Story card", () => {
       [
         {
           where: { id: "job-1", workspaceId: "ws-1", status: "draft", updatedAt: UPDATED },
-          data: { status: "scheduled", scheduledFor: new Date(FUTURE), ...CLEAR_CLIENT_CHANGE },
+          data: { status: "scheduled", scheduledFor: new Date(FUTURE), ...CLEAR_CLIENT_CHANGE, updatedAt: expect.any(Date) },
         },
       ],
       [
         {
           where: { id: "story-1", workspaceId: "ws-1", status: "draft", updatedAt: STORY_UPDATED },
-          data: { status: "scheduled", scheduledFor: new Date(FUTURE), ...CLEAR_CLIENT_CHANGE },
+          data: { status: "scheduled", scheduledFor: new Date(FUTURE), ...CLEAR_CLIENT_CHANGE, updatedAt: expect.any(Date) },
         },
       ],
     ]);

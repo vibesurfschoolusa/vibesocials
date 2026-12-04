@@ -334,7 +334,7 @@ describe("PATCH /api/posts/[postJobId]", () => {
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } },
       // The text and the time changed, so a client's approval of the old ones is withdrawn.
-      data: { baseCaption: "updated", scheduledFor: new Date(FUTURE), clientApprovedAt: null },
+      data: { baseCaption: "updated", scheduledFor: new Date(FUTURE), clientApprovedAt: null, updatedAt: expect.any(Date) },
     });
   });
 
@@ -463,7 +463,7 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
     const res = await PATCH(req({ baseCaption: "Unreviewed text" }), ctx("job-1"));
 
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true, status: "draft", approvalState: "pending" });
+    await expect(res.json()).resolves.toEqual({ ok: true, status: "draft", approvalState: "pending", updatedAt: expect.any(String) });
     expect(updateManyMock).toHaveBeenCalledTimes(1);
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: "scheduled" },
@@ -474,6 +474,7 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
         approvedAt: null,
         approvedByUserId: null,
         clientApprovedAt: null,
+        updatedAt: expect.any(Date),
       },
     });
   });
@@ -598,10 +599,10 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
     const res = await PATCH(req({ baseCaption: "Fixed typo" }), ctx("job-1"));
 
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true, status: "draft", approvalState: "pending" });
+    await expect(res.json()).resolves.toEqual({ ok: true, status: "draft", approvalState: "pending", updatedAt: expect.any(String) });
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: "draft" },
-      data: { baseCaption: "Fixed typo", submittedForApprovalAt: expect.any(Date), clientApprovedAt: null },
+      data: { baseCaption: "Fixed typo", submittedForApprovalAt: expect.any(Date), clientApprovedAt: null, updatedAt: expect.any(Date) },
     });
     expect(notifyOwnersMock).not.toHaveBeenCalled();
   });
@@ -612,9 +613,9 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
     const res = await PATCH(req({ baseCaption: "Draft text" }), ctx("job-1"));
 
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ ok: true });
+    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
     expect(updateManyMock).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { baseCaption: "Draft text", clientApprovedAt: null } }),
+      expect.objectContaining({ data: { baseCaption: "Draft text", clientApprovedAt: null, updatedAt: expect.any(Date) } }),
     );
     expect(notifyOwnersMock).not.toHaveBeenCalled();
   });
@@ -639,10 +640,10 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
 
     const res = await PATCH(req({ baseCaption: "Owner tweak" }), ctx("job-1"));
 
-    await expect(res.json()).resolves.toEqual({ ok: true });
+    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } },
-      data: { baseCaption: "Owner tweak", clientApprovedAt: null },
+      data: { baseCaption: "Owner tweak", clientApprovedAt: null, updatedAt: expect.any(Date) },
     });
     expect(notifyOwnersMock).not.toHaveBeenCalled();
   });
@@ -655,9 +656,9 @@ describe("PATCH /api/posts/[postJobId] — approval enforcement (2026-11-01 audi
 
     const res = await PATCH(req({ baseCaption: "x" }), ctx("job-1"));
 
-    await expect(res.json()).resolves.toEqual({ ok: true });
+    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
     expect(updateManyMock).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { baseCaption: "x", clientApprovedAt: null } }),
+      expect.objectContaining({ data: { baseCaption: "x", clientApprovedAt: null, updatedAt: expect.any(Date) } }),
     );
   });
 });
@@ -776,7 +777,7 @@ describe("PATCH /api/posts/[postJobId] — caption length cap and override keys 
     expect(res.status).toBe(200);
     expect(updateManyMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { baseCaption: AT_CAP, perPlatformOverrides: { x: AT_CAP }, clientApprovedAt: null },
+        data: { baseCaption: AT_CAP, perPlatformOverrides: { x: AT_CAP }, clientApprovedAt: null, updatedAt: expect.any(Date) },
       }),
     );
   });
@@ -791,7 +792,7 @@ describe("PATCH /api/posts/[postJobId] — caption length cap and override keys 
 
     expect(res.status).toBe(200);
     expect(updateManyMock).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { perPlatformOverrides: { x: "hi" }, clientApprovedAt: null } }),
+      expect.objectContaining({ data: { perPlatformOverrides: { x: "hi" }, clientApprovedAt: null, updatedAt: expect.any(Date) } }),
     );
   });
 
@@ -802,7 +803,7 @@ describe("PATCH /api/posts/[postJobId] — caption length cap and override keys 
 
     expect(res.status).toBe(200);
     expect(updateManyMock).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { perPlatformOverrides: Prisma.DbNull } }),
+      expect.objectContaining({ data: { perPlatformOverrides: Prisma.DbNull, updatedAt: expect.any(Date) } }),
     );
   });
 });
@@ -900,7 +901,7 @@ describe("PATCH /api/posts/[postJobId] — the client's approval (client review 
     findFirstMock.mockResolvedValue(approvedScheduled());
     expect((await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"))).status).toBe(200);
     expect(updateManyMock).toHaveBeenCalledTimes(1);
-    expect(written()).toEqual({ baseCaption: "Sunset session", clientApprovedAt: null });
+    expect(written()).toEqual({ baseCaption: "Sunset session", clientApprovedAt: null, updatedAt: expect.any(Date) });
   });
 
   // R56 client-journey-2 L1: the answer says so, so the Queue card drops its badge.
@@ -910,12 +911,14 @@ describe("PATCH /api/posts/[postJobId] — the client's approval (client review 
     findFirstMock.mockResolvedValue(approvedScheduled({ clientApprovedAt: APPROVED_AT }));
     await expect((await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"))).json()).resolves.toEqual({
       ok: true,
+      updatedAt: expect.any(String),
       clientApprovedAt: null,
     });
     findFirstMock.mockResolvedValue(approvedScheduled({ clientApprovedAt: APPROVED_AT }));
     const later = new Date(AT.getTime() + 60 * 60 * 1000).toISOString();
     await expect((await PATCH(req({ scheduledFor: later }), ctx("job-1"))).json()).resolves.toEqual({
       ok: true,
+      updatedAt: expect.any(String),
       clientApprovedAt: null,
     });
   });
@@ -926,12 +929,12 @@ describe("PATCH /api/posts/[postJobId] — the client's approval (client review 
       req({ baseCaption: "Dawn patrol", scheduledFor: FUTURE, perPlatformOverrides: { instagram: "IG text" } }),
       ctx("job-1"),
     );
-    await expect(res.json()).resolves.toEqual({ ok: true });
+    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
   });
 
   it("answers as before for a post with no client approval", async () => {
     findFirstMock.mockResolvedValue(approvedScheduled({ clientApprovedAt: null }));
-    await expect((await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"))).json()).resolves.toEqual({ ok: true });
+    await expect((await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"))).json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
   });
 
   it("withdraws it when a platform's own caption changes, is added or is removed", async () => {
@@ -947,7 +950,7 @@ describe("PATCH /api/posts/[postJobId] — the client's approval (client review 
     findFirstMock.mockResolvedValue(approvedScheduled());
     const later = new Date(AT.getTime() + 60 * 60 * 1000).toISOString();
     await PATCH(req({ scheduledFor: later }), ctx("job-1"));
-    expect(written()).toEqual({ scheduledFor: new Date(later), clientApprovedAt: null });
+    expect(written()).toEqual({ scheduledFor: new Date(later), clientApprovedAt: null, updatedAt: expect.any(Date) });
   });
 
   it("leaves it alone when the edit changes none of those (the Queue re-saving the same text and time)", async () => {
@@ -1024,6 +1027,7 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual({
       ok: true,
+      updatedAt: expect.any(String),
       otherHalf: { id: "story-1", kind: "story", changed: true, note: "Its Story was changed too." },
     });
     expect(transactionMock).toHaveBeenCalledTimes(1);
@@ -1031,13 +1035,13 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
       [
         {
           where: { id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } },
-          data: { baseCaption: "Sunset session", scheduledFor: MOVED, clientApprovedAt: null },
+          data: { baseCaption: "Sunset session", scheduledFor: MOVED, clientApprovedAt: null, updatedAt: expect.any(Date) },
         },
       ],
       [
         {
           where: { id: "story-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } },
-          data: { baseCaption: "Sunset session", scheduledFor: MOVED, clientApprovedAt: null },
+          data: { baseCaption: "Sunset session", scheduledFor: MOVED, clientApprovedAt: null, updatedAt: expect.any(Date) },
         },
       ],
     ]);
@@ -1096,6 +1100,7 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
 
     await expect(res.json()).resolves.toEqual({
       ok: true,
+      updatedAt: expect.any(String),
       status: "draft",
       approvalState: "pending",
       otherHalf: { id: "story-1", kind: "story", changed: true, note: "Its Story was changed too." },
@@ -1126,7 +1131,7 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
       expect.objectContaining({ baseCaption: "Sunset session", perPlatformOverrides: { linkedin: "Feed LinkedIn" } }),
     );
     expect(updateManyMock.mock.calls[1][0].where.id).toBe("story-1");
-    expect(updateManyMock.mock.calls[1][0].data).toEqual({ baseCaption: "Sunset session", clientApprovedAt: null });
+    expect(updateManyMock.mock.calls[1][0].data).toEqual({ baseCaption: "Sunset session", clientApprovedAt: null, updatedAt: expect.any(Date) });
   });
 
   it("an edit sent from the Story (an old tab) never puts the Story's captions on the feed post", async () => {
@@ -1149,7 +1154,7 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
 
     const res = await PATCH(req({ perPlatformOverrides: { linkedin: "Feed LinkedIn" }, includePair: true }), ctx("job-1"));
 
-    await expect(res.json()).resolves.toEqual({ ok: true });
+    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
     expect(updateManyMock).toHaveBeenCalledTimes(1);
     expect(updateManyMock.mock.calls[0][0].where.id).toBe("job-1");
   });
@@ -1185,7 +1190,7 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
 
     const res = await PATCH(req({ baseCaption: "Sunset session" }), ctx("job-1"));
 
-    await expect(res.json()).resolves.toEqual({ ok: true });
+    await expect(res.json()).resolves.toEqual({ ok: true, updatedAt: expect.any(String) });
     expect(findFirstMock).toHaveBeenCalledTimes(1);
     expect(updateManyMock).toHaveBeenCalledTimes(1);
     expect(transactionMock).not.toHaveBeenCalled();
@@ -1579,5 +1584,35 @@ describe("PATCH /api/posts/[postJobId] - pinned to the version the dialog showed
     expect(calls[0]![0].where).toEqual({ id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] }, updatedAt: SHOWN });
     expect(calls[1]![0].where).toEqual({ id: "story-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } });
     expect(calls[1]![0].data.updatedAt).toEqual(calls[0]![0].data.updatedAt);
+  });
+});
+
+// R78-E fix round 1: every edit hands back the post's new version (a calendar
+// drag sends none, and the Edit after it must still be accepted), and a
+// specific refusal comes before the generic "changed" one.
+describe("PATCH /api/posts/[postJobId] - the version in every answer, and the order of refusals", () => {
+  it("an edit without a version (the calendar drag) stamps and answers one too", async () => {
+    findFirstMock.mockResolvedValue({ status: "scheduled", scheduledFor: new Date(FUTURE), updatedAt: new Date("2026-12-01T08:00:00Z") });
+    const res = await PATCH(req({ scheduledFor: new Date(Date.now() + 7_200_000).toISOString() }), ctx("job-1"));
+    const written = (updateManyMock.mock.calls[0]![0] as { where: Record<string, unknown>; data: { updatedAt: Date } });
+    expect(written.where).not.toHaveProperty("updatedAt");
+    expect(await res.json()).toEqual({ ok: true, updatedAt: written.data.updatedAt.toISOString() });
+  });
+
+  it("a post a client sent back to a draft says so, not \"changed in the meantime\"", async () => {
+    findFirstMock.mockResolvedValue({ status: "draft", scheduledFor: null, updatedAt: new Date("2026-12-01T09:30:00Z") });
+    const res = await PATCH(
+      req({ scheduledFor: new Date(Date.now() + 7_200_000).toISOString(), shownUpdatedAt: "2026-12-01T08:00:00.000Z" }),
+      ctx("job-1"),
+    );
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("NOT_SCHEDULED");
+  });
+
+  it("a post that started publishing says so, not \"changed in the meantime\"", async () => {
+    findFirstMock.mockResolvedValue({ status: "in_progress", scheduledFor: null, updatedAt: new Date("2026-12-01T09:30:00Z") });
+    const res = await PATCH(req({ baseCaption: "x", shownUpdatedAt: "2026-12-01T08:00:00.000Z" }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("NOT_EDITABLE");
   });
 });

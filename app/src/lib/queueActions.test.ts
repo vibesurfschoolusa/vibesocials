@@ -942,3 +942,36 @@ describe("seriesCancelToast: cancelled or deleted by someone else", () => {
     );
   });
 });
+
+// R78-E fix round 1: every write the Queue makes hands the card the post's new
+// version, so the next Edit is pinned to it instead of answering "changed".
+describe("the outcomes carry the post's new version", () => {
+  const V = "2026-12-04T10:00:00.000Z";
+
+  it("an edit or a drag", () => {
+    expect(editOutcome({ ok: true, updatedAt: V }).patch).toEqual({ updatedAt: V });
+    expect(editOutcome({ ok: true, status: "draft", approvalState: "pending", updatedAt: V }).patch).toMatchObject({ updatedAt: V });
+  });
+
+  it("scheduling a draft, and a member's submission", () => {
+    expect(publishOutcome({ ok: true, status: "scheduled", scheduledFor: V, updatedAt: V })).toMatchObject({ patch: { updatedAt: V } });
+    expect(publishOutcome({ ok: true, status: "draft", approvalState: "pending", scheduledFor: null, updatedAt: V })).toMatchObject({
+      patch: { updatedAt: V },
+    });
+  });
+
+  it("an approval that keeps the slot", () => {
+    expect(decisionOutcome("approve", { ok: true, status: "scheduled", scheduledFor: V, updatedAt: V })).toMatchObject({
+      patch: { updatedAt: V },
+    });
+  });
+
+  it("an answer without one leaves the card's version alone", () => {
+    expect(editOutcome({ ok: true }).patch).toEqual({});
+    expect(publishOutcome({ ok: true, status: "scheduled", scheduledFor: V })).toEqual({
+      kind: "update",
+      patch: { status: "scheduled", scheduledFor: V },
+      message: "Post scheduled.",
+    });
+  });
+});

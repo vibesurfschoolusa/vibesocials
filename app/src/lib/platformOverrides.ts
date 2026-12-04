@@ -250,9 +250,12 @@ export function queueOverridesToSend(input: {
 /** What the Queue's Edit dialog sends besides the time. */
 export type QueueEdits = { baseCaption?: string; perPlatformOverrides?: PlatformOverrides | null };
 
-/** R78-E: a platform caption edited while the dialog does not know how the post stores them. */
+/**
+ * R78-E: a caption change while the dialog's own read of the post has not
+ * answered: which captions the platforms get is not known yet.
+ */
 export const QUEUE_OVERRIDES_UNREAD_TEXT =
-  "This post's platform captions couldn't be read, so they can't be saved. Press Cancel, then open Edit again.";
+  "This post's captions are still loading, so your changes weren't saved. Try again in a moment.";
 
 /**
  * R78-E: what the Queue's Edit dialog sends: only what the person changed in
@@ -260,9 +263,9 @@ export const QUEUE_OVERRIDES_UNREAD_TEXT =
  * never writes an older caption back beside the one change that was meant.
  *
  * `hasOwnCaption` is the dialog's own read of the post: null while it has not
- * answered (or failed). Then the platform captions are never sent, since the
- * shown ones may be the media item's; a change to one is refused rather than
- * dropped unsaid. A post with no caption of its own (false) publishes the
+ * answered (or failed). Then any caption change is refused: a post with no
+ * caption of its own publishes the media item's platform captions, and a
+ * caption sent alone would silently drop them; a time change still goes. A post with no caption of its own (false) publishes the
  * media item's captions: any change gives it its own, so the caption and the
  * shown platform captions go together (queueOverridesToSend).
  */
@@ -279,8 +282,8 @@ export function queueEditToSend(input: {
   const captionEdited = (savedCaption ?? "").trim() !== caption.trim();
   const overridesEdited = !platformOverridesEqual(current, saved);
   if (hasOwnCaption === null) {
-    if (overridesEdited) return { ok: false, error: QUEUE_OVERRIDES_UNREAD_TEXT };
-    return { ok: true, edits: captionEdited ? { baseCaption: caption } : {} };
+    if (captionEdited || overridesEdited) return { ok: false, error: QUEUE_OVERRIDES_UNREAD_TEXT };
+    return { ok: true, edits: {} };
   }
   if (!hasOwnCaption) {
     if (!captionEdited && !overridesEdited) return { ok: true, edits: {} };

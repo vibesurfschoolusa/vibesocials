@@ -236,6 +236,9 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
 
     // One time for the post; a pair's Story keeps the same one.
     const scheduledFor = submissionScheduledFor(job, requested);
+    // R78-E: the card stays on the Queue, so the post's new version (one for
+    // both halves, set by hand: Prisma keeps an explicit value) goes back to it.
+    const writtenAt = new Date();
 
     // One conditional write pinned to the version just read (status AND
     // updatedAt): a cron claim, a concurrent submit or an edit in between
@@ -247,7 +250,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
         (
           await db.postJob.updateMany({
             where: { id: row.id, workspaceId, status: row.status, updatedAt: row.updatedAt },
-            data: { ...holdForApprovalData(new Date()), scheduledFor },
+            data: { ...holdForApprovalData(new Date()), scheduledFor, updatedAt: writtenAt },
           })
         ).count === 1,
       blocker: approvalBlocker,
@@ -283,6 +286,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
         status: "draft",
         approvalState: "pending",
         scheduledFor: scheduledFor ? scheduledFor.toISOString() : null,
+        updatedAt: writtenAt.toISOString(),
         ...(result.pair ? { otherHalf: result.pair } : {}),
       },
       { status: 202 },
@@ -315,6 +319,8 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
       return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: 429 });
     }
 
+    // R78-E: the scheduled card stays on the Queue: its new version goes back to it.
+    const writtenAt = new Date();
     // Pinned to the version read (status AND updatedAt): what this writes
     // depends on that version's approval columns, so a member submitting the
     // draft in between must make it miss (409) — not leave it scheduled
@@ -336,6 +342,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
               scheduledFor: validation.date,
               ...CLIENT_MARKS_CLEARED,
               ...releaseApprovalHoldData(row),
+              updatedAt: writtenAt,
             },
           })
         ).count === 1,
@@ -355,6 +362,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
         // R57 client-journey L1: the write cleared the client's approval (both
         // halves of a pair), so the Queue card drops its badge.
         clientApprovedAt: null,
+        updatedAt: writtenAt.toISOString(),
         ...(result.pair ? { otherHalf: result.pair } : {}),
       },
       { status: 200 },

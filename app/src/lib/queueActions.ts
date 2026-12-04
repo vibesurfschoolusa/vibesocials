@@ -173,7 +173,7 @@ export function approveHint(
 /* ----- response handling: what a successful server answer does to the card ----- */
 
 export type JobPatch = Partial<
-  Pick<PostJobDTO, "status" | "approvalState" | "scheduledFor" | "caption" | "clientApprovedAt">
+  Pick<PostJobDTO, "status" | "approvalState" | "scheduledFor" | "caption" | "clientApprovedAt" | "updatedAt">
 >;
 
 export type QueueOutcome =
@@ -207,6 +207,15 @@ function clientApprovalWithdrawn(r: Record<string, unknown>): JobPatch {
 }
 
 /**
+ * R78-E: the post's new version, from a write that leaves its card on the
+ * Queue, so the card's next Edit is pinned to it (PATCH `shownUpdatedAt`) and
+ * the approval to it (`reviewedUpdatedAt`). An answer without one: unchanged.
+ */
+function newVersion(r: Record<string, unknown>): JobPatch {
+  return typeof r.updatedAt === "string" ? { updatedAt: r.updatedAt } : {};
+}
+
+/**
  * `POST /api/posts/{id}/publish` 2xx. A member's submission (202, pending)
  * keeps the card in the list as a pending draft; scheduling a draft (200)
  * turns it into a scheduled card; publishing now (202, in_progress) removes it.
@@ -216,7 +225,7 @@ export function publishOutcome(data: unknown): QueueOutcome {
   if (r.approvalState === "pending") {
     return {
       kind: "update",
-      patch: { status: "draft", approvalState: "pending", scheduledFor: isoOrNull(r.scheduledFor) },
+      patch: { status: "draft", approvalState: "pending", scheduledFor: isoOrNull(r.scheduledFor), ...newVersion(r) },
       message: "Sent for approval",
     };
   }
@@ -224,7 +233,7 @@ export function publishOutcome(data: unknown): QueueOutcome {
     const scheduledFor = isoOrNull(r.scheduledFor);
     return {
       kind: "update",
-      patch: { status: "scheduled", ...(scheduledFor ? { scheduledFor } : {}), ...clientApprovalWithdrawn(r) },
+      patch: { status: "scheduled", ...(scheduledFor ? { scheduledFor } : {}), ...clientApprovalWithdrawn(r), ...newVersion(r) },
       message: "Post scheduled.",
     };
   }
@@ -260,6 +269,7 @@ export function decisionOutcome(decision: "approve" | "reject", data: unknown): 
         approvalState: "approved",
         ...(scheduledFor ? { scheduledFor } : {}),
         ...clientApprovalWithdrawn(r),
+        ...newVersion(r),
       },
       message: "Approved — it will publish at its scheduled time.",
     };
@@ -275,7 +285,7 @@ export function decisionOutcome(decision: "approve" | "reject", data: unknown): 
  */
 export function editOutcome(data: unknown): { patch: JobPatch; message: string } {
   const r = asRecord(data);
-  const withdrawn: JobPatch = r.clientApprovedAt === null ? { clientApprovedAt: null } : {};
+  const withdrawn: JobPatch = { ...clientApprovalWithdrawn(r), ...newVersion(r) };
   if (r.approvalState === "pending") {
     return {
       patch: { status: "draft", approvalState: "pending", ...withdrawn },

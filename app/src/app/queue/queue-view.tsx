@@ -60,7 +60,7 @@ import { cn } from "@/lib/cn";
 import { cardName, wasScheduledDraft } from "@/lib/queueLabelName";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
-import { queueEditToSend, type PlatformOverrides } from "@/lib/platformOverrides";
+import { platformOverridesEqual, queueEditToSend, type PlatformOverrides } from "@/lib/platformOverrides";
 import {
   PLATFORM_CAPTIONS_HEADING,
   PLATFORM_ORDER,
@@ -74,6 +74,7 @@ import { queueEditorPlatforms, storyChoiceSuffix, storyListing } from "@/lib/sto
 import { appendJobsPage } from "@/lib/postsPagination";
 import {
   applyJobPatch,
+  captionChanged,
   approveHint,
   browserOnline,
   decisionButtonState,
@@ -138,7 +139,7 @@ export const REVIEW_LINK_MAYBE_OFF_MESSAGE = answerLostText(
 );
 
 /** A card patch from the edit dialog, which may also carry the saved per-platform captions. */
-type EditPatch = JobPatch & Partial<Pick<PostJobDTO, "platformCaptions" | "updatedAt">>;
+type EditPatch = JobPatch & Partial<Pick<PostJobDTO, "platformCaptions">>;
 
 function formatTimestamp(iso: string): string {
   const date = new Date(iso);
@@ -634,31 +635,34 @@ function QueueEditDialog({
   // Whether the post has a caption of its own. The list's `caption` and
   // `platformCaptions` fall back to the media item's for an older post that
   // has none (resolvePostCaptionSource); only the single-post read says which.
-  // R78-E: null while that read has not answered (or failed): then the shown
-  // platform captions are never sent, since they may not be the post's own.
+  // R78-E: null while that read has not answered (or failed): then no caption
+  // change is sent (queueEditToSend), since which captions the platforms get
+  // is not known; Save reads it again first.
   const [hasOwnCaption, setHasOwnCaption] = useState<boolean | null>(null);
   // R78-E: the version this dialog shows (the list's), sent with each save so
   // the write is pinned to it; a save moves it to the version it wrote.
   const [shownUpdatedAt, setShownUpdatedAt] = useState(job.updatedAt);
+  /** The single-post read: whether the post has a caption of its own, or null (no answer). */
+  const readOwnCaption = useCallback(async (): Promise<boolean | null> => {
+    try {
+      const response = await fetch(withWorkspaceId(`/api/posts/${encodeURIComponent(job.id)}`, workspaceId));
+      const data = (await response.json().catch(() => null)) as { postJob?: { baseCaption?: unknown } } | null;
+      return response.ok && data?.postJob && typeof data.postJob === "object"
+        ? typeof data.postJob.baseCaption === "string"
+        : null;
+    } catch {
+      return null;
+    }
+  }, [job.id, workspaceId]);
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const response = await fetch(withWorkspaceId(`/api/posts/${encodeURIComponent(job.id)}`, workspaceId));
-        const data = (await response.json().catch(() => null)) as
-          | { postJob?: { baseCaption?: unknown } }
-          | null;
-        if (!cancelled && response.ok && data?.postJob && typeof data.postJob === "object") {
-          setHasOwnCaption(typeof data.postJob.baseCaption === "string");
-        }
-      } catch {
-        // Stays unknown: no platform captions are sent.
-      }
-    })();
+    void readOwnCaption().then((own) => {
+      if (!cancelled && own !== null) setHasOwnCaption(own);
+    });
     return () => {
       cancelled = true;
     };
-  }, [job.id, workspaceId]);
+  }, [readOwnCaption]);
   // 2026-11-01 scale audit (jobs, event size): over the 10,000-character cap, which
   // PATCH /api/posts/[id] rejects - blocks Save (lib/captionLimits.ts).
   const captionOver = captionCounter(caption).over;
@@ -710,13 +714,19 @@ function QueueEditDialog({
     const scheduledIso = timeCheck.iso;
 
     // R78-E: only what was changed here goes (lib/platformOverrides.ts queueEditToSend).
+    // A caption change before the post's own read answered waits for it: read again now.
+    let ownCaption = hasOwnCaption;
+    if (ownCaption === null && (captionChanged(savedCaption, trimmed) || !platformOverridesEqual(platformOverrides, savedOverrides))) {
+      ownCaption = await readOwnCaption();
+      if (ownCaption !== null) setHasOwnCaption(ownCaption);
+    }
     const toSend = queueEditToSend({
       caption: trimmed,
       savedCaption,
       current: platformOverrides,
       saved: savedOverrides,
       platforms: editorPlatforms.sent,
-      hasOwnCaption,
+      hasOwnCaption: ownCaption,
     });
     if (!toSend.ok) {
       setRefused(toSend.error);
@@ -775,8 +785,8 @@ function QueueEditDialog({
           return;
         }
         const data = await response.json().catch(() => null);
+        // R78-E: editOutcome carries the post's new version to the card.
         const outcome = editOutcome(data);
-        const written = (data as { updatedAt?: unknown } | null)?.updatedAt;
         toast.success(withPairNote(outcome.message, data));
         onSaved(
           {
@@ -784,7 +794,6 @@ function QueueEditDialog({
             ...(scheduledIso ? { scheduledFor: scheduledIso } : {}),
             ...overridesPatch,
             ...outcome.patch,
-            ...(typeof written === "string" ? { updatedAt: written } : {}),
           },
           data,
         );
