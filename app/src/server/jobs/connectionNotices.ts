@@ -5,6 +5,7 @@ import { platformLabel } from "@/lib/platforms";
 import { clientLinkPanelStatus } from "@/server/clientLinkPanelStatus";
 import { isRetryableEmailError, sendEmailOutcome, type SendEmailOutcome } from "@/server/notifications/email";
 import { sendOncePer } from "@/server/notifications/onceADay";
+import { flagPinterestApiEnvMismatches } from "@/server/platforms/connectionHealth";
 import { buildExpiryWarningEmail, buildReconnectEmail } from "@/server/notifications/reconnectEmail";
 import { expiryNoticeDue, expiryNoticeWhere } from "./connectionHealthSweep";
 
@@ -235,6 +236,10 @@ async function warnOwnersOfExpiry(connection: {
 /**
  * The daily sweep's notices (one step, connectionHealthSweep in
  * inngest-functions.ts), in order:
+ *  0. (R73) every Pinterest connection made in the other API mode (test mode
+ *     switched on or off) is flagged, without a Pinterest call, so step 3
+ *     emails its owners in this same run; a failure here is logged and the
+ *     notices go on;
  *  1. a sign-in that cannot be renewed and ends within EXPIRY_WARNING_LEAD_MS:
  *     its owners are warned once ("LinkedIn needs reconnecting by <date>");
  *  2. one that has ended: the connection is flagged, only while it is the row
@@ -257,6 +262,17 @@ export async function sendConnectionNotices(
   const now = new Date(nowIso);
   let warned = 0;
   let lapsed = 0;
+
+  try {
+    const pinterestModeFlagged = await flagPinterestApiEnvMismatches(now);
+    if (pinterestModeFlagged > 0) {
+      logger.info("[ConnectionNotices] Flagged Pinterest connections made in the other API mode", { pinterestModeFlagged });
+    }
+  } catch (error) {
+    logger.error("[ConnectionNotices] Couldn't check Pinterest connections for the API mode; tomorrow's sweep tries again", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 
   const candidates = await prisma.socialConnection.findMany({
     where: expiryNoticeWhere(now),
