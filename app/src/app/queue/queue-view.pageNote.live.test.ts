@@ -107,7 +107,7 @@ async function mount() {
   await settle();
 }
 
-const FIRST_PAGE_NOTE = "Showing the 50 most recently created. Load more to see all planned posts.";
+const NOTE = "Showing the most recently created posts. Load more to see all planned posts.";
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -137,8 +137,8 @@ describe("Queue: more pages exist", () => {
     store = [scheduled(1), scheduled(2)];
     await mount();
     expect(loadMore()).toHaveLength(1);
-    expect(text()).toContain(FIRST_PAGE_NOTE);
-    expect(noteBesideLoadMore(FIRST_PAGE_NOTE)).toBe(true);
+    expect(text()).toContain(NOTE);
+    expect(noteBesideLoadMore(NOTE)).toBe(true);
   }, 10_000);
 
   it("calendar: says the same beside Load more", async () => {
@@ -147,16 +147,16 @@ describe("Queue: more pages exist", () => {
     await click(buttons((n) => n.textContent === "Calendar")[0], "Calendar toggle");
     expect(buttons((n) => n.attributes?.["aria-label"] === "Previous month")).toHaveLength(1);
     expect(loadMore()).toHaveLength(1);
-    expect(noteBesideLoadMore(FIRST_PAGE_NOTE)).toBe(true);
+    expect(noteBesideLoadMore(NOTE)).toBe(true);
   }, 10_000);
 
-  it("after Load more with still more to come: counts the pages shown", async () => {
+  it("after Load more with still more to come: the same sentence, with no count", async () => {
     store = [scheduled(1), scheduled(2), scheduled(3)];
     await mount();
     await click(loadMore()[0], "Load more");
     expect(text()).toContain("Post 2");
-    expect(text()).toContain("Showing the 100 most recently created. Load more to see all planned posts.");
-    expect(text()).not.toContain(FIRST_PAGE_NOTE);
+    expect(noteBesideLoadMore(NOTE)).toBe(true);
+    expect(text()).not.toMatch(/Showing the \d/);
   }, 10_000);
 
   it("the last page: no note and no Load more", async () => {
