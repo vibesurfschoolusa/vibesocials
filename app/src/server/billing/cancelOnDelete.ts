@@ -26,6 +26,10 @@ import { isLiveSubscriptionStatus } from "./subscriptionSync";
  * return: if anything fails after a cancel, nothing is deleted and the
  * sentence says how many plans were cancelled; a retry skips those, because
  * Stripe no longer lists them as live.
+ *
+ * R92-B: Stripe's resource_missing for a stored customer or subscription (an
+ * id written under the sandbox keys, read under the live ones) means there is
+ * nothing to cancel: it counts as already cancelled. Any other error refuses.
  */
 
 export const CANCEL_FAILED_MESSAGE =
@@ -44,6 +48,8 @@ export function partialCancelMessage(cancelled: number): string {
 }
 
 export type CancelResult = { ok: true; cancelled: number } | { ok: false; status: 409 | 502; error: string };
+
+const isResourceMissing = (error: unknown) => error instanceof StripeApiError && error.code === "resource_missing";
 
 function logFailure(what: string, workspaceId: string, error: unknown) {
   logger.error(`[billing] ${what} before deletion failed`, {
@@ -93,6 +99,12 @@ export async function cancelSubscriptionsBeforeDelete(
         if (isLiveSubscriptionStatus(s.status)) live.push({ workspaceId: workspace.id, subscriptionId: s.id });
       }
     } catch (error) {
+      if (isResourceMissing(error)) {
+        logger.warn("[billing] Stripe has no such customer, so it has no plan to cancel; deleting anyway", {
+          workspaceId: workspace.id,
+        });
+        continue;
+      }
       // Never subscribed (only a customer from an unfinished checkout): an
       // outage must not stop the deletion (fix round 1).
       if (!workspace.stripeSubscriptionId && !workspace.plan) {
@@ -119,12 +131,15 @@ export async function cancelSubscriptionsBeforeDelete(
     try {
       await cancelSubscription(subscriptionId, env, budget());
     } catch (error) {
-      // Already cancelled (by the owner, or a retry of this request) counts as done.
-      const left = budget();
-      const current = left > 0 ? await retrieveSubscription(subscriptionId, env, left).catch(() => null) : null;
-      if (!current || isLiveSubscriptionStatus(current.status)) {
-        logFailure("Cancelling a subscription", workspaceId, error);
-        return failed(cancelled);
+      // Already cancelled (by the owner, or a retry of this request) counts as
+      // done, and so does one Stripe does not have (R92-B).
+      if (!isResourceMissing(error)) {
+        const left = budget();
+        const current = left > 0 ? await retrieveSubscription(subscriptionId, env, left).catch(() => null) : null;
+        if (!current || isLiveSubscriptionStatus(current.status)) {
+          logFailure("Cancelling a subscription", workspaceId, error);
+          return failed(cancelled);
+        }
       }
     }
     cancelled++;

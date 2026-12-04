@@ -23,6 +23,7 @@ const m = vi.hoisted(() => ({
   expireCheckoutSession: vi.fn(),
   updateCustomerEmail: vi.fn(),
   order: [] as string[],
+  owners: [] as Array<{ user: { email: string; emailVerifiedAt: Date | null } }>,
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -39,6 +40,8 @@ vi.mock("./stripeApi", async (importOriginal) => ({
 }));
 vi.mock("@/lib/db", () => ({
   prisma: {
+    // R92-B: who owns the workspace, for the operator's exemption.
+    workspaceMember: { findMany: async () => m.owners.map((owner) => ({ ...owner })) },
     workspace: {
       findUnique: async () => (m.row ? { ...m.row } : null),
       updateMany: async ({ where, data }: { where: { stripeCustomerId: null }; data: Partial<Row> }) => {
@@ -94,6 +97,7 @@ function trialRow(overrides: Partial<Row> = {}): Row {
 
 beforeEach(() => {
   m.row = trialRow();
+  m.owners = [{ user: { email: "owner@example.com", emailVerifiedAt: NOW } }];
   m.writes = [];
   m.payerWrites = [];
   m.createCustomer.mockReset();
@@ -266,6 +270,26 @@ describe("startCheckout", () => {
     expect(m.createCustomer).not.toHaveBeenCalled();
   });
 
+  // R92-B: the operator's own workspaces made while billing was off carry no flag.
+  it("refuses a workspace an operator owns, flag or not, with the same sentence and before any Stripe call", async () => {
+    const OPS = { ...ENV, ADMIN_EMAILS: "ops@example.com" };
+    m.owners = [
+      { user: { email: "client@example.com", emailVerifiedAt: NOW } },
+      { user: { email: "ops@example.com", emailVerifiedAt: NOW } },
+    ];
+    for (const row of [trialRow({ trialEndsAt: null }), trialRow(), trialRow({ plan: "starter", planStatus: "canceled" })]) {
+      m.row = row;
+      expect(await startCheckout(input(), OPS)).toEqual({ ok: false, status: 409, error: "This workspace is billed by invoice." });
+    }
+    expect(m.createCustomer).not.toHaveBeenCalled();
+    expect(m.listCustomerSubscriptions).not.toHaveBeenCalled();
+    expect(m.createCheckoutSession).not.toHaveBeenCalled();
+    // An unconfirmed address on the list is not the operator (lib/operator.ts).
+    m.owners = [{ user: { email: "ops@example.com", emailVerifiedAt: null } }];
+    m.row = trialRow();
+    expect((await startCheckout(input(), OPS)).ok).toBe(true);
+  });
+
   it("lets a workspace exempt only by having no plan and no trial buy a plan, without a trial", async () => {
     m.row = trialRow({ trialEndsAt: null });
     const result = await startCheckout(input(), ENV);
@@ -308,6 +332,60 @@ describe("startCheckout", () => {
   it("a missing workspace answers 404", async () => {
     m.row = null;
     expect(await startCheckout(input(), ENV)).toMatchObject({ ok: false, status: 404 });
+  });
+});
+
+/**
+ * R92-B: ids written under the sandbox keys name nothing under the live ones.
+ * Stripe's resource_missing for the stored customer makes it a new customer;
+ * every other error keeps the 502.
+ */
+describe("a stored customer Stripe no longer has", () => {
+  const missing = () => new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error");
+
+  beforeEach(() => {
+    m.row = trialRow({ stripeCustomerId: "cus_sandbox", stripeSubscriptionId: "sub_sandbox", planStatus: "canceled", plan: "starter" });
+    m.createCustomer.mockResolvedValue({ id: "cus_live" });
+  });
+
+  it("clears both stored ids, guarded on the missing customer, then checks out as a new customer", async () => {
+    m.listCustomerSubscriptions.mockImplementation(async (customer: string) => {
+      if (customer === "cus_sandbox") throw missing();
+      return [];
+    });
+    const result = await startCheckout(input(), ENV);
+    expect(result).toEqual({ ok: true, url: "https://checkout.stripe.com/c/pay/cs_1" });
+    expect(m.writes[0]).toEqual({
+      where: { id: "ws_1", stripeCustomerId: "cus_sandbox" },
+      data: { stripeCustomerId: null, stripeSubscriptionId: null },
+    });
+    expect(m.writes[1]).toEqual({ where: { id: "ws_1", stripeCustomerId: null }, data: { stripeCustomerId: "cus_live" } });
+    expect(m.writes).toHaveLength(2);
+    // A key of its own, so a customer deleted at Stripe within a day is not replayed.
+    expect(m.createCustomer.mock.calls[0][1]).toBe("vs-customer-ws_1-replaces-cus_sandbox");
+    expect(m.createCheckoutSession.mock.calls[0][0].customer).toBe("cus_live");
+    expect(m.updateCustomerEmail).not.toHaveBeenCalled();
+  });
+
+  it("any other Stripe error reading the customer keeps the 502 and writes nothing", async () => {
+    for (const error of [
+      new StripeApiError("Stripe answered 500", 500),
+      new StripeApiError("Stripe answered 400 (parameter_invalid_empty)", 400, "parameter_invalid_empty"),
+      new StripeApiError("Stripe answered 404", 404),
+    ]) {
+      m.listCustomerSubscriptions.mockRejectedValueOnce(error);
+      expect(await startCheckout(input(), ENV)).toEqual({ ok: false, status: 502, error: CHECKOUT_MESSAGES.stripeDown });
+    }
+    expect(m.writes).toEqual([]);
+    expect(m.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it("resource_missing from a later call (the price, a session) is not the customer: 502, nothing cleared", async () => {
+    m.listCustomerSubscriptions.mockResolvedValue([]);
+    m.createCheckoutSession.mockRejectedValue(missing());
+    expect(await startCheckout(input(), ENV)).toEqual({ ok: false, status: 502, error: CHECKOUT_MESSAGES.stripeDown });
+    expect(m.writes).toEqual([]);
+    expect(m.row?.stripeCustomerId).toBe("cus_sandbox");
   });
 });
 
@@ -494,6 +572,29 @@ describe("openPortal", () => {
     m.row = trialRow({ stripeCustomerId: "cus_1" });
     m.createPortalSession.mockRejectedValue(new StripeApiError("Stripe could not be reached (TypeError)", 0));
     expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ ok: false, status: 502 });
+  });
+
+  // R92-B: a customer stored under the sandbox keys, read under the live ones.
+  it("when Stripe has no such customer, clears the stored ids and answers as for a workspace with no customer", async () => {
+    m.row = trialRow({ stripeCustomerId: "cus_sandbox", stripeSubscriptionId: "sub_sandbox" });
+    m.createPortalSession.mockRejectedValue(
+      new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error"),
+    );
+    expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toEqual({
+      ok: false,
+      status: 409,
+      error: CHECKOUT_MESSAGES.noCustomer,
+    });
+    expect(m.writes).toEqual([
+      { where: { id: "ws_1", stripeCustomerId: "cus_sandbox" }, data: { stripeCustomerId: null, stripeSubscriptionId: null } },
+    ]);
+  });
+
+  it("any other Stripe error keeps the 502 and clears nothing", async () => {
+    m.row = trialRow({ stripeCustomerId: "cus_1" });
+    m.createPortalSession.mockRejectedValue(new StripeApiError("Stripe answered 400 (parameter_invalid_empty)", 400, "parameter_invalid_empty"));
+    expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ ok: false, status: 502 });
+    expect(m.writes).toEqual([]);
   });
 });
 

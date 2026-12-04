@@ -1,11 +1,11 @@
 import type { PrismaClient } from "@prisma/client";
 
 import { billingEnabled, trialDays, type BillingEnv } from "@/lib/billing";
-import { isOperatorUser } from "@/lib/operator";
+import { isOperatorUser, parseAdminEmails } from "@/lib/operator";
 
 /**
  * What a new workspace is created with (21a, fix round 1). The only writer of
- * a trial: billing off writes nothing, so such a workspace has no trial and
+ * a trial: billing off writes no trial, so such a workspace has none and
  * stays exempt (planState), whenever billing is switched on.
  *
  * One person gets one trial window. The first workspace they create with
@@ -13,6 +13,9 @@ import { isOperatorUser } from "@/lib/operator";
  * registration or "new workspace", ends its trial at trialStartedAt + trial
  * days, even when that is already past. Deleting a workspace does not reset it.
  * A workspace an operator creates is exempt: the operator bills it by hand.
+ * R92-B: flagged with billing off too, so it is not offered the plans once
+ * billing is switched on. With billing off and no operator listed, nothing
+ * is read.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -27,7 +30,8 @@ export async function newWorkspaceBillingData(
   now: Date,
   env: BillingEnv = process.env,
 ): Promise<{ billingExempt?: boolean; trialEndsAt?: Date }> {
-  if (!billingEnabled(env)) return {};
+  const billing = billingEnabled(env);
+  if (!billing && parseAdminEmails(env.ADMIN_EMAILS).size === 0) return {};
 
   const user = await tx.user.findUnique({
     where: { id: userId },
@@ -35,6 +39,7 @@ export async function newWorkspaceBillingData(
   });
   if (!user) throw new Error(`newWorkspaceBillingData: no such user "${userId}"`);
   if (isOperatorUser(user, env)) return { billingExempt: true };
+  if (!billing) return {};
 
   let startedAt = user.trialStartedAt;
   if (!startedAt) {

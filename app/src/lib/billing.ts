@@ -86,6 +86,18 @@ export function planState(workspace: BillingFields, now: Date): PlanState {
 }
 
 /**
+ * R92-B: whether a workspace is billed by hand, never through checkout: its
+ * flag, or an operator among its owners (lib/operator.ts isOperatorUser). The
+ * operator's workspaces made while billing was off carry no flag, so the flag
+ * alone would offer them the plans once billing is switched on. The Plan
+ * section and checkout ask this; the pools' rule (usageLog.ts
+ * serviceCapApplies) leaves out the same workspaces.
+ */
+export function exemptFromBilling(workspace: BillingFields, operatorOwned: boolean): boolean {
+  return Boolean(workspace.billingExempt) || operatorOwned;
+}
+
+/**
  * R9-security M1 and R10-security M1: whether Stripe has been paid for this
  * workspace's plan, the one rule for what the free limits leave out (the
  * ceiling, the pools and the per-person number). True only for a plan in use

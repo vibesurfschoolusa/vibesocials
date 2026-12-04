@@ -150,6 +150,36 @@ describe("cancelSubscriptionsBeforeDelete", () => {
     expect(await run(["ws_1"])).toEqual({ ok: true, cancelled: 1 });
   });
 
+  // R92-B: ids stored under the sandbox keys name nothing under the live ones.
+  describe("when Stripe answers that the customer or subscription does not exist (resource_missing)", () => {
+    const missing = () => new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error");
+
+    it("a missing customer has nothing live to cancel: the deletion goes ahead", async () => {
+      m.findMany.mockResolvedValue([row("ws_1"), row("ws_2")]);
+      m.listCustomerSubscriptions.mockImplementation(async (customer: string) => {
+        if (customer === "cus_ws_1") throw missing();
+        return [{ id: "sub_ws_2", status: "active" }];
+      });
+      expect(await run(["ws_1", "ws_2"])).toEqual({ ok: true, cancelled: 1 });
+      expect(m.calls).toEqual(["cancel:sub_ws_2"]);
+    });
+
+    it("a missing subscription counts as already cancelled", async () => {
+      m.cancelSubscription.mockRejectedValue(missing());
+      m.retrieveSubscription.mockRejectedValue(missing());
+      expect(await run(["ws_1"])).toEqual({ ok: true, cancelled: 1 });
+    });
+
+    it("any other error code keeps today's refusal", async () => {
+      m.listCustomerSubscriptions.mockRejectedValue(new StripeApiError("Stripe answered 400 (parameter_invalid_empty)", 400, "parameter_invalid_empty"));
+      expect(await run(["ws_1"])).toEqual({ ok: false, status: 502, error: CANCEL_FAILED_MESSAGE });
+      m.listCustomerSubscriptions.mockResolvedValue([{ id: "sub_ws_1", status: "active" }]);
+      m.cancelSubscription.mockRejectedValue(new StripeApiError("Stripe answered 404", 404));
+      m.retrieveSubscription.mockRejectedValue(new StripeApiError("Stripe answered 404", 404));
+      expect(await run(["ws_1"])).toEqual({ ok: false, status: 502, error: CANCEL_FAILED_MESSAGE });
+    });
+  });
+
   it("runs the precheck only when something must be cancelled, and before cancelling", async () => {
     const precheck = vi.fn(async () => {
       m.calls.push("precheck");

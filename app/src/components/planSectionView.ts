@@ -1,5 +1,6 @@
 import {
   billingEnabled,
+  exemptFromBilling,
   offeredPlans,
   PAST_DUE_GRACE_DAYS,
   paymentsConfigured,
@@ -32,13 +33,22 @@ export const NO_PLAN_YET_LABEL = "This workspace has no plan yet. The free limit
 export const NO_PLAN_CANCEL_LATER_LINE = "If you cancel the plan later, this workspace stops posting until it has a plan again.";
 
 
-/** Unflagged and never on a trial or a plan: made while billing was off, and free to buy one. */
-function withoutPlanOrTrial(workspace: BillingFields, now: Date): boolean {
-  return !workspace.billingExempt && planState(workspace, now) === "exempt";
+/**
+ * R92-B: the workspace as the Plan section reads it. operatorOwned: an
+ * operator is among its owners, so it is billed by hand (exemptFromBilling).
+ */
+export type PlanSectionWorkspace = BillingFields & { operatorOwned?: boolean };
+
+const billedByHand = (workspace: PlanSectionWorkspace) =>
+  exemptFromBilling(workspace, workspace.operatorOwned ?? false);
+
+/** Not billed by hand and never on a trial or a plan: made while billing was off, and free to buy one. */
+function withoutPlanOrTrial(workspace: PlanSectionWorkspace, now: Date): boolean {
+  return !billedByHand(workspace) && planState(workspace, now) === "exempt";
 }
 
 /** An owner's workspace with no plan and no trial (made while billing was off): {@link NO_PLAN_CANCEL_LATER_LINE}. */
-export function planNoPlanYet(role: "owner" | "member", workspace: BillingFields, now: Date): boolean {
+export function planNoPlanYet(role: "owner" | "member", workspace: PlanSectionWorkspace, now: Date): boolean {
   return role === "owner" && withoutPlanOrTrial(workspace, now);
 }
 
@@ -78,7 +88,7 @@ export function planPersonalPostNote(
 export function planSectionLabel(
   role: "owner" | "member",
   // 21b fix round 1: planEndsAt, when a plan set to cancel stops.
-  workspace: BillingFields & { planEndsAt?: Date | string | null },
+  workspace: PlanSectionWorkspace & { planEndsAt?: Date | string | null },
   now: Date,
   env: BillingEnv = process.env,
   // R13-new-customer L1: the viewer's User.timeZone; the dates are labelled UTC without one.
@@ -86,9 +96,10 @@ export function planSectionLabel(
 ): string | null {
   if (role !== "owner" || !billingEnabled(env)) return null;
 
-  const state = planState(workspace, now);
   // Not "billed by invoice": a customer's own workspace can be exempt only because it predates billing.
-  if (state === "exempt" && workspace.billingExempt) return "No plan is needed for this workspace.";
+  // R92-B: flagged, or an operator's (billed by hand), whatever its plan columns say.
+  if (billedByHand(workspace)) return "No plan is needed for this workspace.";
+  const state = planState(workspace, now);
   // R7-new-customer M1: made while billing was off. The free limits hold it
   // (usageLog.ts), so it is offered the plans (planSectionActions).
   if (state === "exempt") return NO_PLAN_YET_LABEL;
@@ -123,21 +134,23 @@ export const PLAN_RETURN_NOTICE = "Thanks. Your plan appears here within a minut
 /**
  * 21b: the Plan section's buttons, for owners. One per plan that has a price,
  * in a trial, ended or never on either (made while billing was off; not one
- * flagged exempt), only with payments configured. The customer portal
- * whenever the Stripe key is set and the workspace has a plan or a Stripe
+ * billed by hand: flagged, or an operator's), only with payments configured.
+ * The customer portal whenever the Stripe key is set and the workspace has a plan or a Stripe
  * customer, whatever its state and whether billing is on (fix round 1), so an
  * owner can always reach their card, invoices and cancel. Null: no buttons.
  */
 export function planSectionActions(
   role: "owner" | "member",
-  workspace: BillingFields & { stripeCustomerId?: string | null },
+  workspace: PlanSectionWorkspace & { stripeCustomerId?: string | null },
   now: Date,
   env: BillingEnv = process.env,
 ): { choose: PlanKey[]; manage: boolean } | null {
   if (role !== "owner" || !stripeReachable(env)) return null;
   const state = planState(workspace, now);
   // R7-new-customer M1: and one made while billing was off, as checkout allows.
-  const choosable = state === "trial" || state === "ended" || withoutPlanOrTrial(workspace, now);
+  // R92-B: never one billed by hand, which checkout refuses.
+  const choosable =
+    !billedByHand(workspace) && (state === "trial" || state === "ended" || withoutPlanOrTrial(workspace, now));
   const choose = paymentsConfigured(env) && choosable ? offeredPlans(env) : [];
   const manage = Boolean(workspace.plan || workspace.stripeCustomerId);
   if (choose.length === 0 && !manage) return null;
