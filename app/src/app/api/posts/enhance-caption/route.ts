@@ -30,6 +30,12 @@ import { getWorkspaceContext } from "@/lib/workspace";
 import { accessBlockResponse } from "@/lib/workspaceStatus";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { signedOutResponse } from "@/lib/signedOutResponse";
+import {
+  AI_UNAVAILABLE_MESSAGES,
+  aiProviderNotice,
+  aiProviderRefusedUs,
+  notifyOperator,
+} from "@/server/notifications/operatorNotice";
 
 export const dynamic = "force-dynamic";
 
@@ -221,6 +227,11 @@ Create an enhanced version that's perfect for social media.${varietyBlock}`;
     if (!llmResponse.ok) {
       const errorData = await llmResponse.json().catch(() => ({}));
       console.error(`[Enhance Caption] ${llm.providerLabel} API error:`, errorData);
+      // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears.
+      if (aiProviderRefusedUs(llmResponse.status, errorData)) {
+        await notifyOperator("ai-provider", ...aiProviderNotice("/api/posts/enhance-caption", llm.providerLabel, llmResponse.status));
+        return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGES.caption }, { status: 503 });
+      }
       return NextResponse.json({ error: failedMessage }, { status: 500 });
     }
 

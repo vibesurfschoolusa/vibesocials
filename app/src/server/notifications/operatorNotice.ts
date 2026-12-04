@@ -127,3 +127,39 @@ export async function notifyOperator(
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+
+/**
+ * R82-OP, the AI routes: a provider answer that only the operator can fix, our
+ * key (401), our credits (402) or our quota (a 429 whose error says
+ * insufficient_quota or quota). Any other 429 is the provider's own rate
+ * limit, which passes. `body` is the provider's parsed error answer.
+ */
+export function aiProviderRefusedUs(status: number, body: unknown): boolean {
+  if (status === 401 || status === 402) return true;
+  if (status !== 429) return false;
+  const error = (body as { error?: unknown } | null)?.error;
+  const fields =
+    typeof error === "object" && error !== null
+      ? [(error as Record<string, unknown>).code, (error as Record<string, unknown>).type, (error as Record<string, unknown>).message]
+      : [error];
+  return fields.some((field) => typeof field === "string" && /insufficient_quota|quota|credits/i.test(field));
+}
+
+/** What the person reads then, by what they asked the AI for. */
+export const AI_UNAVAILABLE_MESSAGES = {
+  caption: "AI captions aren't available right now. This is on our side. Write the caption yourself for now.",
+  description: "AI descriptions aren't available right now. This is on our side. Write the description yourself for now.",
+  reply: "AI replies aren't available right now. This is on our side. Write the reply yourself for now.",
+} as const;
+
+/** The operator's notice for such an answer, as notifyOperator's subject and lines: the route, the provider and the status only. */
+export function aiProviderNotice(route: string, provider: string, status: number): [string, string[]] {
+  return [
+    `The AI provider refused Vibe Socials (${status})`,
+    [
+      `Route: ${route}`,
+      `Provider: ${provider}, status ${status}`,
+      "Check the API key and the credits or quota at the provider. Customers read that AI is unavailable and write their own text meanwhile.",
+    ],
+  ];
+}

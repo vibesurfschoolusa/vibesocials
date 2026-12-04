@@ -11,6 +11,12 @@ const { getWorkspaceContextMock, checkRateLimitMock, postJobFindManyMock, member
   memberFindManyMock: vi.fn(),
 }));
 
+// R82-OP: a provider refusal that is ours tells the operator (operatorNotice.test.ts covers the send).
+const notifyOperatorMock = vi.hoisted(() => vi.fn());
+vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
+  notifyOperator: notifyOperatorMock,
+}));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 // P2: the caption mode reads the workspace's recent captions.
@@ -905,7 +911,7 @@ describe("POST /api/posts/auto-caption - failures a person reads", () => {
   const CAPTION_FAILED = "The AI could not write a caption. Try again, or write one yourself.";
   const DESCRIBE_FAILED = "The AI could not describe this photo. Try again or write it yourself.";
   const providerError = () =>
-    new Response(JSON.stringify({ error: { message: "Incorrect API key provided: xai-k***" } }), { status: 401 });
+    new Response(JSON.stringify({ error: { message: "Incorrect API key provided: xai-k***" } }), { status: 500 });
 
   function logged(): string {
     return JSON.stringify(vi.mocked(console.error).mock.calls, (_key, value) =>
@@ -1138,5 +1144,60 @@ describe("POST /api/posts/auto-caption - maxLength (R67)", () => {
     const response = await post({ ...validBody, maxLength: 500 });
 
     await expect(response.json()).resolves.toEqual({ caption: "Fresh bread, warm smiles." });
+  });
+});
+
+// R82-OP: when the AI provider refuses our key or our credits, the failure is
+// ours: the person reads that, and the operator is told. An ordinary transient
+// failure keeps today's sentence.
+describe("POST /api/posts/auto-caption - the provider refuses us", () => {
+  const OURS = "AI captions aren't available right now. This is on our side. Write the caption yourself for now.";
+  const TODAY = "The AI could not write a caption. Try again, or write one yourself.";
+  const refused = (status: number, error: Record<string, unknown> = { message: "Incorrect API key provided: xai-k***" }) =>
+    new Response(JSON.stringify({ error }), { status });
+
+  beforeEach(() => {
+    notifyOperatorMock.mockReset();
+    notifyOperatorMock.mockResolvedValue(true);
+  });
+
+  it.each([
+    ["401, our key", 401, { message: "Incorrect API key provided" }],
+    ["402, our credits", 402, { message: "Insufficient credits" }],
+    ["429 for the quota", 429, { message: "You exceeded your current quota", type: "insufficient_quota", code: "insufficient_quota" }],
+  ])("%s: the new sentence and a notice to the operator", async (_name, status, error) => {
+    fetchMock.mockResolvedValue(refused(status as number, error as Record<string, unknown>));
+
+    const response = await post(validBody);
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: OURS });
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, , lines] = notifyOperatorMock.mock.calls[0] as [string, string, string[]];
+    expect(kind).toBe("ai-provider");
+    expect(lines.join(" ")).toContain(String(status));
+    expect(lines.join(" ")).not.toContain("Fresh bread");
+  });
+
+  it("a 429 rate limit that is not the quota: today's sentence, no notice", async () => {
+    fetchMock.mockResolvedValue(refused(429, { message: "Rate limit reached for requests", type: "requests" }));
+    await expect((await post(validBody)).json()).resolves.toEqual({ error: TODAY });
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("a timeout: today's timeout sentence, no notice", async () => {
+    fetchMock.mockRejectedValue(new DOMException("The operation timed out.", "TimeoutError"));
+    const response = await post(validBody);
+    expect((await response.json()).error).not.toBe(OURS);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("describing a photo: the description's own words", async () => {
+    fetchMock.mockResolvedValue(refused(401));
+    const response = await post({ ...validBody, purpose: "altText" });
+    await expect(response.json()).resolves.toEqual({
+      error: "AI descriptions aren't available right now. This is on our side. Write the description yourself for now.",
+    });
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
   });
 });
