@@ -91,9 +91,9 @@ describe("PlatformCaptionEditor: the count line", () => {
     const markup = html("youtube", text, null);
     expect(countLine(markup, "youtube")).toBe(red("youtube", "5,001 / 5,000"));
     expect(markup).toContain(
-      `<p id="t-youtube-count-hint" class="text-xs text-muted-foreground">${counter.hint}</p>`,
+      `<p id="t-youtube-count-hint" class="text-xs text-muted-foreground">${counter.hint?.replace(/'/g, "&#x27;")}</p>`,
     );
-    expect(counter.hint).toBe("YouTube counts accented letters, curly quotes and emoji as 2 or more.");
+    expect(counter.hint).toBe("To stay inside YouTube's limit, Vibe Socials counts accented letters, curly quotes and emoji as 2 or more.");
     expect(markup).toContain('aria-describedby="t-youtube-count t-youtube-count-hint"');
   });
 

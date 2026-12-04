@@ -1,12 +1,21 @@
 import type { Platform } from "@prisma/client";
 
 import { buildCaptionWithFooter, type CaptionFooterUser } from "@/lib/captionFooter";
+import { hashtagsIn } from "@/lib/hashtags";
+import { instagramFeedCaption, instagramTagsPreviewNote } from "@/lib/instagramCaption";
+import { GOOGLE_PHONE_NOTE, looksLikePhoneNumber } from "@/lib/phoneNumber";
+import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
 import { fitPinterestDescription, pinterestCountHint, pinterestDescriptionLength } from "@/lib/pinterestApi";
 import { type CaptionUnit, PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
 import { truncateGraphemesAtWord, truncateKeepingLinksAtWord, truncateUtf16AtWord } from "@/lib/truncate";
 import { removeXMentions } from "@/lib/xMentions";
 import { truncateXWeighted, xWeightedLength } from "@/lib/xWeightedLength";
-import { fitYouTubeDescription, youtubeCountHint, youtubeDescriptionLength } from "@/lib/youtubeDescription";
+import {
+  fitYouTubeDescription,
+  youtubeCountHint,
+  youtubeDescriptionLength,
+  youtubeVideoTitle,
+} from "@/lib/youtubeDescription";
 
 // A local grapheme counter, intentionally NOT added to lib/truncate.ts: Phase
 // 7's only sanctioned non-UI change is the platformLimits.ts map + the
@@ -98,6 +107,12 @@ export interface PlatformPreviewResult {
    * footer is dropped.
    */
   countIncludesFooter?: boolean;
+  /**
+   * Instagram only (R88-P item 7): what fitting the hashtags and mentions to
+   * Instagram's limits changed in `rendered` ("Hashtags after the 30th are
+   * left out."), absent when it changed nothing.
+   */
+  tagNote?: string;
   /** True when `rendered` is shorter than the full (pre-truncation) text. */
   truncated: boolean;
   /**
@@ -139,17 +154,25 @@ export function unitCountText(preview: PlatformPreviewResult): string | null {
  * component should render `result.rendered` verbatim rather than
  * re-implementing any of this.
  */
-export function buildPlatformPreview(input: PlatformPreviewInput): PlatformPreviewResult {
+/**
+ * The caption the publish run hands this platform's client: the override when
+ * it is set, else the base caption, with the footer (and, with nothing typed,
+ * the footer alone). Before any cut.
+ */
+function fullCaptionFor(input: PlatformPreviewInput): string {
   const effectiveCaption = input.override ? input.override : input.caption;
   // The platform is passed, as the publish function does, so the footer carries
   // this platform's tracking tags when the workspace has them on.
-  let fullCaption = buildCaptionWithFooter(effectiveCaption, input.user ?? {}, input.platform);
+  const fullCaption = buildCaptionWithFooter(effectiveCaption, input.user ?? {}, input.platform);
   // With nothing typed the footer would follow an empty first line and a blank
   // line. POST /api/posts refuses an empty caption, so no such text is ever
   // sent: the preview shows the footer alone (go-live check 2026-11-11).
-  if (!effectiveCaption.trim()) {
-    fullCaption = fullCaption.replace(/^\n\n/, "");
-  }
+  return effectiveCaption.trim() ? fullCaption : fullCaption.replace(/^\n\n/, "");
+}
+
+export function buildPlatformPreview(input: PlatformPreviewInput): PlatformPreviewResult {
+  const effectiveCaption = input.override ? input.override : input.caption;
+  let fullCaption = fullCaptionFor(input);
 
   // TikTok gets no substitute title for an empty caption (computeTikTokCaption):
   // the preview stays empty, as for every other platform.
@@ -197,6 +220,15 @@ export function buildPlatformPreview(input: PlatformPreviewInput): PlatformPrevi
     // R64 Google Business Profile, computeGbpPostSummary).
     else rendered = truncateGraphemesAtWord(fullCaption, charLimit, { ellipsis });
   }
+  const cut = rendered;
+  // R88-P item 7: Instagram's feed caption as instagramClient.ts sends it, cut
+  // and then fitted to 30 hashtags and 20 mentions, with what that changed.
+  let tagNote: string | null = null;
+  if (input.platform === "instagram") {
+    const fitted = instagramFeedCaption(fullCaption);
+    rendered = fitted.caption;
+    tagNote = instagramTagsPreviewNote(fitted);
+  }
   const countHint =
     input.platform === "pinterest"
       ? pinterestCountHint(fullCaption)
@@ -220,7 +252,81 @@ export function buildPlatformPreview(input: PlatformPreviewInput): PlatformPrevi
     limit: charLimit,
     ...(countHint ? { countHint } : {}),
     ...pinterest,
-    truncated: rendered !== fullCaption,
+    ...(tagNote ? { tagNote } : {}),
+    truncated: cut !== fullCaption,
     willTruncate: charLimit !== null && charCount > charLimit,
   };
+}
+
+/** "X", "X and LinkedIn", "Instagram, X and LinkedIn": platform names in the app's order. */
+function namesOf(platforms: readonly Platform[]): string {
+  const names = PLATFORM_ORDER.filter((platform) => platforms.includes(platform)).map(platformLabel);
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * R88-P item 6: the platforms whose caption will be shortened, in the app's
+ * order, by the rule behind the preview's "Will be shortened"
+ * ({@link buildPlatformPreview} willTruncate). A Story only publishes no
+ * caption, so it is never named. Add many, the Queue's editor and the
+ * client's review page read this, as Create's preview does.
+ */
+export function shortenedPlatforms(input: {
+  platforms: readonly Platform[];
+  caption: string;
+  overrides?: Partial<Record<Platform, string>> | null;
+  user?: CaptionFooterUser | null;
+  storyOnly?: readonly Platform[];
+}): Platform[] {
+  return PLATFORM_ORDER.filter(
+    (platform) =>
+      input.platforms.includes(platform) &&
+      !(input.storyOnly ?? []).includes(platform) &&
+      buildPlatformPreview({
+        platform,
+        caption: input.caption,
+        override: input.overrides?.[platform] ?? null,
+        user: input.user,
+      }).willTruncate,
+  );
+}
+
+/** "Will be shortened for X and Google Business Profile.", or null when none is. */
+export function shortenedLine(platforms: readonly Platform[]): string | null {
+  return platforms.length > 0 ? `Will be shortened for ${namesOf(platforms)}.` : null;
+}
+
+/** The client's review page: "X and Google Business Profile get a shortened version.", or null. */
+export function reviewShortenedLine(platforms: readonly Platform[]): string | null {
+  if (platforms.length === 0) return null;
+  return `${namesOf(platforms)} ${platforms.length === 1 ? "gets" : "get"} a shortened version.`;
+}
+
+/**
+ * R88-P item 8: Create's line with the title YouTube will get, from the
+ * function youtubeClient.ts posts it with: the base caption, else the full
+ * caption. Null with nothing to make a title from.
+ */
+export function youtubeTitleLine(input: Omit<PlatformPreviewInput, "platform"> & { platform?: "youtube" }): string | null {
+  const title = youtubeVideoTitle(input.caption, fullCaptionFor({ ...input, platform: "youtube" }));
+  return title ? `YouTube title: ${title}` : null;
+}
+
+/** YouTube ignores every hashtag on a video that has more than this many (YouTube Help). */
+export const YOUTUBE_MAX_HASHTAGS = 60;
+
+/** R88-P item 10: Create's note when the YouTube description would carry more than 60 hashtags, or null. */
+export function youtubeHashtagNote(input: Omit<PlatformPreviewInput, "platform"> & { platform?: "youtube" }): string | null {
+  const description = buildPlatformPreview({ ...input, platform: "youtube" }).rendered;
+  return hashtagsIn(description).length > YOUTUBE_MAX_HASHTAGS
+    ? "YouTube ignores every hashtag on a video with more than 60. Use fewer."
+    : null;
+}
+
+/** R88-P item 9: Create's Google box note when the text Google gets holds a phone number, or null. */
+export function googlePhoneNote(
+  input: Omit<PlatformPreviewInput, "platform"> & { platform?: "google_business_profile" },
+): string | null {
+  const text = buildPlatformPreview({ ...input, platform: "google_business_profile" }).rendered;
+  return looksLikePhoneNumber(text) ? GOOGLE_PHONE_NOTE : null;
 }

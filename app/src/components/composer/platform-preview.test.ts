@@ -126,7 +126,7 @@ describe("PlatformPreviewList count line", () => {
   ] as const)("youtube: the counter's number, limit and hint (%#)", (caption, footer) => {
     const counter = platformCaptionCounter(caption, "youtube", footer);
     const expected = [line(counter.label)];
-    if (counter.hint) expected.push(line(counter.hint.replace(/</g, "&lt;").replace(/>/g, "&gt;")));
+    if (counter.hint) expected.push(line(counter.hint.replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/'/g, "&#x27;")));
     expect(countLines(card("youtube", caption, footer))).toEqual(expected);
     expect(counter.max).toBe(5000);
   });
@@ -134,7 +134,7 @@ describe("PlatformPreviewList count line", () => {
   it("youtube: an emoji-heavy post reads 5,001 / 5,000 with the hint beneath", () => {
     expect(countLines(card("youtube", `${"Waves \u{1F30A}".repeat(500)}!`, null))).toEqual([
       line("5,001 / 5,000"),
-      line("YouTube counts accented letters, curly quotes and emoji as 2 or more."),
+      line("To stay inside YouTube&#x27;s limit, Vibe Socials counts accented letters, curly quotes and emoji as 2 or more."),
     ]);
   });
 });
@@ -251,8 +251,8 @@ describe("PlatformPreviewList count line on the other platforms, unchanged by Pi
     ["google_business_profile", ["251 / 1,500 incl. footer"], ["3,749 / 1,500"]],
     [
       "youtube",
-      ["276 / 5,000 incl. footer", "YouTube counts accented letters, curly quotes, emoji, &lt; and &gt; as 2 or more."],
-      ["4,116 / 5,000 incl. footer", "YouTube counts accented letters, curly quotes and emoji as 2 or more."],
+      ["276 / 5,000 incl. footer", "To stay inside YouTube&#x27;s limit, Vibe Socials counts accented letters, curly quotes, emoji, &lt; and &gt; as 2 or more."],
+      ["4,116 / 5,000 incl. footer", "To stay inside YouTube&#x27;s limit, Vibe Socials counts accented letters, curly quotes and emoji as 2 or more."],
     ],
   ] as const)("%s", (platform, shortLines, longLines) => {
     expect(lines(platform, short)).toEqual(shortLines.map(line));

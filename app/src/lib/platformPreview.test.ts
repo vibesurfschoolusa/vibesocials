@@ -770,7 +770,7 @@ describe("TikTok's count hint", () => {
     );
     expect(buildPlatformPreview({ platform: "pinterest", caption: "a" })).not.toHaveProperty("countHint");
     expect(buildPlatformPreview({ platform: "youtube", caption: "\u{1F30A}" }).countHint).toBe(
-      "YouTube counts accented letters, curly quotes and emoji as 2 or more.",
+      "To stay inside YouTube's limit, Vibe Socials counts accented letters, curly quotes and emoji as 2 or more.",
     );
     expect(buildPlatformPreview({ platform: "youtube", caption: "a" })).not.toHaveProperty("countHint");
   });

@@ -5,6 +5,7 @@ import { extensionOf } from "@/lib/fileExtension";
 import { fetchWithinLimit, fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import {
   STORAGE_READ_CODES,
+  youtubeFieldRefusedText,
   YOUTUBE_UPLOAD_NOT_ALLOWED_TEXT,
   YOUTUBE_UPLOAD_REFUSED_TEXT,
   asStorageReadFailure,
@@ -12,7 +13,13 @@ import {
 } from "@/lib/publishFailureText";
 import { PUBLISH_UNCONFIRMED_CODE } from "@/lib/publishOutcomes";
 import { fitTitle } from "@/lib/truncate";
-import { fitYouTubeDescription, YOUTUBE_DESCRIPTION_MAX_BYTES, youtubeSafeText } from "@/lib/youtubeDescription";
+import {
+  fitYouTubeDescription,
+  YOUTUBE_DESCRIPTION_MAX_BYTES,
+  YOUTUBE_TITLE_MAX_UNITS,
+  youtubeSafeText,
+  youtubeVideoTitle,
+} from "@/lib/youtubeDescription";
 import {
   expiredTokenFailure,
   isExpiredTokenFailure,
@@ -67,9 +74,6 @@ interface YouTubeVideoResource {
     selfDeclaredMadeForKids: boolean;
   };
 }
-
-/** YouTube's hard limit on a video title. */
-const YOUTUBE_TITLE_MAX_GRAPHEMES = 100;
 
 /**
  * Per-request timeouts, each further clamped to the time left in the step by
@@ -199,10 +203,11 @@ type UploadStatus =
 
 /**
  * Fit text into YouTube's title limit without cutting it mid-sentence
- * (2026-11-08): see {@link fitTitle} (lib/truncate.ts) for the rules.
+ * (2026-11-08): see {@link fitTitle} (lib/truncate.ts) for the rules. R88-P:
+ * counted in UTF-16 units (lib/youtubeDescription.ts YOUTUBE_TITLE_MAX_UNITS).
  */
-export function fitYouTubeTitle(text: string, max: number = YOUTUBE_TITLE_MAX_GRAPHEMES): string {
-  return fitTitle(text, max);
+export function fitYouTubeTitle(text: string, max: number = YOUTUBE_TITLE_MAX_UNITS): string {
+  return fitTitle(text, max, "utf16");
 }
 
 // The description rule lives in lib (R52 platform-clients L1), so the composer's
@@ -212,17 +217,16 @@ export { fitYouTubeDescription, YOUTUBE_DESCRIPTION_MAX_BYTES, youtubeSafeText }
 /**
  * The video title: the POST's own base caption (no footer) — the job's
  * snapshot via `ctx.baseCaption`, the shared MediaItem's only for legacy jobs
- * — else the full caption, fitted to YouTube's 100-grapheme limit by
- * {@link fitYouTubeTitle}. The description carries the full caption (with
- * footer).
+ * — else the full caption, fitted to YouTube's 100-character limit
+ * (youtubeVideoTitle, the function Create shows the title with). The
+ * description carries the full caption (with footer).
  */
 export function computeYouTubeTitle(
   ctx: Pick<PublishContext, "baseCaption" | "caption"> & {
     mediaItem: Pick<PublishContext["mediaItem"], "baseCaption">;
   },
 ): string {
-  const baseCaption = ctx.baseCaption ?? ctx.mediaItem.baseCaption;
-  return fitYouTubeTitle(youtubeSafeText(baseCaption || ctx.caption));
+  return youtubeVideoTitle(ctx.baseCaption ?? ctx.mediaItem.baseCaption, ctx.caption);
 }
 
 /**
@@ -361,13 +365,22 @@ function youtubeUploadError(message: string, status?: number): Error & { code: s
  * `uploadScopeMissing`, so flagRejectedYouTubeToken flags the row and the card
  * shows that Reconnect. Any other 403 names no control (nothing is flagged, so
  * the card has no Reconnect): check the channel in YouTube Studio.
+ *
+ * R88-P item 8: a 400 that names the title, the description or the tags
+ * (invalidTitle, invalidDescription, invalidTags) says which field and its
+ * rule; any other 400 keeps the rules sentence.
  */
 async function rejectedByYouTube(response: Response, prefix: string): Promise<never> {
   const limited = await classifyRateLimit("youtube", response);
   if (limited) throw limited;
-  const body = response.status === 403 ? await readGoogleErrorBody(response) : null;
+  const body = response.status === 403 || response.status === 400 ? await readGoogleErrorBody(response) : null;
   await assertOk(response, { code: "YOUTUBE_UPLOAD_FAILED", prefix }).catch((error: Error) => {
     if (!body) throw error;
+    if (response.status === 400) {
+      const field = youtubeFieldRefusedText(body.reasons);
+      if (field) error.message = field;
+      throw error;
+    }
     const kind = googlePublish403("youtube", body);
     if (kind === "setup") error.message = googleSetupRefusedMessage("youtube");
     else error.message = kind === "scope" ? YOUTUBE_UPLOAD_NOT_ALLOWED_TEXT : YOUTUBE_UPLOAD_REFUSED_TEXT;

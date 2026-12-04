@@ -95,6 +95,7 @@ import {
 } from "@/lib/createPostRequest";
 import type { MediaItemDto } from "@/lib/mediaDto";
 import { cleanPlatformOverrides, type PlatformOverrides } from "@/lib/platformOverrides";
+import { googlePhoneNote, youtubeHashtagNote, youtubeTitleLine } from "@/lib/platformPreview";
 import {
   addPhotos,
   MAX_POST_MEDIA,
@@ -107,6 +108,7 @@ import {
 import { PrepareFileError, preparedTypeOf, prepareUploadFile } from "@/lib/prepareUploadFile";
 import {
   INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON,
+  instagramVideoWidthNote,
   platformAcceptsTextOnly,
   platformSizeReason,
   type SizeRuleContext,
@@ -469,6 +471,8 @@ export function composerPageView(input: {
   mimeTypes?: readonly string[];
   /** The single file's size in bytes; null or absent when unknown or for a photo set (never refused by size). */
   sizeBytes?: number | null;
+  /** R88-P: the single video's measured length in seconds; null or absent while unknown. */
+  durationSec?: number | null;
   /** A Story on Instagram, Pinterest's test mode: what the size rule also depends on. */
   sizeContext?: SizeRuleContext;
   mode: PublishMode;
@@ -488,6 +492,7 @@ export function composerPageView(input: {
     : (typeof media === "string" ? [media] : (media ?? [])).map((mimeType, index) => ({
         mimeType,
         sizeBytes: index === 0 && typeof media === "string" ? input.sizeBytes : null,
+        durationSec: index === 0 && typeof media === "string" ? input.durationSec : null,
       }));
   const choices = derived.choices.map((choice) => {
     if (choice.disabledReason !== null) return choice;
@@ -1505,12 +1510,16 @@ function CreatePostFormInner({
   // The preview being asked for its real length. A ref, so an event that comes
   // before the next render already sees it.
   const lengthProbeRef = useRef<HTMLVideoElement | null>(null);
+  // R88-P item 1b: the video's width once the metadata is read, for Instagram's width note.
+  const [videoWidth, setVideoWidth] = useState<number | null>(null);
   function resetVideoLength() {
     lengthProbeRef.current = null;
     setVideoLength({ kind: "waiting" });
+    setVideoWidth(null);
   }
   function readVideoMetadata(event: React.SyntheticEvent<HTMLVideoElement>) {
     const video = event.currentTarget;
+    setVideoWidth(video.videoWidth > 0 ? video.videoWidth : null);
     if (usableVideoLength(video.duration)) {
       setVideoLength({ kind: "known", seconds: video.duration });
       return;
@@ -1661,6 +1670,10 @@ function CreatePostFormInner({
   // item by its stored size, so both get the same answer); unknown while a pick prepares.
   const judgedSizeBytes = photoSet.length > 0 ? null : (uploadFile?.size ?? reuseItem?.sizeBytes ?? null);
   const instagramStoryChosen = hasStoryPart(instagramChoice.placement);
+  // R88-P: a Story only sends no Reel, so the Reel's length rule does not apply.
+  const instagramStoryOnly = instagramChoice.placement === "story";
+  // R88-P: the single video's length, once read, for the platforms' length rules.
+  const judgedDurationSec = photoSet.length === 0 && judgedType?.startsWith("video/") ? videoDurationSec : null;
   const pinterestTestMode = connections?.some((c) => c.platform === "pinterest" && c.testMode === true) ?? false;
   const pageView = useMemo(
     () =>
@@ -1671,7 +1684,8 @@ function CreatePostFormInner({
         mimeType: judgedType,
         mimeTypes: photoSetTypes,
         sizeBytes: judgedSizeBytes,
-        sizeContext: { instagramStory: instagramStoryChosen, pinterestTestMode },
+        durationSec: judgedDurationSec,
+        sizeContext: { instagramStory: instagramStoryChosen, instagramStoryOnly, pinterestTestMode },
         mode: publishMode,
         loading: uploadLoading,
         triedSend,
@@ -1683,7 +1697,9 @@ function CreatePostFormInner({
       judgedType,
       photoSetTypes,
       judgedSizeBytes,
+      judgedDurationSec,
       instagramStoryChosen,
+      instagramStoryOnly,
       pinterestTestMode,
       publishMode,
       uploadLoading,
@@ -1746,6 +1762,21 @@ function CreatePostFormInner({
     (facebookStory ? storyVideoLengthRefusal("facebook_page", activeVideoDurationSec) : null);
   // Shown under the caption box while every selected platform is a Story.
   const captionStoryNote = storyOnlyCaptionNote(selectedPlatforms, placements.storyOnly);
+  // R88-P: notes that block nothing. Instagram's width (item 1b), YouTube's
+  // title and hashtag count (items 8, 10) and a phone number in a Google post (item 9).
+  const instagramWidthNote = selectedPlatforms.includes("instagram") && activeMimeType?.startsWith("video/")
+    ? instagramVideoWidthNote(videoWidth)
+    : null;
+  const youtubeCaption = { caption: uploadCaption, override: platformOverrides?.youtube ?? null, user: footerSettings };
+  const youtubeTitle = youtubeTitleLine(youtubeCaption);
+  const youtubeTagsNote = youtubeHashtagNote(youtubeCaption);
+  const googlePhone = googleOptionsShown
+    ? googlePhoneNote({
+        caption: uploadCaption,
+        override: platformOverrides?.google_business_profile ?? null,
+        user: footerSettings,
+      })
+    : null;
   // A Story repeated for weeks is rarely meant, so Repeat is off for one.
   const storyChosen = instagramStory || facebookStory;
   const repeatOn = publishMode === "schedule" && repeat !== "none" && !storyChosen;
@@ -3835,6 +3866,12 @@ function CreatePostFormInner({
             disabled={sendLocksFields}
           />
         )}
+        {youtubeSelected && activeMimeType && (youtubeTitle || youtubeTagsNote) ? (
+          <div className="space-y-1">
+            {youtubeTitle ? <p className="break-words text-xs text-muted-foreground">{youtubeTitle}</p> : null}
+            {youtubeTagsNote ? <p className="text-xs text-muted-foreground">{youtubeTagsNote}</p> : null}
+          </div>
+        ) : null}
         {googleOptionsShown && (
           <GooglePostBox
             metadata={googleMetadata}
@@ -3846,6 +3883,7 @@ function CreatePostFormInner({
             disabled={sendLocksFields}
           />
         )}
+        {googlePhone ? <p className="text-xs text-muted-foreground">{googlePhone}</p> : null}
         {(selectedPlatforms.includes("instagram") || instagramStoryTooLarge) && activeMimeType && (
           <StoryPlacementSettings
             platform="instagram"
@@ -3856,6 +3894,7 @@ function CreatePostFormInner({
             disabled={sendLocksFields}
           />
         )}
+        {instagramWidthNote ? <p className="text-xs text-muted-foreground">{instagramWidthNote}</p> : null}
         {selectedPlatforms.includes("facebook_page") && activeMimeType && (
           <StoryPlacementSettings
             platform="facebook_page"

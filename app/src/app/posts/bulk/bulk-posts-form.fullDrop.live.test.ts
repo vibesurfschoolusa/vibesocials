@@ -28,7 +28,8 @@ vi.mock("@vercel/blob/client", () => ({
 }));
 vi.mock("./bulkExtras", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bulkExtras")>()),
-  readVideoDuration: () => Promise.resolve(10),
+  // R88-P: the form reads a video's length and width in one go.
+  readVideoFacts: () => Promise.resolve({ durationSec: 10, width: null }),
 }));
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";

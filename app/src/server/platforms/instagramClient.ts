@@ -4,8 +4,12 @@ import type { SocialConnection } from "@prisma/client";
 import { altTextOf } from "@/lib/altText";
 import { extensionOf } from "@/lib/fileExtension";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
-import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
-import { truncateGraphemesAtWord } from "@/lib/truncate";
+import {
+  computeInstagramCaption,
+  fitInstagramTags,
+  INSTAGRAM_MAX_HASHTAGS,
+  INSTAGRAM_MAX_MENTIONS,
+} from "@/lib/instagramCaption";
 import type { UploadStateStore } from "@/server/jobs/uploadState";
 import {
   connectionTokenChangedError,
@@ -23,8 +27,8 @@ import { budgetedTimeout, MIN_REQUEST_WINDOW_MS, remainingMs } from "./publishBu
 import { META_GRAPH_BASE_URL } from "@/lib/metaGraph";
 import { MULTI_PHOTO_MIME_TYPES } from "@/lib/postMedia";
 import type { PostCover } from "@/lib/videoCover";
-import { instagramImageUrl } from "./instagramPhoto";
-import { hashtagsIn } from "@/lib/hashtags";
+import { INSTAGRAM_CROPPED_NOTE } from "@/lib/instagramShape";
+import { instagramImageUrl, instagramPhotoWouldCrop } from "./instagramPhoto";
 import { classifyRateLimit } from "./rateLimited";
 
 /**
@@ -158,86 +162,9 @@ export function ensureFreshInstagramToken(connection: SocialConnection): SocialC
   return connection;
 }
 
-/**
- * Apply Instagram's caption limit (2,200 characters) the same way the preview
- * does, reading the number from the shared `platformLimits.ts` map. Instagram
- * rejects a longer caption outright, so without this an over-long caption
- * failed the whole publish (2026-11-01 audit). Extracted as a pure, exported
- * function so it can be asserted without mocking the Graph API. R62
- * platform-clients L1: cut at the last whole word, so a #tag or @mention is
- * never sent in part (and fitInstagramTags never names a piece of one); the
- * preview cuts with the same function.
- */
-export function computeInstagramCaption(caption: string): string {
-  const { charLimit, ellipsis } = PLATFORM_CAPTION_LIMITS.instagram;
-  // instagram's charLimit is always a number (see platformLimits.ts); the null
-  // check only exists to satisfy the shared `Record<Platform, ...>` type.
-  return charLimit === null ? caption : truncateGraphemesAtWord(caption, charLimit, { ellipsis });
-}
-
-/**
- * G1 (R2 L3): Instagram refuses a caption with more than 30 hashtags or more
- * than 20 @mentions (content-publishing limitations,
- * https://developers.facebook.com/docs/instagram-platform/content-publishing).
- */
-export const INSTAGRAM_MAX_HASHTAGS = 30;
-export const INSTAGRAM_MAX_MENTIONS = 20;
-
-// A tag follows the shared rule (lib/hashtags.ts). A mention, likewise, starts
-// the text or follows a character that cannot be part of a word, so
-// "hello@example.com" is not one. A username never ends with a period, so
-// "@sam." at the end of a sentence is "@sam".
-const MENTION_PATTERN = /(?<![\p{L}\p{N}_.@])@([A-Za-z0-9_](?:[A-Za-z0-9._]*[A-Za-z0-9_])?)/gu;
-
-/**
- * Fit a feed caption to those limits, keeping the text in order. Hashtags past
- * the 30th are dropped: the workspace footer's hashtags come last
- * (captionFooter.ts), so they go first, then the caption's own trailing ones;
- * `droppedHashtags` names them for the result's note (R3-publishing L2).
- * Mentions past the 20th stay as plain words without the "@"; `plainMentions`
- * names them for the result's note. A caption within both is returned as is.
- */
-export function fitInstagramTags(caption: string): {
-  caption: string;
-  plainMentions: string[];
-  droppedHashtags: string[];
-} {
-  let text = caption;
-
-  const allTags = hashtagsIn(text);
-  const extraTags = allTags.slice(INSTAGRAM_MAX_HASHTAGS);
-  // Named once each, ignoring case, and never a tag the post still carries.
-  const kept = new Set(allTags.slice(0, INSTAGRAM_MAX_HASHTAGS).map((match) => match[0].toLowerCase()));
-  const droppedHashtags: string[] = [];
-  for (const match of extraTags) {
-    const key = match[0].toLowerCase();
-    if (kept.has(key) || droppedHashtags.some((tag) => tag.toLowerCase() === key)) continue;
-    droppedHashtags.push(match[0]);
-  }
-  if (extraTags.length > 0) {
-    // From the end, so earlier indices stay valid. Each tag goes with the spaces
-    // before it, so no double space or trailing blank is left behind.
-    for (const match of extraTags.reverse()) {
-      const end = match.index + match[0].length;
-      let start = match.index;
-      while (start > 0 && (text[start - 1] === " " || text[start - 1] === "\t")) start -= 1;
-      text = text.slice(0, start) + text.slice(end);
-    }
-    // A footer line of hashtags only can now be empty.
-    text = text.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n").trimEnd();
-  }
-
-  const plainMentions: string[] = [];
-  let mentions = 0;
-  text = text.replace(MENTION_PATTERN, (whole, name: string) => {
-    mentions += 1;
-    if (mentions <= INSTAGRAM_MAX_MENTIONS) return whole;
-    if (!plainMentions.includes(name)) plainMentions.push(name);
-    return name;
-  });
-
-  return { caption: text, plainMentions, droppedHashtags };
-}
+// The caption rules live in lib (R88-P item 7), so the composer's preview fits
+// hashtags and mentions with the same functions this client posts with.
+export { computeInstagramCaption, fitInstagramTags, INSTAGRAM_MAX_HASHTAGS, INSTAGRAM_MAX_MENTIONS };
 
 /** The result's note for hashtags left out past the 30th, or undefined when none were. */
 function droppedHashtagsNote(tags: readonly string[]): string | undefined {
@@ -256,6 +183,30 @@ function withNotes(result: PublishResult, ...notes: (string | undefined)[]): Pub
   if (result.continuation) return result;
   const note = [result.note, ...notes].filter(Boolean).join(" ");
   return note ? { ...result, note } : result;
+}
+
+/**
+ * R88-P item 3 (fix round 1): the longest the shape read before a post may
+ * take, all its photos together. It runs before the first container is made,
+ * so it can only delay the post by this much, and never runs after it is live.
+ */
+const CROP_CHECK_LIMIT_MS = 3_000;
+
+/**
+ * Will Instagram get a cropped copy of any of these feed photos? Read from the
+ * head of each stored photo (instagramPhoto.ts instagramPhotoWouldCrop), only
+ * where Instagram fetches the app's cropped copy: the stored photo handed over
+ * as is (no public address) is not cropped. A failed or slow read is "no".
+ */
+async function photosGetCropped(photoUrls: readonly string[], deadline: number | undefined): Promise<boolean> {
+  const until = Date.now() + Math.min(CROP_CHECK_LIMIT_MS, remainingMs(deadline) - MIN_REQUEST_WINDOW_MS);
+  for (const url of photoUrls) {
+    if (instagramImageUrl(url, process.env.NEXTAUTH_URL) === url) return false;
+    const left = until - Date.now();
+    if (left < 100) return false;
+    if (await instagramPhotoWouldCrop(url, left)) return true;
+  }
+  return false;
 }
 
 function instagramCodedError(code: string, message: string): Error & { code: string } {
@@ -442,6 +393,8 @@ interface InstagramContainerState {
   coverSent?: boolean;
   /** V1: the cover was refused (at creation or by ERROR), so this container has none. */
   coverRefused?: boolean;
+  /** R88-P: a photo of this carousel is cropped into Instagram's shape, for the result's note. */
+  photoCropped?: boolean;
 }
 
 /**
@@ -463,6 +416,7 @@ function readContainerState(data: unknown): InstagramContainerState | null {
     checks,
     ...(coverSent ? { coverSent } : {}),
     ...(coverRefused ? { coverRefused } : {}),
+    ...((data as Record<string, unknown>).photoCropped === true ? { photoCropped: true } : {}),
   };
 }
 
@@ -926,8 +880,11 @@ const PHOTO_ERRORS: Record<string, { code: string; message: string }> = {
  * nothing was posted and what to try, with the limits from Instagram's
  * content-publishing docs (checked 2026-11-15): Reels "Container: MOV or MP4",
  * "15 mins maximum, 3 seconds minimum", "300MB maximum"; video Stories MOV or
- * MP4, "60 seconds maximum, 3 seconds minimum", "100MB maximum". Codes kept, so
- * retrying and the outcome stay exactly as before.
+ * MP4, "60 seconds maximum, 3 seconds minimum", "100MB maximum". R88-P: the IG
+ * User Media reference also sets "Maximum columns (horizontal pixels): 1920" and
+ * "Frame rate: 23-60 FPS", which a 4K or 120 fps phone video breaks while it
+ * meets every other rule, so the texts name them and the export that fits. Codes
+ * kept, so retrying and the outcome stay exactly as before.
  */
 const REEL_ERRORS: Record<string, { code: string; message: string }> = {
   INSTAGRAM_VIDEO_TIMEOUT: {
@@ -937,7 +894,7 @@ const REEL_ERRORS: Record<string, { code: string; message: string }> = {
   INSTAGRAM_VIDEO_PROCESSING_ERROR: {
     code: "INSTAGRAM_VIDEO_PROCESSING_ERROR",
     message:
-      "Instagram could not process this video, so nothing was posted. Try an MP4 or MOV between 3 seconds and 15 minutes long and under 300 MB.",
+      "Instagram could not process this video, so nothing was posted. Instagram takes an MP4 or MOV between 3 seconds and 15 minutes long and under 300 MB, at most 1920 pixels wide and 23 to 60 frames a second. Export it at 1080p and 30 fps and try again.",
   },
 };
 
@@ -949,7 +906,7 @@ const STORY_VIDEO_ERRORS: Record<string, { code: string; message: string }> = {
   INSTAGRAM_VIDEO_PROCESSING_ERROR: {
     code: "INSTAGRAM_VIDEO_PROCESSING_ERROR",
     message:
-      "Instagram could not process this video for your Story, so nothing was posted. Try an MP4 or MOV between 3 and 60 seconds long and under 100 MB.",
+      "Instagram could not process this video for your Story, so nothing was posted. Instagram takes an MP4 or MOV between 3 and 60 seconds long and under 100 MB, at most 1920 pixels wide and 23 to 60 frames a second. Export it at 1080p and 30 fps and try again.",
   },
 };
 
@@ -1044,11 +1001,18 @@ async function publishInstagramCarousel(args: {
     }
 
     let containerId: string;
+    // R88-P: decided before the first container, and kept with the saved carousel.
+    let photoCropped: boolean;
     if (store && saved) {
       const pending = await checkSavedContainer({ state: saved, accessToken, connection, store, deadline });
       if (pending) return pending;
       containerId = saved.containerId;
+      photoCropped = saved.photoCropped === true;
     } else {
+      photoCropped = await photosGetCropped(
+        mediaItems.map((item) => item.storageLocation),
+        deadline,
+      );
       // One after another: each request has the single-photo path's own timeout,
       // clamped to the step budget.
       const children: string[] = [];
@@ -1083,7 +1047,12 @@ async function publishInstagramCarousel(args: {
       if (store) {
         // Saved before the check below, so a step that dies between that check and
         // media_publish resumes this carousel and never creates a second one.
-        const state: InstagramContainerState = { containerId, createdAt: new Date().toISOString(), checks: 0 };
+        const state: InstagramContainerState = {
+          containerId,
+          createdAt: new Date().toISOString(),
+          checks: 0,
+          ...(photoCropped ? { photoCropped } : {}),
+        };
         await store.save<InstagramContainerState>(INSTAGRAM_CONTAINER_STATE_KIND, { data: state });
 
         // Photos are usually ready at once: check now and publish in this step when
@@ -1099,7 +1068,7 @@ async function publishInstagramCarousel(args: {
       }
     }
 
-    return await publishInstagramContainer({
+    const published = await publishInstagramContainer({
       igAccountId,
       containerId,
       accessToken,
@@ -1108,6 +1077,7 @@ async function publishInstagramCarousel(args: {
       username,
       store,
     });
+    return withNotes(published, photoCropped ? INSTAGRAM_CROPPED_NOTE : undefined);
   } catch (error: unknown) {
     console.error("[Instagram] Carousel publish error", error);
     throw asCarouselError(error);
@@ -1203,6 +1173,8 @@ export const instagramClient: PlatformClient = {
         cover: ctx.cover,
       };
 
+      // R88-P: whether the feed photo is cropped, read before its container is made.
+      const photoCropped = !isVideo && !story && (await photosGetCropped([mediaUrl], deadline));
       let containerId: string;
       let coverSent = false;
       let coverRefused = false;
@@ -1278,7 +1250,13 @@ export const instagramClient: PlatformClient = {
         username: metadata.username,
         store,
       });
-      return withNotes(published, coverRefused ? INSTAGRAM_COVER_REFUSED_NOTE : undefined, tagsNote, mentionsNote);
+      return withNotes(
+        published,
+        coverRefused ? INSTAGRAM_COVER_REFUSED_NOTE : undefined,
+        photoCropped ? INSTAGRAM_CROPPED_NOTE : undefined,
+        tagsNote,
+        mentionsNote,
+      );
     } catch (error: unknown) {
       console.error("[Instagram] Publish error", error);
       throw isVideo ? withMediaWording(error, story ? STORY_VIDEO_ERRORS : REEL_ERRORS) : error;

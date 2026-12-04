@@ -27,7 +27,8 @@ vi.mock("@vercel/blob/client", () => ({
 // The video is still being read: its length never comes back in these tests.
 vi.mock("./bulkExtras", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bulkExtras")>()),
-  readVideoDuration: () => new Promise<never>(() => {}),
+  // R88-P: the form reads a video's length and width in one go.
+  readVideoFacts: () => new Promise<never>(() => {}),
 }));
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";

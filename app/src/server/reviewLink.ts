@@ -4,7 +4,7 @@ import { buildCaptionWithFooter, type CaptionFooterUser } from "@/lib/captionFoo
 import { prisma } from "@/lib/db";
 import { hashInviteToken } from "@/lib/inviteToken";
 import { logger } from "@/lib/logger";
-import { buildPlatformPreview } from "@/lib/platformPreview";
+import { buildPlatformPreview, reviewShortenedLine, shortenedPlatforms } from "@/lib/platformPreview";
 import { platformAcceptsTextOnly } from "@/lib/platformLimits";
 import { PLATFORM_ORDER, platformCaptionEntries, platformLabel } from "@/lib/platforms";
 import {
@@ -105,7 +105,12 @@ function chosenPlatforms(publishMetadata: Prisma.JsonValue | null): Platform[] |
  * the feed one with `alsoStory`, the line that names its Story, and no card of
  * its own for the Story. Absent on every other card.
  */
-export type ReviewCardDTO = ReviewPostDTO & { alsoStory?: string };
+/**
+ * `shortened` (R88-P): the platforms that get a shortened caption ("X and
+ * Google Business Profile get a shortened version."), shown under the caption,
+ * apart from it; absent when nothing is cut.
+ */
+export type ReviewCardDTO = ReviewPostDTO & { alsoStory?: string; shortened?: string };
 
 type PairFacts = { id: string; storyOfPostJobId: string | null; scheduledFor: Date | null };
 
@@ -263,7 +268,13 @@ export async function listReviewPosts(
     // A Story publishes no caption, so none may be shown as going out.
     // Only a platform the post goes to: a Story choice for any other adds nothing.
     const stories: Platform[] = storyPlatformsOf(row.publishMetadata).filter((p) => targets.includes(p));
-    const listing = storyListing(targets, resolvePlatformCaptions(row, row.mediaItem), stories);
+    const overrides = resolvePlatformCaptions(row, row.mediaItem);
+    const listing = storyListing(targets, overrides, stories);
+    // R88-P item 6: under the caption, the platforms that get a shortened
+    // version, by the rule Create's preview uses ("Will be shortened").
+    const shortened = reviewShortenedLine(
+      shortenedPlatforms({ platforms: targets, caption, overrides, user: footer, storyOnly: stories }),
+    );
     const story = storyOf.get(row.id);
     // A pair reads as approved only when the client's approval is on both halves.
     const approved = row.clientApprovedAt !== null && (!story || story.clientApprovedAt !== null);
@@ -290,6 +301,7 @@ export async function listReviewPosts(
       note: changeRequested ? row.clientNote : null,
       version: row.updatedAt.toISOString(),
       ...(story ? { alsoStory: alsoStoryLine(story) } : {}),
+      ...(shortened && !listing.storyOnly ? { shortened } : {}),
     };
   });
 

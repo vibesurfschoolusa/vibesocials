@@ -1,5 +1,5 @@
 import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
-import { truncateUnitsAtWord } from "@/lib/truncate";
+import { fitTitle, truncateUnitsAtWord } from "@/lib/truncate";
 
 /**
  * YouTube's video description rule, in one client-safe place (R52
@@ -53,12 +53,31 @@ export function fitYouTubeDescription(caption: string): string {
  * R52 fix review L1: a short sentence, true for any text that shows it. Any
  * non-ASCII character counts 2 or more: an accented letter 2 or 3, a curly
  * quote 3, an emoji 3 or more (a wave 4, a flag 8, a joined family 25); a <
- * or > counts 3 once swapped for its angle quote.
+ * or > counts 3 once swapped for its angle quote. R88-P: YouTube's docs don't
+ * say it counts bytes; Vibe Socials does, to stay safe, so the hint says so.
  */
 export function youtubeCountHint(text: string): string | null {
   const wide = /\P{ASCII}/u.test(text);
   const angle = /[<>]/.test(text);
-  if (wide && angle) return "YouTube counts accented letters, curly quotes, emoji, < and > as 2 or more.";
-  if (wide) return "YouTube counts accented letters, curly quotes and emoji as 2 or more.";
-  return angle ? "YouTube counts < and > as 3." : null;
+  const lead = "To stay inside YouTube's limit, Vibe Socials counts";
+  if (wide && angle) return `${lead} accented letters, curly quotes, emoji, < and > as 2 or more.`;
+  if (wide) return `${lead} accented letters, curly quotes and emoji as 2 or more.`;
+  return angle ? `${lead} < and > as 3.` : null;
+}
+
+/**
+ * YouTube's title limit: "maximum length of 100 characters", without saying
+ * how it counts. R88-P: held as 100 UTF-16 code units, the strictest reading,
+ * so an emoji-heavy first line is never refused (fitTitle keeps graphemes whole).
+ */
+export const YOUTUBE_TITLE_MAX_UNITS = 100;
+
+/**
+ * The video title: the post's own base caption (no footer), else the full
+ * caption, with safe angle quotes, fitted to {@link YOUTUBE_TITLE_MAX_UNITS}
+ * without cutting a sentence where it can (fitTitle). youtubeClient.ts posts
+ * it and Create shows it (R88-P item 8), so the two can't differ.
+ */
+export function youtubeVideoTitle(baseCaption: string | null | undefined, caption: string): string {
+  return fitTitle(youtubeSafeText(baseCaption || caption), YOUTUBE_TITLE_MAX_UNITS, "utf16");
 }

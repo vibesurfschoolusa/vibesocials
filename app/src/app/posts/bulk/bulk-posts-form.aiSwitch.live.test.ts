@@ -38,10 +38,11 @@ vi.mock("@/lib/extractVideoFrames", () => ({
 const duration = vi.hoisted(() => ({ hold: false, seconds: 5, waiting: [] as (() => void)[] }));
 vi.mock("./bulkExtras", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bulkExtras")>()),
-  readVideoDuration: () =>
+  // R88-P: the form reads a video's length and width in one go.
+  readVideoFacts: () =>
     duration.hold
-      ? new Promise<number>((resolve) => duration.waiting.push(() => resolve(duration.seconds)))
-      : Promise.resolve(duration.seconds),
+      ? new Promise((resolve) => duration.waiting.push(() => resolve({ durationSec: duration.seconds, width: null })))
+      : Promise.resolve({ durationSec: duration.seconds, width: null }),
 }));
 const uploads = vi.hoisted(() => ({ pending: [] as (() => void)[] }));
 vi.mock("@vercel/blob/client", () => ({

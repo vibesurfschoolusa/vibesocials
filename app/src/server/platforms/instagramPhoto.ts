@@ -2,6 +2,20 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 import sharp, { type Metadata } from "sharp";
 
+import { fetchWithinLimit } from "@/lib/fetchWithTimeout";
+
+import {
+  INSTAGRAM_MAX_ASPECT,
+  INSTAGRAM_MAX_WIDTH,
+  INSTAGRAM_MIN_ASPECT,
+  instagramCropSize,
+  instagramOutputSize,
+} from "@/lib/instagramShape";
+
+// The shape rule lives in lib (R88-P item 3), so Create's preview says a photo
+// will be cropped by the same rule this copy is cropped with.
+export { INSTAGRAM_MAX_ASPECT, INSTAGRAM_MAX_WIDTH, INSTAGRAM_MIN_ASPECT, instagramCropSize, instagramOutputSize };
+
 /**
  * Instagram's own copy of a photo (added 2026-11 after a live test).
  *
@@ -14,12 +28,6 @@ import sharp, { type Metadata } from "sharp";
  * most 1,440 px wide. The stored photo, and every other platform, is unchanged.
  */
 
-/** Tallest shape Instagram accepts: 4:5 portrait. */
-export const INSTAGRAM_MIN_ASPECT = 4 / 5;
-/** Widest shape Instagram accepts: 1.91:1 landscape. */
-export const INSTAGRAM_MAX_ASPECT = 1.91;
-/** Instagram shows feed photos at most 1,440 px wide. */
-export const INSTAGRAM_MAX_WIDTH = 1440;
 /** Route that serves the copy (app/api/instagram-photo/route.ts). */
 export const INSTAGRAM_PHOTO_PATH = "/api/instagram-photo";
 /** How long a signed URL works: Instagram fetches while the container is created. */
@@ -93,53 +101,6 @@ export function verifyInstagramPhotoRequest(
 }
 
 /**
- * The crop that brings (width, height) into Instagram's range, or null when it
- * is already in range. Only one side is cut: a too-tall photo loses height, a
- * too-wide photo loses width.
- */
-export function instagramCropSize(width: number, height: number): { width: number; height: number } | null {
-  if (isTooTall(width, height)) {
-    return { width, height: tallestHeightFor(width) };
-  }
-  if (isTooWide(width, height)) {
-    return { width: widestWidthFor(height), height };
-  }
-  return null;
-}
-
-/**
- * The output size for a (cropped) photo: at most {@link INSTAGRAM_MAX_WIDTH}
- * wide, and still inside 4:5..1.91:1 after rounding to whole pixels.
- */
-export function instagramOutputSize(width: number, height: number): { width: number; height: number } {
-  const scale = Math.min(1, INSTAGRAM_MAX_WIDTH / width);
-  let outWidth = Math.max(1, Math.round(width * scale));
-  let outHeight = Math.max(1, Math.round(height * scale));
-  if (isTooTall(outWidth, outHeight)) {
-    outHeight = tallestHeightFor(outWidth);
-  } else if (isTooWide(outWidth, outHeight)) {
-    outWidth = widestWidthFor(outHeight);
-  }
-  return { width: outWidth, height: outHeight };
-}
-
-// The range checks use whole numbers (4:5 and 191:100), not the float
-// constants: 768 / 0.8 is 959.999... in floating point, and a cut side rounded
-// the wrong way (e.g. 1170 x 2532 -> 1170 x 1463) lands a hair outside the range.
-function isTooTall(width: number, height: number): boolean {
-  return width * 5 < height * 4;
-}
-function isTooWide(width: number, height: number): boolean {
-  return width * 100 > height * 191;
-}
-function tallestHeightFor(width: number): number {
-  return Math.max(1, Math.floor((width * 5) / 4));
-}
-function widestWidthFor(height: number): number {
-  return Math.max(1, Math.floor((height * 191) / 100));
-}
-
-/**
  * The image URL to give Instagram for a stored photo: the signed copy on this
  * app, or the stored URL itself when the app has no public address Instagram
  * could reach (no NEXTAUTH_URL, or a localhost one in local development).
@@ -203,4 +164,48 @@ export async function toInstagramJpeg(input: Buffer, fit: InstagramPhotoFit = "f
     .flatten({ background: "#ffffff" }) // a JPEG has no transparency
     .jpeg({ quality: 90, mozjpeg: true })
     .toBuffer();
+}
+
+/** R88-P item 3: how much of a stored photo is read for its size: its header is at the start. */
+export const INSTAGRAM_SHAPE_READ_BYTES = 64 * 1024;
+
+/**
+ * R88-P item 3 (fix round 1): does the feed copy of this stored photo get
+ * cropped? Only the head of the photo is asked for (a ranged read of
+ * {@link INSTAGRAM_SHAPE_READ_BYTES}; a storage that sends the whole file is
+ * read no further) and its size read from the header. Any failure, or no
+ * answer within `timeoutMs`, is false: it only means no note.
+ */
+export async function instagramPhotoWouldCrop(src: string, timeoutMs: number): Promise<boolean> {
+  try {
+    const response = await fetchWithinLimit(
+      src,
+      { headers: { Range: `bytes=0-${INSTAGRAM_SHAPE_READ_BYTES - 1}` } },
+      timeoutMs,
+    );
+    if (!response.ok || !response.body) return false;
+    const head = await readHead(response.body, INSTAGRAM_SHAPE_READ_BYTES);
+    const { width, height } = orientedSize(await sharp(head, { failOn: "none" }).metadata());
+    return width > 0 && height > 0 && instagramCropSize(width, height) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** The first `max` bytes of a body; the rest is not read. */
+async function readHead(body: ReadableStream<Uint8Array>, max: number): Promise<Buffer> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.length;
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).subarray(0, max);
 }

@@ -502,7 +502,9 @@ describe("instagramClient.publishVideo — which URL Instagram fetches", () => {
       })
       .catch(() => null);
 
-    return new URL(String(fetchMock.mock.calls[0][0]));
+    // R88-P item 3: a photo's head is read for its shape first (refused here); the container call follows.
+    const graphCall = fetchMock.mock.calls.find(([input]) => String(input).includes("/ig-account-1/"));
+    return new URL(String(graphCall?.[0]));
   }
 
   it("gives Instagram the signed JPEG copy of a photo", async () => {
@@ -1882,6 +1884,8 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
   }
 
   const photoUrl = (i: number) => `https://blob.example.com/p${i}`;
+  /** R88-P item 3: the read of each stored photo's head for its shape, before the first container, as shortName names it. */
+  const photoReads = (count: number) => Array.from({ length: count }, (_, i) => `p${i}?`);
 
   /** A post of `count` photos; the list carries file fields only, as the publish function builds it. */
   function ctx(
@@ -2044,6 +2048,9 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
 
       expect(result).toEqual(published);
       expect(graph.requests.map(shortName)).toEqual([
+        // R88-P item 3: before the first container, the head of each photo is
+        // read for its shape (the crop note); this stub answers none, so no note.
+        ...photoReads(count),
         ...Array<string>(count).fill("child"),
         "parent",
         "carousel-1?status_code",
@@ -2068,6 +2075,7 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
 
       expect(first).toEqual(continuation);
       expect(graph.requests.map(shortName)).toEqual([
+        ...photoReads(count),
         ...Array<string>(count).fill("child"),
         "parent",
         "carousel-1?status_code",
@@ -2079,6 +2087,7 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
       const second = await instagramClient.publishVideo(ctx(count, { store }));
 
       expect(second).toEqual(published);
+      // The saved carousel carries the crop answer: no photo is read again.
       expect(graph.requests.map(shortName)).toEqual(["carousel-1?status_code", "media_publish?", "media-9?permalink"]);
       expectOnePublish(graph.publishRequests());
     },
@@ -2151,6 +2160,7 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
 
     expect(deferred).toEqual(published);
     expect(graph.requests.map(shortName)).toEqual([
+      ...photoReads(2),
       "child",
       "child",
       "parent",
@@ -2485,8 +2495,10 @@ describe("instagramClient.publishVideo — Story", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     await instagramClient.publishVideo(c).catch(() => null);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    return Object.fromEntries(new URL(String(fetchMock.mock.calls[0][0])).searchParams);
+    // R88-P item 3: a feed photo's head is read for its shape first (refused here: no note).
+    const graphCalls = fetchMock.mock.calls.filter(([input]) => String(input).includes("/ig-account-1/"));
+    expect(graphCalls).toHaveLength(1);
+    return Object.fromEntries(new URL(String(graphCalls[0][0])).searchParams);
   }
 
   it("a photo Story: STORIES container, no caption, the uncropped signed copy", async () => {
@@ -2701,7 +2713,10 @@ describe("instagramClient.publishVideo — alt text (07d)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     await instagramClient.publishVideo(c).catch(() => null);
-    return fetchMock.mock.calls.map(([input]) => Object.fromEntries(new URL(String(input)).searchParams));
+    // R88-P item 3: the read of each feed photo's head for its shape (refused here) is not a container.
+    return fetchMock.mock.calls
+      .filter(([input]) => String(input).includes("/ig-account-1/"))
+      .map(([input]) => Object.fromEntries(new URL(String(input)).searchParams));
   }
 
   it("a photo with a description: alt_text on its container", async () => {
@@ -3197,9 +3212,9 @@ describe("instagramClient.publishVideo — video failure wording (R17)", () => {
   });
 
   const REEL_FAILED =
-    "Instagram could not process this video, so nothing was posted. Try an MP4 or MOV between 3 seconds and 15 minutes long and under 300 MB.";
+    "Instagram could not process this video, so nothing was posted. Instagram takes an MP4 or MOV between 3 seconds and 15 minutes long and under 300 MB, at most 1920 pixels wide and 23 to 60 frames a second. Export it at 1080p and 30 fps and try again.";
   const STORY_FAILED =
-    "Instagram could not process this video for your Story, so nothing was posted. Try an MP4 or MOV between 3 and 60 seconds long and under 100 MB.";
+    "Instagram could not process this video for your Story, so nothing was posted. Instagram takes an MP4 or MOV between 3 and 60 seconds long and under 100 MB, at most 1920 pixels wide and 23 to 60 frames a second. Export it at 1080p and 30 fps and try again.";
   const REEL_TIMEOUT = "Instagram was still processing the video, so nothing was posted. Try again in a few minutes.";
   const STORY_TIMEOUT =
     "Instagram was still processing the Story video, so nothing was posted. Try again in a few minutes.";

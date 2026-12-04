@@ -50,6 +50,12 @@ export default async function BulkPostsPage({
           skippedMedia={handoff.skipped}
           googleButtonDefault={googleButtonFromWorkspace(context.workspace)}
           youtubePrivacyDefault={context.workspace.youtubePrivacyDefault}
+          // R88-P: the footer fields Create's preview gets (app/posts/new/page.tsx), and no other.
+          footerSettings={{
+            companyWebsite: context.workspace.companyWebsite,
+            defaultHashtags: context.workspace.defaultHashtags,
+            trackWebsiteLinks: context.workspace.trackWebsiteLinks,
+          }}
           // R11-client-journey L2: only the owner can connect a platform.
           isMember={context.role === "member"}
         />

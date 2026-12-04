@@ -99,6 +99,24 @@ export const YOUTUBE_UPLOAD_NOT_ALLOWED_TEXT =
 export const YOUTUBE_UPLOAD_REFUSED_TEXT =
   "YouTube refused the upload, so nothing was posted. Check in YouTube Studio that this channel can upload videos, then retry.";
 
+/**
+ * R88-P item 8: a YouTube 400 that names the field it refused, by Google's
+ * reason (rateLimited.ts googleErrorReasons: lower case, no underscores), as
+ * the sentence that names the field and its rule; null for any other reason.
+ */
+export function youtubeFieldRefusedText(reasons: readonly string[]): string | null {
+  if (reasons.includes("invalidtitle")) {
+    return "YouTube refused the video's title, so nothing was posted. YouTube takes a title of 1 to 100 characters with no < or >, and Vibe Socials makes it from the start of the caption. Change the caption, then post the video again.";
+  }
+  if (reasons.includes("invaliddescription")) {
+    return "YouTube refused the video's description, so nothing was posted. YouTube takes a description of up to 5,000 bytes with no < or >, and Vibe Socials makes it from the caption. Change the caption, then post the video again.";
+  }
+  if (reasons.includes("invalidtags")) {
+    return "YouTube refused the video's tags, so nothing was posted. YouTube takes up to 500 characters of tags, and Vibe Socials makes them from the caption's hashtags. Use fewer hashtags, then post the video again.";
+  }
+  return null;
+}
+
 /** googleBusinessProfileClient's sentence for a connection with no location chosen. */
 const GBP_NO_LOCATION = "Google Business Profile location is not configured. Choose the Business Profile location in Settings, then retry.";
 
