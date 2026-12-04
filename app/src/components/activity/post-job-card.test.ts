@@ -121,6 +121,24 @@ describe("PostJobCard - a post without a photo", () => {
 // Live check 2026-11-14: a post created at 2:21 and scheduled for 2:40 showed
 // "2:21 AM" once it had gone out. A post that was scheduled shows the time it
 // was set to go out (the scanner publishes it within 10 minutes of that).
+// R92-U words L5: the owner pressed Reject and the member's email says "wasn't approved".
+describe("PostJobCard - the status badge of a rejected post", () => {
+  const scheduledFor = "2026-11-14T08:40:00.000Z";
+  it("a rejected post reads Not approved, and keeps Was set for", () => {
+    const html = render(job({ status: "cancelled", approvalState: "rejected", scheduledFor }));
+    expect(html).toContain(">Not approved<");
+    expect(html).not.toContain(">Cancelled<");
+    expect(html).toContain("Was set for");
+  });
+  it("every other cancelled post still reads Cancelled", () => {
+    for (const approvalState of ["none", "approved"] as const) {
+      const html = render(job({ status: "cancelled", approvalState, scheduledFor }));
+      expect(html).toContain(">Cancelled<");
+      expect(html).not.toContain("Not approved");
+    }
+  });
+});
+
 describe("cardTime", () => {
   const created = "2026-11-14T08:21:00.000Z";
   const scheduled = "2026-11-14T08:40:00.000Z";

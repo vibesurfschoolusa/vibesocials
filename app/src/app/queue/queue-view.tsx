@@ -133,11 +133,11 @@ export const QUEUE_DELETE_MAYBE_MESSAGE = answerLostText(
  * off before it answers, so a lost answer may leave a new link, or none.
  */
 export const REVIEW_LINK_MAYBE_MADE_MESSAGE = answerLostText(
-  "a new review link may have been made, which turns any old one off",
+  "a new client review link may have been made, which turns any old one off",
   "Reload this page and copy the link before you send it.",
 );
 export const REVIEW_LINK_MAYBE_OFF_MESSAGE = answerLostText(
-  "the review link may have been turned off",
+  "the client review link may have been turned off",
   "Reload this page to see.",
 );
 

@@ -89,7 +89,7 @@ export function buildMonthlyReportEmail(params: {
     lines.push(`<p>Open Reports in Vibe Socials to see the full report.</p>`);
   }
   if (params.hasClientLink) {
-    lines.push(`<p>Your client can open the same report from their review link.</p>`);
+    lines.push(`<p>Your client can open the same report from their client review link.</p>`);
   }
 
   lines.push(

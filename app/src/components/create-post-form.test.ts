@@ -2167,7 +2167,7 @@ describe("submittedBanner", () => {
 
   it("Post now: the platforms chosen", () => {
     expect(submittedBanner({ mode: "now", awaitingApproval: false, seriesCount: null })).toEqual({
-      title: "Post queued",
+      title: "Publishing now",
       text: "We're publishing to the platforms you chose. Per-platform results appear in Activity.",
     });
   });
@@ -2291,5 +2291,15 @@ describe("a series refused by the daily limit", () => {
     const refused = raw.slice(raw.indexOf("if (!outcome.resetForm) {"), raw.indexOf("setUploadLoading(false);", raw.indexOf("if (!outcome.resetForm) {")));
     expect(refused).toContain("toast.error(withUtcDaySpan(outcome.toast, data, sentAt));");
     expect(refused).not.toMatch(/toLocaleDateString|repeatRefusalText/);
+  });
+});
+
+// R92-U safari polish: a phone that locks its screen stops a big video's upload.
+describe("Create's upload progress and a big file", () => {
+  it("asks to keep the screen on, by the same rule as /u", () => {
+    const source = readFileSync(new URL("./create-post-form.tsx", import.meta.url), "utf8").replace(/\s+/g, " ");
+    expect(source).toContain(
+      "{uploadFile && keepScreenOnWhileUploading(uploadFile.size) ? ( <p className=\"text-xs text-muted-foreground\">{KEEP_SCREEN_ON_MESSAGE}</p> ) : null}",
+    );
   });
 });

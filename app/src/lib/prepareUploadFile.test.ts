@@ -4,6 +4,11 @@ import {
   HEIC_CONVERSION_FAILED_MESSAGE,
   HEIC_JPEG_QUALITY,
   HeicConverterNotLoadedError,
+  KEEP_SCREEN_ON_MESSAGE,
+  keepScreenOnWhileUploading,
+  MAX_CANVAS_EDGE,
+  convertHeicInBrowser,
+  type HeicBrowserIo,
   MAX_UPLOAD_PHOTO_BYTES,
   NO_EXTENSION_MESSAGE,
   PrepareFileError,
@@ -478,5 +483,83 @@ describe("a file the upload route would refuse for its size", () => {
   it("the limit is the route's own constant", async () => {
     const error = await refusal(prepareUploadFile(sized("a.mp4", "video/mp4", MAX_MEDIA_BYTES + 1), fakeDeps()));
     expect(error.kind).toBe("file");
+  });
+});
+
+// R92-U safari L1: iOS stops drawing a canvas over 4096 x 4096, and Safari 17
+// decodes HEIC itself, so a big HEIC is drawn by the browser, scaled to 4096.
+describe("convertHeicInBrowser", () => {
+  type Drawn = { width: number; height: number };
+  function fakeIo(options: { native?: Drawn | Error; converter?: Drawn | Error }) {
+    const canvases: Drawn[] = [];
+    const closed: string[] = [];
+    const bitmap = (from: string, size: Drawn) =>
+      ({ ...size, close: () => closed.push(from) }) as unknown as ImageBitmap;
+    const io: HeicBrowserIo = {
+      decodeNative: vi.fn(async () => {
+        if (!options.native || options.native instanceof Error) throw options.native ?? new Error("no native decode");
+        return bitmap("native", options.native);
+      }),
+      decodeWithConverter: vi.fn(async () => {
+        if (!options.converter || options.converter instanceof Error) throw options.converter ?? new Error("no converter");
+        return bitmap("converter", options.converter);
+      }),
+      createCanvas: vi.fn(() => {
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({ fillStyle: "", fillRect: () => {}, drawImage: () => {} }),
+          toBlob: (done: (blob: Blob | null) => void, type: string) => {
+            canvases.push({ width: canvas.width, height: canvas.height });
+            done(new Blob([bytes(10)], { type }));
+          },
+        };
+        return canvas as unknown as HTMLCanvasElement;
+      }),
+    };
+    return { io, canvases, closed };
+  }
+
+  it("uses the browser's own decode when it works, and never loads the converter", async () => {
+    const { io, canvases, closed } = fakeIo({ native: { width: 4032, height: 3024 } });
+    const jpeg = await convertHeicInBrowser(file("IMG.HEIC", "image/heic"), HEIC_JPEG_QUALITY, io);
+    expect(jpeg.type).toBe("image/jpeg");
+    expect(io.decodeWithConverter).not.toHaveBeenCalled();
+    expect(canvases).toEqual([{ width: 4032, height: 3024 }]);
+    expect(closed).toEqual(["native"]);
+  });
+
+  it("a 48 MP photo is drawn on a canvas no longer than 4096 on its long side, keeping its shape", async () => {
+    const { io, canvases } = fakeIo({ native: { width: 6048, height: 8064 } });
+    await convertHeicInBrowser(file("IMG.HEIC", "image/heic"), HEIC_JPEG_QUALITY, io);
+    expect(canvases).toEqual([{ width: 3072, height: 4096 }]);
+    expect(MAX_CANVAS_EDGE).toBe(4096);
+  });
+
+  it("falls back to the converter when the browser can't decode HEIC, still within 4096", async () => {
+    const { io, canvases, closed } = fakeIo({
+      native: new DOMException("The source image could not be decoded.", "InvalidStateError"),
+      converter: { width: 8064, height: 6048 },
+    });
+    await convertHeicInBrowser(file("IMG.HEIC", "image/heic"), HEIC_JPEG_QUALITY, io);
+    expect(io.decodeWithConverter).toHaveBeenCalledTimes(1);
+    expect(canvases).toEqual([{ width: 4096, height: 3072 }]);
+    expect(closed).toEqual(["converter"]);
+  });
+
+  it("a converter that didn't download still says so, for the network retry", async () => {
+    const { io } = fakeIo({ native: new Error("no HEIC here"), converter: new HeicConverterNotLoadedError(new Error("chunk")) });
+    await expect(convertHeicInBrowser(file("IMG.HEIC", "image/heic"), HEIC_JPEG_QUALITY, io)).rejects.toBeInstanceOf(
+      HeicConverterNotLoadedError,
+    );
+  });
+});
+
+// R92-U safari polish: one rule for /u and Create.
+describe("keepScreenOnWhileUploading", () => {
+  it("only for a file over 100 MB", () => {
+    expect(keepScreenOnWhileUploading(100 * 1024 * 1024 + 1)).toBe(true);
+    expect(keepScreenOnWhileUploading(100 * 1024 * 1024)).toBe(false);
+    expect(KEEP_SCREEN_ON_MESSAGE).toBe("Keep this screen on until the upload finishes.");
   });
 });

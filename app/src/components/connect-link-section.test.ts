@@ -100,6 +100,20 @@ describe("the Client connect link group in Settings", () => {
     expect(html).toContain("Offers: TikTok");
   });
 
+  // R92-U safari L2: a link opened inside Instagram or Facebook can't sign in to Google.
+  it("with a link to copy: says to send it by text message or email; none when it can't be shown", () => {
+    const link = {
+      url: "https://vibesocials.example/c/abc",
+      platforms: ["tiktok"] as Platform[],
+      expiresAt: "2026-11-25T08:00:00.000Z",
+      lastUsedAt: null,
+      createdAt: "2026-11-11T08:00:00.000Z",
+    };
+    const line = "Send it by text message or email: a link opened inside Instagram or Facebook can&#x27;t connect Google accounts.";
+    expect(view({ link })).toContain(line);
+    expect(view({ link: { ...link, url: null } })).not.toContain("Send it by text message");
+  });
+
   // R5-pages L4: as the review and upload link panels.
   it("says, as the other link panels, that a link can't be shown again and how to get a new one", () => {
     const html = view({

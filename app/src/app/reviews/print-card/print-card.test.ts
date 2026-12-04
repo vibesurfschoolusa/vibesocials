@@ -23,6 +23,8 @@ describe("PrintCard", () => {
 
     expect(html).not.toContain("<svg");
     expect(html).toContain("Open the Reviews page");
+    // R92-U words L6: the link printed is Google's, not the client review link.
+    expect(html).toContain("There is no Google review link to print yet.");
   });
 });
 

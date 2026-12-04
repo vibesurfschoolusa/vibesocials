@@ -1,4 +1,5 @@
 import { fileKind, formatFileSize, type PickedFile } from "@/lib/clientPage";
+import { KEEP_SCREEN_ON_MESSAGE, keepScreenOnWhileUploading } from "@/lib/prepareUploadFile";
 
 import type { ClientFileFailureKind } from "./send-file";
 
@@ -131,6 +132,9 @@ export function UploadFileRow({
           style={{ width: `${progress}%` }}
         />
       </div>
+      {item.status === "sending" && keepScreenOnWhileUploading(item.file.size) ? (
+        <p className="text-sm text-muted-foreground">{KEEP_SCREEN_ON_MESSAGE}</p>
+      ) : null}
       {item.error ? <p className={maybe ? "text-sm text-foreground" : "text-sm text-destructive"}>{item.error}</p> : null}
     </li>
   );

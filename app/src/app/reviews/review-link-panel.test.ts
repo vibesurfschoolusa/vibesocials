@@ -145,7 +145,7 @@ describe("Print card names the page's workspace", () => {
 // R27 lead's second review: in a stale tab the panel showed the other client's
 // review link. It asks with the page's workspace; a 409 shows the notice instead.
 describe("the review link and the page's workspace", () => {
-  const LOAD_FAILED = "Couldn't load your review link. Reload this page to try again.";
+  const LOAD_FAILED = "Couldn't load your Google review link. Reload this page to try again.";
 
   it("asks with the page's workspaceId", () => {
     const source = readFileSync(path.join(__dirname, "review-link-panel.tsx"), "utf8");

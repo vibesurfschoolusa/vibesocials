@@ -180,7 +180,7 @@ export function postDestination(mode: ComposerPublishMode, heldForApproval: bool
 
 function successToast(mode: ComposerPublishMode, heldForApproval: boolean): string {
   if (heldForApproval) return "Sent for approval — an owner will review it before it publishes";
-  if (postDestination(mode, heldForApproval) === "activity") return "Post queued — track it in Activity";
+  if (postDestination(mode, heldForApproval) === "activity") return "Publishing now — track it in Activity.";
   return mode === "draft" ? "Draft saved — find it in your Queue" : "Post scheduled — see it in your Queue";
 }
 

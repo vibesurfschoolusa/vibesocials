@@ -69,10 +69,10 @@ describe("Queue: a lost answer may have gone through", () => {
 
   it("the review link's Create, Replace and Turn off say what may have happened, and read the link again", () => {
     expect(REVIEW_LINK_MAYBE_MADE_MESSAGE).toBe(
-      "Vibe Socials' answer didn't reach you, so a new review link may have been made, which turns any old one off. If your connection dropped, reconnect first. Reload this page and copy the link before you send it.",
+      "Vibe Socials' answer didn't reach you, so a new client review link may have been made, which turns any old one off. If your connection dropped, reconnect first. Reload this page and copy the link before you send it.",
     );
     expect(REVIEW_LINK_MAYBE_OFF_MESSAGE).toBe(
-      "Vibe Socials' answer didn't reach you, so the review link may have been turned off. If your connection dropped, reconnect first. Reload this page to see.",
+      "Vibe Socials' answer didn't reach you, so the client review link may have been turned off. If your connection dropped, reconnect first. Reload this page to see.",
     );
     expect(view).toMatch(/unreachableText=\{confirm === "replace" \? REVIEW_LINK_MAYBE_MADE_MESSAGE : REVIEW_LINK_MAYBE_OFF_MESSAGE\}/);
     expect(view).toMatch(/confirmFailureText\(error, REVIEW_LINK_MAYBE_MADE_MESSAGE\)/);

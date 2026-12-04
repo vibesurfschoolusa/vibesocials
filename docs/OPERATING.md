@@ -46,7 +46,7 @@ A post is claimed by the scanner every 10 minutes. A post whose time is more tha
 
 ## A client whose upload link takes no files
 
-A client who reads "This upload link can't take files right now" is using a link of a workspace where no owner has confirmed their email (the limits for unconfirmed accounts apply there). Ask the owner to confirm, using Resend in the banner at the top of the page if the email is gone, or mark the workspace Exempt in /admin.
+A client who reads "This upload link can't take files right now" is using a link of a workspace where no owner has confirmed their email (the limits for unconfirmed accounts apply there). Ask the owner to confirm, using Resend email in the banner at the top of the page if the email is gone, or mark the workspace Exempt in /admin.
 
 ## When a platform approves Vibe Socials (or refuses again)
 

@@ -258,19 +258,19 @@ export type ReviewLinkProblem =
 
 const REVIEW_LINK_REASONS: Record<ReviewLinkProblem, Record<ReviewsReader, string>> = {
   not_connected: {
-    owner: "Connect Google Business Profile in Settings, Connections to get your review link.",
-    member: "The workspace owner can connect Google Business Profile; then the review link shows here.",
+    owner: "Connect Google Business Profile in Settings, Connections to get your Google review link.",
+    member: "The workspace owner can connect Google Business Profile; then the Google review link shows here.",
   },
   no_location: {
-    owner: "Choose your Maps location for Google Business Profile in Settings, Connections to get your review link.",
+    owner: "Choose your Maps location for Google Business Profile in Settings, Connections to get your Google review link.",
     member:
-      "The workspace owner can choose the Maps location for Google Business Profile; then the review link shows here.",
+      "The workspace owner can choose the Maps location for Google Business Profile; then the Google review link shows here.",
   },
   needs_reconnect: {
     // An owner's needs_reconnect answer always carries `signIn: true` (link route): the sentence names that button.
     owner:
-      "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your review link.",
-    member: "The workspace owner can reconnect Google Business Profile; then the review link shows here.",
+      "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your Google review link.",
+    member: "The workspace owner can reconnect Google Business Profile; then the Google review link shows here.",
   },
 
   location_removed: {

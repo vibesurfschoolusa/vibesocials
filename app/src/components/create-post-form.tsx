@@ -105,7 +105,13 @@ import {
   photoPickProblem,
   removePhoto,
 } from "@/lib/postMedia";
-import { PrepareFileError, preparedTypeOf, prepareUploadFile } from "@/lib/prepareUploadFile";
+import {
+  KEEP_SCREEN_ON_MESSAGE,
+  keepScreenOnWhileUploading,
+  PrepareFileError,
+  preparedTypeOf,
+  prepareUploadFile,
+} from "@/lib/prepareUploadFile";
 import {
   INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON,
   instagramVideoWidthNote,
@@ -229,7 +235,7 @@ export function submittedBanner(args: {
         };
   }
   return {
-    title: "Post queued",
+    title: "Publishing now",
     text: "We're publishing to the platforms you chose. Per-platform results appear in Activity.",
   };
 }
@@ -3749,6 +3755,10 @@ function CreatePostFormInner({
                       style={{ width: `${uploadProgress}%` }}
                     />
                   </div>
+                  {/* R92-U safari polish: a locked phone stops a big video's upload. */}
+                  {uploadFile && keepScreenOnWhileUploading(uploadFile.size) ? (
+                    <p className="text-xs text-muted-foreground">{KEEP_SCREEN_ON_MESSAGE}</p>
+                  ) : null}
                 </div>
               )}
 

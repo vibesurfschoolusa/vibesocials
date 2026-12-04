@@ -29,7 +29,7 @@ const DISPATCH_FAILED_BODY = {
 describe("composerSubmitOutcome", () => {
   it.each<[string, Parameters<typeof composerSubmitOutcome>[0], ComposerSubmitOutcome]>([
     // --- created: reset the form, success banner ---
-    ["publish now", { ok: true, mode: "now", body: { postJob: { id: "j", status: "in_progress" } } }, success("Post queued — track it in Activity")],
+    ["publish now", { ok: true, mode: "now", body: { postJob: { id: "j", status: "in_progress" } } }, success("Publishing now — track it in Activity.")],
     ["schedule", { ok: true, mode: "schedule", body: { postJob: { id: "j", status: "scheduled" } } }, success("Post scheduled — see it in your Queue")],
     ["draft", { ok: true, mode: "draft", body: { postJob: { id: "j", status: "draft" } } }, success("Draft saved — find it in your Queue")],
     [
@@ -37,7 +37,7 @@ describe("composerSubmitOutcome", () => {
       { ok: true, mode: "now", body: { postJob: { id: "j", status: "draft" }, awaitingApproval: true } },
       success("Sent for approval — an owner will review it before it publishes", true),
     ],
-    ["an unreadable 2xx body still means created", { ok: true, mode: "now", body: null }, success("Post queued — track it in Activity")],
+    ["an unreadable 2xx body still means created", { ok: true, mode: "now", body: null }, success("Publishing now — track it in Activity.")],
 
     // --- M3: the job exists (failed) but publishing never started. Reset the
     // form like a success (pressing Post again would create a SECOND job) and
@@ -170,11 +170,11 @@ describe("composerSubmitOutcome — daily post limit (usage limits)", () => {
 });
 
 // G1 review: a "Post now" whose chosen platforms failed up front says so
-// instead of the green "Post queued".
+// instead of the green "Publishing now".
 describe("composerSubmitOutcome - platforms not sent", () => {
   const now = (body: unknown) => composerSubmitOutcome({ ok: true, mode: "now", body });
 
-  it("every platform dead: a warning naming each, not Post queued", () => {
+  it("every platform dead: a warning naming each, not Publishing now", () => {
     const outcome = now({
       allFailed: true,
       notSent: [{ platform: "x", reason: "RECONNECT_REQUIRED", message: "Reconnect X in Settings, then retry." }],
@@ -192,7 +192,7 @@ describe("composerSubmitOutcome - platforms not sent", () => {
     const outcome = now({ notSent: [{ platform: "x", reason: "RECONNECT_REQUIRED" }] });
     expect(outcome).toMatchObject({
       kind: "success",
-      toast: "Post queued — track it in Activity",
+      toast: "Publishing now — track it in Activity.",
       notSent: { allFailed: false, text: "Not sent to X: Reconnect X in Settings, then use Retry in Activity." },
     });
   });
@@ -201,7 +201,7 @@ describe("composerSubmitOutcome - platforms not sent", () => {
   it("a member's answer: the server's not-sent text, not the owner's Settings step", () => {
     const text = "Not sent to X: The workspace owner can reconnect X; then use Retry in Activity.";
     const outcome = now({ notSent: [{ platform: "x", reason: "RECONNECT_REQUIRED" }], notSentText: text });
-    expect(outcome).toMatchObject({ kind: "success", toast: "Post queued — track it in Activity", notSent: { allFailed: false, text } });
+    expect(outcome).toMatchObject({ kind: "success", toast: "Publishing now — track it in Activity.", notSent: { allFailed: false, text } });
     const nothing = "Nothing was sent: The workspace owner can reconnect X; then use Retry in Activity.";
     expect(now({ allFailed: true, notSent: [{ platform: "x", reason: "RECONNECT_REQUIRED" }], notSentText: nothing })).toMatchObject({
       toast: nothing,
@@ -216,7 +216,7 @@ describe("composerSubmitOutcome - platforms not sent", () => {
       kind: "success",
       resetForm: true,
       heldForApproval: false,
-      toast: "Post queued — track it in Activity",
+      toast: "Publishing now — track it in Activity.",
     });
   });
 });

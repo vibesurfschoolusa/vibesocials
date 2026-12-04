@@ -9,7 +9,9 @@ const h = vi.hoisted(() => ({
   findLogo: vi.fn(),
   notifyRefused: vi.fn(),
   findConnection: vi.fn(),
+  userAgent: vi.fn(),
 }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ "user-agent": h.userAgent() ?? "" }) }));
 vi.mock("@/server/notifications/refusedConnectEmail", () => ({ notifyOwnersOfRefusedConnect: h.notifyRefused }));
 vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { findUnique: h.findConnection } } }));
 vi.mock("@/lib/clientPageLogo", () => ({ findClientPageLogo: h.findLogo }));
@@ -30,6 +32,8 @@ import { CONNECT_LINK_INACTIVE_MESSAGE } from "@/lib/connectLink";
 import ConnectLinkPage, { metadata } from "./page";
 
 const TOKEN = "T".repeat(43);
+const SAFARI =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 
 const LINK = {
   id: "link-1",
@@ -54,6 +58,7 @@ beforeEach(() => {
   h.findLink.mockResolvedValue(LINK);
   h.listConnections.mockResolvedValue([]);
   h.findLogo.mockResolvedValue(null);
+  h.userAgent.mockReturnValue(SAFARI);
   for (const [key, value] of Object.entries({
     TIKTOK_CLIENT_KEY: "k",
     TIKTOK_CLIENT_SECRET: "s",
@@ -843,5 +848,53 @@ describe("the connect link page in Pinterest's test mode", () => {
     const html = text(await render());
     expect(html).toContain('aria-label="Connect Pinterest"');
     expect(html).not.toContain("Test mode");
+  });
+});
+
+// R92-U safari L2: Google refuses sign-in inside an app's own browser.
+describe("the connect link opened inside an app", () => {
+  const INSTAGRAM =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 335.0.2.24.106 (iPhone15,2; iOS 17_5; en_US)";
+  const FACEBOOK =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/127.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/478.0.0.41.86;]";
+  const CHROME =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.6533.103 Mobile Safari/537.36";
+  const LINE_START = "You opened this link inside";
+
+  beforeEach(() => {
+    vi.stubEnv("GOOGLE_GBP_CLIENT_ID", "g");
+    vi.stubEnv("GOOGLE_GBP_CLIENT_SECRET", "s");
+    vi.stubEnv("YOUTUBE_REDIRECT_URI", "r");
+    vi.stubEnv("GOOGLE_GBP_REDIRECT_URI", "r");
+    h.findLink.mockResolvedValue({ ...LINK, platforms: ["youtube", "google_business_profile", "instagram"] });
+  });
+
+  it.each([
+    ["Instagram", INSTAGRAM],
+    ["Facebook", FACEBOOK],
+  ])("inside %s: the sentence above the buttons, and every button stays", async (app, userAgent) => {
+    h.userAgent.mockReturnValue(userAgent);
+    const html = await render();
+    const sentence = `You opened this link inside ${app}. Google doesn&#x27;t allow signing in here, so YouTube and Google Business Profile can&#x27;t connect. Tap the ••• menu and choose Open in browser (Safari or Chrome), then connect.`;
+    expect(html).toContain(sentence);
+    expect(html.indexOf(sentence)).toBeLessThan(html.indexOf("<ul"));
+    for (const name of ["Connect YouTube", "Connect Google Business Profile", "Connect Instagram"]) {
+      expect(html).toContain(`aria-label="${name}"`);
+    }
+  });
+
+  it.each([
+    ["Safari", SAFARI],
+    ["Chrome", CHROME],
+    ["no user agent", null],
+  ])("in %s: no sentence", async (_name, userAgent) => {
+    h.userAgent.mockReturnValue(userAgent);
+    expect(await render()).not.toContain(LINE_START);
+  });
+
+  it("a link that offers no Google platform: no sentence, as nothing it offers is refused there", async () => {
+    h.findLink.mockResolvedValue(LINK);
+    h.userAgent.mockReturnValue(INSTAGRAM);
+    expect(await render()).not.toContain(LINE_START);
   });
 });

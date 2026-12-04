@@ -20,6 +20,18 @@ import { MAX_MEDIA_BYTES, UPLOAD_ALLOWED_CONTENT_TYPES } from "./mediaInput";
  * Videos, GIFs and photos under the limit pass through untouched.
  */
 
+/**
+ * R92-U safari polish: a phone that locks its screen stops the upload, which a
+ * file over this size gives time to do. One rule for /u and Create.
+ */
+const KEEP_SCREEN_ON_BYTES = 100 * 1024 * 1024;
+
+export const KEEP_SCREEN_ON_MESSAGE = "Keep this screen on until the upload finishes.";
+
+export function keepScreenOnWhileUploading(size: number): boolean {
+  return size > KEEP_SCREEN_ON_BYTES;
+}
+
 /** Photos above this are re-encoded: under the 5 MB X and Google allow, with margin. */
 export const MAX_UPLOAD_PHOTO_BYTES = 4_500_000;
 
@@ -311,39 +323,95 @@ async function shrinkPhoto(file: File, deps: PrepareUploadDeps): Promise<File> {
   return new File([smallest], jpegFileName(file.name), { type: "image/jpeg", lastModified: file.lastModified });
 }
 
-const browserDeps: PrepareUploadDeps = {
-  async convertHeicToJpeg(file, quality) {
-    // Loaded only when a HEIC photo is picked (it is about 3 MB). The /csp build
-    // needs no `unsafe-eval`, so a future Content-Security-Policy cannot break it.
+/**
+ * R92-U safari L1: iOS stops drawing a canvas over 4096 x 4096 (MDN, canvas
+ * maximum size), so no photo is ever drawn larger than this on its long side.
+ */
+export const MAX_CANVAS_EDGE = 4096;
+
+/** Draws a decoded photo as a JPEG whose long side is at most `maxEdge`. */
+async function drawAsJpeg(
+  bitmap: ImageBitmap,
+  maxEdge: number,
+  quality: number,
+  createCanvas: () => HTMLCanvasElement,
+): Promise<Blob> {
+  const { width, height } = fitWithin(bitmap.width, bitmap.height, Math.min(maxEdge, MAX_CANVAS_EDGE));
+  const canvas = createCanvas();
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Canvas 2D is not available");
+  // A JPEG has no transparency: paint white under a WebP's transparent areas.
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, width, height);
+  context.drawImage(bitmap, 0, 0, width, height);
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error("Could not re-encode the photo"))),
+      "image/jpeg",
+      quality,
+    );
+  });
+}
+
+/** The browser work of a HEIC conversion, injectable for tests. */
+export interface HeicBrowserIo {
+  /** The browser's own decode (Safari 17 reads HEIC); throws where it can't (Chrome, Firefox). */
+  decodeNative(file: Blob): Promise<ImageBitmap>;
+  /** heic-to's decode; throws HeicConverterNotLoadedError when its code didn't download. */
+  decodeWithConverter(file: Blob): Promise<ImageBitmap>;
+  createCanvas(): HTMLCanvasElement;
+}
+
+/**
+ * R92-U safari L1: a 24 or 48 MP HEIC from Files or iCloud Drive used to go
+ * through heic-to's own full-size canvas, which iOS refuses to draw. The
+ * browser's decode comes first; the converter only where the browser can't
+ * read HEIC, and both are drawn within {@link MAX_CANVAS_EDGE}.
+ */
+export async function convertHeicInBrowser(file: Blob, quality: number, io: HeicBrowserIo): Promise<Blob> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await io.decodeNative(file);
+  } catch {
+    bitmap = await io.decodeWithConverter(file);
+  }
+  try {
+    return await drawAsJpeg(bitmap, MAX_CANVAS_EDGE, quality, io.createCanvas);
+  } finally {
+    bitmap.close();
+  }
+}
+
+const createCanvas = () => document.createElement("canvas");
+
+const heicBrowserIo: HeicBrowserIo = {
+  decodeNative: (file) => createImageBitmap(file, { imageOrientation: "from-image" }),
+
+  async decodeWithConverter(file) {
+    // Loaded only when the browser can't read a HEIC photo (it is about 3 MB). The
+    // /csp build needs no `unsafe-eval`, so a future Content-Security-Policy cannot
+    // break it. Its "bitmap" output skips the full-size canvas its JPEG output draws.
     let heicTo: typeof import("heic-to/csp").heicTo;
     try {
       ({ heicTo } = await import("heic-to/csp"));
     } catch (error) {
       throw new HeicConverterNotLoadedError(error);
     }
-    return heicTo({ blob: file, type: "image/jpeg", quality });
+    return heicTo({ blob: file, type: "bitmap" });
   },
+
+  createCanvas,
+};
+
+const browserDeps: PrepareUploadDeps = {
+  convertHeicToJpeg: (file, quality) => convertHeicInBrowser(file, quality, heicBrowserIo),
 
   async reencodeAsJpeg(file, maxEdge, quality) {
     const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
     try {
-      const { width, height } = fitWithin(bitmap.width, bitmap.height, maxEdge);
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("Canvas 2D is not available");
-      // A JPEG has no transparency: paint white under a WebP's transparent areas.
-      context.fillStyle = "#fff";
-      context.fillRect(0, 0, width, height);
-      context.drawImage(bitmap, 0, 0, width, height);
-      return await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob(
-          (blob) => (blob ? resolve(blob) : reject(new Error("Could not re-encode the photo"))),
-          "image/jpeg",
-          quality,
-        );
-      });
+      return await drawAsJpeg(bitmap, maxEdge, quality, createCanvas);
     } finally {
       bitmap.close();
     }
