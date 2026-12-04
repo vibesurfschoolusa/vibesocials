@@ -7,8 +7,11 @@ import { prisma } from "@/lib/db";
 import { findOverlongCaption } from "@/lib/captionLimits";
 import { captionTooLongResponse, invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { toMediaItemDto } from "@/lib/mediaDto";
-import { readStoredMedia } from "@/lib/mediaInput";
+import { FILENAME_MAX_LENGTH, readStoredMedia } from "@/lib/mediaInput";
 import { decodePostsCursor, encodePostsCursor } from "@/lib/postsDto";
+import { checkRateLimit } from "@/lib/rateLimit";
+import { tooManyTriesResponse } from "@/lib/tooManyTries";
+import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { accessBlockResponse } from "@/lib/workspaceStatus";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
@@ -160,6 +163,16 @@ export async function POST(request: Request) {
   const blocked = accessBlockResponse(context);
   if (blocked) return blocked;
 
+  // R73: as many as the upload tokens a user may take (api/upload, 120 per 15
+  // minutes): each uploaded file is registered here once.
+  const rateLimit = await checkRateLimit({
+    userId: context.user.id,
+    route: "media/create",
+    limit: 120,
+    windowMs: 15 * 60 * 1000,
+  });
+  if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
+
   const rawBlobUrl = typeof body.blobUrl === "string" ? body.blobUrl : "";
   if (!rawBlobUrl.trim()) {
     return NextResponse.json({ error: "blobUrl is required" }, { status: 400 });
@@ -177,9 +190,10 @@ export async function POST(request: Request) {
   if (logoRefusal) {
     return NextResponse.json({ error: logoRefusal }, { status: 400 });
   }
-  const filename = typeof body.filename === "string" && body.filename.trim()
-    ? body.filename.trim()
-    : "upload";
+  // R73: capped as the upload link's route caps it (a name is shown, never needs 3 MB).
+  const filename =
+    (typeof body.filename === "string" ? truncateGraphemesWithinCodePoints(body.filename.trim(), FILENAME_MAX_LENGTH) : "") ||
+    "upload";
   const baseCaption = typeof body.baseCaption === "string" ? body.baseCaption.trim() : "";
   // 2026-11-01 scale audit (jobs, event size): the library caption is replayed into the
   // composer and from there into a publish event, so it is capped like a post's

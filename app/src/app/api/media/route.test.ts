@@ -6,13 +6,16 @@ import { makeWorkspaceContext } from "../__test-helpers__/workspaceContextMock";
 // settings/route.test.ts / media/[id]/route.test.ts / posts/route.test.ts).
 // route.ts imports `@/lib/db` and `@/lib/workspace` at module scope, so both
 // must be mocked before route.ts is imported below.
-const { findManyMock, createMock, countMock, getWorkspaceContextMock, headMock } = vi.hoisted(() => ({
+const { findManyMock, createMock, countMock, getWorkspaceContextMock, headMock, checkRateLimitMock } = vi.hoisted(() => ({
   findManyMock: vi.fn(),
   createMock: vi.fn(),
   countMock: vi.fn(),
   getWorkspaceContextMock: vi.fn(),
   headMock: vi.fn(),
+  checkRateLimitMock: vi.fn(),
 }));
+
+vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 
 // F5: the size and type are read from storage, never from the request.
 vi.mock("@vercel/blob", () => ({ head: headMock }));
@@ -83,6 +86,8 @@ beforeEach(() => {
   getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext());
   headMock.mockReset();
   headMock.mockResolvedValue({ size: 1234, contentType: "image/png" });
+  checkRateLimitMock.mockReset();
+  checkRateLimitMock.mockResolvedValue({ allowed: true });
   // Hermetic: the blob-store pin reads these; tests that want it set them.
   vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
   vi.stubEnv("BLOB_STORE_ID", "");
@@ -604,6 +609,44 @@ interface ListBody {
   items: Array<{ id: string; lastUsedAt: string | null }>;
   nextCursor: string | null;
 }
+
+// R73: the name was stored as sent (a 3 MB name became a 3 MB row), and the
+// route had no rate limit. Both now as the upload link's route has them.
+describe("POST /api/media: name cap and rate limit (R73)", () => {
+  const BLOB = "https://test.public.blob.vercel-storage.com/photo.png";
+
+  it("stores a 3 MB name as 255 characters at most", async () => {
+    createMock.mockResolvedValue({ id: "media-1", createdAt: new Date("2026-01-01T00:00:00Z") });
+
+    const response = await POST(jsonRequest({ blobUrl: BLOB, filename: "a".repeat(3 * 1024 * 1024) + ".png" }));
+
+    expect(response.status).toBe(201);
+    const stored = createMock.mock.calls[0][0].data.originalFilename as string;
+    expect(stored.length).toBeLessThanOrEqual(255);
+    expect(stored.length).toBeGreaterThan(0);
+  });
+
+  it("keeps a short name as sent (trimmed), and an empty one is 'upload'", async () => {
+    createMock.mockResolvedValue({ id: "media-1", createdAt: new Date("2026-01-01T00:00:00Z") });
+
+    await POST(jsonRequest({ blobUrl: BLOB, filename: "  beach.png  " }));
+    await POST(jsonRequest({ blobUrl: BLOB, filename: "   " }));
+
+    expect(createMock.mock.calls[0][0].data.originalFilename).toBe("beach.png");
+    expect(createMock.mock.calls[1][0].data.originalFilename).toBe("upload");
+  });
+
+  it("is rate limited per user: over the limit is a 429 and nothing is read or stored", async () => {
+    checkRateLimitMock.mockResolvedValue({ allowed: false, retryAfterSeconds: 120 });
+
+    const response = await POST(jsonRequest({ blobUrl: BLOB }));
+
+    expect(response.status).toBe(429);
+    expect(checkRateLimitMock).toHaveBeenCalledWith(expect.objectContaining({ userId: makeWorkspaceContext().user.id }));
+    expect(headMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+  });
+});
 
 describe("GET /api/media", () => {
   // R32 publishing L1: Media and Add many's picker on a page drawn for another
