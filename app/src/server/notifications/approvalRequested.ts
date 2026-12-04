@@ -2,9 +2,29 @@ import type { Platform } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { checkRateLimit } from "@/lib/rateLimit";
 import { personLabel } from "@/lib/usageLimits";
 import { buildApprovalRequestedEmail } from "@/server/notifications/approvalEmail";
 import { sendEmail } from "@/server/notifications/email";
+
+/**
+ * R73: at most one approval email per owner, per submitter, per workspace, per
+ * this window (lib/rateLimit.ts's fixed window). A member's Add many sends one
+ * request per row, so 20 rows were 20 emails to each owner; the Queue lists
+ * every waiting post. A skipped email is not an error, and a limiter that
+ * fails lets the email go (checkRateLimit fails open).
+ */
+export const APPROVAL_EMAIL_WINDOW_MS = 10 * 60 * 1000;
+
+async function approvalEmailDue(ownerId: string, workspaceId: string, submitterId: string): Promise<boolean> {
+  const limit = await checkRateLimit({
+    userId: ownerId,
+    route: `approval-requested-email/${workspaceId}/${submitterId}`,
+    limit: 1,
+    windowMs: APPROVAL_EMAIL_WINDOW_MS,
+  });
+  return limit.allowed;
+}
 
 /**
  * Tell every OWNER of the workspace that a member's post is waiting for their
@@ -17,6 +37,9 @@ import { sendEmail } from "@/server/notifications/email";
  * review requests. Never emails the submitter. Never throws: a lookup or mail
  * failure is logged and swallowed, because the submission is already
  * committed and must not fail over a notification.
+ *
+ * R73: at most one email per owner, per submitter, per workspace, per
+ * APPROVAL_EMAIL_WINDOW_MS (approvalEmailDue).
  */
 export async function notifyOwnersOfApprovalRequest(params: {
   workspaceId: string;
@@ -38,7 +61,7 @@ export async function notifyOwnersOfApprovalRequest(params: {
   try {
     const owners = await prisma.workspaceMember.findMany({
       where: { workspaceId: params.workspaceId, role: "owner", userId: { not: params.submitter.id } },
-      select: { user: { select: { email: true, timeZone: true } } },
+      select: { user: { select: { id: true, email: true, timeZone: true } } },
     });
     if (owners.length === 0) return;
 
@@ -60,8 +83,11 @@ export async function notifyOwnersOfApprovalRequest(params: {
         ...(params.alsoAsStory ? { alsoAsStory: params.alsoAsStory } : {}),
       });
 
+    const due = await Promise.all(
+      owners.map((owner) => approvalEmailDue(owner.user.id, params.workspaceId, params.submitter.id)),
+    );
     await Promise.all(
-      owners.map((owner) => sendEmail(
+      owners.filter((_owner, index) => due[index]).map((owner) => sendEmail(
           { to: owner.user.email, ...emailFor(owner.user.timeZone ?? null) },
           { label: "approval-requested" },
         )),

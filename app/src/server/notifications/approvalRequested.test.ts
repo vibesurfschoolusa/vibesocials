@@ -2,13 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // vitest hoists vi.mock above imports. The DB and the transport are mocked;
 // the email BUILDER stays real so the assertions see the actual subject/body.
-const { memberFindManyMock, sendEmailMock } = vi.hoisted(() => ({
+const { memberFindManyMock, sendEmailMock, rateLimitUpsertMock } = vi.hoisted(() => ({
   memberFindManyMock: vi.fn(),
   sendEmailMock: vi.fn(),
+  rateLimitUpsertMock: vi.fn(),
 }));
 
+// The real limiter (lib/rateLimit.ts) runs on this in-memory store of its rows.
 vi.mock("@/lib/db", () => ({
-  prisma: { workspaceMember: { findMany: memberFindManyMock } },
+  prisma: {
+    workspaceMember: { findMany: memberFindManyMock },
+    rateLimitEntry: { upsert: rateLimitUpsertMock, deleteMany: vi.fn(async () => ({ count: 0 })) },
+  },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
 
@@ -24,12 +29,21 @@ const PARAMS = {
 
 const ORIGINAL_NEXTAUTH_URL = process.env.NEXTAUTH_URL;
 
+const rateLimitRows = new Map<string, number>();
+
 beforeEach(() => {
+  rateLimitRows.clear();
+  rateLimitUpsertMock.mockReset();
+  rateLimitUpsertMock.mockImplementation(async ({ where }: { where: { key: string } }) => {
+    const count = (rateLimitRows.get(where.key) ?? 0) + 1;
+    rateLimitRows.set(where.key, count);
+    return { key: where.key, count };
+  });
   memberFindManyMock.mockReset();
   sendEmailMock.mockReset();
   memberFindManyMock.mockResolvedValue([
-    { user: { email: "owner1@example.com" } },
-    { user: { email: "owner2@example.com" } },
+    { user: { id: "owner-1", email: "owner1@example.com" } },
+    { user: { id: "owner-2", email: "owner2@example.com" } },
   ]);
   sendEmailMock.mockResolvedValue(undefined);
   process.env.NEXTAUTH_URL = "https://vibesocials.wtf";
@@ -46,7 +60,7 @@ describe("notifyOwnersOfApprovalRequest", () => {
 
     expect(memberFindManyMock).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1", role: "owner", userId: { not: "member-1" } },
-      select: { user: { select: { email: true, timeZone: true } } },
+      select: { user: { select: { id: true, email: true, timeZone: true } } },
     });
   });
 
@@ -150,8 +164,8 @@ describe("notifyOwnersOfApprovalRequest - a series", () => {
 
   it("writes each owner's days in that owner's own time zone (F4)", async () => {
     memberFindManyMock.mockResolvedValue([
-      { user: { email: "owner1@example.com", timeZone: "Europe/Berlin" } },
-      { user: { email: "owner2@example.com", timeZone: null } },
+      { user: { id: "owner-1", email: "owner1@example.com", timeZone: "Europe/Berlin" } },
+      { user: { id: "owner-2", email: "owner2@example.com", timeZone: null } },
     ]);
     await notifyOwnersOfApprovalRequest({
       ...PARAMS,
@@ -172,5 +186,70 @@ describe("notifyOwnersOfApprovalRequest - Feed and Story (Q1)", () => {
   it("passes the Story platforms to the email", async () => {
     await notifyOwnersOfApprovalRequest({ ...PARAMS, alsoAsStory: ["instagram"] });
     expect(sendEmailMock.mock.calls[0][0].html).toContain("This post also goes out as a Story on Instagram.");
+  });
+});
+
+// R73: a member's Add many under "Require approval" sends one request per row,
+// so 20 rows were 20 emails to each owner. At most one per owner, per
+// submitter, per workspace, per 10 minutes; the Queue shows the rest.
+describe("notifyOwnersOfApprovalRequest - at most one email per 10 minutes", () => {
+  const OWNER = { user: { id: "owner-1", email: "owner1@example.com", timeZone: null } };
+  const at = (iso: string) => vi.setSystemTime(Date.parse(iso));
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    memberFindManyMock.mockResolvedValue([OWNER]);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("the first request sends", async () => {
+    at("2026-12-03T10:00:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a second request within the window sends nothing, and is no error", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    at("2026-12-03T10:00:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    at("2026-12-03T10:09:00Z");
+    await expect(notifyOwnersOfApprovalRequest(PARAMS)).resolves.toBeUndefined();
+    expect(sendEmailMock).toHaveBeenCalledTimes(1);
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it("another submitter, or another workspace, still sends", async () => {
+    at("2026-12-03T10:00:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    await notifyOwnersOfApprovalRequest({ ...PARAMS, submitter: { id: "member-2", name: "Kai", email: "kai@example.com" } });
+    await notifyOwnersOfApprovalRequest({ ...PARAMS, workspaceId: "ws-2", workspaceName: "Other" });
+    expect(sendEmailMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("each owner is counted on their own", async () => {
+    memberFindManyMock.mockResolvedValue([OWNER, { user: { id: "owner-2", email: "owner2@example.com", timeZone: null } }]);
+    at("2026-12-03T10:00:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock.mock.calls.map((call) => call[0].to)).toEqual(["owner1@example.com", "owner2@example.com"]);
+  });
+
+  it("after the window it sends again", async () => {
+    at("2026-12-03T10:00:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    at("2026-12-03T10:10:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("a limiter that fails still sends (fail open)", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    rateLimitUpsertMock.mockRejectedValue(new Error("store down"));
+    at("2026-12-03T10:00:00Z");
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(2);
+    logged.mockRestore();
   });
 });
