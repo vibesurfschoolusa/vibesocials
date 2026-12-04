@@ -1,7 +1,7 @@
 import { Platform } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 
-import { PLATFORM_CAPTIONS_HEADING, PLATFORM_ORDER, platformCaptionEntries, metricsMaturityNote } from "./platforms";
+import { PLATFORM_CAPTIONS_HEADING, PLATFORM_ORDER, platformCaptionEntries, metricsMaturityNote, platformsWithNumbers } from "./platforms";
 
 // Final review (T7): platformCaptionEntries() lists captions in PLATFORM_ORDER
 // and drops anything not in it, so a platform added to the Prisma enum but not to
@@ -75,5 +75,26 @@ describe("metricsMaturityNote", () => {
     expect(metricsMaturityNote(withoutPinterest)).toBe(
       "YouTube numbers update every hour. Instagram, Facebook and LinkedIn numbers update once a day and show on each post in Activity.",
     );
+  });
+});
+
+// R74: in Pinterest test mode socialMetricsSync.ts reads no Pin numbers, so the
+// dashboard sentence must not promise them (the Privacy page says the same).
+describe("platformsWithNumbers", () => {
+  it("leaves Pinterest out while Pinterest is in test mode", () => {
+    expect(platformsWithNumbers(PLATFORM_ORDER, true)).toEqual(PLATFORM_ORDER.filter((platform) => platform !== "pinterest"));
+    expect(metricsMaturityNote(platformsWithNumbers(PLATFORM_ORDER, true))).toBe(
+      "YouTube numbers update every hour. Instagram, Facebook and LinkedIn numbers update once a day and show on each post in Activity.",
+    );
+  });
+
+  it("keeps every offered platform in live mode", () => {
+    expect(platformsWithNumbers(PLATFORM_ORDER, false)).toEqual(PLATFORM_ORDER);
+    expect(metricsMaturityNote(platformsWithNumbers(PLATFORM_ORDER, false))).toMatch(/LinkedIn and Pinterest numbers/);
+  });
+
+  it("changes nothing where Pinterest is not offered", () => {
+    const withoutPinterest = PLATFORM_ORDER.filter((platform) => platform !== "pinterest");
+    expect(platformsWithNumbers(withoutPinterest, true)).toEqual(withoutPinterest);
   });
 });

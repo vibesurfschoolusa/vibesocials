@@ -149,6 +149,22 @@ describe("HomePage — signed in", () => {
     const element = (await HomePage()) as { props: { availablePlatforms: string[] } };
     expect(element.props.availablePlatforms).toContain("pinterest");
   });
+
+  // R74: in Pinterest test mode no Pin numbers are read, so the numbers list
+  // the YouTube card names leaves Pinterest out, while Pinterest stays offered.
+  it("leaves Pinterest out of the numbers list in test mode, and keeps it in live mode", async () => {
+    vi.stubEnv("PINTEREST_APP_ID", "app");
+    vi.stubEnv("PINTEREST_APP_SECRET", "test-secret");
+    vi.stubEnv("PINTEREST_REDIRECT_URI", "https://example.test/callback");
+    vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+    const testMode = (await HomePage()) as { props: { availablePlatforms: string[]; metricPlatforms: string[] } };
+    expect(testMode.props.availablePlatforms).toContain("pinterest");
+    expect(testMode.props.metricPlatforms).not.toContain("pinterest");
+    expect(testMode.props.metricPlatforms).toContain("instagram");
+    vi.stubEnv("PINTEREST_API_ENV", "");
+    const live = (await HomePage()) as { props: { metricPlatforms: string[] } };
+    expect(live.props.metricPlatforms).toContain("pinterest");
+  });
 });
 
 // R2-client-journey L2: /go sends a person who is not a member of the link's
