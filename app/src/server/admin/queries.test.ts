@@ -5,7 +5,7 @@ const db = vi.hoisted(() => ({
   workspaceFindUnique: vi.fn(),
   memberGroupBy: vi.fn(),
   connectionGroupBy: vi.fn(),
-  postJobGroupBy: vi.fn(),
+  postJobFindMany: vi.fn(),
   queryRaw: vi.fn(),
   actionFindMany: vi.fn(),
   resultFindMany: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock("@/lib/db", () => ({
     workspace: { findMany: db.workspaceFindMany, findUnique: db.workspaceFindUnique },
     workspaceMember: { groupBy: db.memberGroupBy, findMany: db.memberFindMany },
     socialConnection: { groupBy: db.connectionGroupBy, findMany: db.connectionFindMany },
-    postJob: { groupBy: db.postJobGroupBy },
+    postJob: { findMany: db.postJobFindMany },
     adminAction: { findMany: db.actionFindMany },
     postJobResult: { findMany: db.resultFindMany },
     rateLimitEntry: { findMany: db.rateFindMany },
@@ -62,11 +62,25 @@ function stubCounts() {
     { workspaceId: "ws-a", platform: "instagram", needsReconnect: true },
     { workspaceId: "ws-b", platform: "youtube", needsReconnect: false },
   ]);
-  db.postJobGroupBy.mockResolvedValue([
-    { workspaceId: "ws-a", status: "completed", _count: { _all: 7 } },
-    { workspaceId: "ws-a", status: "failed", _count: { _all: 2 } },
-    { workspaceId: "ws-b", status: "failed", _count: { _all: 4 } },
-  ]);
+  // R88-N item 4: posts, counted as the report and Needs you count them. In
+  // ws-a: a Feed and Story pair (one post), a partly failed post (published
+  // and a problem), a plain post; a failed pair (one problem).
+  const job = (id: string, workspaceId: string, storyOfPostJobId: string | null = null) => ({
+    id,
+    workspaceId,
+    storyOfPostJobId,
+  });
+  db.postJobFindMany.mockImplementation(async ({ where }: { where: { results?: unknown; OR?: unknown } }) => {
+    if (where.results) {
+      return [job("feed-1", "ws-a"), job("story-1", "ws-a", "feed-1"), job("partly", "ws-a"), job("plain", "ws-a")];
+    }
+    return [
+      job("partly", "ws-a"),
+      job("feed-2", "ws-a"),
+      job("story-2", "ws-a", "feed-2"),
+      ...["b1", "b2", "b3", "b4"].map((id) => job(id, "ws-b")),
+    ];
+  });
   db.queryRaw.mockResolvedValue([
     { workspaceId: "ws-a", total: BigInt(3_000_000_000) },
     { workspaceId: "ws-b", total: 1024 },
@@ -99,16 +113,35 @@ describe("listAdminWorkspaces", () => {
     expect(ADMIN_PAGE_SIZE).toBe(50);
 
     // One grouped query each, bounded to the workspaces on the page.
-    for (const groupBy of [db.memberGroupBy, db.connectionGroupBy, db.postJobGroupBy]) {
+    for (const groupBy of [db.memberGroupBy, db.connectionGroupBy]) {
       expect(groupBy).toHaveBeenCalledTimes(1);
       expect(groupBy.mock.calls[0][0].where.workspaceId).toEqual({ in: ["ws-a", "ws-b"] });
     }
     expect(db.queryRaw).toHaveBeenCalledTimes(1);
-    expect(db.postJobGroupBy.mock.calls[0][0].where).toEqual({
-      workspaceId: { in: ["ws-a", "ws-b"] },
-      status: { in: ["completed", "failed"] },
-      updatedAt: { gte: new Date("2026-10-11T12:00:00Z") },
-    });
+    // Published: a result that succeeded in the window, as the report's "Posts
+    // published". A problem: as Needs you's "didn't fully go out".
+    const since = new Date("2026-10-11T12:00:00Z");
+    expect(db.postJobFindMany).toHaveBeenCalledTimes(2);
+    expect(db.postJobFindMany.mock.calls.map((call) => call[0])).toEqual(
+      expect.arrayContaining([
+        {
+          where: {
+            workspaceId: { in: ["ws-a", "ws-b"] },
+            results: { some: { status: "success", updatedAt: { gte: since } } },
+          },
+          select: { id: true, workspaceId: true, storyOfPostJobId: true },
+        },
+        {
+          where: {
+            workspaceId: { in: ["ws-a", "ws-b"] },
+            updatedAt: { gte: since },
+            status: { not: "cancelled" },
+            OR: [{ status: "failed" }, { results: { some: { status: "failed" } } }],
+          },
+          select: { id: true, workspaceId: true, storyOfPostJobId: true },
+        },
+      ]),
+    );
 
     expect(result.hasNextPage).toBe(false);
     expect(result.rows).toEqual([
@@ -120,7 +153,9 @@ describe("listAdminWorkspaces", () => {
         memberCount: 3,
         platforms: ["instagram", "x"],
         reconnectPlatforms: ["instagram"],
-        published30d: 7,
+        // The pair once, the partly failed post, the plain post.
+        published30d: 3,
+        // The partly failed post and the failed pair once.
         failed30d: 2,
         storageBytes: 3_000_000_000,
         pausedAt: NOW,
@@ -225,7 +260,7 @@ describe("listAdminWorkspaces", () => {
     );
     db.memberGroupBy.mockResolvedValue([]);
     db.connectionGroupBy.mockResolvedValue([]);
-    db.postJobGroupBy.mockResolvedValue([]);
+    db.postJobFindMany.mockResolvedValue([]);
     db.queryRaw.mockResolvedValue([]);
     const result = await listAdminWorkspaces({ search: "", page: 0, now: NOW });
     expect(result.rows).toHaveLength(50);

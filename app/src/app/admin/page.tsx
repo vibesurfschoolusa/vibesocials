@@ -58,7 +58,7 @@ function WorkspaceRowCard({ row }: { row: AdminWorkspaceRow }) {
           <dd>{row.memberCount}</dd>
         </div>
         <div>
-          <dt className="text-xs text-muted-foreground">Published / failed (30 days)</dt>
+          <dt className="text-xs text-muted-foreground">Published / had a problem (30 days)</dt>
           <dd>
             {row.published30d} / {row.failed30d}
           </dd>

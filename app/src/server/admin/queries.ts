@@ -1,6 +1,7 @@
 import { Prisma, type Platform } from "@prisma/client";
 
 import { billingEnabled, planState, type PlanState } from "@/lib/billing";
+import { countPostsOnce, type PairableJob } from "@/lib/countOnce";
 import { prisma } from "@/lib/db";
 import { toConnectionSummary } from "@/lib/connectionSummary";
 import { connectionShownName } from "@/lib/differentAccount";
@@ -40,7 +41,9 @@ export type AdminWorkspaceRow = {
   platforms: Platform[];
   /** R85-S item 1: those that need reconnecting, in the app's platform order. */
   reconnectPlatforms: Platform[];
+  /** R88-N: posts with a platform that published in 30 days, as the report's "Posts published" counts them. */
   published30d: number;
+  /** R88-N: posts that did not fully go out in 30 days, as Needs you counts them (shown as "had a problem"). */
   failed30d: number;
   storageBytes: number;
   pausedAt: Date | null;
@@ -69,6 +72,16 @@ const BILLING_SELECT = {
 
 type BillingColumns = Prisma.WorkspaceGetPayload<{ select: typeof BILLING_SELECT }>;
 
+function byWorkspace(jobs: readonly (PairableJob & { workspaceId: string })[]): Map<string, PairableJob[]> {
+  const grouped = new Map<string, PairableJob[]>();
+  for (const job of jobs) {
+    const list = grouped.get(job.workspaceId) ?? [];
+    list.push(job);
+    grouped.set(job.workspaceId, list);
+  }
+  return grouped;
+}
+
 /** Members, connections, recent outcomes and storage for these workspaces, one query each. */
 async function countsFor(ids: string[], now: Date): Promise<Map<string, Counts>> {
   const counts = new Map<string, Counts>(
@@ -79,7 +92,8 @@ async function countsFor(ids: string[], now: Date): Promise<Map<string, Counts>>
   );
   if (ids.length === 0) return counts;
 
-  const [members, connections, outcomes, storage] = await Promise.all([
+  const since = new Date(now.getTime() - RECENT_DAYS * DAY_MS);
+  const [members, connections, published, problems, storage] = await Promise.all([
     prisma.workspaceMember.groupBy({
       by: ["workspaceId"],
       where: { workspaceId: { in: ids } },
@@ -89,14 +103,23 @@ async function countsFor(ids: string[], now: Date): Promise<Map<string, Counts>>
       by: ["workspaceId", "platform", "needsReconnect"],
       where: { workspaceId: { in: ids } },
     }),
-    prisma.postJob.groupBy({
-      by: ["workspaceId", "status"],
+    // R88-N: counted as posts, a Feed and Story pair once (countPostsOnce), as
+    // the customer's report counts "Posts published" (a result that succeeded)
+    // and as Needs you counts "didn't fully go out" (a failed job or result,
+    // not cancelled). A partly failed post is in both. The job status alone
+    // counted a partly failed post as published only and a pair twice.
+    prisma.postJob.findMany({
+      where: { workspaceId: { in: ids }, results: { some: { status: "success", updatedAt: { gte: since } } } },
+      select: { id: true, workspaceId: true, storyOfPostJobId: true },
+    }),
+    prisma.postJob.findMany({
       where: {
         workspaceId: { in: ids },
-        status: { in: ["completed", "failed"] },
-        updatedAt: { gte: new Date(now.getTime() - RECENT_DAYS * DAY_MS) },
+        updatedAt: { gte: since },
+        status: { not: "cancelled" },
+        OR: [{ status: "failed" }, { results: { some: { status: "failed" } } }],
       },
-      _count: { _all: true },
+      select: { id: true, workspaceId: true, storyOfPostJobId: true },
     }),
     // Summed as bigint, as workspaceUsage.ts does: a total can pass the Int range.
     prisma.$queryRaw<{ workspaceId: string; total: bigint | number | null }[]>`
@@ -124,11 +147,13 @@ async function countsFor(ids: string[], now: Date): Promise<Map<string, Counts>>
     entry.platforms = PLATFORM_ORDER.filter((platform) => sets.all.has(platform));
     entry.reconnectPlatforms = PLATFORM_ORDER.filter((platform) => sets.reconnect.has(platform));
   }
-  for (const row of outcomes) {
-    const entry = counts.get(row.workspaceId);
-    if (!entry) continue;
-    if (row.status === "completed") entry.published30d = row._count._all;
-    if (row.status === "failed") entry.failed30d = row._count._all;
+  for (const [workspaceId, jobs] of byWorkspace(published)) {
+    const entry = counts.get(workspaceId);
+    if (entry) entry.published30d = countPostsOnce(jobs);
+  }
+  for (const [workspaceId, jobs] of byWorkspace(problems)) {
+    const entry = counts.get(workspaceId);
+    if (entry) entry.failed30d = countPostsOnce(jobs);
   }
   for (const row of storage) {
     const entry = counts.get(row.workspaceId);
