@@ -67,10 +67,21 @@ function newest(keys: string[]): string | null {
 }
 
 /**
- * Current and previous totals. The current window ends on the newest day with
- * a number, not today: Google's numbers arrive days late, and may come first as
- * days with no value, which read as zero. Days after that end are not counted
- * yet. A day with no row counts as zero.
+ * R88-N: the one rule for which stored days Google has counted, used by the
+ * dashboard card and the monthly report (its page, /v and the email): every
+ * day up to the newest day with any number above zero. Google's numbers arrive
+ * days late and may come first as days with no value, which the job stores as
+ * zeros (server/jobs/listingMetrics.ts), so later days are not counted yet.
+ * When every stored day is zero, all of them count (the newest stored day).
+ * Null with no rows.
+ */
+export function lastCountedListingDay(rows: readonly ListingMetricRow[]): string | null {
+  return newest(rows.filter(hasNumber).map((row) => dayKey(row.day))) ?? newest(rows.map((row) => dayKey(row.day)));
+}
+
+/**
+ * Current and previous totals. The current window ends on the last counted day
+ * (lastCountedListingDay), not today. A day with no row counts as zero.
  *
  * The previous totals are given only when the history covers the whole previous
  * window, shown by a row on its first day (the job stores every day of each
@@ -78,8 +89,7 @@ function newest(keys: string[]): string | null {
  * days inside it, so it neither counts nor turns the comparison on.
  */
 export function summarizeListingMetrics(rows: ListingMetricRow[], windowDays: number): ListingMetricsSummary {
-  const endDay =
-    newest(rows.filter(hasNumber).map((row) => dayKey(row.day))) ?? newest(rows.map((row) => dayKey(row.day)));
+  const endDay = lastCountedListingDay(rows);
   if (!endDay) return { endDay: null, current: null, previous: null };
 
   const currentStart = shiftDay(endDay, -(windowDays - 1));
