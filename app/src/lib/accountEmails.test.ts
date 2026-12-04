@@ -57,9 +57,10 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
 // R92-E: the send is the shared sender's; its day of email is tested in
 // server/notifications/emailAllowance.test.ts and always has room here.
-const { takeEmailAllowanceMock } = vi.hoisted(() => ({ takeEmailAllowanceMock: vi.fn<(kind: string) => Promise<boolean>>(async () => true) }));
+const { emailAllowedMock } = vi.hoisted(() => ({ emailAllowedMock: vi.fn<(kind: string) => Promise<boolean>>(async () => true) }));
 vi.mock("@/server/notifications/emailAllowance", () => ({
-  takeEmailAllowance: takeEmailAllowanceMock,
+  emailAllowed: emailAllowedMock,
+  countAcceptedEmail: vi.fn(async () => {}),
   countResendQuotaRefusal: vi.fn(async () => {}),
 }));
 
@@ -354,13 +355,26 @@ describe("deliverAccountEmail", () => {
   // R92-E: account emails count in the service's day of email like every other.
   it("asks the day's email allowance, and sends nothing when the day is used", async () => {
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
-    takeEmailAllowanceMock.mockClear();
-    takeEmailAllowanceMock.mockResolvedValueOnce(false);
+    emailAllowedMock.mockClear();
+    emailAllowedMock.mockResolvedValueOnce(false);
 
     await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
 
-    expect(takeEmailAllowanceMock).toHaveBeenCalledWith("account-email");
+    expect(emailAllowedMock).toHaveBeenCalledWith("account-email");
     expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  // R92-E fix round 1: held by the day's allowance reads as the service's day, so
+  // resend-verification and change-email answer with their midnight-UTC sentences.
+  it("an email the day's allowance holds is reported to the caller as skipped for the service's day", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    emailAllowedMock.mockResolvedValueOnce(false);
+    const onSkipped = vi.fn();
+
+    await expect(deliverAccountEmail("user@example.com", email, "verify", { onSkipped })).resolves.toBe(false);
+
+    expect(onSkipped).toHaveBeenCalledTimes(1);
+    expect(onSkipped).toHaveBeenCalledWith("service-day");
   });
 });
 
@@ -489,6 +503,10 @@ describe("deliverAccountEmail: caps by kind", () => {
     expect(sendMock).toHaveBeenCalledTimes(5);
     expect(notifyOperatorMock).toHaveBeenCalledWith("email-cap", expect.any(String), expect.any(Array));
     expect(JSON.stringify(notifyOperatorMock.mock.calls)).not.toContain("@example.com");
+    // R92-E fix round 1: the other emails go only while the day's email allowance lasts.
+    expect(JSON.stringify(notifyOperatorMock.mock.calls)).toContain(
+      "Security notices to account holders, post results, approvals and digests still go while the day's email allowance (EMAIL_DAILY_LIMIT) lasts.",
+    );
     expect(consumeFixedWindowMock).toHaveBeenCalledWith({
       key: SERVICE_KEY,
       limit: 3,

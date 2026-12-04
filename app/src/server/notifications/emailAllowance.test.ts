@@ -66,6 +66,10 @@ vi.mock("@/lib/db", () => {
           }
           return apply(row, update);
         },
+        findUnique: async ({ where }: { where: { key: string } }) => {
+          guard();
+          return rows.get(where.key) ?? null;
+        },
         findMany: async ({ where }: { where: Where }) => {
           guard();
           return [...rows.values()].filter((row) => matches(row, where));
@@ -81,9 +85,9 @@ import { deliverAccountEmail } from "@/lib/accountEmails";
 import { sendEmail, sendEmailOutcome } from "@/server/notifications/email";
 import {
   emailAllowanceSelfCheckLine,
+  emailAllowed,
   emailPriority,
   POST_SUCCESS_EMAIL_LABEL,
-  takeEmailAllowance,
 } from "@/server/notifications/emailAllowance";
 
 const DAY = "2026-12-04";
@@ -168,8 +172,9 @@ describe("the day's email allowance, through sendEmail", () => {
     await expect(sendEmailOutcome(message, essential)).resolves.toEqual({ sent: false, reason: "try_later" });
     expect(sendMock).toHaveBeenCalledTimes(1);
     expect(count(SENT_KEY)).toBe(100);
-    // Held routine emails are counted on their own; an essential one is not one of them.
+    // Held routine and held essential emails are counted apart.
     expect(count(`emails-held:${DAY}`)).toBe(0);
+    expect(count(`emails-held-essential:${DAY}`)).toBe(1);
   });
 
   it("a password reset is sent after 70 success emails (60 went, 10 were held)", async () => {
@@ -185,6 +190,17 @@ describe("the day's email allowance, through sendEmail", () => {
   it("account emails count in the same day: a security notice is held at 100 like any essential email", async () => {
     sentToday(100);
     await expect(deliverAccountEmail("ana@example.com", { subject: "Changed", html: "<p>c</p>", text: "c" }, "notice")).resolves.toBe(false);
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  // Fix round 1 (L): the routes word a held account email as the day's limit ("after midnight UTC").
+  it("an account email the day's allowance holds is reported as skipped for the service's day", async () => {
+    sentToday(100);
+    const onSkipped = vi.fn();
+    await expect(
+      deliverAccountEmail("ana@example.com", { subject: "Verify", html: "<p>v</p>", text: "v" }, "verify", { onSkipped }),
+    ).resolves.toBe(false);
+    expect(onSkipped).toHaveBeenCalledWith("service-day");
     expect(sendMock).not.toHaveBeenCalled();
   });
 
@@ -213,7 +229,7 @@ describe("the day's email allowance, through sendEmail", () => {
     store.failing = true;
     vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(sendEmail(message, routine)).resolves.toBe(true);
-    await expect(takeEmailAllowance("reviews")).resolves.toBe(true);
+    await expect(emailAllowed("reviews")).resolves.toBe(true);
     expect(sendMock).toHaveBeenCalledTimes(1);
   });
 
@@ -227,6 +243,75 @@ describe("the day's email allowance, through sendEmail", () => {
     expect(count(`emails-refused:${DAY}`)).toBe(2);
   });
 
+  // Fix round 1 (M): only an email Resend accepted counts, and a keyed email counts once.
+  it("a send Resend did not accept (5xx, rate limit, network error, refusal) does not count", async () => {
+    sendMock.mockResolvedValueOnce({ data: null, error: { name: "application_error", message: "down", statusCode: 500 } });
+    await expect(sendEmail(message, essential)).resolves.toBe(false);
+    sendMock.mockResolvedValueOnce({ data: null, error: { name: "internal_server_error", message: "down", statusCode: 503 } });
+    await expect(sendEmail(message, { idempotencyKey: "digest/u1/2026-12-04", throwOnRetryable: true })).rejects.toThrow();
+    sendMock.mockResolvedValueOnce({ data: null, error: { name: "rate_limit_exceeded", message: "slow", statusCode: 429 } });
+    await expect(sendEmail(message, { idempotencyKey: "digest/u1/2026-12-04", throwOnRetryable: true })).rejects.toThrow();
+    sendMock.mockRejectedValueOnce(new Error("socket hang up"));
+    await expect(sendEmail(message, { idempotencyKey: "digest/u1/2026-12-04", throwOnRetryable: true })).rejects.toThrow();
+    sendMock.mockResolvedValueOnce({ data: null, error: { name: "validation_error", message: "bad", statusCode: 422 } });
+    await expect(sendEmail(message, essential)).resolves.toBe(false);
+    expect(count(SENT_KEY)).toBe(0);
+  });
+
+  it("a Resend outage at 99 does not use the day: once Resend recovers, the essential email goes", async () => {
+    sentToday(99);
+    sendMock.mockResolvedValue({ data: null, error: { name: "application_error", message: "down", statusCode: 500 } });
+    for (let i = 0; i < 5; i += 1) await sendEmail(message, essential);
+    expect(count(SENT_KEY)).toBe(99);
+    sendMock.mockResolvedValue({ data: { id: "email_2" }, error: null });
+    await expect(sendEmail(message, essential)).resolves.toBe(true);
+    expect(count(SENT_KEY)).toBe(100);
+    await expect(sendEmail(message, essential)).resolves.toBe(false);
+  });
+
+  it("five retried failures of one keyed email, then a success, count 1", async () => {
+    const options = { idempotencyKey: "post-outcome/job-1/first", throwOnRetryable: true };
+    for (let i = 0; i < 5; i += 1) {
+      sendMock.mockResolvedValueOnce({ data: null, error: { name: "internal_server_error", message: "down", statusCode: 502 } });
+      await expect(sendEmail(message, options)).rejects.toThrow();
+    }
+    await expect(sendEmail(message, options)).resolves.toBe(true);
+    expect(count(SENT_KEY)).toBe(1);
+  });
+
+  it("a Feed and Story pair (two halves sent under one key) counts 1", async () => {
+    const options = { idempotencyKey: "post-outcome-pair/job-1/first", throwOnRetryable: true };
+    await expect(sendEmail(message, options)).resolves.toBe(true);
+    await expect(sendEmail(message, options)).resolves.toBe(true);
+    expect(count(SENT_KEY)).toBe(1);
+  });
+
+  it("a replay of an accepted key, in a later run, counts 0", async () => {
+    const options = { idempotencyKey: "reconnect/conn-1/2026-12-04/u1", throwOnRetryable: true };
+    await sendEmail(message, options);
+    expect(count(SENT_KEY)).toBe(1);
+    vi.setSystemTime(new Date(`${DAY}T15:00:00.000Z`));
+    await expect(sendEmail(message, options)).resolves.toBe(true);
+    expect(count(SENT_KEY)).toBe(1);
+  });
+
+  it("Resend's already_sent answer counts 0", async () => {
+    sendMock.mockResolvedValueOnce({ data: null, error: { name: "invalid_idempotent_request", message: "used", statusCode: 409 } });
+    await expect(sendEmail(message, { idempotencyKey: "digest/u1/2026-12-04", throwOnRetryable: true })).resolves.toBe(true);
+    expect(count(SENT_KEY)).toBe(0);
+  });
+
+  it("emails without a key count once per acceptance", async () => {
+    await sendEmail(message, essential);
+    await sendEmail(message, essential);
+    expect(count(SENT_KEY)).toBe(2);
+  });
+
+  it("a key's mark lasts a day", async () => {
+    await sendEmail(message, { idempotencyKey: "digest/u1/2026-12-04" });
+    expect(rows.get("email-key:digest/u1/2026-12-04")!.expiresAt.getTime()).toBe(NOW.getTime() + 24 * 60 * 60 * 1000);
+  });
+
   it("another Resend rejection is not counted as a quota refusal", async () => {
     sendMock.mockResolvedValue({ data: null, error: { name: "validation_error", message: "bad", statusCode: 422 } });
     await sendEmail(message, essential);
@@ -237,21 +322,42 @@ describe("the day's email allowance, through sendEmail", () => {
 describe("emailAllowanceSelfCheckLine", () => {
   const AT_CHECK = new Date("2026-12-05T07:35:00.000Z");
 
-  it("names yesterday's held routine emails and Resend refusals", async () => {
-    rows.set(`emails-held:${DAY}`, { key: `emails-held:${DAY}`, count: 12, expiresAt: new Date("2026-12-07T00:00:00Z") });
-    rows.set(`emails-refused:${DAY}`, { key: `emails-refused:${DAY}`, count: 3, expiresAt: new Date("2026-12-07T00:00:00Z") });
+  const put = (kind: string, n: number) =>
+    rows.set(`${kind}:${DAY}`, { key: `${kind}:${DAY}`, count: n, expiresAt: new Date("2026-12-07T00:00:00Z") });
+  const TAIL = " If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.";
+
+  it("names yesterday's held routine emails, held important emails and Resend refusals", async () => {
+    put("emails-held", 12);
+    put("emails-held-essential", 4);
+    put("emails-refused", 3);
     // Today's are not yesterday's.
     rows.set("emails-held:2026-12-05", { key: "emails-held:2026-12-05", count: 99, expiresAt: new Date("2026-12-08T00:00:00Z") });
 
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 12 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, and 3 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.",
+      "Yesterday 12 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, 4 important emails were held because the day's limit was reached, and 3 emails were refused by Resend." +
+        TAIL,
     );
   });
 
-  it("is there when only one of the two counts is above zero", async () => {
-    rows.set(`emails-refused:${DAY}`, { key: `emails-refused:${DAY}`, count: 1, expiresAt: new Date("2026-12-07T00:00:00Z") });
+  it("leaves out the parts that are zero", async () => {
+    put("emails-held", 1);
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 0 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, and 1 email was refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.",
+      "Yesterday 1 routine email (post successes, review alerts, upload notices) was held to keep room for important ones." + TAIL,
+    );
+    rows.clear();
+    put("emails-held-essential", 1);
+    await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
+      "Yesterday 1 important email was held because the day's limit was reached." + TAIL,
+    );
+    rows.clear();
+    put("emails-refused", 2);
+    await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe("Yesterday 2 emails were refused by Resend." + TAIL);
+    rows.clear();
+    put("emails-held", 5);
+    put("emails-refused", 1);
+    await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
+      "Yesterday 5 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, and 1 email was refused by Resend." +
+        TAIL,
     );
   });
 

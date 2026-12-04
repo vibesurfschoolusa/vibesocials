@@ -239,8 +239,9 @@ export type DeliverAccountEmailOptions = {
   hasLiveResetLink?: () => Promise<boolean>;
   /**
    * Called when a cap stopped the email: the 2-minute reset gap, the address's
-   * day for this kind, or the service's day. A route whose answer depends on
-   * which (resend-verification) reads it; the others need not.
+   * day for this kind, or the service's day (of account emails, or of all
+   * email). A route whose answer depends on which (resend-verification) reads
+   * it; the others need not.
    */
   onSkipped?: (reason: AccountEmailSkipReason) => void;
 };
@@ -324,7 +325,7 @@ async function accountEmailAllowed(
     options.onSkipped?.("service-day");
     await notifyOperatorAfterResponse("email-cap", "Account emails stopped for today", [
       `Vibe Socials has sent ${serviceLimit} account emails today (UTC): sign-up verifications, password resets and email-change confirmations.`,
-      "Those are skipped until 00:00 UTC. Security notices to account holders, post results, approvals and digests still go.",
+      "Those are skipped until 00:00 UTC. Security notices to account holders, post results, approvals and digests still go while the day's email allowance (EMAIL_DAILY_LIMIT) lasts.",
       "Many sign-ups at once can be abuse: look at the newest accounts in /admin. To allow more, raise LIMIT_ACCOUNT_EMAILS_PER_DAY within Resend's daily quota.",
     ]);
     return false;
@@ -357,9 +358,10 @@ export async function deliverAccountEmail(
   if (kind !== "notice" && !(await accountEmailAllowed(to, kind, options))) return false;
 
   // Every account email is essential in the service's day (emailAllowance.ts).
+  // Held by it reads as the service's day, so the routes say "after midnight UTC".
   const outcome = await sendEmailOutcome(
     { to, subject: email.subject, html: email.html, text: email.text },
-    { label: "account-email" },
+    { label: "account-email", onHeld: () => options.onSkipped?.("service-day") },
   );
   return outcome.sent;
 }

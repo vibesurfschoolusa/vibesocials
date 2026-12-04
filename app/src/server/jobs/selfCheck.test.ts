@@ -238,16 +238,17 @@ describe("runSelfCheck", () => {
   it("(f) yesterday's held routine emails and Resend refusals: one line", async () => {
     rateLimitFindManyMock.mockResolvedValue([
       { key: "emails-held:2026-12-03", count: 7 },
+      { key: "emails-held-essential:2026-12-03", count: 1 },
       { key: "emails-refused:2026-12-03", count: 2 },
     ]);
 
     await runSelfCheck(NOW);
 
     expect(rateLimitFindManyMock.mock.calls[0][0].where).toEqual({
-      key: { in: ["emails-held:2026-12-03", "emails-refused:2026-12-03"] },
+      key: { in: ["emails-held:2026-12-03", "emails-held-essential:2026-12-03", "emails-refused:2026-12-03"] },
     });
     expect(lines()).toEqual([
-      "Yesterday 7 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, and 2 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.",
+      "Yesterday 7 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, 1 important email was held because the day's limit was reached, and 2 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.",
     ]);
     expect(scrubOperatorLine(lines()[0])).toBe(lines()[0]);
   });

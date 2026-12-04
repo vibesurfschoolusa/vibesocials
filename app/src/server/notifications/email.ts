@@ -2,7 +2,7 @@ import { RetryAfterError } from "inngest";
 import { Resend } from "resend";
 
 import { logger } from "@/lib/logger";
-import { countResendQuotaRefusal, takeEmailAllowance } from "@/server/notifications/emailAllowance";
+import { countAcceptedEmail, countResendQuotaRefusal, emailAllowed } from "@/server/notifications/emailAllowance";
 import { htmlToPlainText } from "@/server/notifications/plainText";
 
 /**
@@ -26,8 +26,9 @@ import { htmlToPlainText } from "@/server/notifications/plainText";
  * contract.
  *
  * R92-E: every email the app sends goes through sendEmailOutcome (account
- * emails included), so the day's allowance (emailAllowance.ts) is asked here,
- * once per send, and a Resend quota refusal is counted here.
+ * emails included), so the day's allowance (emailAllowance.ts) is checked
+ * here before each send, an email counts only once Resend accepted it (a keyed
+ * one once per key), and a Resend quota refusal is counted here.
  */
 
 const DEFAULT_FROM = "Vibe Socials <onboarding@resend.dev>";
@@ -118,6 +119,8 @@ export interface SendEmailOptions {
    * is logged and dropped. Set ONLY by callers inside a retried Inngest step.
    */
   throwOnRetryable?: boolean;
+  /** Called when the day's email allowance held this email (R92-E): not sent, and not an error. */
+  onHeld?: () => void;
 }
 
 /** A transient delivery failure (5xx or network). The message never carries the recipient. */
@@ -234,7 +237,7 @@ export async function sendEmail(params: SendEmailParams, options: SendEmailOptio
 /** sendEmail with the reason a send didn't go; throws exactly when sendEmail does. */
 export async function sendEmailOutcome(
   { to, subject, html, text }: SendEmailParams,
-  { label, idempotencyKey, throwOnRetryable = false }: SendEmailOptions = {},
+  { label, idempotencyKey, throwOnRetryable = false, onHeld }: SendEmailOptions = {},
 ): Promise<SendEmailOutcome> {
   const apiKey = process.env.RESEND_API_KEY;
   const kind = emailKind(label, idempotencyKey);
@@ -247,7 +250,10 @@ export async function sendEmailOutcome(
   }
 
   // Held: not sent and not an error. A later day can send it, but nothing retries it.
-  if (!(await takeEmailAllowance(kind))) return TRY_LATER;
+  if (!(await emailAllowed(kind))) {
+    onHeld?.();
+    return TRY_LATER;
+  }
 
   const from = process.env.NOTIFICATIONS_FROM || DEFAULT_FROM;
 
@@ -282,7 +288,10 @@ export async function sendEmailOutcome(
   // Resend 6.x reports an API rejection (bad key, unverified sender,
   // quota...) by RESOLVING { data: null, error } — it does not throw.
   const { error } = response;
-  if (!error) return SENT;
+  if (!error) {
+    await countAcceptedEmail(idempotencyKey);
+    return SENT;
+  }
 
   const failure = classifyResendFailure(error);
   if (failure === "quota_exceeded") await countResendQuotaRefusal();

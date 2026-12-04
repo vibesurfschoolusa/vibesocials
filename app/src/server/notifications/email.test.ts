@@ -32,7 +32,8 @@ vi.mock("@/lib/logger", () => ({
 // R92-E: the day's email allowance always has room here; it is tested in
 // server/notifications/emailAllowance.test.ts.
 vi.mock("@/server/notifications/emailAllowance", () => ({
-  takeEmailAllowance: vi.fn(async () => true),
+  emailAllowed: vi.fn(async () => true),
+  countAcceptedEmail: vi.fn(async () => {}),
   countResendQuotaRefusal: vi.fn(async () => {}),
 }));
 
