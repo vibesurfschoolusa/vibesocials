@@ -50,7 +50,8 @@ const waitingPost = (id: string, overrides: Partial<Row> = {}): Row => ({
   workspaceId: "ws-1",
   userId: "member-1",
   status: "draft",
-  submittedForApprovalAt: new Date("2026-12-03T09:00:00Z"),
+  // Submitted "now" (the test's clock): the R74 check counts only posts held inside the email window.
+  submittedForApprovalAt: new Date(),
   approvedAt: null,
   storyOfPostJobId: null,
   seriesId: null,
@@ -67,7 +68,8 @@ function matches(row: Record<string, unknown>, where: Record<string, unknown>): 
     const value = row[key];
     if (condition === null) return value === null;
     if (typeof condition === "object" && !(condition instanceof Date)) {
-      const filter = condition as { in?: unknown[]; not?: unknown };
+      const filter = condition as { in?: unknown[]; not?: unknown; gte?: Date };
+      if (filter.gte) return value instanceof Date && value.getTime() >= filter.gte.getTime();
       if (filter.in) return value !== null && filter.in.includes(value);
       if ("not" in filter) return filter.not === null ? value !== null : value !== null && value !== filter.not;
       throw new Error(`unhandled filter on ${key}`);
@@ -418,6 +420,14 @@ describe("notifyOwnersOfApprovalRequest - a taken slot skips only while another 
     expect(sendEmailMock).toHaveBeenCalledTimes(1);
   });
 
+  // R74 review: a post the owner has left undecided for days is not "the burst
+  // this email already announced"; only posts held inside the window fold.
+  it("2b. an old undecided post of this member does not silence the email", async () => {
+    postRows.push(waitingPost("post-old", { submittedForApprovalAt: new Date("2026-11-30T09:00:00Z") }));
+    await emailAThenHoldB({ ...waitingPost("post-a"), approvedAt: new Date("2026-12-03T10:03:00Z") });
+    expect(sendEmailMock).toHaveBeenCalledTimes(2);
+  });
+
   it("2. the query is scoped to the workspace and this member", async () => {
     await emailAThenHoldB(waitingPost("post-a"));
     const where = postJobFindFirstMock.mock.calls[0][0].where;
@@ -425,7 +435,7 @@ describe("notifyOwnersOfApprovalRequest - a taken slot skips only while another 
       workspaceId: "ws-1",
       userId: "member-1",
       status: { in: ["draft", "scheduled"] },
-      submittedForApprovalAt: { not: null },
+      submittedForApprovalAt: { gte: new Date(Date.parse("2026-12-03T10:06:00Z") - 10 * 60 * 1000) },
       approvedAt: null,
     });
   });

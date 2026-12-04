@@ -25,8 +25,8 @@ interface HeldPost {
 }
 
 /**
- * R74: does this member have a post in this workspace still waiting for
- * approval besides the one just held? Only then does a taken slot mean the
+ * R74: does this member have a post in this workspace, held within the email
+ * window, still waiting for approval besides the one just held? Only then does a taken slot mean the
  * owner already has something to open the Queue for: post A emailed at 10:01
  * and approved at 10:03 left nothing to look at, so post B at 10:06 is
  * emailed. The held post's Story half and the rest of its series are the
@@ -38,6 +38,10 @@ async function hasOtherPostWaiting(workspaceId: string, submitterId: string, hel
     const other = await prisma.postJob.findFirst({
       where: {
         ...AWAITING_APPROVAL,
+        // Only a post held inside the email window is part of the burst the
+        // earlier email announced; one the owner has left undecided for days
+        // must not silence the next email (R74 review).
+        submittedForApprovalAt: { gte: new Date(Date.now() - APPROVAL_EMAIL_WINDOW_MS) },
         workspaceId,
         userId: submitterId,
         // Each NULL-able column says "or NULL" itself: SQL's <> never matches NULL.
