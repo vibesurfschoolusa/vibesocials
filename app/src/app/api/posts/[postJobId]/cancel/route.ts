@@ -72,6 +72,17 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   if (workspaceRefusal) return workspaceRefusal;
   // Without `includePair: true` this post is cancelled alone.
   const includePair = wantsPair(body);
+  // R79-P: the version the Queue card showed (`shownUpdatedAt`). A stale card
+  // never stops a post someone fixed or moved since: the write is pinned to
+  // it, and a miss answers POST_CHANGED (lostRaceAnswer). None sent: as before.
+  let shownVersion: Date | null = null;
+  if (body?.shownUpdatedAt !== undefined) {
+    const parsed = typeof body.shownUpdatedAt === "string" ? new Date(body.shownUpdatedAt) : null;
+    if (!parsed || Number.isNaN(parsed.getTime())) {
+      return NextResponse.json({ error: "shownUpdatedAt must be an ISO-8601 timestamp." }, { status: 400 });
+    }
+    shownVersion = parsed;
+  }
 
   // R30 publishing L1: a post that moved on says what happened and to check Activity.
   const notCancelable = (status: PostJobStatus | null | undefined) =>
@@ -115,6 +126,8 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
           status: { in: [...MUTABLE_POST_JOB_STATUSES] },
           submittedForApprovalAt: row.submittedForApprovalAt,
           approvedAt: row.approvedAt,
+          // Only the addressed post; the other half follows the pair rule.
+          ...(shownVersion && row.id === postJobId ? { updatedAt: shownVersion } : {}),
         },
         data: cancelData(row),
       })) === 1,

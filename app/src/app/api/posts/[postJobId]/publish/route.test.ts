@@ -785,7 +785,6 @@ describe("POST /api/posts/[postJobId]/publish — approval enforcement (2026-11-
       status: "draft",
       approvalState: "pending",
       scheduledFor: null,
-      updatedAt: expect.any(String),
     });
     // One conditional write, pinned to the version that was read.
     expect(updateManyMock).toHaveBeenCalledTimes(1);
@@ -885,7 +884,6 @@ describe("POST /api/posts/[postJobId]/publish — approval enforcement (2026-11-
       status: "draft",
       approvalState: "pending",
       scheduledFor: new Date(FUTURE).toISOString(),
-      updatedAt: expect.any(String),
     });
     expect(updateManyMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1109,7 +1107,6 @@ describe("POST /api/posts/[postJobId]/publish — held posts (ruling R10)", () =
         scheduledFor: new Date(FUTURE).toISOString(),
         // R57 client-journey L1: scheduling it cleared the client's approval.
         clientApprovedAt: null,
-        updatedAt: expect.any(String),
       });
       expect(updateManyMock).toHaveBeenCalledTimes(1);
       expect(updateManyMock).toHaveBeenCalledWith({
@@ -1416,10 +1413,11 @@ describe("POST /api/posts/[postJobId]/publish - a Feed and Story card", () => {
   });
 
   // R78-E fix round 1: a write that leaves the card on the Queue answers the
-  // post's new version, the same on both halves, so the next Edit is pinned to it.
+  // post's new version, the same on both halves, so the next Edit is pinned to
+  // it. R79-P: only a write pinned to the card's version (`shownUpdatedAt`).
   it("scheduling a draft pair: both halves get one new version, and the answer carries it", async () => {
     findFirstMock.mockResolvedValueOnce(jobRow({ storyOfPostJobId: null })).mockResolvedValueOnce(storyRow());
-    const res = await POST(req({ scheduledFor: FUTURE, includePair: true }), ctx("job-1"));
+    const res = await POST(req({ scheduledFor: FUTURE, includePair: true, shownUpdatedAt: UPDATED.toISOString() }), ctx("job-1"));
     const calls = updateManyMock.mock.calls as [{ data: { updatedAt?: Date } }][];
     const stamp = calls[0]![0].data.updatedAt;
     expect(stamp).toBeInstanceOf(Date);
@@ -1430,7 +1428,7 @@ describe("POST /api/posts/[postJobId]/publish - a Feed and Story card", () => {
   it("a member's submission of a pair: the same", async () => {
     getWorkspaceContextMock.mockResolvedValue(memberInApprovalWorkspace());
     findFirstMock.mockResolvedValueOnce(jobRow({ storyOfPostJobId: null })).mockResolvedValueOnce(storyRow());
-    const res = await POST(req({ includePair: true }), ctx("job-1"));
+    const res = await POST(req({ includePair: true, shownUpdatedAt: UPDATED.toISOString() }), ctx("job-1"));
     expect(res.status).toBe(202);
     const calls = updateManyMock.mock.calls as [{ data: { updatedAt?: Date } }][];
     const stamp = calls[0]![0].data.updatedAt;
@@ -2087,5 +2085,99 @@ describe("POST /api/posts/[postJobId]/publish: a lost race", () => {
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toEqual(CHANGED);
     expect(notifyOwnersMock).not.toHaveBeenCalled();
+  });
+});
+
+// R79-P: Publish now and scheduling a draft from a Queue card are pinned to the
+// version the card showed (`shownUpdatedAt`). A post changed since (a client's
+// change request, a teammate's fix) answers 409 POST_CHANGED with nothing
+// claimed, reserved, sent or cleared. The new version comes back only from a
+// pinned write. No version (Activity's Send again, an old page): as before.
+describe("POST /api/posts/[postJobId]/publish - pinned to the version the card showed", () => {
+  const SHOWN = "2026-11-01T09:00:00.000Z";
+  const CHANGED = { error: "This post changed in the meantime. Try again.", code: "POST_CHANGED" };
+
+  it("Publish now on a post changed since (a client asked for a change): 409, nothing claimed or sent, the note kept", async () => {
+    findFirstMock.mockResolvedValue(jobRow({ status: "draft", updatedAt: UPDATED }));
+    const res = await POST(req({ shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual(CHANGED);
+    expect(updateManyMock).not.toHaveBeenCalled();
+    expect(reserveSendNowMock).not.toHaveBeenCalled();
+    expect(inngestSendMock).not.toHaveBeenCalled();
+  });
+
+  it("Publish now on the version shown: claimed, pinned to it", async () => {
+    findFirstMock.mockResolvedValue(jobRow({ status: "scheduled", scheduledFor: new Date(FUTURE) }));
+    const res = await POST(req({ shownUpdatedAt: UPDATED.toISOString() }), ctx("job-1"));
+    expect(res.status).toBe(202);
+    expect(updateManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "job-1", updatedAt: UPDATED }) }),
+    );
+  });
+
+  it("a post that started publishing still says so, not \"changed\"", async () => {
+    findFirstMock.mockResolvedValue(jobRow({ status: "in_progress" }));
+    const res = await POST(req({ shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("NOT_PUBLISHABLE");
+  });
+
+  it("scheduling a draft changed since: 409 POST_CHANGED, nothing written", async () => {
+    findFirstMock.mockResolvedValue(jobRow());
+    const res = await POST(req({ scheduledFor: FUTURE, shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual(CHANGED);
+    expect(updateManyMock).not.toHaveBeenCalled();
+    expect(checkDailyPostLimitMock).not.toHaveBeenCalled();
+  });
+
+  it("scheduling the draft shown: written, and the new version answered", async () => {
+    findFirstMock.mockResolvedValue(jobRow());
+    const res = await POST(req({ scheduledFor: FUTURE, shownUpdatedAt: UPDATED.toISOString() }), ctx("job-1"));
+    expect(res.status).toBe(200);
+    const written = (updateManyMock.mock.calls[0]![0] as { data: { updatedAt: Date } }).data.updatedAt;
+    expect((await res.json()).updatedAt).toBe(written.toISOString());
+  });
+
+  it("scheduling without a version (an old page): written as before, and no version answered", async () => {
+    findFirstMock.mockResolvedValue(jobRow());
+    const res = await POST(req({ scheduledFor: FUTURE }), ctx("job-1"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).not.toHaveProperty("updatedAt");
+  });
+
+  it("a member's submission of a post changed since: 409 POST_CHANGED, nothing held, no email", async () => {
+    getWorkspaceContextMock.mockResolvedValue(memberInApprovalWorkspace());
+    findFirstMock.mockResolvedValue(jobRow());
+    const res = await POST(req({ shownUpdatedAt: SHOWN }), ctx("job-1"));
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual(CHANGED);
+    expect(updateManyMock).not.toHaveBeenCalled();
+    expect(notifyOwnersMock).not.toHaveBeenCalled();
+  });
+
+  it("a member's submission of the version shown answers the new version; without one, none", async () => {
+    getWorkspaceContextMock.mockResolvedValue(memberInApprovalWorkspace());
+    findFirstMock.mockResolvedValue(jobRow());
+    const pinned = await POST(req({ shownUpdatedAt: UPDATED.toISOString() }), ctx("job-1"));
+    expect(pinned.status).toBe(202);
+    expect((await pinned.json()).updatedAt).toEqual(expect.any(String));
+    const unpinned = await POST(req({}), ctx("job-1"));
+    expect(unpinned.status).toBe(202);
+    expect(await unpinned.json()).not.toHaveProperty("updatedAt");
+  });
+
+  it.each([[42], ["not a time"]])("a version that is not a time (%s) is refused, nothing written", async (shownUpdatedAt) => {
+    findFirstMock.mockResolvedValue(jobRow());
+    const res = await POST(req({ shownUpdatedAt }), ctx("job-1"));
+    expect(res.status).toBe(400);
+    expect(updateManyMock).not.toHaveBeenCalled();
+  });
+
+  it("Send again (no version, a failed post with no results): unchanged", async () => {
+    findFirstMock.mockResolvedValue(jobRow({ status: "failed", createdAt: new Date(), _count: { results: 0 } }));
+    const res = await POST(req({}), ctx("job-1"));
+    expect(res.status).toBe(202);
   });
 });

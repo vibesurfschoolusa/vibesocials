@@ -167,8 +167,11 @@ export function QueueCalendar({
     }
     setSavingId(job.id);
     try {
-      // A Feed and Story chip moves both halves (R3-client-journey M1).
-      const answer = await sendActionRequest(`/api/posts/${job.id}`, cardRequest(job, "PATCH", workspaceId, { scheduledFor: nextIso }));
+      // A Feed and Story chip moves both halves (R3-client-journey M1). R79-P:
+      // pinned to the version the chip shows, so a post changed since (a
+      // teammate's fix) is refused, the chip stays and the Queue reads again.
+      const body = { scheduledFor: nextIso, shownUpdatedAt: job.updatedAt };
+      const answer = await sendActionRequest(`/api/posts/${job.id}`, cardRequest(job, "PATCH", workspaceId, body));
       if (answer.kind === "not_sent") {
         toast.error(CONFIRM_NOTHING_SENT_MESSAGE);
         return;
@@ -189,7 +192,7 @@ export function QueueCalendar({
         return;
       }
       const data = await response.json().catch(() => null);
-      const outcome = editOutcome(data);
+      const outcome = editOutcome(data, true);
       onRescheduled(job, { scheduledFor: nextIso, ...outcome.patch }, data);
       toast.success(
         withPairNote(

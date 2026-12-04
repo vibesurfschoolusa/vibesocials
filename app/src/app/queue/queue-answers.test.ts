@@ -135,7 +135,7 @@ describe("Queue: a refused post action, one rule", () => {
   // Lead review (R30): closing the dialog dropped what was typed. It stays open
   // with the route's sentence, Save is off, and the list reloads behind it.
   it("Edit, a scheduled post: the dialog stays open with the route's sentence, Save off, and a reload when the rule says so", () => {
-    const failed = between("const errorData = (await response.json()", "const outcome = editOutcome(data);");
+    const failed = between("const errorData = (await response.json()", "const outcome = editOutcome(data, ");
     expect(failed).toMatch(
       /const refusal = postActionRefusal\(response\.status, errorData, "Couldn't save your changes\."\);\s+if \(refusal\.movedOn\) \{\s+(\/\/[^\n]*\n\s+)*focusAfterPress\(saveRef\.current, \(\) => movedOnRef\.current\);\s+setMovedOn\(answerCode\(errorData\) === POST_CHANGED_CODE \? editChangedText\(false\) : editMovedOnText\(refusal\.text\)\);\s+if \(refusal\.reload\) onStale\(\);\s+return;\s+\}\s+if \(response\.status === 400\) setRefused\(refusal\.text\);\s+else toast\.error\(refusal\.text\);/,
     );
@@ -177,7 +177,8 @@ describe("Queue: a refused post action, one rule", () => {
   it("every card request carries the page's workspace id", () => {
     expect(view).not.toMatch(/cardRequest\((?:job|deleteTarget|publishTarget|card), "[A-Z]+"(?:\)|, \{)/);
     expect(view.match(/cardRequest\([^)]*workspaceId/g)?.length).toBeGreaterThanOrEqual(4);
-    expect(calendar).toMatch(/cardRequest\(job, "PATCH", workspaceId, \{ scheduledFor: nextIso \}\)/);
+    // R79-P: the drag is pinned to the version the chip shows.
+    expect(calendar).toMatch(/const body = \{ scheduledFor: nextIso, shownUpdatedAt: job\.updatedAt \};\s+const answer = await sendActionRequest\(`\/api\/posts\/\$\{job\.id\}`, cardRequest\(job, "PATCH", workspaceId, body\)\);/);
     expect(view).toMatch(/scheduleDraft\(\{[\s\S]*?workspaceId,[\s\S]*?\}\)/);
   });
 });

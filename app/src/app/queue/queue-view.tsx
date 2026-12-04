@@ -98,6 +98,7 @@ import {
   type QueueViewer,
 } from "@/lib/queueActions";
 import { scheduleDraft } from "@/lib/scheduleDraft";
+import { isRouteBody } from "@/lib/postSubmitFailure";
 import { POST_CHANGED_CODE } from "@/lib/postMovedOn";
 import { SIGNED_OUT_ERROR } from "@/lib/signedOutMessage";
 import { readWorkspaceRefusalText, withWorkspaceId } from "@/lib/workspaceChanged";
@@ -275,7 +276,12 @@ export function cancelRequest(
   if (scope === "rest" && card.seriesId) {
     return { url: `/api/posts/${card.id}/cancel-series`, series: true, init: cardRequest({}, "POST", workspaceId) };
   }
-  return { url: `/api/posts/${card.id}/cancel`, series: false, init: cardRequest(card, "POST", workspaceId) };
+  // R79-P: pinned to the version the card shows; a series cancel reads the Queue again instead.
+  return {
+    url: `/api/posts/${card.id}/cancel`,
+    series: false,
+    init: cardRequest(card, "POST", workspaceId, { shownUpdatedAt: card.updatedAt }),
+  };
 }
 
 interface QueueCardProps {
@@ -632,6 +638,11 @@ function QueueEditDialog({
     )
   );
   const editorPlatforms = queueEditorPlatforms(allPlatforms, storyPlatforms);
+  // R30 publishing L1: why this post can't be edited any more (the route's 409), or null.
+  const [movedOn, setMovedOn] = useState<string | null>(null);
+  // R64 pages-a L2: a PATCH 400's sentence (the X refusal has three steps) stays in the
+  // dialog until the next save, since a toast closes before it can be read. Save stays on.
+  const [refused, setRefused] = useState<string | null>(null);
   // Whether the post has a caption of its own. The list's `caption` and
   // `platformCaptions` fall back to the media item's for an older post that
   // has none (resolvePostCaptionSource); only the single-post read says which.
@@ -642,27 +653,49 @@ function QueueEditDialog({
   // R78-E: the version this dialog shows (the list's), sent with each save so
   // the write is pinned to it; a save moves it to the version it wrote.
   const [shownUpdatedAt, setShownUpdatedAt] = useState(job.updatedAt);
-  /** The single-post read: whether the post has a caption of its own, or null (no answer). */
-  const readOwnCaption = useCallback(async (): Promise<boolean | null> => {
+  /**
+   * The single-post read: whether the post has a caption of its own, or null
+   * (no answer yet). R79-P: a refusal (the post is gone, the page is for
+   * another workspace, signed out) is said at once, by the one rule.
+   */
+  const readOwnCaption = useCallback(async (): Promise<boolean | null | PostActionRefusal> => {
+    let response: Response;
+    let data: { postJob?: { baseCaption?: unknown } } | null;
     try {
-      const response = await fetch(withWorkspaceId(`/api/posts/${encodeURIComponent(job.id)}`, workspaceId));
-      const data = (await response.json().catch(() => null)) as { postJob?: { baseCaption?: unknown } } | null;
-      return response.ok && data?.postJob && typeof data.postJob === "object"
-        ? typeof data.postJob.baseCaption === "string"
-        : null;
+      response = await fetch(withWorkspaceId(`/api/posts/${encodeURIComponent(job.id)}`, workspaceId));
+      data = (await response.json().catch(() => null)) as typeof data;
     } catch {
       return null;
     }
+    if (response.ok) {
+      return data?.postJob && typeof data.postJob === "object" ? typeof data.postJob.baseCaption === "string" : null;
+    }
+    if (response.status >= 500 || !isRouteBody(data)) return null;
+    return postActionRefusal(response.status, data, EDIT_MOVED_ON_FALLBACK);
   }, [job.id, workspaceId]);
+  /** R79-P: a refused read, as a refused save is shown: moved on (Save off, maybe a reload), or a line. */
+  const showReadRefusal = useCallback(
+    (refusal: PostActionRefusal) => {
+      if (refusal.movedOn) {
+        setMovedOn(editMovedOnText(refusal.text));
+        if (refusal.reload) onStale();
+      } else {
+        setRefused(refusal.text);
+      }
+    },
+    [onStale],
+  );
   useEffect(() => {
     let cancelled = false;
     void readOwnCaption().then((own) => {
-      if (!cancelled && own !== null) setHasOwnCaption(own);
+      if (cancelled) return;
+      if (typeof own === "boolean") setHasOwnCaption(own);
+      else if (own !== null) showReadRefusal(own);
     });
     return () => {
       cancelled = true;
     };
-  }, [readOwnCaption]);
+  }, [readOwnCaption, showReadRefusal]);
   // 2026-11-01 scale audit (jobs, event size): over the 10,000-character cap, which
   // PATCH /api/posts/[id] rejects - blocks Save (lib/captionLimits.ts).
   const captionOver = captionCounter(caption).over;
@@ -673,11 +706,6 @@ function QueueEditDialog({
     isScheduled && job.scheduledFor ? toDateTimeLocalValue(new Date(job.scheduledFor)) : "",
   );
   const [saving, setSaving] = useState(false);
-  // R30 publishing L1: why this post can't be edited any more (the route's 409), or null.
-  const [movedOn, setMovedOn] = useState<string | null>(null);
-  // R64 pages-a L2: a PATCH 400's sentence (the X refusal has three steps) stays in the
-  // dialog until the next save, since a toast closes before it can be read. Save stays on.
-  const [refused, setRefused] = useState<string | null>(null);
   const saveRef = useRef<HTMLButtonElement>(null);
   const movedOnRef = useRef<HTMLDivElement>(null);
   // Picker `min` (now + buffer). Lazy useState initializer computes it once at
@@ -717,8 +745,14 @@ function QueueEditDialog({
     // A caption change before the post's own read answered waits for it: read again now.
     let ownCaption = hasOwnCaption;
     if (ownCaption === null && (captionChanged(savedCaption, trimmed) || !platformOverridesEqual(platformOverrides, savedOverrides))) {
-      ownCaption = await readOwnCaption();
-      if (ownCaption !== null) setHasOwnCaption(ownCaption);
+      const read = await readOwnCaption();
+      if (read !== null && typeof read === "object") {
+        // R79-P: refused (gone, another workspace, signed out): say so, never "still loading".
+        showReadRefusal(read);
+        return;
+      }
+      ownCaption = read;
+      if (read !== null) setHasOwnCaption(read);
     }
     const toSend = queueEditToSend({
       caption: trimmed,
@@ -785,8 +819,8 @@ function QueueEditDialog({
           return;
         }
         const data = await response.json().catch(() => null);
-        // R78-E: editOutcome carries the post's new version to the card.
-        const outcome = editOutcome(data);
+        // R78-E: editOutcome carries the post's new version to the card (R79-P: this PATCH was pinned).
+        const outcome = editOutcome(data, Boolean(shownUpdatedAt));
         toast.success(withPairNote(outcome.message, data));
         onSaved(
           {
@@ -941,6 +975,8 @@ function QueueEditDialog({
 }
 
 interface ReviewLinkDto {
+  /** R79-P: sent back on Replace and Turn off, so they act only on this link. */
+  id?: string;
   /** null when the stored token cannot be opened; Replace makes a new one. */
   url: string | null;
   lastUsedAt: string | null;
@@ -948,6 +984,14 @@ interface ReviewLinkDto {
 }
 
 const REVIEW_LINK_LOAD_TEXTS = clientLinkLoadTexts("client review link");
+
+/** R79-P: said when the route's own sentence is missing. */
+const REVIEW_LINK_REPLACED_FALLBACK = "A newer client review link is on now. Check the link shown, then try again if you meant to.";
+
+/** R79-P: the route left a newer link on (it acts only on the link the panel shows). */
+function linkReplaced(response: Response, data: { code?: string } | null): boolean {
+  return response.status === 409 && data?.code === "LINK_REPLACED";
+}
 
 type ReviewLinkAnswer = { link: ReviewLinkDto | null; pausedByPlan?: boolean; workspaceBlocked?: string };
 
@@ -1019,22 +1063,31 @@ export function ReviewLinkPanel({ workspaceId }: { workspaceId: string }) {
     }
   }, [workspaceId]);
 
-  // Create and Replace are the same call: the server revokes any old link.
+  // Create and Replace are the same call: the server revokes the old link.
+  // R79-P: only the one this panel shows (`replacesId`, null for none); a newer
+  // link a co-owner made is left on (409 LINK_REPLACED) and read in here.
   const makeLink = useCallback(async () => {
     let response: Response;
+    const replaces = link === null ? { replacesId: null } : link.id ? { replacesId: link.id } : {};
     try {
       response = await fetchOrNoAnswer("/api/workspaces/review-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId }),
+        body: JSON.stringify({ workspaceId, ...replaces }),
       });
     } catch (error) {
       if (isNoAnswer(error)) void readLink();
       throw error;
     }
     const data = (await response.json().catch(() => null)) as
-      | { link?: ReviewLinkDto; error?: string }
+      | { link?: ReviewLinkDto; error?: string; code?: string }
       | null;
+    if (linkReplaced(response, data)) {
+      // The confirm closes and the panel shows the link that is on now.
+      toast.error(data?.error ?? REVIEW_LINK_REPLACED_FALLBACK);
+      await readLink();
+      return;
+    }
     if (!response.ok || !data?.link) {
       if (data?.error) {
         toast.error(data.error);
@@ -1048,7 +1101,7 @@ export function ReviewLinkPanel({ workspaceId }: { workspaceId: string }) {
     }
     setLink(data.link);
     toast.success("New link ready. Copy it and send it to your client.");
-  }, [readLink, toast, workspaceId]);
+  }, [link, readLink, toast, workspaceId]);
 
   const turnOff = useCallback(async () => {
     let response: Response;
@@ -1056,14 +1109,20 @@ export function ReviewLinkPanel({ workspaceId }: { workspaceId: string }) {
       response = await fetchOrNoAnswer("/api/workspaces/review-link", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId }),
+        // R79-P: only the link this panel shows goes off.
+        body: JSON.stringify({ workspaceId, ...(link?.id ? { id: link.id } : {}) }),
       });
     } catch (error) {
       if (isNoAnswer(error)) void readLink();
       throw error;
     }
     if (!response.ok) {
-      const data = (await response.json().catch(() => null)) as { error?: string } | null;
+      const data = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
+      if (linkReplaced(response, data)) {
+        toast.error(data?.error ?? REVIEW_LINK_REPLACED_FALLBACK);
+        await readLink();
+        return;
+      }
       // A 409 carries the library's "switched workspace" sentence: shown as is.
       if (data?.error) {
         toast.error(data.error);
@@ -1077,7 +1136,7 @@ export function ReviewLinkPanel({ workspaceId }: { workspaceId: string }) {
     }
     setLink(null);
     toast.success("The link is off. It no longer works.");
-  }, [readLink, toast, workspaceId]);
+  }, [link, readLink, toast, workspaceId]);
 
   async function handleCreate(event?: React.MouseEvent<HTMLButtonElement>) {
     const pressed = event?.currentTarget ?? null;
@@ -1604,7 +1663,8 @@ export function QueueView({
           showRefusal(refusal);
           return;
         }
-        const outcome = decisionOutcome(decision, data);
+        // Pinned to the version reviewed (reviewedUpdatedAt), so its new version goes to the card.
+        const outcome = decisionOutcome(decision, data, true);
         applyAnswer(job, data, outcome.kind === "remove" ? { kind: "remove" } : { kind: "update", patch: outcome.patch });
         toast.success(withPairNote(outcome.message, data));
       } catch {
@@ -1663,7 +1723,11 @@ export function QueueView({
 
   const confirmDelete = useCallback(async () => {
     if (!deleteTarget) return;
-    const answer = await sendActionRequest(`/api/posts/${deleteTarget.id}`, cardRequest(deleteTarget, "DELETE", workspaceId));
+    // R79-P: pinned to the draft the card shows; a teammate's rewrite since is kept (POST_CHANGED).
+    const answer = await sendActionRequest(
+      `/api/posts/${deleteTarget.id}`,
+      cardRequest(deleteTarget, "DELETE", workspaceId, { shownUpdatedAt: deleteTarget.updatedAt }),
+    );
     if (answer.kind === "not_sent") {
       toast.error(CONFIRM_NOTHING_SENT_MESSAGE);
       throw new ConfirmFailureShown("DELETE_NOT_SENT");
@@ -1698,9 +1762,11 @@ export function QueueView({
   // submission keeps the card as a pending draft, publishing removes it.
   const confirmPublish = useCallback(async () => {
     if (!publishTarget) return;
+    // R79-P: pinned to the version the card shows, so a post changed since (a
+    // client's change request, a teammate's fix) is refused, never sent.
     const answer = await sendActionRequest(
       `/api/posts/${publishTarget.id}/publish`,
-      cardRequest(publishTarget, "POST", workspaceId),
+      cardRequest(publishTarget, "POST", workspaceId, { shownUpdatedAt: publishTarget.updatedAt }),
     );
     if (answer.kind === "not_sent") {
       toast.error(queueNotSentText(publishKind));
@@ -1722,7 +1788,7 @@ export function QueueView({
       if (refusal.movedOn) return;
       throw new ConfirmFailureShown("PUBLISH_FAILED");
     }
-    const outcome = publishOutcome(data);
+    const outcome = publishOutcome(data, true);
     applyAnswer(publishTarget, data, outcome.kind === "remove" ? { kind: "remove" } : { kind: "update", patch: outcome.patch });
     toast.success(withPairNote(outcome.message, data));
   }, [applyAnswer, load, publishKind, publishTarget, showRefusal, toast, workspaceId]);
@@ -1885,7 +1951,7 @@ export function QueueView({
           footerSettings={footerSettings}
           onClose={() => setEditTarget(null)}
           onPartialSave={(patch, answer) => applyAnswer(editTarget, answer, { kind: "update", patch })}
-          onStale={() => void load({ silent: true })}
+          onStale={reloadSilently}
           onSaved={(patch, answer) => {
             applyAnswer(editTarget, answer, { kind: "update", patch });
             setEditTarget(null);

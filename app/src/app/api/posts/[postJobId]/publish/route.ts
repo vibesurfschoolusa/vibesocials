@@ -42,7 +42,7 @@ import {
   type PairHalf,
 } from "../pairRule";
 import { signedOutResponse } from "@/lib/signedOutResponse";
-import { lostRaceAnswer, POST_GONE_TEXT, postMovedOnText } from "@/lib/postMovedOn";
+import { lostRaceAnswer, POST_CHANGED_CODE, POST_CHANGED_TEXT, POST_GONE_TEXT, postMovedOnText } from "@/lib/postMovedOn";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 
 interface PostJobRouteContext {
@@ -52,6 +52,14 @@ interface PostJobRouteContext {
 interface PublishBody {
   /** Optional ISO-8601 time. Present → schedule the draft; absent → publish now. */
   scheduledFor?: unknown;
+  /**
+   * R79-P: the `updatedAt` of the version the Queue card showed (Publish now,
+   * Submit for approval, or Edit's schedule-a-draft step). A post changed
+   * since answers 409 POST_CHANGED with nothing claimed or written, and only a
+   * pinned write answers its new version. Left out (Activity's Send again, an
+   * older page): as before.
+   */
+  shownUpdatedAt?: unknown;
 }
 
 /**
@@ -131,6 +139,15 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
 
   const wantsSchedule = body.scheduledFor != null;
 
+  let shownVersion: Date | null = null;
+  if (body.shownUpdatedAt !== undefined) {
+    const parsed = typeof body.shownUpdatedAt === "string" ? new Date(body.shownUpdatedAt) : null;
+    if (!parsed || Number.isNaN(parsed.getTime())) {
+      return NextResponse.json({ error: "shownUpdatedAt must be an ISO-8601 timestamp." }, { status: 400 });
+    }
+    shownVersion = parsed;
+  }
+
   // Ownership + current status in one read; 404 if not in the caller's
   // workspace. Team Workspaces (Task 4): any member may publish (design §1).
   const workspaceId = workspaceContext.workspace.id;
@@ -179,6 +196,16 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   // R60 publishing-flow L2: after a lost claim, the post read again decides the
   // answer (lostRaceAnswer): changed in the meantime while the press still fits it.
   const readAgain = () => prisma.postJob.findFirst({ where: { id: postJobId, workspaceId }, select: { status: true } });
+  // R79-P: changed since the card showed it (a client's change request, a
+  // teammate's fix). Checked after each path's own refusals, so a post that
+  // moved on says what happened. The claims below are pinned to the version
+  // read, which then is the one shown.
+  const changedSinceShown = () =>
+    shownVersion !== null && job.updatedAt.getTime() !== shownVersion.getTime()
+      ? NextResponse.json({ error: POST_CHANGED_TEXT, code: POST_CHANGED_CODE }, { status: 409 })
+      : null;
+  /** R79-P: the new version goes back only from a write pinned to the one shown. */
+  const versionAnswer = (writtenAt: Date) => (shownVersion ? { updatedAt: writtenAt.toISOString() } : {});
 
   const approvalActionOf = (row: Parameters<typeof publishApprovalAction>[0]["job"]) =>
     publishApprovalAction({
@@ -225,6 +252,8 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   // yet: nothing goes out until an owner approves, and the approval route
   // re-checks it.
   if (approvalAction === "submit") {
+    const changed = changedSinceShown();
+    if (changed) return changed;
     let requested: Date | null = null;
     if (wantsSchedule) {
       const validation = validateScheduledFor(body.scheduledFor, new Date());
@@ -286,7 +315,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
         status: "draft",
         approvalState: "pending",
         scheduledFor: scheduledFor ? scheduledFor.toISOString() : null,
-        updatedAt: writtenAt.toISOString(),
+        ...versionAnswer(writtenAt),
         ...(result.pair ? { otherHalf: result.pair } : {}),
       },
       { status: 202 },
@@ -298,6 +327,8 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
     if (job.status !== "draft") {
       return movedOn(job.status, "scheduled", "Only a draft can be scheduled here.", "NOT_A_DRAFT");
     }
+    const changed = changedSinceShown();
+    if (changed) return changed;
 
     const validation = validateScheduledFor(body.scheduledFor, new Date());
     if (!validation.ok) {
@@ -362,7 +393,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
         // R57 client-journey L1: the write cleared the client's approval (both
         // halves of a pair), so the Queue card drops its badge.
         clientApprovedAt: null,
-        updatedAt: writtenAt.toISOString(),
+        ...versionAnswer(writtenAt),
         ...(result.pair ? { otherHalf: result.pair } : {}),
       },
       { status: 200 },
@@ -376,6 +407,8 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   if (!MUTABLE_POST_JOB_STATUSES.includes(job.status) && !unsent) {
     return movedOn(job.status, "published", "Only a draft or scheduled post can be published.", "NOT_PUBLISHABLE");
   }
+  const changed = changedSinceShown();
+  if (changed) return changed;
   // A post from weeks ago would publish stale content today (lib/sendAgain.ts).
   if (unsent && sendAgainTooOld(job, Date.now())) {
     return NextResponse.json({ error: tooOldToSendText(Boolean(job.storyOfPostJobId), storyPlatformsOf(job.publishMetadata)), code: "TOO_OLD" }, { status: 409 });

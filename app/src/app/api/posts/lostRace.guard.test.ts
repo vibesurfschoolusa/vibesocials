@@ -31,6 +31,7 @@ const PINNED: Record<string, string> = {
   "posts/[postJobId]/cancel/route.ts#POST": "Cancel: pinned to the approval columns read",
   "posts/[postJobId]/cancel-series/route.ts#POST": "Cancel series: each post pinned to the approval columns read",
   "posts/[postJobId]/route.ts#PATCH": "Edit: a member under approval is pinned to the status the approval rule was decided on",
+  "posts/[postJobId]/route.ts#DELETE": "Delete (R79-P): pinned to the version the Queue card showed",
 };
 
 /** Handlers with a pinned write that keep their own lost-race rule, and why. */

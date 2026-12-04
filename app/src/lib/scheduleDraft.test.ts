@@ -379,10 +379,48 @@ describe("scheduleDraft - the version the dialog showed", () => {
   const SHOWN = "2026-12-01T08:00:00.000Z";
   const WRITTEN = "2026-12-01T08:05:00.000Z";
 
-  it("the PATCH carries it; the publish does not", async () => {
-    const { calls } = await run([json(200, { ok: true }), SCHEDULED()], { shownUpdatedAt: SHOWN });
+  // R79-P: the publish is pinned too, to the version the PATCH just wrote, or
+  // with no PATCH to the one the card shows.
+  it("the PATCH carries it; the publish carries the version the PATCH wrote", async () => {
+    const { calls } = await run([json(200, { ok: true, updatedAt: WRITTEN }), SCHEDULED()], { shownUpdatedAt: SHOWN });
     expect(calls[0]!.body).toEqual({ baseCaption: "New caption", shownUpdatedAt: SHOWN, workspaceId: "ws-1" });
-    expect(calls[1]).toEqual(PUBLISH_CALL);
+    expect(calls[1]).toEqual({ ...PUBLISH_CALL, body: { ...PUBLISH_CALL.body, shownUpdatedAt: WRITTEN } });
+  });
+
+  it("only a time (no PATCH): the publish carries the version the card shows", async () => {
+    const { calls } = await run([SCHEDULED()], { originalCaption: "New caption", shownUpdatedAt: SHOWN });
+    expect(calls).toEqual([{ ...PUBLISH_CALL, body: { ...PUBLISH_CALL.body, shownUpdatedAt: SHOWN } }]);
+  });
+
+  it("a pinned PATCH whose answer has no version: the publish keeps the shown one (refused if the post moved)", async () => {
+    const { calls } = await run([json(200, { ok: true }), SCHEDULED()], { shownUpdatedAt: SHOWN });
+    expect((calls[1]!.body as { shownUpdatedAt?: string }).shownUpdatedAt).toBe(SHOWN);
+  });
+
+  it("no version shown (an older page): neither request carries one, and no version is taken from an answer", async () => {
+    const pinnedAnswer = json(200, { ok: true, status: "scheduled", scheduledFor: SCHEDULED_AT, updatedAt: WRITTEN });
+    const { result, calls } = await run([json(200, { ok: true, updatedAt: WRITTEN }), pinnedAnswer]);
+    expect(calls).toEqual([PATCH_CALL, PUBLISH_CALL]);
+    expect(result).toMatchObject({ kind: "scheduled", captionSaved: true });
+    expect(result).not.toHaveProperty("updatedAt");
+    expect((result as { patch: object }).patch).not.toHaveProperty("updatedAt");
+  });
+
+  it("the publish's own version (pinned) goes to the card", async () => {
+    const PUBLISHED = "2026-12-01T08:06:00.000Z";
+    const { result } = await run(
+      [json(200, { ok: true, status: "scheduled", scheduledFor: SCHEDULED_AT, updatedAt: PUBLISHED })],
+      { originalCaption: "New caption", shownUpdatedAt: SHOWN },
+    );
+    expect(result).toMatchObject({ kind: "scheduled", patch: { updatedAt: PUBLISHED } });
+  });
+
+  it("changed in the meantime, only a time sent: the publish's POST_CHANGED is a moved-on refusal", async () => {
+    const { result } = await run([json(409, { error: "This post changed in the meantime. Try again.", code: "POST_CHANGED" })], {
+      originalCaption: "New caption",
+      shownUpdatedAt: SHOWN,
+    });
+    expect(result).toMatchObject({ kind: "failed", reason: "publish_failed", captionSaved: false, movedOn: { reload: true } });
   });
 
   it("an older post with no caption of its own sends its unchanged caption when told to", async () => {

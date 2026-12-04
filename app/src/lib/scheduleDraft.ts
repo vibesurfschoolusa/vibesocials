@@ -11,7 +11,8 @@ import { captionChanged, postActionRefusal, publishOutcome, queueMayHaveGoneThro
  *   1. PATCH the caption — only if it or the per-platform captions changed,
  *      sending only what changed, pinned to the version the dialog showed (R78-E);
  *   2. a failed PATCH stops here (publish is never called);
- *   3. POST `…/publish { scheduledFor }` — for a member in an approval
+ *   3. POST `…/publish { scheduledFor }`, pinned to the version the PATCH
+ *      wrote or, with no PATCH, the one the dialog showed (R79-P) — for a member in an approval
  *      workspace the server answers 202 pending (a submission) instead of 200
  *      scheduled;
  *   4. the publish response must be one of those two shapes — anything else is
@@ -112,7 +113,11 @@ export async function scheduleDraft(input: {
    * (lib/platformOverrides.ts queueEditToSend); left out, only when it changed.
    */
   captionEdited?: boolean;
-  /** R78-E: the `updatedAt` the dialog showed; the PATCH is pinned to it. */
+  /**
+   * R78-E: the `updatedAt` the dialog showed; the PATCH is pinned to it. R79-P:
+   * the publish too, to the version the PATCH wrote (or this one with no PATCH).
+   * Left out (an older page): neither is pinned, and no version is taken.
+   */
   shownUpdatedAt?: string;
   /** UTC ISO of the chosen time (already validated by `checkScheduleTime`). */
   scheduledForIso: string;
@@ -171,14 +176,23 @@ export async function scheduleDraft(input: {
       }
       captionSaved = true;
       const answered = (await patchResponse.json().catch(() => null)) as { updatedAt?: unknown } | null;
-      if (typeof answered?.updatedAt === "string") updatedAt = answered.updatedAt;
+      // R79-P: a version only from a pinned PATCH (lib/queueActions.ts newVersion).
+      if (shownUpdatedAt && typeof answered?.updatedAt === "string") updatedAt = answered.updatedAt;
     }
+
+    // R79-P: the publish acts on the version the dialog showed, or the one its
+    // own PATCH just wrote; a post changed in between answers POST_CHANGED.
+    const publishVersion = shownUpdatedAt ? (updatedAt ?? shownUpdatedAt) : undefined;
 
     lost = submitsForApproval ? "submit" : "schedule";
     const publishResponse = await fetchFn(`/api/posts/${jobId}/publish`, {
       method: "POST",
       headers: JSON_HEADERS,
-      body: JSON.stringify({ scheduledFor: scheduledForIso, ...pageWorkspace }),
+      body: JSON.stringify({
+        scheduledFor: scheduledForIso,
+        ...(publishVersion ? { shownUpdatedAt: publishVersion } : {}),
+        ...pageWorkspace,
+      }),
     });
     if (!publishResponse.ok) {
       const refusal = await readRefusal(
@@ -203,7 +217,7 @@ export async function scheduleDraft(input: {
 
     // A schedule request has exactly two successful answers: 200 scheduled (with
     // a time) or 202 pending. Anything else cannot be trusted to update the card.
-    const outcome = publishOutcome(await publishResponse.json().catch(() => null));
+    const outcome = publishOutcome(await publishResponse.json().catch(() => null), publishVersion !== undefined);
     if (outcome.kind !== "update" || !isScheduleAnswer(outcome.patch)) {
       return {
         kind: "failed",
