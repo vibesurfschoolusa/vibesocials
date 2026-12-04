@@ -322,7 +322,6 @@ const LISTED: Record<string, string> = {
   "lib/sentryRedaction.ts: text.slice(0, end)":
     "an error report's text, kept off half a surrogate pair just above, never shown to a person",
   "lib/trackingTags.ts: raw.slice(0, hashAt)": "a link cut at its '#'",
-  "lib/uploadLink.ts: safe.slice(0, STORED_NAME_MAX - ext.length)": "a storage name already reduced to [A-Za-z0-9._-]",
   'lib/xMentions.ts: name.slice(0, name.indexOf("."))': "an X handle cut at its own '.'",
   "lib/xMentions.ts: line.slice(0, line.length - end.length)": "drops the line's own trailing carriage return",
   "lib/xWeightedLength.ts: for of text": "adds up every code point's weight for the X count; it never cuts",
