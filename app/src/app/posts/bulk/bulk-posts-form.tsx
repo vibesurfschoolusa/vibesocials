@@ -36,6 +36,7 @@ import {
   applySchedule,
   applySlotSchedule,
   createdRowWhen,
+  everyDaysFromText,
   captionProgressText,
   classifySendResponse,
   confirmedInQueue,
@@ -468,6 +469,7 @@ export function BulkPostsForm({
   const captionFieldsRef = useRef(new Map<string, HTMLTextAreaElement>());
   // Raw text of the "every N days" box, so it can be cleared while typing.
   const [everyDaysText, setEveryDaysText] = useState("1");
+  const everyDaysBad = everyDaysFromText(everyDaysText) === null;
   // Once the user picks a first day it is theirs; until then it follows "tomorrow".
   const firstDaySetByUserRef = useRef(false);
   // The clock behind the inputs' `min` and the "tomorrow" default, kept current
@@ -1463,12 +1465,22 @@ export function BulkPostsForm({
                 min={1}
                 step={1}
                 className="h-11"
+                aria-invalid={everyDaysBad || undefined}
+                aria-describedby={everyDaysBad ? "bulk-every-hint" : undefined}
                 value={everyDaysText}
                 onChange={(event) => {
                   setEveryDaysText(event.target.value);
-                  changeControls({ everyDays: Number(event.target.value) });
+                  // R78-W: 0, -1 or 2.5 make no schedule; the rows keep the last
+                  // spacing that worked, and the line below says what to type.
+                  const days = everyDaysFromText(event.target.value);
+                  if (days !== null) changeControls({ everyDays: days });
                 }}
               />
+              {everyDaysBad ? (
+                <p id="bulk-every-hint" className="text-xs text-destructive" role="alert">
+                  Use a whole number of days, 1 or more.
+                </p>
+              ) : null}
             </div>
           </div>
           {slotData && slotData !== "error" ? (
