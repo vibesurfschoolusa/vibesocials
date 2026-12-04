@@ -19,6 +19,15 @@ describe("long file names wrap", () => {
     }
   });
 
+  // R78-W: the refused-file and lost-file Alerts name the file. They wrap
+  // through the app's body rule; the Alert's body may shrink below the name.
+  it.each(["{refusedFileLine(refusedFile)}", "{lostFileLine(lostFile)}"])("Create's Alert %s breaks a long name", (line) => {
+    const source = read("./create-post-form.tsx");
+    expect(source).toContain(`<Alert variant="danger">${line}</Alert>`);
+    expect(read("./ui/alert.tsx")).toContain('<div className="flex min-w-0 flex-col gap-1">');
+    expect(read("../app/globals.css")).toMatch(/\nbody \{[^}]*overflow-wrap: break-word;[^}]*\}/);
+  });
+
   it("a dialog's description wraps a long word", () => {
     expect(read("./ui/dialog.tsx")).toContain('className={cn("break-words text-sm text-muted-foreground", className)}');
   });

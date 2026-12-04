@@ -194,4 +194,10 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  /* R78-W: a word with no break points (a file name, a URL, an email address)
+     breaks inside its box instead of running out of it and scrolling the page
+     sideways on a phone. It breaks only a word that cannot fit, and does not
+     change how boxes size themselves; a flex child that must shrink below its
+     longest word still needs min-w-0. */
+  overflow-wrap: break-word;
 }

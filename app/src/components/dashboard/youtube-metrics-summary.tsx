@@ -29,7 +29,7 @@ function SummaryStat({ icon: Icon, label, value }: SummaryStatProps) {
         <Icon aria-hidden className="h-3.5 w-3.5" />
         {label}
       </dt>
-      <dd className="text-2xl font-semibold tabular-nums tracking-tight text-foreground">
+      <dd className="whitespace-nowrap text-2xl font-semibold tabular-nums tracking-tight text-foreground">
         {formatNumber(value)}
       </dd>
     </div>
@@ -77,7 +77,9 @@ export function YouTubeMetricsSummary({
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <dl className="grid grid-cols-3 gap-4">
+        {/* R78-W: three fixed columns were about 82 px each on a 360 px phone, too
+            narrow for 9,999,999; a column too narrow for one wraps to a new row. */}
+        <dl className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-4">
           <SummaryStat icon={Eye} label="Views" value={summary.totalViews} />
           <SummaryStat icon={ThumbsUp} label="Likes" value={summary.totalLikes} />
           <SummaryStat

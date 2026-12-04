@@ -169,7 +169,7 @@ function Toaster({
           >
             <span aria-hidden className={`pointer-events-none absolute inset-0 -z-10 ${styles.tint}`} />
             {styles.icon}
-            <p className="flex-1 text-sm font-medium">{toast.message}</p>
+            <p className="min-w-0 flex-1 text-sm font-medium">{toast.message}</p>
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
