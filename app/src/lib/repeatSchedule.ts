@@ -21,8 +21,13 @@ export const REPEAT_DEFAULT_COUNT = 4;
 export const REPEAT_MIN_GAP_MS = 23 * 60 * 60 * 1000;
 
 export const REPEAT_STORY_MESSAGE = "A Story cannot repeat.";
+/**
+ * R85: X's automation rules forbid the same text again and again from one
+ * account, whether or not a post is refused, so the person is told before
+ * sending; nothing is blocked.
+ */
 export const REPEAT_X_NOTE =
-  "X refuses a post whose text is the same as a recent one. Change the text of repeats in the Queue if X refuses them.";
+  "X's rules don't allow posting the same text repeatedly from one account. Change the text for each repeat, or leave X out of repeating posts.";
 
 function daysInMonth(year: number, month: number): number {
   return new Date(year, month + 1, 0).getDate();

@@ -8,6 +8,8 @@
  * no ids, no people, no settings, no error text.
  */
 
+import type { Platform } from "@prisma/client";
+
 import type { ListingMetricRow, ListingMetricTotals } from "./listingMetrics";
 import { formatNumber } from "./formatNumber";
 import { countWord } from "./plural";
@@ -25,10 +27,11 @@ export const REPORT_UTC_NOTE = "Months are counted in UTC.";
 export const REPORT_MONTH_INVALID_MESSAGE =
   "Choose a month from the list. Reports cover this month and the 12 months before it.";
 
-export type ReportNumberKey = "views" | "likes" | "comments" | "shares" | "clicks" | "saves";
+export type ReportNumberKey = "views" | "impressions" | "likes" | "comments" | "shares" | "clicks" | "saves";
 
 export const REPORT_NUMBER_KEYS: readonly ReportNumberKey[] = [
   "views",
+  "impressions",
   "likes",
   "comments",
   "shares",
@@ -38,12 +41,40 @@ export const REPORT_NUMBER_KEYS: readonly ReportNumberKey[] = [
 
 export const REPORT_NUMBER_LABELS: Record<ReportNumberKey, string> = {
   views: "Views",
+  impressions: "Impressions",
   likes: "Likes",
   comments: "Comments",
   shares: "Shares",
   clicks: "Clicks",
   saves: "Saves",
 };
+
+/**
+ * R85: the platforms whose stored `views` number is really impressions (times
+ * the post was shown, not watched): LinkedIn's impressionCount and Pinterest's
+ * IMPRESSION. Only YouTube's is a count of views.
+ */
+export const IMPRESSION_PLATFORMS: readonly Platform[] = ["linkedin", "pinterest"];
+
+const STORED_NUMBER_KEYS = ["views", "likes", "comments", "shares", "clicks", "saves"] as const;
+
+/** The stored numbers of one post, as PostMetric keeps them. */
+export type StoredPostNumbers = Partial<Record<(typeof STORED_NUMBER_KEYS)[number], number | null>>;
+
+/** A post's report numbers: only those it has, its `views` named impressions where they are. */
+export function reportNumbersOf(
+  platform: Platform,
+  stored: StoredPostNumbers | undefined,
+): Partial<Record<ReportNumberKey, number>> {
+  const numbers: Partial<Record<ReportNumberKey, number>> = {};
+  if (!stored) return numbers;
+  for (const key of STORED_NUMBER_KEYS) {
+    const value = stored[key];
+    if (typeof value !== "number") continue;
+    numbers[key === "views" && IMPRESSION_PLATFORMS.includes(platform) ? "impressions" : key] = value;
+  }
+  return numbers;
+}
 
 /** One platform a post went out on in the month. */
 export interface ReportPlatformResult {

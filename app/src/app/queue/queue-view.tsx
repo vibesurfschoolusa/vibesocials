@@ -244,9 +244,12 @@ export function pairLabel(job: Pick<PostJobDTO, "storyOf" | "alsoAsStory">): str
  * R56 pages-a L2: the card names YouTube privacy as the select and Create's
  * confirmation do; a value the map doesn't know shows as stored, as TikTok's does.
  */
-export function youtubePrivacyNote(privacy: string | null | undefined): string {
+export function youtubePrivacyNote(privacy: string | null | undefined, madeForKids?: boolean | null): string {
   if (!privacy) return "";
-  return ` · YouTube: ${YOUTUBE_PRIVACY_LABELS[privacy as keyof typeof YOUTUBE_PRIVACY_LABELS] ?? privacy}`;
+  const label = YOUTUBE_PRIVACY_LABELS[privacy as keyof typeof YOUTUBE_PRIVACY_LABELS] ?? privacy;
+  // R85: the made-for-kids declaration, when the job carries one.
+  const kids = madeForKids == null ? "" : madeForKids ? ", made for kids" : ", not made for kids";
+  return ` · YouTube: ${label}${kids}`;
 }
 
 /** "Repeats: 3 of 8" for a post created as part of a series (brief 11), else null. */
@@ -393,7 +396,7 @@ function QueueCard({
             {job.publish?.targetPlatforms?.length
               ? `Publishing to ${listing.platformLabels.join(", ")}`
               : `Publishing to all platforms connected at publish time${storyChoiceSuffix(stories)}`}
-            {youtubePrivacyNote(job.publish?.youtubePrivacy)}
+            {youtubePrivacyNote(job.publish?.youtubePrivacy, job.publish?.youtubeMadeForKids)}
             {job.publish?.tiktokPrivacy ? ` · TikTok: ${TIKTOK_PRIVACY_LABELS[job.publish.tiktokPrivacy] ?? job.publish.tiktokPrivacy}` : ""}
             {googleLabel ? ` · Google: ${googleLabel}` : ""}
           </p>

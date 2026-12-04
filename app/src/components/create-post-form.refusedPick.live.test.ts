@@ -1101,6 +1101,21 @@ describe("R55: the publish confirmation names YouTube privacy as the select does
     expect(dialogText()).toContain(`YouTube privacy: ${label}`);
   });
 
+  // R85 fix 3: the confirmation names made for kids only when Yes is chosen.
+  it.each([
+    ["yes", true],
+    ["no", false],
+  ])("made for kids %s: the line shows %s", async (value, shown) => {
+    await openYouTube();
+    await typeCaption("Kids surf camp");
+    await pick(new File(["x"], "clip.mp4", { type: "video/mp4" }));
+    await run(() => props(byId("youtube-made-for-kids")).onChange({ target: { value } }));
+    await chooseMode("Publish now");
+    await submit();
+    expect(dialogShown()).toBe(true);
+    expect(dialogText().includes("YouTube: made for kids")).toBe(shown);
+  });
+
   it("the select's option texts are unchanged", async () => {
     await openYouTube();
     await pick(new File(["x"], "clip.mp4", { type: "video/mp4" }));

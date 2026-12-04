@@ -16,6 +16,7 @@ const {
   refreshConnectionTokenMock,
   sendEmailMock,
   syncPageMock,
+  titleRefreshMock,
   backfillGbpLocationTitlesMock,
   sendConnectionNoticesMock,
   updateManyMock,
@@ -28,6 +29,7 @@ const {
   refreshConnectionTokenMock: vi.fn(),
   sendEmailMock: vi.fn(),
   syncPageMock: vi.fn(),
+  titleRefreshMock: vi.fn(),
   backfillGbpLocationTitlesMock: vi.fn(),
   sendConnectionNoticesMock: vi.fn(),
   updateManyMock: vi.fn(),
@@ -80,6 +82,7 @@ vi.mock("@/lib/rateLimit", () => ({ consumeFixedWindow: async () => ({ allowed: 
 vi.mock("@/server/jobs/youtubeMetricsSync", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/jobs/youtubeMetricsSync")>()),
   syncYouTubeMetricsPage: syncPageMock,
+  refreshYouTubeChannelTitles: titleRefreshMock,
 }));
 vi.mock("@vercel/blob", () => ({ del: vi.fn() }));
 vi.mock("@/server/jobs/failPendingResults", () => ({
@@ -185,9 +188,11 @@ beforeEach(() => {
     refreshConnectionTokenMock,
     sendEmailMock,
     syncPageMock,
+    titleRefreshMock,
   ]) {
     mock.mockReset();
   }
+  titleRefreshMock.mockResolvedValue({ connections: 0, updated: 0, failed: 0, cleared: 0, unitsUsed: 0, stop: false });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -1466,6 +1471,48 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // R85: the daily run also reads each channel's title, in one more step.
+  const titles = (over: Record<string, unknown> = {}) => ({
+    connections: 2,
+    updated: 1,
+    failed: 0,
+    cleared: 0,
+    unitsUsed: 2,
+    stop: false,
+    ...over,
+  });
+
+  it("the daily run refreshes channel titles in one step after the pages, with the units left, and counts them", async () => {
+    titleRefreshMock.mockResolvedValue(titles());
+    syncPageMock.mockResolvedValueOnce(pageOf(200)).mockResolvedValue(pageOf(3));
+    const step = fakeStep();
+
+    const summary = await runAt(`2026-12-04T${dailyHour}:00:00.000Z`, step);
+
+    expect(step.order).toEqual(["run:sync-page-0", "run:sync-page-1", "run:refresh-channel-titles"]);
+    expect(titleRefreshMock).toHaveBeenCalledWith({ unitsLeft: METRICS_UNITS_PER_RUN - 5 });
+    expect(summary).toMatchObject({ unitsUsed: 7, channelTitles: titles() });
+  });
+
+  it("an hourly run does not read channel titles", async () => {
+    syncPageMock.mockResolvedValue(pageOf(3));
+    const step = fakeStep();
+
+    const summary = await runAt(`2026-12-04T${otherHour}:00:00.000Z`, step);
+
+    expect(titleRefreshMock).not.toHaveBeenCalled();
+    expect(step.order).not.toContain("run:refresh-channel-titles");
+    expect(summary).not.toHaveProperty("channelTitles");
+  });
+
+  it("a daily run that YouTube's quota stopped still runs the step, with no units (old flagged titles are cleared)", async () => {
+    syncPageMock.mockResolvedValue(page({ stop: true }));
+
+    await runAt(`2026-12-04T${dailyHour}:00:00.000Z`);
+
+    expect(titleRefreshMock).toHaveBeenCalledWith({ unitsLeft: 0 });
   });
 
   it("the summary and its log line say whether it was the daily run and how many older videos it read", async () => {

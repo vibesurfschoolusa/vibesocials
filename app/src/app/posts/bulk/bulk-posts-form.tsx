@@ -52,7 +52,7 @@ import {
 } from "@/lib/bulkPosts";
 import { Select } from "@/components/ui/select";
 import type { YouTubePostMetadata } from "@/server/platforms/types";
-import { YOUTUBE_PRIVACY_LABELS } from "@/components/youtube-post-settings";
+import { BULK_YOUTUBE_KIDS_NOTE, YOUTUBE_PRIVACY_LABELS } from "@/components/youtube-post-settings";
 import { YOUTUBE_PRIVACY_HELP, youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
 import type { UploadedBlob } from "@/lib/createPostRequest";
 import { requestPhotoDescription } from "@/components/composer/attached-photos";
@@ -1344,19 +1344,23 @@ export function BulkPostsForm({
             selectedPlatforms,
             rows.map((r) => r.mimeType),
           ) ? (
-            <div className="flex flex-col gap-1 sm:max-w-xs">
-              <Label htmlFor="bulk-youtube-privacy">YouTube privacy</Label>
-              <Select
-                id="bulk-youtube-privacy"
-                className="h-11"
-                value={youtubePrivacy}
-                disabled={sendingMode !== null}
-                onChange={(event) => setYoutubePrivacy(event.target.value as YouTubePostMetadata["privacyStatus"])}
-              >
-                <BulkYoutubePrivacyOptions />
-              </Select>
-              <p className="text-xs text-muted-foreground">{YOUTUBE_PRIVACY_HELP}</p>
-            </div>
+            <>
+              <div className="flex flex-col gap-1 sm:max-w-xs">
+                <Label htmlFor="bulk-youtube-privacy">YouTube privacy</Label>
+                <Select
+                  id="bulk-youtube-privacy"
+                  className="h-11"
+                  value={youtubePrivacy}
+                  disabled={sendingMode !== null}
+                  onChange={(event) => setYoutubePrivacy(event.target.value as YouTubePostMetadata["privacyStatus"])}
+                >
+                  <BulkYoutubePrivacyOptions />
+                </Select>
+                <p className="text-xs text-muted-foreground">{YOUTUBE_PRIVACY_HELP}</p>
+              </div>
+              {/* R85: Add many sends no made-for-kids choice, so YouTube gets No. */}
+              <p className="text-xs text-muted-foreground">{BULK_YOUTUBE_KIDS_NOTE}</p>
+            </>
           ) : null}
           {selectedPlatforms.includes("instagram") ? (
             <StoryPlacementSettings

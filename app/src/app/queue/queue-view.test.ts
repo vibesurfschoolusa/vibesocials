@@ -507,6 +507,12 @@ describe("youtubePrivacyNote", () => {
     expect(youtubePrivacyNote("private")).toBe(" · YouTube: Private");
   });
 
+  it("R85: names made for kids after the visibility; an old job without it reads as not made for kids", () => {
+    expect(youtubePrivacyNote("public", true)).toBe(" · YouTube: Public, made for kids");
+    expect(youtubePrivacyNote("private", false)).toBe(" · YouTube: Private, not made for kids");
+    expect(youtubePrivacyNote(null, null)).toBe("");
+  });
+
   it("falls back to the raw value for one it doesn't know, and is empty for none", () => {
     expect(youtubePrivacyNote("members")).toBe(" · YouTube: members");
     expect(youtubePrivacyNote(null)).toBe("");

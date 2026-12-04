@@ -337,10 +337,27 @@ describe("GET /api/posts — media + publish snapshot (Task 8)", () => {
     expect(job.publish).toEqual({
       targetPlatforms: ["youtube", "tiktok"],
       youtubePrivacy: "unlisted",
+      youtubeMadeForKids: false,
       tiktokPrivacy: "SELF_ONLY",
       googlePostType: null,
       googleButton: null,
     });
+  });
+
+  // R85: the Queue card names the made-for-kids choice; an old job without it is No.
+  it("maps made for kids onto the DTO: as chosen, No for an old YouTube snapshot, null without YouTube", async () => {
+    postJobFindManyMock.mockResolvedValue([
+      { ...jobWithYouTube(), id: "kids", publishMetadata: { youtube: { privacyStatus: "public", madeForKids: true } } },
+      { ...jobWithYouTube(), id: "old", publishMetadata: { youtube: { privacyStatus: "public" } } },
+      { ...jobWithYouTube(), id: "none", publishMetadata: { targetPlatforms: ["instagram"] } },
+    ]);
+    postMetricFindManyMock.mockResolvedValue([]);
+
+    const body = (await (await GET(getRequest())).json()) as PostsResponse;
+    const kidsOf = (id: string) => body.jobs.find((j) => j.id === id)?.publish?.youtubeMadeForKids;
+    expect(kidsOf("kids")).toBe(true);
+    expect(kidsOf("old")).toBe(false);
+    expect(kidsOf("none")).toBeNull();
   });
 
   // 2026-11-10: the Queue card shows "Google: Offer" or "Google: Book button".

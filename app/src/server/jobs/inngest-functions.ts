@@ -39,7 +39,9 @@ import {
   isDailyFullMetricsRun,
 } from "@/server/jobs/metricsScanner";
 import {
+  refreshYouTubeChannelTitles,
   syncYouTubeMetricsPage,
+  type ChannelTitleResult,
   type MetricsPageResult,
 } from "@/server/jobs/youtubeMetricsSync";
 import { resolvePostCaptionSource } from "@/server/jobs/posting";
@@ -2248,7 +2250,28 @@ export const youtubePostMetricsSync = inngest.createFunction(
       if (page.attempted < METRICS_PAGE_SIZE || unitsLeft <= 0) break;
     }
 
-    const summary = { pages, attempted, updated, notFound, errors, unitsUsed, stopped, includeOlder, older };
+    // R85: the daily run also reads each channel's title, after the videos and
+    // from the units they left (one step a day; youtubeData.ts). It runs even
+    // with no units left: an old flagged title is cleared without a call.
+    let channelTitles: ChannelTitleResult | null = null;
+    if (includeOlder) {
+      const budget = stopped ? 0 : Math.max(unitsLeft, 0);
+      channelTitles = await step.run("refresh-channel-titles", () => refreshYouTubeChannelTitles({ unitsLeft: budget }));
+      unitsUsed += channelTitles.unitsUsed;
+    }
+
+    const summary = {
+      pages,
+      attempted,
+      updated,
+      notFound,
+      errors,
+      unitsUsed,
+      stopped,
+      includeOlder,
+      older,
+      ...(channelTitles ? { channelTitles } : {}),
+    };
     logger.info("[Inngest] YouTube metrics sync complete", summary);
     return summary;
   },

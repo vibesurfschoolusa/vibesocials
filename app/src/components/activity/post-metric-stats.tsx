@@ -14,6 +14,7 @@ import { useState } from "react";
 import type { Platform } from "@prisma/client";
 
 import { formatNumber } from "@/lib/formatNumber";
+import { IMPRESSION_PLATFORMS } from "@/lib/monthlyReport";
 import { platformLabel } from "@/lib/platforms";
 import { countWord } from "@/lib/plural";
 import type { PostJobResultDTO, PostMetricDTO } from "@/lib/postsDto";
@@ -148,9 +149,14 @@ export function DailyMetricStats({
           className="flex flex-wrap items-center gap-x-4 gap-y-1"
         >
           <span className="font-medium text-foreground">{platformLabel(result.platform)}</span>
-          {DAILY_STATS.filter(({ key }) => result.metric[key] != null).map(({ key, one, label, icon }) => (
-            <Stat key={key} icon={icon} one={one} label={label} value={result.metric[key]} />
-          ))}
+          {DAILY_STATS.filter(({ key }) => result.metric[key] != null).map(({ key, one, label, icon }) =>
+            // R85: LinkedIn's and Pinterest's stored views are impressions.
+            key === "views" && IMPRESSION_PLATFORMS.includes(result.platform) ? (
+              <Stat key={key} icon={icon} one="impression" label="impressions" value={result.metric[key]} />
+            ) : (
+              <Stat key={key} icon={icon} one={one} label={label} value={result.metric[key]} />
+            ),
+          )}
         </div>
       ))}
       <p className="text-muted-foreground">{freshnessLine(shown, openedAt)}</p>

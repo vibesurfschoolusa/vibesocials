@@ -562,13 +562,14 @@ export function sharedFileOnItsWay(sharedParam: string | null, settled: boolean)
 
 /**
  * The caution under Repeat. A repeating text post sends the same text each
- * time, which platforms may refuse; with a file only X's caution applies.
+ * time, which platforms may refuse; X's own line is added whenever X is ticked.
  */
 export function repeatCautionNote(state: { noFile: boolean; xSelected: boolean }): string | null {
-  if (state.noFile) {
-    return "Platforms may refuse a post whose text is the same as a recent one. Change the text of each repeat in the Queue.";
-  }
-  return state.xSelected ? REPEAT_X_NOTE : null;
+  const textNote = state.noFile
+    ? "Platforms may refuse a post whose text is the same as a recent one. Change the text of each repeat in the Queue."
+    : null;
+  const xNote = state.xSelected ? REPEAT_X_NOTE : null;
+  return [textNote, xNote].filter(Boolean).join(" ") || null;
 }
 
 /**
@@ -1560,8 +1561,10 @@ function CreatePostFormInner({
 
   // 2026-11-30 — starts on the workspace's choice in Settings, Public when unset.
   const initialYoutubePrivacy = youtubePrivacyFromWorkspace(youtubePrivacyDefault);
+  // R85: not made for kids unless the creator says so.
   const [youtubeMetadata, setYoutubeMetadata] = useState<YouTubePostMetadata>({
     privacyStatus: initialYoutubePrivacy,
+    madeForKids: false,
   });
   // 2026-11-10 — a Google photo post's type and button, from the workspace default.
   const initialGoogleMetadata = (): GoogleBusinessPostMetadata =>
@@ -3126,7 +3129,7 @@ function CreatePostFormInner({
         disableStitch: true,
       });
       setTiktokCommercialEnabled(false);
-      setYoutubeMetadata({ privacyStatus: initialYoutubePrivacy });
+      setYoutubeMetadata({ privacyStatus: initialYoutubePrivacy, madeForKids: false });
       setGoogleMetadata(initialGoogleMetadata());
       setGoogleBoxOpen(false);
       setGoogleMemory(initialGoogleMemory());
@@ -4102,6 +4105,10 @@ function CreatePostFormInner({
                 YouTube privacy: {YOUTUBE_PRIVACY_LABELS[youtubeMetadata.privacyStatus] ?? youtubeMetadata.privacyStatus}
               </span>
             ) : null}
+            {/* R85: named only when Yes, the choice that changes what YouTube allows. */}
+            {selectedPlatforms.includes("youtube") && youtubeMetadata.madeForKids === true ? (
+              <span className="block">YouTube: made for kids</span>
+            ) : null}
             {selectedPlatforms.includes("tiktok") && tiktokMetadata.privacyLevel ? (
               <span className="block">TikTok privacy: {TIKTOK_PRIVACY_LABELS[tiktokMetadata.privacyLevel] ?? tiktokMetadata.privacyLevel}</span>
             ) : null}
@@ -4155,7 +4162,7 @@ const REPEAT_CHOICES: [RepeatInterval | "none", string][] = [
  * Repeat (brief 11), under the schedule time: how often and how many posts in
  * total, then the dates that will be created, in the viewer's zone.
  */
-function RepeatControls(props: {
+export function RepeatControls(props: {
   repeat: RepeatInterval | "none";
   onRepeatChange: (repeat: RepeatInterval | "none") => void;
   count: number;

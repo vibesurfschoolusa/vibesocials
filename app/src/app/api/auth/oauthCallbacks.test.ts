@@ -1511,6 +1511,26 @@ describe("a reconnect keeps the same account", () => {
     expect(createMock).not.toHaveBeenCalled();
   });
 
+  // R85 fix 1: a Reconnect reads the channel's title again at once.
+  it("youtube: a Reconnect writes the channel's current title and when it was read", async () => {
+    const youtube = accountCases.find((c) => c.platform === "youtube")!;
+    getCurrentUserMock.mockResolvedValue({ id: STATE_USER });
+    fetchMock.mockImplementation(async (input: string | URL) => youtube.provider(String(input)));
+    findUniqueMock.mockResolvedValue({
+      platform: "youtube",
+      needsReconnect: true,
+      accountIdentifier: "YouTube channel",
+      metadata: { channelId: "chan-1", channelTitle: "YouTube channel" },
+    });
+
+    await youtube.GET(callbackRequest("youtube", signedState()));
+
+    const { data } = updateManyMock.mock.calls[0][0] as { data: { accountIdentifier: string; metadata: Record<string, unknown> } };
+    expect(data.accountIdentifier).toBe("My Channel");
+    expect(data.metadata).toMatchObject({ channelId: "chan-1", channelTitle: "My Channel" });
+    expect(Number.isNaN(Date.parse(String(data.metadata.channelTitleReadAt)))).toBe(false);
+  });
+
   it.each(accountCases)(
     "$platform: a different account leaves the connection unchanged and says which was signed in to",
     async ({ platform, GET, provider }) => {

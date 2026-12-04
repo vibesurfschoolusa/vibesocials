@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
 import {
   METRICS_PAGE_SIZE,
@@ -9,7 +10,9 @@ import {
   type EligibleMetricResult,
 } from "@/server/jobs/metricsScanner";
 import { refreshConnectionToken } from "@/server/platforms/connectionRefresh";
+import { SOCIAL_METRICS_TIMEOUT_MS } from "@/server/platforms/facebookMetrics";
 import { refreshGoogleToken, refreshGoogleTokenEarly } from "@/server/platforms/googleTokens";
+import { classifyRateLimit } from "@/server/platforms/rateLimited";
 import { fetchYouTubeVideoStatisticsBatch, hasAnyStatistic } from "@/server/platforms/youtubeMetrics";
 
 // Server-only: touches prisma.
@@ -324,5 +327,194 @@ export async function syncYouTubeMetricsPage(opts: {
   result.attempted = attemptedIds.length;
   const attemptedSet = new Set(attemptedIds);
   result.older = eligible.filter((item) => item.older && attemptedSet.has(item.resultId)).length;
+  return result;
+}
+
+/** What one channel-title refresh did. Counts only (a step output Inngest keeps). */
+export interface ChannelTitleResult {
+  /** YouTube connections whose title was asked for. */
+  connections: number;
+  /** Titles read and written back, with when they were read. */
+  updated: number;
+  /** Calls that failed or answered for another channel: the old title stays. */
+  failed: number;
+  /** Connections flagged for over 30 days whose title was replaced by the neutral label. */
+  cleared: number;
+  /** channels.list calls made = quota units spent (a refused call counts). */
+  unitsUsed: number;
+  /** YouTube refused a call for quota or rate: no further call is made. */
+  stop: boolean;
+}
+
+/** R85 fix 1: what a connection flagged for over 30 days shows instead of its channel's title. */
+export const YOUTUBE_NEUTRAL_CHANNEL_LABEL = "YouTube channel";
+
+/** A title not read again for this long is gone (YouTube's 30-day rule, youtubeData.ts). */
+const CHANNEL_TITLE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const YOUTUBE_CHANNELS_MINE_URL = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true";
+
+/** The channel's id and title from a channels.list answer, or null. */
+async function readOwnChannel(accessToken: string): Promise<
+  { ok: true; id: string | null; title: string | null } | { ok: false; quota: boolean }
+> {
+  try {
+    const response = await fetchWithinLimit(
+      YOUTUBE_CHANNELS_MINE_URL,
+      { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } },
+      SOCIAL_METRICS_TIMEOUT_MS,
+    );
+    if (!response.ok) {
+      const limited = await classifyRateLimit("youtube", response);
+      void response.body?.cancel().catch(() => {});
+      // Status only: the body may echo request context.
+      logger.warn("[Inngest] YouTube channel title: channels.list refused", { status: response.status });
+      return { ok: false, quota: limited !== null };
+    }
+    const item = ((await response.json()) as { items?: { id?: unknown; snippet?: { title?: unknown } }[] } | null)
+      ?.items?.[0];
+    return {
+      ok: true,
+      id: typeof item?.id === "string" ? item.id : null,
+      title: typeof item?.snippet?.title === "string" && item.snippet.title.trim() ? item.snippet.title : null,
+    };
+  } catch (error) {
+    logger.warn("[Inngest] YouTube channel title: channels.list failed", { error });
+    return { ok: false, quota: false };
+  }
+}
+
+/**
+ * R85: the daily run reads each YouTube connection's channel title again
+ * (channels.list mine=true, 1 quota unit), so the stored title (metadata
+ * channelTitle and accountIdentifier, see youtubeData.ts) is never more than a
+ * day old, as YouTube's 30-day rule asks. The stalest first (metadata
+ * channelTitleReadAt; never read = stalest), so the units left each day reach
+ * every connection in turn. Within the run's units and the page time budget.
+ * A failed call, a refused token or an answer for another channel leaves the
+ * old title and is not an error for the run; a token that is gone is left to
+ * the connection-health path (resolveConnection skips it).
+ *
+ * A title not read for over 30 days (flagged for reconnect that long, or never
+ * read successfully in that time) is replaced by YOUTUBE_NEUTRAL_CHANNEL_LABEL,
+ * with no call and no unit; a later read or a Reconnect writes the real one back.
+ * Every write is guarded on the row's updatedAt, so a reconnect or a token
+ * refresh that wrote the row meanwhile wins.
+ */
+export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now?: Date }): Promise<ChannelTitleResult> {
+  const result: ChannelTitleResult = { connections: 0, updated: 0, failed: 0, cleared: 0, unitsUsed: 0, stop: false };
+  const now = opts.now ?? new Date();
+  const rows = await prisma.socialConnection.findMany({
+    where: { platform: "youtube" },
+    select: {
+      id: true,
+      workspaceId: true,
+      needsReconnect: true,
+      refreshFailedAt: true,
+      accountIdentifier: true,
+      metadata: true,
+      updatedAt: true,
+      createdAt: true,
+    },
+    orderBy: { id: "asc" },
+  });
+  const metadataOf = (row: { metadata: unknown }) => (row.metadata ?? {}) as Record<string, unknown>;
+  const readAt = (row: { metadata: unknown }) => {
+    const value = metadataOf(row).channelTitleReadAt;
+    const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+    return Number.isNaN(time) ? null : time;
+  };
+  /** Connections whose title was read and written this run. */
+  const readNow = new Set<string>();
+
+  if (opts.unitsLeft > 0) {
+    const due = rows
+      .filter((row) => !row.needsReconnect)
+      .sort((a, b) => (readAt(a) ?? -Infinity) - (readAt(b) ?? -Infinity));
+    const startedAt = Date.now();
+    const tokens = new Map<string, ResolvedConnection | null>();
+    for (const { workspaceId } of due) {
+      if (result.unitsUsed >= opts.unitsLeft || Date.now() - startedAt >= METRICS_PAGE_BUDGET_MS) break;
+      try {
+        const connection = await resolveConnection(workspaceId, tokens);
+        if (!connection) continue;
+        // Read after any token refresh, so the guard below sees the row as it is now.
+        const current = await prisma.socialConnection.findUnique({
+          where: { id: connection.id },
+          select: { metadata: true, accountIdentifier: true, updatedAt: true },
+        });
+        if (!current) continue;
+
+        result.connections += 1;
+        result.unitsUsed += 1;
+        const answer = await readOwnChannel(connection.accessToken);
+        if (!answer.ok) {
+          result.failed += 1;
+          if (answer.quota) {
+            result.stop = true;
+            break;
+          }
+          continue;
+        }
+        const metadata = metadataOf(current);
+        // Never write another channel's title onto this connection.
+        if (!answer.title || (typeof metadata.channelId === "string" && answer.id !== metadata.channelId)) {
+          result.failed += 1;
+          continue;
+        }
+        // The read time is written even when the title is the same: it orders tomorrow's reads.
+        const { count } = await prisma.socialConnection.updateMany({
+          where: { id: connection.id, platform: "youtube", updatedAt: current.updatedAt },
+          data: {
+            accountIdentifier: answer.title,
+            metadata: { ...metadata, channelTitle: answer.title, channelTitleReadAt: now.toISOString() },
+          },
+        });
+        if (count > 0) {
+          result.updated += 1;
+          readNow.add(connection.id);
+        }
+      } catch (error) {
+        result.failed += 1;
+        logger.warn("[Inngest] YouTube channel title: refresh failed (title kept)", { workspaceId, error });
+      }
+    }
+  }
+
+  // Then every title not read for over 30 days goes, whatever the reason: a
+  // connection flagged that long (refreshFailedAt; no flag time counts as old),
+  // or one whose reads keep failing (its last read, or its connect time when it
+  // was never read). No call and no unit, so it happens with no units left too.
+  const tooOld = (time: number | null | undefined) => now.getTime() - (time ?? 0) > CHANNEL_TITLE_MAX_AGE_MS;
+  for (const row of rows) {
+    if (readNow.has(row.id)) continue;
+    const flaggedTooLong = row.needsReconnect && tooOld(row.refreshFailedAt?.getTime());
+    const unreadTooLong = tooOld(readAt(row) ?? row.createdAt.getTime());
+    if (!flaggedTooLong && !unreadTooLong) continue;
+    const metadata = metadataOf(row);
+    if (
+      row.accountIdentifier === YOUTUBE_NEUTRAL_CHANNEL_LABEL &&
+      (metadata.channelTitle === undefined || metadata.channelTitle === YOUTUBE_NEUTRAL_CHANNEL_LABEL)
+    ) {
+      continue;
+    }
+    try {
+      const { count } = await prisma.socialConnection.updateMany({
+        where: {
+          id: row.id,
+          platform: "youtube",
+          ...(row.needsReconnect ? { needsReconnect: true } : {}),
+          updatedAt: row.updatedAt,
+        },
+        data: {
+          accountIdentifier: YOUTUBE_NEUTRAL_CHANNEL_LABEL,
+          metadata: { ...metadata, channelTitle: YOUTUBE_NEUTRAL_CHANNEL_LABEL },
+        },
+      });
+      if (count > 0) result.cleared += 1;
+    } catch (error) {
+      logger.warn("[Inngest] YouTube channel title: clearing an unread title failed", { workspaceId: row.workspaceId, error });
+    }
+  }
   return result;
 }
