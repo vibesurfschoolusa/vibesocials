@@ -51,6 +51,7 @@ import {
   unreadAccountsNotice,
 } from "./gbpLocations";
 import { CONNECT_CALL_TIMEOUT_MS } from "@/lib/fetchWithTimeout";
+import { isExpiredTokenFailure } from "@/server/googleFailure";
 import { abortSignalTimeoutOnFakeClock, bodyNeverEnds } from "@/lib/stallingFetch.testkit";
 import { POST } from "./location/route";
 import { GET } from "./locations/route";
@@ -900,4 +901,66 @@ describe("listGbpLocationsWithToken with a deadline", () => {
       "accounts/2/locations/21",
     ]);
   });
+});
+
+// R82-T item 5: the Reviews routes' listing reads 3 accounts' locations at
+// once. Its `get` holds one token and never renews it; a token that ran out
+// on the way is renewed by the route only after the whole listing has
+// returned (withGoogleTokenRetry), when no list is still in flight.
+describe("listGbpLocationsWithToken reads 3 accounts at once", () => {
+  const USED = { id: "conn-1", accessToken: "token", refreshToken: "refresh" };
+  const ids = [1, 2, 3, 4, 5];
+
+  function slowGoogle(answer: (account: number) => Response) {
+    let open = 0;
+    let most = 0;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      const account = /accounts\/(\d+)\/locations/.exec(url.pathname)?.[1];
+      if (!account) return Response.json({ accounts: ids.map((id) => ({ name: `accounts/${id}` })) });
+      open += 1;
+      most = Math.max(most, open);
+      await new Promise((resolve) => setTimeout(resolve, 5 * (ids.length - Number(account))));
+      open -= 1;
+      return answer(Number(account));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { fetchMock, most: () => most };
+  }
+
+  it("lists every account's locations in order, with no more than 3 lists open", async () => {
+    const { most } = slowGoogle((account) => Response.json({ locations: [location(account, account * 10)] }));
+    const listing = await listGbpLocationsWithToken(USED, "test");
+    expect(listing.ok && listing.locations.map((loc) => loc.resourceName)).toEqual(
+      ids.map((id) => `accounts/${id}/locations/${id * 10}`),
+    );
+    expect(most()).toBe(3);
+  }, 5_000);
+
+  it("a 401 on a token past its stored expiry flags nothing and is thrown for the route's one renewal", async () => {
+    slowGoogle((account) =>
+      account === 2 ? Response.json({ error: { status: "UNAUTHENTICATED" } }, { status: 401 }) : Response.json({ locations: [] }),
+    );
+    const expired = { ...USED, expiresAt: new Date(Date.now() - 60_000) };
+    const thrown = await listGbpLocationsWithToken(expired, "test").then(() => null, (error: unknown) => error);
+    expect(isExpiredTokenFailure(thrown)).toBe(true);
+    expect(h.flagRejectedToken).not.toHaveBeenCalled();
+  }, 5_000);
+
+  it("a 401 on a token still in date flags that one token once, as one at a time did", async () => {
+    slowGoogle((account) =>
+      account >= 2 ? Response.json({ error: { status: "UNAUTHENTICATED" } }, { status: 401 }) : Response.json({ locations: [] }),
+    );
+    const listing = await listGbpLocationsWithToken(USED, "test");
+    expect(listing).toMatchObject({ ok: false, kind: "reconnect" });
+    expect(h.flagRejectedToken).toHaveBeenCalledTimes(1);
+    expect(h.flagRejectedToken.mock.calls[0][0]).toMatchObject({ id: "conn-1", accessToken: "token" });
+  }, 5_000);
+
+  it("the picker still reads one account at a time (its get renews the token on a 401)", async () => {
+    const { most } = slowGoogle((account) => Response.json({ locations: [location(account, account * 10)] }));
+    const response = await list();
+    expect(response.status).toBe(200);
+    expect(most()).toBe(1);
+  }, 5_000);
 });
