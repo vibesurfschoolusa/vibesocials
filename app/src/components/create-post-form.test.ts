@@ -2261,7 +2261,7 @@ describe("a series refused by the daily limit", () => {
 
   it("shows the server's sentence, with the UTC day, not a local date", () => {
     const refused = raw.slice(raw.indexOf("if (!outcome.resetForm) {"), raw.indexOf("setUploadLoading(false);", raw.indexOf("if (!outcome.resetForm) {")));
-    expect(refused).toContain("toast.error(outcome.toast);");
+    expect(refused).toContain("toast.error(withUtcDaySpan(outcome.toast, data, sentAt));");
     expect(refused).not.toMatch(/toLocaleDateString|repeatRefusalText/);
   });
 });

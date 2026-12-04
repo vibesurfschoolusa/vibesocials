@@ -137,7 +137,7 @@ describe("Queue: a refused post action, one rule", () => {
   it("Edit, a scheduled post: the dialog stays open with the route's sentence, Save off, and a reload when the rule says so", () => {
     const failed = between("const errorData = (await response.json()", "const outcome = editOutcome(data, ");
     expect(failed).toMatch(
-      /const refusal = postActionRefusal\(response\.status, errorData, "Couldn't save your changes\."\);\s+if \(refusal\.movedOn\) \{\s+(\/\/[^\n]*\n\s+)*focusAfterPress\(saveRef\.current, \(\) => movedOnRef\.current\);\s+setMovedOn\(answerCode\(errorData\) === POST_CHANGED_CODE \? editChangedText\(false\) : editMovedOnText\(refusal\.text\)\);\s+if \(refusal\.reload\) onStale\(\);\s+return;\s+\}\s+if \(response\.status === 400\) setRefused\(refusal\.text\);\s+else toast\.error\(refusal\.text\);/,
+      /const refusal = postActionRefusal\(response\.status, errorData, "Couldn't save your changes\."\);\s+if \(refusal\.movedOn\) \{\s+(\/\/[^\n]*\n\s+)*focusAfterPress\(saveRef\.current, \(\) => movedOnRef\.current\);\s+setMovedOn\(answerCode\(errorData\) === POST_CHANGED_CODE \? editChangedText\(false\) : editMovedOnText\(refusal\.text\)\);\s+if \(refusal\.reload\) onStale\(\);\s+return;\s+\}\s+(\/\/[^\n]*\n\s+)*const text = withUtcDaySpan\(refusal\.text, errorData, scheduledIso\);\s+if \(response\.status === 400\) setRefused\(text\);\s+else toast\.error\(text\);/,
     );
     expect(failed).not.toContain("onClose()");
     expect(view).toMatch(/<Button ref=\{saveRef\} onClick=\{handleSave\} loading=\{saving\} disabled=\{captionOver \|\| movedOn !== null\}>/);
@@ -169,7 +169,7 @@ describe("Queue: a refused post action, one rule", () => {
   it("the calendar drag: the same rule, reloading through onReload", () => {
     const drop = handler(calendar, "async function handleDrop");
     expect(drop).toMatch(
-      /const refusal = postActionRefusal\(response\.status, data, "Couldn't reschedule this post\."\);\s+toast\.error\(refusal\.text\);\s+(\/\/[^\n]*\n\s+)*if \(refusal\.reload\) onReload\(\);\s+return;/,
+      /const refusal = postActionRefusal\(response\.status, data, "Couldn't reschedule this post\."\);\s+(\/\/[^\n]*\n\s+)*toast\.error\(withUtcDaySpan\(refusal\.text, data, nextIso\)\);\s+(\/\/[^\n]*\n\s+)*if \(refusal\.reload\) onReload\(\);\s+return;/,
     );
   });
 

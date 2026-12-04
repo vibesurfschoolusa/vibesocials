@@ -110,6 +110,7 @@ import {
 } from "./bulkExtras";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
 import { waitSecondsOf } from "@/lib/tooManyTriesText";
+import { withUtcDaySpan } from "@/lib/utcDaySpan";
 
 export interface BulkRow {
   id: string;
@@ -1134,7 +1135,9 @@ export function BulkPostsForm({
             setRefusedPresses((current) => new Map(current).set(id, { mode, at: answeredAt }));
             updateRow(id, { sending: false });
           } else {
-            updateRow(id, { sending: false, sendError: result.error });
+            // R82-T: a daily limit's UTC day, in this browser's time, from the row's time sent.
+            const answerBody = "body" in response ? response.body : null;
+            updateRow(id, { sending: false, sendError: withUtcDaySpan(result.error, answerBody, scheduledFor) });
           }
         } else {
           updateRow(id, { sending: false, uncertain: true, uncertainMode: mode });

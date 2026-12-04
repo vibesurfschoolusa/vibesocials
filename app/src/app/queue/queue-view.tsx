@@ -97,6 +97,7 @@ import {
   type PostActionRefusal,
   type QueueViewer,
 } from "@/lib/queueActions";
+import { withUtcDaySpan } from "@/lib/utcDaySpan";
 import { scheduleDraft } from "@/lib/scheduleDraft";
 import { isRouteBody } from "@/lib/postSubmitFailure";
 import { POST_CHANGED_CODE } from "@/lib/postMovedOn";
@@ -814,8 +815,10 @@ function QueueEditDialog({
             if (refusal.reload) onStale();
             return;
           }
-          if (response.status === 400) setRefused(refusal.text);
-          else toast.error(refusal.text);
+          // R82-T: a daily limit's UTC day, in this browser's time, from the time sent.
+          const text = withUtcDaySpan(refusal.text, errorData, scheduledIso);
+          if (response.status === 400) setRefused(text);
+          else toast.error(text);
           return;
         }
         const data = await response.json().catch(() => null);
@@ -891,7 +894,8 @@ function QueueEditDialog({
           setSaving(false);
           return;
         }
-        toast.error(result.error);
+        // R82-T: a daily limit's UTC day, in this browser's time, from the time sent.
+        toast.error(withUtcDaySpan(result.error, { code: answers.lastCode() }, scheduledIso));
         // R27 MM4 review: a lost answer may have scheduled it, so the Queue is read again too.
         if (result.reason === "unreadable_response" || result.reason === "no_answer") onStale();
         setSaving(false);
