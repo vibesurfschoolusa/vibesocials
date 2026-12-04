@@ -17,6 +17,7 @@ import {
   selectYouTubeMetricEligibleResults,
 } from "@/server/jobs/metricsScanner";
 import * as metricsScanner from "@/server/jobs/metricsScanner";
+import { SOCIAL_METRICS_MAX_AGE_MS } from "@/server/jobs/socialMetricsSync";
 
 beforeEach(() => {
   findManyMock.mockReset();
@@ -66,6 +67,8 @@ describe("selectYouTubeMetricEligibleResults", () => {
       status: "success",
       externalPostId: { not: null },
       socialConnectionId: { not: null },
+      // R77-Y: only videos finished within the social sync's 60 days.
+      updatedAt: { gte: new Date("2026-09-03T13:00:00.000Z") },
       OR: [
         { metricsCheckedAt: null },
         { metricsCheckedAt: { lt: new Date("2026-11-02T12:10:00.000Z") } },
@@ -97,6 +100,33 @@ describe("selectYouTubeMetricEligibleResults", () => {
     const lt: Date = findManyMock.mock.calls[0][0].where.OR[1].metricsCheckedAt.lt;
     expect(lt.getTime()).toBeGreaterThanOrEqual(before - METRICS_MIN_REFRESH_MS);
     expect(lt.getTime()).toBeLessThanOrEqual(Date.now() - METRICS_MIN_REFRESH_MS);
+  });
+
+  // R77-Y: the same age cap as the social sync, so the hourly selection stops
+  // growing with every video ever posted. An older video is never selected, so
+  // nothing reads or writes its stored numbers (the 30-day purge removes them).
+  describe("age cap (SOCIAL_METRICS_MAX_AGE_MS on updatedAt, when the result finished)", () => {
+    const DAY = 86_400_000;
+    const cutoff = async () => {
+      findManyMock.mockResolvedValue([]);
+      await selectYouTubeMetricEligibleResults(undefined, NOW);
+      return (findManyMock.mock.calls[0][0].where.updatedAt as { gte: Date }).gte;
+    };
+
+    it("reuses the social sync's constant (60 days)", async () => {
+      expect(SOCIAL_METRICS_MAX_AGE_MS).toBe(60 * DAY);
+      expect((await cutoff()).getTime()).toBe(NOW.getTime() - SOCIAL_METRICS_MAX_AGE_MS);
+    });
+
+    it("a video finished one day past the cap is not selected", async () => {
+      const finished = new Date(NOW.getTime() - SOCIAL_METRICS_MAX_AGE_MS - DAY);
+      expect(finished.getTime() >= (await cutoff()).getTime()).toBe(false);
+    });
+
+    it("a video finished just inside the cap is selected", async () => {
+      const finished = new Date(NOW.getTime() - SOCIAL_METRICS_MAX_AGE_MS + 60_000);
+      expect(finished.getTime() >= (await cutoff()).getTime()).toBe(true);
+    });
   });
 
   it("honors a custom take (bounded batch)", async () => {

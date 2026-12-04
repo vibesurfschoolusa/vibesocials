@@ -1,6 +1,7 @@
 import type { Platform } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { SOCIAL_METRICS_MAX_AGE_MS } from "@/server/jobs/socialMetricsSync";
 
 /**
  * Roadmap Phase 8 (analytics — post performance, §7.3) — selection logic for the
@@ -78,7 +79,7 @@ export interface EligibleMetricResult {
  * Select one page of results eligible for a metric fetch right now: successful
  * `youtube` results with a non-null `externalPostId` (the video id) that were
  * never checked or were last checked more than {@link METRICS_MIN_REFRESH_MS}
- * before `now`.
+ * before `now`, and finished within SOCIAL_METRICS_MAX_AGE_MS (60 days).
  *
  * 2026-11-01 scale audit (jobs, YouTube metrics): ordered LEAST-RECENTLY-CHECKED
  * first (`metricsCheckedAt` ascending, never-checked first), then newest post
@@ -106,6 +107,13 @@ export async function selectYouTubeMetricEligibleResults(
       // on delete) are never read again, so a disconnected channel's numbers
       // stay deleted after Switch account.
       socialConnectionId: { not: null },
+      // R77-Y: the social sync's age cap, so the hourly selection (and its
+      // Inngest steps) no longer grows with every video ever posted. An older
+      // video keeps its last numbers until purgeStaleYouTubeMetrics deletes
+      // them 30 days after their last refresh, as YouTube's policy requires.
+      // updatedAt is when the result finished: the metrics stamp is a raw
+      // UPDATE that never moves it (youtubeMetricsSync.ts).
+      updatedAt: { gte: new Date(now.getTime() - SOCIAL_METRICS_MAX_AGE_MS) },
       OR: [
         { metricsCheckedAt: null },
         { metricsCheckedAt: { lt: new Date(now.getTime() - METRICS_MIN_REFRESH_MS) } },
