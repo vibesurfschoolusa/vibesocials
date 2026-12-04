@@ -168,7 +168,24 @@ describe("syncYouTubeMetricsPage — batching and stamping", () => {
 
     await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW });
 
-    expect(selectMock).toHaveBeenCalledWith(METRICS_PAGE_SIZE, NOW);
+    expect(selectMock).toHaveBeenCalledWith(METRICS_PAGE_SIZE, NOW, { includeOlder: false });
+  });
+
+  it("R77-Y: counts the attempted videos older than the 60-day cap", async () => {
+    const eligible = results("A", 3).map((item, i) => ({ ...item, older: i < 2 }));
+    selectMock.mockResolvedValue(eligible);
+
+    const page = await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW, includeOlder: true });
+
+    expect(page).toMatchObject({ attempted: 3, older: 2 });
+  });
+
+  it("R77-Y: the daily run's page asks for older videos too", async () => {
+    selectMock.mockResolvedValue([]);
+
+    await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW, includeOlder: true });
+
+    expect(selectMock).toHaveBeenCalledWith(METRICS_PAGE_SIZE, NOW, { includeOlder: true });
   });
 
   it("120 results of two workspaces: 3 calls (50, 20, 50), 3 units, one stamp of all 120 ids, one upsert per found video", async () => {
@@ -180,7 +197,7 @@ describe("syncYouTubeMetricsPage — batching and stamping", () => {
     expect(idsPerCall()).toEqual([50, 20, 50]);
     // Each workspace's ids are fetched with ITS connection's token.
     expect(fetchBatchMock.mock.calls.map((call) => call[1])).toEqual(["token-A", "token-A", "token-B"]);
-    expect(page).toEqual({ attempted: 120, updated: 120, notFound: 0, errors: 0, unitsUsed: 3, stop: false });
+    expect(page).toEqual({ attempted: 120, updated: 120, notFound: 0, errors: 0, unitsUsed: 3, stop: false, older: 0 });
     expect(upsertMock).toHaveBeenCalledTimes(120);
 
     expect(executeRawMock).toHaveBeenCalledTimes(1);
@@ -274,7 +291,7 @@ describe("syncYouTubeMetricsPage — batching and stamping", () => {
 
     const page = await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW });
 
-    expect(page).toEqual({ attempted: 0, updated: 0, notFound: 0, errors: 0, unitsUsed: 0, stop: false });
+    expect(page).toEqual({ attempted: 0, updated: 0, notFound: 0, errors: 0, unitsUsed: 0, stop: false, older: 0 });
     expect(fetchBatchMock).not.toHaveBeenCalled();
     expect(executeRawMock).not.toHaveBeenCalled();
   });
@@ -282,7 +299,7 @@ describe("syncYouTubeMetricsPage — batching and stamping", () => {
   it("with no units left it does not even select a page", async () => {
     const page = await syncYouTubeMetricsPage({ unitsLeft: 0, now: NOW });
 
-    expect(page).toEqual({ attempted: 0, updated: 0, notFound: 0, errors: 0, unitsUsed: 0, stop: false });
+    expect(page).toEqual({ attempted: 0, updated: 0, notFound: 0, errors: 0, unitsUsed: 0, stop: false, older: 0 });
     expect(selectMock).not.toHaveBeenCalled();
     expect(fetchBatchMock).not.toHaveBeenCalled();
   });
@@ -295,7 +312,7 @@ describe("syncYouTubeMetricsPage — unit budget", () => {
     const page = await syncYouTubeMetricsPage({ unitsLeft: 2, now: NOW });
 
     expect(idsPerCall()).toEqual([50, 20]);
-    expect(page).toEqual({ attempted: 70, updated: 70, notFound: 0, errors: 0, unitsUsed: 2, stop: false });
+    expect(page).toEqual({ attempted: 70, updated: 70, notFound: 0, errors: 0, unitsUsed: 2, stop: false, older: 0 });
     const stamped = stampedIds();
     expect(stamped).toHaveLength(70);
     expect(stamped.every((id) => id.startsWith("r-A-"))).toBe(true);
@@ -343,7 +360,7 @@ describe("syncYouTubeMetricsPage — time budget", () => {
 
     expect(METRICS_PAGE_BUDGET_MS).toBe(150_000);
     expect(fetchBatchMock).toHaveBeenCalledTimes(2);
-    expect(page).toEqual({ attempted: 100, updated: 100, notFound: 0, errors: 0, unitsUsed: 2, stop: false });
+    expect(page).toEqual({ attempted: 100, updated: 100, notFound: 0, errors: 0, unitsUsed: 2, stop: false, older: 0 });
     expect(stampedIds()).toHaveLength(100);
   });
 });
@@ -362,7 +379,7 @@ describe("syncYouTubeMetricsPage — quota", () => {
 
     expect(fetchBatchMock).toHaveBeenCalledTimes(2);
     // The refused call is a unit spent (conservative); it was not a check.
-    expect(page).toEqual({ attempted: 50, updated: 50, notFound: 0, errors: 0, unitsUsed: 2, stop: true });
+    expect(page).toEqual({ attempted: 50, updated: 50, notFound: 0, errors: 0, unitsUsed: 2, stop: true, older: 0 });
     expect(stampedIds()).toHaveLength(50);
   });
 
@@ -372,7 +389,7 @@ describe("syncYouTubeMetricsPage — quota", () => {
 
     const page = await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW });
 
-    expect(page).toEqual({ attempted: 0, updated: 0, notFound: 0, errors: 0, unitsUsed: 1, stop: true });
+    expect(page).toEqual({ attempted: 0, updated: 0, notFound: 0, errors: 0, unitsUsed: 1, stop: true, older: 0 });
     expect(executeRawMock).not.toHaveBeenCalled();
   });
 });
@@ -389,7 +406,7 @@ describe("syncYouTubeMetricsPage — failures are isolated", () => {
 
     const page = await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW });
 
-    expect(page).toEqual({ attempted: 5, updated: 2, notFound: 0, errors: 3, unitsUsed: 2, stop: false });
+    expect(page).toEqual({ attempted: 5, updated: 2, notFound: 0, errors: 3, unitsUsed: 2, stop: false, older: 0 });
     expect(stampedIds().sort()).toEqual(["r-A-0", "r-A-1", "r-A-2", "r-B-0", "r-B-1"]);
   });
 
@@ -422,7 +439,7 @@ describe("syncYouTubeMetricsPage — failures are isolated", () => {
 
     expect(fetchBatchMock).toHaveBeenCalledTimes(1);
     expect(fetchBatchMock.mock.calls[0][1]).toBe("token-B");
-    expect(page).toEqual({ attempted: 4, updated: 1, notFound: 0, errors: 3, unitsUsed: 1, stop: false });
+    expect(page).toEqual({ attempted: 4, updated: 1, notFound: 0, errors: 3, unitsUsed: 1, stop: false, older: 0 });
     // Stamped, or they would sort first on every run and starve everyone else.
     expect(stampedIds().sort()).toEqual(["r-B-0", "r-FLAGGED-0", "r-GONE-0", "r-GONE-1"]);
   });
@@ -541,7 +558,7 @@ describe("syncYouTubeMetricsPage — only the current connection's results", () 
 
     expect(fetchBatchMock).not.toHaveBeenCalled();
     expect(upsertMock).not.toHaveBeenCalled();
-    expect(page).toEqual({ attempted: 1, updated: 0, notFound: 0, errors: 1, unitsUsed: 0, stop: false });
+    expect(page).toEqual({ attempted: 1, updated: 0, notFound: 0, errors: 1, unitsUsed: 0, stop: false, older: 0 });
     expect(stampedIds()).toEqual([old.resultId]);
   });
 
@@ -553,7 +570,7 @@ describe("syncYouTubeMetricsPage — only the current connection's results", () 
 
     expect(fetchBatchMock.mock.calls.map((call) => call[0])).toEqual([[current.externalPostId]]);
     expect(upsertMock).toHaveBeenCalledTimes(1);
-    expect(page).toEqual({ attempted: 2, updated: 1, notFound: 0, errors: 1, unitsUsed: 1, stop: false });
+    expect(page).toEqual({ attempted: 2, updated: 1, notFound: 0, errors: 1, unitsUsed: 1, stop: false, older: 0 });
     expect([...stampedIds()].sort()).toEqual([current.resultId, old.resultId].sort());
   });
 

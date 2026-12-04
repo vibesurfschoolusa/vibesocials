@@ -33,7 +33,9 @@ import {
 } from "@/server/jobs/scheduledScanner";
 import {
   METRICS_MAX_PAGES_PER_RUN,
+  METRICS_PAGE_SIZE,
   METRICS_UNITS_PER_RUN,
+  isDailyFullMetricsRun,
 } from "@/server/jobs/metricsScanner";
 import {
   syncYouTubeMetricsPage,
@@ -2145,9 +2147,13 @@ export const sendNotification = inngest.createFunction(
  *    is the loop index, so it is deterministic on replay.
  *  - the run has a budget of 300 units (7,200 a day of the shared 10,000-unit
  *    general bucket) and at most 10 pages. It ends early on a page that attempted
- *    nothing (the queue is drained), or on a quota refusal (`stop`), or when the
+ *    fewer than a full page (the queue is drained), or on a quota refusal (`stop`), or when the
  *    units are spent. The units left come from the previous pages' step outputs,
  *    so a replay computes the same value.
+ *  - R77-Y: the pages read only videos finished in the last 60 days, except on
+ *    the run scheduled at METRICS_DAILY_FULL_HOUR_UTC, which reads the older
+ *    ones too (oldest-refreshed first), so their stored numbers stay inside
+ *    YouTube's 30 days and old monthly reports keep them.
  * `singleton: { mode: "skip" }` skips a tick that arrives while the previous run
  * is still going (https://www.inngest.com/docs/guides/singleton): two overlapping
  * runs would select the same pages and spend the quota twice. A run's work is
@@ -2166,7 +2172,21 @@ export const youtubePostMetricsSync = inngest.createFunction(
     singleton: { mode: "skip" },
   },
   { cron: "0 * * * *" },
-  async ({ step }) => {
+  async ({ event, step }) => {
+    // R77-Y: one run a day also reads videos past the 60-day cap. Decided from
+    // the cron event's time and passed into every page, so a late, replayed or
+    // retried run reads the same set. Without a usable event time, from the
+    // run's start, taken once in a step so a replay sees the same instant
+    // (never silently hourly forever).
+    let scheduledAt = event.ts;
+    if (scheduledAt === undefined || !Number.isFinite(scheduledAt)) {
+      scheduledAt = await step.run("metrics-run-started-at", () => Date.now());
+      logger.warn("[Inngest] YouTube metrics sync: no event time; deciding the daily run from the run's start", {
+        startedAt: new Date(scheduledAt).toISOString(),
+      });
+    }
+    const includeOlder = isDailyFullMetricsRun(scheduledAt);
+    let older = 0;
     let unitsLeft = METRICS_UNITS_PER_RUN;
     let pages = 0;
     let attempted = 0;
@@ -2179,7 +2199,7 @@ export const youtubePostMetricsSync = inngest.createFunction(
     for (let i = 0; i < METRICS_MAX_PAGES_PER_RUN; i++) {
       const budget = unitsLeft;
       const page: MetricsPageResult = await step.run(`sync-page-${i}`, () =>
-        syncYouTubeMetricsPage({ unitsLeft: budget }),
+        syncYouTubeMetricsPage({ unitsLeft: budget, includeOlder }),
       );
       pages += 1;
       attempted += page.attempted;
@@ -2188,16 +2208,20 @@ export const youtubePostMetricsSync = inngest.createFunction(
       errors += page.errors;
       unitsUsed += page.unitsUsed;
       unitsLeft -= page.unitsUsed;
+      // A step output stored before R77-Y has no `older`.
+      older += page.older ?? 0;
 
       if (page.stop) {
         stopped = true;
         break;
       }
-      // Nothing attempted: the queue is drained (or the budget was already gone).
-      if (page.attempted === 0 || unitsLeft <= 0) break;
+      // A page shorter than METRICS_PAGE_SIZE drained the queue (R77-Y): reading
+      // on would cost one more step to find nothing. A page the time budget cut
+      // short also ends the run; what it did not reach is the stalest next hour.
+      if (page.attempted < METRICS_PAGE_SIZE || unitsLeft <= 0) break;
     }
 
-    const summary = { pages, attempted, updated, notFound, errors, unitsUsed, stopped };
+    const summary = { pages, attempted, updated, notFound, errors, unitsUsed, stopped, includeOlder, older };
     logger.info("[Inngest] YouTube metrics sync complete", summary);
     return summary;
   },

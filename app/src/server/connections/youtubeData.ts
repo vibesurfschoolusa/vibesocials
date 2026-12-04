@@ -4,7 +4,9 @@ import { prisma } from "@/lib/db";
  * YouTube API Services data handling (2026-11-09, for Google verification).
  *
  * The only YouTube data the app keeps is each published video's view, like and
- * comment counts (PostMetric rows, refreshed hourly by youtubePostMetricsSync).
+ * comment counts (PostMetric rows, refreshed by youtubePostMetricsSync: hourly
+ * for videos finished in the last 60 days, once a day at 08:00 UTC for older
+ * ones, so a video that still exists is refreshed well inside 30 days).
  * The YouTube Developer Policies require stored statistics to be refreshed or
  * deleted within 30 days, and a user's YouTube data to be deleted when they
  * disconnect (https://developers.google.com/youtube/terms/developer-policies,

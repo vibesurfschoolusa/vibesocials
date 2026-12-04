@@ -1,6 +1,7 @@
 import type { Platform } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { SOCIAL_METRICS_MAX_AGE_MS } from "@/server/jobs/socialMetricsSync";
 
 /**
  * Roadmap Phase 8 (analytics — post performance, §7.3) — selection logic for the
@@ -51,6 +52,27 @@ export const METRICS_MIN_REFRESH_MS = 3_000_000;
  */
 export const YOUTUBE_STATS_IDS_PER_CALL = 50;
 
+/**
+ * R77-Y: the UTC hour whose run also reads the videos past the 60-day cap.
+ * Once a day keeps every stored number refreshed well inside YouTube's 30 days
+ * (purgeStaleYouTubeMetrics deletes older ones), so old reports keep their
+ * numbers. 08:00 UTC is at or just after YouTube's quota reset all year
+ * (midnight Pacific is 08:00 UTC in PST, 07:00 UTC in PDT), so this, the
+ * biggest run, spends from a fresh day instead of what 23 hourly runs left;
+ * no other daily job runs then.
+ */
+export const METRICS_DAILY_FULL_HOUR_UTC = 8;
+
+/**
+ * Whether the run scheduled at `eventTs` (the cron event's time, in ms) is the
+ * daily one. From the event, not the clock in a step: a late, replayed or
+ * retried run makes the same choice. No time (a manual run) is an hourly run.
+ */
+export function isDailyFullMetricsRun(eventTs: number | undefined): boolean {
+  if (eventTs === undefined || !Number.isFinite(eventTs)) return false;
+  return new Date(eventTs).getUTCHours() === METRICS_DAILY_FULL_HOUR_UTC;
+}
+
 /** A successful, fetchable YouTube post result. Carries the denormalized identity
  * the metric row stores (userId/platform/externalPostId), so a later connection
  * or result deletion never strands the metric. */
@@ -72,13 +94,16 @@ export interface EligibleMetricResult {
   /** The connection that published it. R59 platform-clients L2: the sync reads
    *  only the workspace's current YouTube connection's results. */
   socialConnectionId: string;
+  /** R77-Y: finished before the 60-day cap (only the daily run selects it). */
+  older?: boolean;
 }
 
 /**
  * Select one page of results eligible for a metric fetch right now: successful
  * `youtube` results with a non-null `externalPostId` (the video id) that were
  * never checked or were last checked more than {@link METRICS_MIN_REFRESH_MS}
- * before `now`.
+ * before `now`, and finished within SOCIAL_METRICS_MAX_AGE_MS (60 days) unless
+ * `opts.includeOlder` (the daily run, {@link isDailyFullMetricsRun}).
  *
  * 2026-11-01 scale audit (jobs, YouTube metrics): ordered LEAST-RECENTLY-CHECKED
  * first (`metricsCheckedAt` ascending, never-checked first), then newest post
@@ -96,7 +121,9 @@ export interface EligibleMetricResult {
 export async function selectYouTubeMetricEligibleResults(
   take: number = METRICS_PAGE_SIZE,
   now: Date = new Date(),
+  opts: { includeOlder?: boolean } = {},
 ): Promise<EligibleMetricResult[]> {
+  const cutoff = new Date(now.getTime() - SOCIAL_METRICS_MAX_AGE_MS);
   const rows = await prisma.postJobResult.findMany({
     where: {
       platform: "youtube",
@@ -106,6 +133,15 @@ export async function selectYouTubeMetricEligibleResults(
       // on delete) are never read again, so a disconnected channel's numbers
       // stay deleted after Switch account.
       socialConnectionId: { not: null },
+      // R77-Y: the social sync's age cap, so the hourly selection (and its
+      // Inngest steps) no longer grows with every video ever posted. The daily
+      // run (includeOlder) drops it: older videos, checked a day or more ago,
+      // sort before the recent ones checked within the hour, so they are read
+      // oldest-refreshed first. updatedAt is when the result finished: the
+      // metrics stamp is a raw UPDATE that never moves it (youtubeMetricsSync.ts).
+      ...(opts.includeOlder
+        ? {}
+        : { updatedAt: { gte: cutoff } }),
       OR: [
         { metricsCheckedAt: null },
         { metricsCheckedAt: { lt: new Date(now.getTime() - METRICS_MIN_REFRESH_MS) } },
@@ -113,6 +149,7 @@ export async function selectYouTubeMetricEligibleResults(
     },
     select: {
       id: true,
+      updatedAt: true,
       externalPostId: true,
       socialConnectionId: true,
       // userId/workspaceId live on the parent job (PostJobResult has neither
@@ -138,6 +175,7 @@ export async function selectYouTubeMetricEligibleResults(
       platform: "youtube",
       externalPostId: row.externalPostId,
       socialConnectionId: row.socialConnectionId,
+      older: row.updatedAt < cutoff,
     });
   }
   return eligible;

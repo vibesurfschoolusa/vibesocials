@@ -41,7 +41,7 @@ export const METRICS_PAGE_BUDGET_MS = 150_000;
  * an email or a video id (it is a step output, which Inngest persists).
  */
 export interface MetricsPageResult {
-  /** Results checked and stamped this page (`metricsCheckedAt`). 0 ends the run. */
+  /** Results checked and stamped this page (`metricsCheckedAt`). Fewer than a full page ends the run. */
   attempted: number;
   /** Results whose video was found with at least one count and upserted. */
   updated: number;
@@ -53,6 +53,8 @@ export interface MetricsPageResult {
   unitsUsed: number;
   /** YouTube refused a call for quota or rate: no further call this run would succeed. */
   stop: boolean;
+  /** R77-Y: of `attempted`, the videos past the 60-day cap (the daily run reads them). */
+  older: number;
 }
 
 interface ResolvedConnection {
@@ -125,6 +127,7 @@ async function resolveConnection(
  *   used up, and with 0 left nothing is even selected.
  * @param opts.now the instant this page treats as "now" (selection cutoff, the
  *   `metricsCheckedAt` stamp and `PostMetric.fetchedAt`); defaults to the clock.
+ * @param opts.includeOlder the daily run: also videos past the 60-day cap (R77-Y).
  *
  * Every result the page ATTEMPTED is stamped with `metricsCheckedAt = now` in one
  * statement at the end - found, not found or failed alike - so a video that
@@ -150,6 +153,7 @@ async function resolveConnection(
 export async function syncYouTubeMetricsPage(opts: {
   unitsLeft: number;
   now?: Date;
+  includeOlder?: boolean;
 }): Promise<MetricsPageResult> {
   const result: MetricsPageResult = {
     attempted: 0,
@@ -158,13 +162,16 @@ export async function syncYouTubeMetricsPage(opts: {
     errors: 0,
     unitsUsed: 0,
     stop: false,
+    older: 0,
   };
   if (opts.unitsLeft <= 0) {
     return result;
   }
 
   const now = opts.now ?? new Date();
-  const eligible = await selectYouTubeMetricEligibleResults(METRICS_PAGE_SIZE, now);
+  const eligible = await selectYouTubeMetricEligibleResults(METRICS_PAGE_SIZE, now, {
+    includeOlder: opts.includeOlder ?? false,
+  });
   if (eligible.length === 0) {
     return result;
   }
@@ -315,5 +322,7 @@ export async function syncYouTubeMetricsPage(opts: {
       WHERE "id" = ANY(${attemptedIds}::text[])`;
   }
   result.attempted = attemptedIds.length;
+  const attemptedSet = new Set(attemptedIds);
+  result.older = eligible.filter((item) => item.older && attemptedSet.has(item.resultId)).length;
   return result;
 }
