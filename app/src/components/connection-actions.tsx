@@ -69,7 +69,7 @@ interface Props {
   /**
    * Team Workspaces (Task 7, design §7): connect/disconnect/switch/reconnect
    * are all owner-only mutations. A read-only (member) caller gets the same
-   * health status — Connected, or a "Needs reconnect" badge in place of the
+   * health status — Connected, or a "Needs reconnecting" badge in place of the
    * owner's actionable Reconnect button — with none of the buttons.
    */
   readOnly?: boolean;
@@ -392,7 +392,7 @@ export function ConnectionActions({
     if (needsReconnect) {
       return (
         <>
-          <Badge variant="danger">Needs reconnect</Badge>
+          <Badge variant="danger">Needs reconnecting</Badge>
           <span className="basis-full text-sm text-muted-foreground">The workspace owner can reconnect it.</span>
         </>
       );

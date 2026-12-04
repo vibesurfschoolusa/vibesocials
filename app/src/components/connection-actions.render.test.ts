@@ -188,7 +188,7 @@ describe("Settings connection row", () => {
   // R12-pages L3: a flagged row says who can reconnect it, after the badge.
   it("a member: needs reconnecting -> the badge, then who can reconnect it", () => {
     const html = row({ readOnly: true, needsReconnect: true, platform: "instagram" });
-    expect(html).toContain("Needs reconnect");
+    expect(html).toContain(">Needs reconnecting<");
     expect(html).toContain("The workspace owner can reconnect it.");
     expect(html).not.toContain("<button");
     expect(html).not.toContain("<a ");
