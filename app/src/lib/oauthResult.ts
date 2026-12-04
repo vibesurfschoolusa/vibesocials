@@ -1,6 +1,7 @@
 import type { Platform } from "@prisma/client";
 import { differentAccountPlatform, signInTo } from "@/lib/differentAccount";
 import { PLATFORM_LABELS } from "@/lib/platforms";
+import { WORKSPACE_LEFT_MESSAGE } from "@/lib/workspaceChanged";
 
 /**
  * Longest-prefix match so google_business_profile_* resolves correctly.
@@ -301,6 +302,11 @@ function describeCode(
     // loaded fresh, so it already shows the workspace that is active now.
     // R67 new-customer L2: the start checks this before the role, so a member
     // of the active workspace reads it too; it names no button they can't press.
+    // R88-N: the tab was for a workspace the person was removed from, so
+    // switching back is not a step they have (WORKSPACE_LEFT_MESSAGE).
+    if (error.endsWith("_workspace_left")) {
+      return { variant: "danger", message: WORKSPACE_LEFT_MESSAGE };
+    }
     if (error.endsWith("_workspace_changed")) {
       return {
         variant: "danger",

@@ -76,6 +76,18 @@ describe("describeOAuthResult", () => {
     );
   });
 
+  // R88-N fix round 1: a person removed from the tab's workspace cannot switch
+  // back to it, so the start says so instead.
+  describe("_workspace_left (a start from a tab of a workspace the person was removed from)", () => {
+    it.each(["youtube", "x", "google_business_profile"])("says they are no longer a member for %s", (platform) => {
+      expect(describeOAuthResult({ error: `${platform}_workspace_left`, success: null })).toEqual({
+        variant: "danger",
+        message: "You're no longer a member of that workspace. Reload to continue in your own.",
+        platform,
+      });
+    });
+  });
+
   describe("_not_workspace_owner (Team Workspaces)", () => {
     it("maps a platform-prefixed not_workspace_owner code to a label-aware message", () => {
       const result = describeOAuthResult({

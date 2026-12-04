@@ -860,6 +860,21 @@ describe("requireOwnerContextForOAuthStart", () => {
     expect((result as NextResponse).headers.get("location")).toBe("http://localhost/settings?error=x_workspace_changed");
   });
 
+  // R88-N fix round 1: removed from the tab's workspace, so the context fell
+  // back to their own: the start says they are no longer a member.
+  it("a person removed from the tab's workspace gets workspace_left, not workspace_changed", async () => {
+    getCurrentUserMock.mockResolvedValue(makeUser());
+    findManyMock.mockResolvedValue([makeMembership({ workspaceId: "workspace-own", role: "owner" })]);
+    cookiesGetMock.mockReturnValue({ value: "workspace-gone" });
+
+    const result = await requireOwnerContextForOAuthStart(
+      new Request("http://localhost/api/auth/x/start?workspaceId=workspace-gone"),
+      "x_not_workspace_owner",
+    );
+
+    expect((result as NextResponse).headers.get("location")).toBe("http://localhost/settings?error=x_workspace_left");
+  });
+
   it("the same owner, once B's tab is back on A, connects as before", async () => {
     getCurrentUserMock.mockResolvedValue(makeUser());
     findManyMock.mockResolvedValue([

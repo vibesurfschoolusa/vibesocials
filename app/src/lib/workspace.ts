@@ -429,10 +429,14 @@ export async function requireOwnerContextForOAuthStart(
   // R67 new-customer L2: compared BEFORE the role, as R28 did for the JSON
   // routes. An owner of A whose other tab switched to B, where they are a
   // member, was told only the owner can connect.
-  if (new URL(request.url).searchParams.get("workspaceId") !== context.workspace.id) {
+  const sent = new URL(request.url).searchParams.get("workspaceId");
+  if (sent !== context.workspace.id) {
     const url = new URL("/settings", request.url);
-    // "<platform>_not_workspace_owner" -> "<platform>_workspace_changed".
-    url.searchParams.set("error", errorCode.replace(/_not_workspace_owner$/, "_workspace_changed"));
+    // "<platform>_not_workspace_owner" -> "<platform>_workspace_changed", or
+    // (R88-N) "_workspace_left" when the tab was for a workspace the person
+    // is no longer a member of: they cannot switch back to it.
+    const suffix = sent !== null && sent === context.noLongerMemberOf ? "_workspace_left" : "_workspace_changed";
+    url.searchParams.set("error", errorCode.replace(/_not_workspace_owner$/, suffix));
     return NextResponse.redirect(url);
   }
   if (context.role !== "owner") {
