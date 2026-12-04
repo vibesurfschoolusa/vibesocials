@@ -56,6 +56,7 @@ function render(
     locked?: boolean;
     aiCaptions?: boolean;
     skipped?: Platform[];
+    limitSkipped?: { platform: Platform; reason: string }[];
     index?: number;
     count?: number;
   } = {},
@@ -66,6 +67,7 @@ function render(
       index: extra.index ?? 0,
       count: extra.count ?? 1,
       skipped: extra.skipped ?? [],
+      ...(extra.limitSkipped === undefined ? {} : { limitSkipped: extra.limitSkipped }),
       locked: extra.locked ?? false,
       minWhen: "2026-11-14T10:00",
       storyRefusal: extra.storyRefusal ?? null,
@@ -230,6 +232,14 @@ describe("Add many row: platforms skipped for this file", () => {
   it("names the kind a platform takes when it takes no such file", () => {
     const html = render(row(), { skipped: ["youtube", "tiktok"] });
     expect(html).toContain("Skips YouTube (video only), TikTok (video only) for this file.");
+  });
+
+  // R73-C A: a limit the publish step enforces is said on the row before sending.
+  it("names a platform skipped for its size or mode limit, with the reason", () => {
+    const html = render(row({ fileName: "big.mp4", mimeType: "video/mp4" }), {
+      limitSkipped: [{ platform: "google_business_profile", reason: "over Google's 75 MB video limit" }],
+    });
+    expect(html).toContain("Skips Google Business Profile (over Google&#x27;s 75 MB video limit) for this file.");
   });
 
   it("says nothing when no platform is skipped", () => {

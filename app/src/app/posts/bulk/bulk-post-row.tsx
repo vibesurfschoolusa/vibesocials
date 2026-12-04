@@ -23,7 +23,7 @@ import { SIGNED_OUT_ERROR } from "@/lib/signedOutMessage";
 import { tooManyTriesSentence } from "@/lib/tooManyTriesText";
 import { formatCoverTime, type CoverChoice } from "@/lib/videoCover";
 import type { BulkRow } from "./bulk-posts-form";
-import { routeSentenceAfter } from "./bulkExtras";
+import { limitSkippedLine, routeSentenceAfter, type RowLimitSkip } from "./bulkExtras";
 
 /**
  * R45 pages-a L3: a photo description counted as POST /api/posts stores it
@@ -45,6 +45,8 @@ interface BulkPostRowProps {
   count: number;
   /** Chosen platforms this file goes past because they don't take its kind of file. */
   skipped: Platform[];
+  /** R73-C: chosen platforms this file goes past for a limit the publish step enforces (rowPlatformsWithLimits). */
+  limitSkipped?: readonly RowLimitSkip[];
   /** True while the rows are being sent. */
   locked: boolean;
   /** Earliest schedulable time, as a datetime-local `min`. */
@@ -170,6 +172,7 @@ export function BulkPostRow({
   index,
   count,
   skipped,
+  limitSkipped = [],
   locked,
   minWhen,
   storyRefusal,
@@ -427,6 +430,10 @@ export function BulkPostRow({
 
         {skipped.length > 0 && !created ? (
           <p className="text-sm text-muted-foreground">{skippedForMediaLine(skipped, row.mimeType)}</p>
+        ) : null}
+
+        {limitSkipped.length > 0 && !created ? (
+          <p className="text-sm text-muted-foreground">{limitSkippedLine(limitSkipped)}</p>
         ) : null}
 
         {storyRefusal && !created ? (

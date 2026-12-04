@@ -87,6 +87,9 @@ const fetchMock = vi.fn((input: unknown, init?: { method?: string; body?: unknow
   }
   if (url.startsWith("/api/media/item-gone")) return Promise.resolve(Response.json({ error: "That item was deleted." }, { status: 404 }));
   if (url.startsWith("/api/media/item-1")) return Promise.resolve(Response.json({ item: REUSED_PHOTO }));
+  if (url.startsWith("/api/media/item-cap")) {
+    return Promise.resolve(Response.json({ item: { ...REUSED_PHOTO, id: "item-cap", baseCaption: "Same post" } }));
+  }
   return Promise.resolve(Response.json({}));
 });
 
@@ -637,6 +640,28 @@ describe("Create: the line asking for the file again", () => {
     await afterSaveWait();
     expect(kept()?.media).toMatchObject({ kind: "file", name: "IMG_0001.HEIC" });
   });
+
+  // R73-C B7: the line can be dismissed; the kept draft still names the file.
+  it("Dismiss hides the line, and the kept draft still asks for the file next time", async () => {
+    keep({ caption: "With a video", media: { kind: "file", name: "lesson.mp4", type: "video/mp4" } });
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(pageSays("Choose lesson.mp4 again to attach it.")).toBe(true);
+    await run(() => props(button("Dismiss")).onClick({ currentTarget: null }));
+    expect(pageSays("Choose lesson.mp4 again to attach it.")).toBe(false);
+    expect(captionValue()).toBe("With a video");
+    await afterSaveWait();
+    expect(kept()?.media).toEqual({ kind: "file", name: "lesson.mp4", type: "video/mp4" });
+  });
+
+  // R73-C B6: R72 RA-3b kept the picked name for a single pick only.
+  it("a several-photo HEIC pick is kept by the first photo's picked name", async () => {
+    await mount();
+    const heic = (name: string) => new File(["p"], name, { type: "image/heic" });
+    await run(() => props(byId("post-media")).onChange({ target: { files: [heic("IMG_0001.HEIC"), heic("IMG_0002.HEIC")] } }));
+    await afterSaveWait();
+    expect(kept()?.media).toMatchObject({ kind: "file", name: "IMG_0001.HEIC" });
+  });
 });
 
 // R72 RA-4.
@@ -739,5 +764,47 @@ describe("Create: two tabs", () => {
     expect(postBodies).toHaveLength(1);
     await afterSaveWait();
     expect(kept()?.caption).toBe("From another tab");
+  }, 15_000);
+});
+
+// R73-C B5 (found live 2 Dec): the offer left unanswered, the same post made
+// again from Media and sent: the kept copy of it goes, offer and all. A
+// different kept post stays.
+describe("Create: the same post sent while its kept copy is offered", () => {
+  async function sendSaved() {
+    await run(() => props(button("Save draft")).onClick());
+    await run(() => props(byId("create-post-form")).onSubmit({ preventDefault() {} }));
+    expect(postBodies).toHaveLength(1);
+    await afterSaveWait();
+  }
+
+  it("the same caption and Media item: the kept draft and the offer go", async () => {
+    keep({ caption: "Same post", media: { kind: "library", id: "item-cap" }, savedAt: Date.now() - 60_000 });
+    query.search = "mediaItemId=item-cap";
+    await mount();
+    expect(offerShown()).toBe(true);
+    expect(captionValue()).toBe("Same post");
+    await sendSaved();
+    expect(store.has(KEY)).toBe(false);
+    expect(offerShown()).toBe(false);
+  }, 15_000);
+
+  it("a different kept caption: kept, and still offered", async () => {
+    keep({ caption: "Another post", media: { kind: "library", id: "item-cap" } });
+    query.search = "mediaItemId=item-cap";
+    await mount();
+    await sendSaved();
+    expect(kept()?.caption).toBe("Another post");
+    expect(offerShown()).toBe(true);
+  }, 15_000);
+
+  it("a failed send: kept, and still offered", async () => {
+    postStatus = 500;
+    keep({ caption: "Same post", media: { kind: "library", id: "item-cap" } });
+    query.search = "mediaItemId=item-cap";
+    await mount();
+    await sendSaved();
+    expect(kept()?.caption).toBe("Same post");
+    expect(offerShown()).toBe(true);
   }, 15_000);
 });

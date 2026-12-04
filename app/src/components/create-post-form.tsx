@@ -60,8 +60,10 @@ import {
   browserDraftStorage,
   clearCreateDraft,
   clearCreateDraftIfSavedAt,
+  clearCreateDraftIfSent,
   createDraftKey,
   draftFileAgainText,
+  draftMatchesSent,
   draftOfferText,
   draftToKeep,
   readCreateDraft,
@@ -103,11 +105,18 @@ import {
   removePhoto,
 } from "@/lib/postMedia";
 import { PrepareFileError, preparedTypeOf, prepareUploadFile } from "@/lib/prepareUploadFile";
-import { platformAcceptsTextOnly, textPostsEnabled } from "@/lib/platformLimits";
+import {
+  INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON,
+  platformAcceptsTextOnly,
+  platformSizeReason,
+  type SizeRuleContext,
+  textPostsEnabled,
+} from "@/lib/platformLimits";
 import { shouldTakeSharedFile, takeSharedFile } from "@/lib/sharedFile";
 import { TIKTOK_DISCLOSURE_INCOMPLETE_TEXT, tiktokPublishBlock } from "@/lib/tiktokPostRules";
 import {
   composerPlacements,
+  hasStoryPart,
   initialPlacements,
   queueEditorPlatforms,
   reconcilePlacement,
@@ -458,15 +467,34 @@ export function composerPageView(input: {
   mimeType: string | null;
   /** Every photo's type, in order, for a post with several (R21 platform-clients M1). */
   mimeTypes?: readonly string[];
+  /** The single file's size in bytes; null or absent when unknown or for a photo set (never refused by size). */
+  sizeBytes?: number | null;
+  /** A Story on Instagram, Pinterest's test mode: what the size rule also depends on. */
+  sizeContext?: SizeRuleContext;
   mode: PublishMode;
   loading: boolean;
   triedSend: boolean;
 }) {
   const textPage = input.pageState === "text";
   const media = input.mimeTypes && input.mimeTypes.length > 1 ? input.mimeTypes : input.mimeType;
-  const { choices, selected } = deriveComposerPlatforms(input.connected, input.deselected, media, {
+  const derived = deriveComposerPlatforms(input.connected, input.deselected, media, {
     noFile: textPage,
   });
+  // R73-C: a limit the publish step enforces (a video's size, Pinterest's test
+  // mode) greys the platform with its reason, after any format reason, so the
+  // post is never sent there to be refused.
+  const sizedFiles = textPage
+    ? []
+    : (typeof media === "string" ? [media] : (media ?? [])).map((mimeType, index) => ({
+        mimeType,
+        sizeBytes: index === 0 && typeof media === "string" ? input.sizeBytes : null,
+      }));
+  const choices = derived.choices.map((choice) => {
+    if (choice.disabledReason !== null) return choice;
+    const sizeReason = platformSizeReason(choice.platform, sizedFiles, input.sizeContext);
+    return sizeReason === null ? choice : { ...choice, checked: false, disabledReason: sizeReason };
+  });
+  const selected = choices.filter((choice) => choice.checked).map((choice) => choice.platform);
   const allDisabled = choices.every((choice) => choice.disabledReason !== null);
   return {
     /** No file (switch on): the lost-file notice and the rest keep reading this. */
@@ -475,6 +503,14 @@ export function composerPageView(input: {
     choices,
     selected,
     allDisabled,
+    /**
+     * Instagram is greyed only because its Story part is too large: the Feed or
+     * Story choice stays, ticked or not, so Feed can always lift it (R73-C fix
+     * round 1: unticked, it was locked greyed with the choice hidden).
+     */
+    instagramStoryTooLarge: choices.some(
+        (choice) => choice.platform === "instagram" && choice.disabledReason === INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON,
+      ),
     platformAlert: platformListAlert({
       selectedCount: selected.length,
       allDisabled,
@@ -1609,7 +1645,20 @@ function CreatePostFormInner({
   const photoSetTypeKey = photoSetTypeKeyOf(photoSet);
   const photoSetTypes = useMemo(() => (photoSetTypeKey ? photoSetTypeKey.split(" ") : []), [photoSetTypeKey]);
   // A text value, so upload progress on the photos does not redo the view.
+  // 2026-11-10 — Feed or Story (lib/storyPlacement.ts). A second photo turns a
+  // chosen Story back to Feed; it is adjusted while rendering, so no render, and
+  // no request, ever has a Story with several photos (the server refuses those).
+  const attachedFileCount = photoSet.length > 0 ? photoSet.length : uploadFile || reuseItem ? 1 : 0;
+  const instagramChoice = reconcilePlacement(instagramPlacement, attachedFileCount);
+  if (instagramChoice !== instagramPlacement) setInstagramPlacement(instagramChoice);
+  const facebookChoice = reconcilePlacement(facebookPlacement, attachedFileCount);
+  if (facebookChoice !== facebookPlacement) setFacebookPlacement(facebookChoice);
   const judgedType = judgedMimeType(photoSet, activeMimeType ?? pickJudgment?.mimeType ?? null);
+  // R73-C: the single file's size for the size rule (a fresh pick, or a Media
+  // item by its stored size, so both get the same answer); unknown while a pick prepares.
+  const judgedSizeBytes = photoSet.length > 0 ? null : (uploadFile?.size ?? reuseItem?.sizeBytes ?? null);
+  const instagramStoryChosen = hasStoryPart(instagramChoice.placement);
+  const pinterestTestMode = connections?.some((c) => c.platform === "pinterest" && c.testMode === true) ?? false;
   const pageView = useMemo(
     () =>
       composerPageView({
@@ -1618,14 +1667,35 @@ function CreatePostFormInner({
         deselected,
         mimeType: judgedType,
         mimeTypes: photoSetTypes,
+        sizeBytes: judgedSizeBytes,
+        sizeContext: { instagramStory: instagramStoryChosen, pinterestTestMode },
         mode: publishMode,
         loading: uploadLoading,
         triedSend,
       }),
-    [pageState, connectedPlatforms, deselected, judgedType, photoSetTypes, publishMode, uploadLoading, triedSend],
+    [
+      pageState,
+      connectedPlatforms,
+      deselected,
+      judgedType,
+      photoSetTypes,
+      judgedSizeBytes,
+      instagramStoryChosen,
+      pinterestTestMode,
+      publishMode,
+      uploadLoading,
+      triedSend,
+    ],
   );
-  const { noFile, untouched, choices: platformChoices, selected: selectedPlatforms, platformAlert, textNotice } =
-    pageView;
+  const {
+    noFile,
+    untouched,
+    choices: platformChoices,
+    selected: selectedPlatforms,
+    platformAlert,
+    textNotice,
+    instagramStoryTooLarge,
+  } = pageView;
   // Set by a press on the untouched page; it goes once there is a file or text.
   const [untouchedPressed, setUntouchedPressed] = useState(false);
   if (untouchedPressed && !untouched) setUntouchedPressed(false);
@@ -1655,14 +1725,6 @@ function CreatePostFormInner({
   const googleOptionsShown =
     selectedPlatforms.includes("google_business_profile") &&
     (noFile || Boolean(activeMimeType?.startsWith("image/")));
-  // 2026-11-10 — Feed or Story (lib/storyPlacement.ts). A second photo turns a
-  // chosen Story back to Feed; it is adjusted while rendering, so no render, and
-  // no request, ever has a Story with several photos (the server refuses those).
-  const attachedFileCount = photoSet.length > 0 ? photoSet.length : uploadFile || reuseItem ? 1 : 0;
-  const instagramChoice = reconcilePlacement(instagramPlacement, attachedFileCount);
-  if (instagramChoice !== instagramPlacement) setInstagramPlacement(instagramChoice);
-  const facebookChoice = reconcilePlacement(facebookPlacement, attachedFileCount);
-  if (facebookChoice !== facebookPlacement) setFacebookPlacement(facebookChoice);
   // A Story needs a file: with none, a Story chosen earlier is not sent (it
   // comes back when a file is attached again). Q1: Feed and Story follows
   // every Story rule, but its feed post still publishes the caption.
@@ -1758,6 +1820,8 @@ function CreatePostFormInner({
   const [draftFileAgain, setDraftFileAgain] = useState<{
     media: Extract<DraftMedia, { kind: "file" }>;
     captionBack: boolean;
+    /** R73-C B7: the line was dismissed; the kept draft still names the file. */
+    dismissed?: boolean;
   } | null>(null);
   const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // R72 RA-5: the save waiting out its 500 ms, run at once when the page goes away.
@@ -1768,9 +1832,10 @@ function CreatePostFormInner({
   // The single pick being prepared (HEIC to JPEG, shrinking): uploadFile is set
   // only once it is ready, so until then the draft keeps this pick by name.
   const [preparingPickFile, setPreparingPickFile] = useState<{ selection: number; name: string; type: string } | null>(null);
-  // R72 RA-3b: the prepared file and the name and type it was picked under, so
-  // a HEIC photo is asked for again by the name the person knows.
-  const [pickedAs, setPickedAs] = useState<{ file: File; name: string; type: string } | null>(null);
+  // R72 RA-3b: each prepared file and the name and type it was picked under, so
+  // a HEIC photo is asked for again by the name the person knows. R73-C B6: the
+  // photos of a set too, so its first photo is, whichever one comes first.
+  const [pickedAs, setPickedAs] = useState<ReadonlyMap<File, { name: string; type: string }>>(() => new Map());
   useEffect(() => {
     if (!draftKey) return;
     const frame = requestAnimationFrame(() => {
@@ -1788,7 +1853,7 @@ function CreatePostFormInner({
   const pickPreparing = preparingPick !== null;
   const draftPreparingFile =
     pickPreparing && preparingPickFile?.selection === preparingPick ? preparingPickFile : null;
-  const draftPickedFile = firstPickedFile && pickedAs?.file === firstPickedFile ? pickedAs : firstPickedFile;
+  const draftPickedFile = (firstPickedFile && pickedAs.get(firstPickedFile)) || firstPickedFile;
   const draftMedia: DraftMedia | null = reuseItem
     ? { kind: "library", id: reuseItem.id }
     : reuseLoading && reuseMediaItemId
@@ -1915,7 +1980,19 @@ function CreatePostFormInner({
     // second removal, which could take a draft another tab kept meanwhile.
     draftHadWorkRef.current = false;
     setDraftFileAgain(null);
-    if (draftKey) clearCreateDraftIfSavedAt(browserDraftStorage(), draftKey, draftWrittenAtRef.current);
+    // R73-C B5: the post just sent, as this press's render held it. A kept draft
+    // of the same caption and media goes, whichever tab or time kept it, and so
+    // does its offer: a sent post is never offered as unsent.
+    const sent = { caption: uploadCaption, media: draftMedia };
+    if (draftKey) {
+      const storage = browserDraftStorage();
+      clearCreateDraftIfSavedAt(storage, draftKey, draftWrittenAtRef.current);
+      clearCreateDraftIfSent(storage, draftKey, sent);
+    }
+    if (draftOffer && draftMatchesSent(draftOffer.draft, sent)) {
+      setDraftOffer(null);
+      setDraftSettled(true);
+    }
     draftWrittenAtRef.current = null;
   }
 
@@ -2322,7 +2399,7 @@ function CreatePostFormInner({
         return;
       }
       setUploadFile(nextFile);
-      setPickedAs({ file: nextFile, name: pickedFile.name, type: pickedFile.type });
+      setPickedAs(new Map([[nextFile, { name: pickedFile.name, type: pickedFile.type }]]));
       settleDroppedUpload("changed");
       fileEvent({ type: "attached" });
       singlePhotoRef.current = nextFile;
@@ -2635,6 +2712,12 @@ function CreatePostFormInner({
       for (const { key, file } of prepared) {
         changePhotoSet((prev) => patchPhoto(prev, key, { file, status: "waiting" }));
       }
+      // Each photo's picked name, for the kept draft (R73-C B6).
+      const pickedNames = prepared.flatMap(({ key, file }) => {
+        const pickedFile = placeholders.find((photo) => photo.key === key)?.file;
+        return pickedFile ? [[file, { name: pickedFile.name, type: pickedFile.type }] as const] : [];
+      });
+      setPickedAs((prev) => new Map([...(replace ? [] : prev), ...pickedNames]));
       fileEvent({ type: "attached" });
       if (replace) settleDroppedUpload("changed");
       queuePhotoUploads(prepared, isStale, replace);
@@ -3401,8 +3484,15 @@ function CreatePostFormInner({
             onRestore={() => restoreDraft(draftOffer.draft)}
             onDiscard={discardDraft}
           />
-        ) : draftFileAgain ? (
-          <DraftOffer text={draftFileAgainText(draftFileAgain.media.name, draftFileAgain.captionBack)} />
+        ) : draftFileAgain && !draftFileAgain.dismissed ? (
+          <DraftOffer
+            text={draftFileAgainText(draftFileAgain.media.name, draftFileAgain.captionBack)}
+            onDismiss={(event) => {
+              // The button goes with the line: focus moves to the caption, which came back with it.
+              focusAfterPress(event.currentTarget, () => document.getElementById("post-caption"));
+              setDraftFileAgain((current) => (current ? { ...current, dismissed: true } : current));
+            }}
+          />
         ) : null}
         {showSuccess && dispatchFailed && (
           <div ref={successRef} className="scroll-mt-24">
@@ -3759,7 +3849,7 @@ function CreatePostFormInner({
             disabled={sendLocksFields}
           />
         )}
-        {selectedPlatforms.includes("instagram") && activeMimeType && (
+        {(selectedPlatforms.includes("instagram") || instagramStoryTooLarge) && activeMimeType && (
           <StoryPlacementSettings
             platform="instagram"
             choice={instagramChoice}

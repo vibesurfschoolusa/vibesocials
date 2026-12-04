@@ -25,6 +25,12 @@ export interface ConnectionStatus {
    * flagged it ("ended"); null otherwise (lib/connectionExpiry.ts).
    */
   expiry?: ConnectionExpiryState;
+  /**
+   * R73-C: Pinterest only, while its test mode is on (lib/pinterestApi.ts):
+   * the API Sandbox takes no video, so Create and Add many leave a video out
+   * of Pinterest before sending. The page never reads the environment itself.
+   */
+  testMode?: true;
 }
 
 export interface ConnectionsResponse {

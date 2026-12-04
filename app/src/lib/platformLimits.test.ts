@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import type { Platform } from "@prisma/client";
@@ -12,6 +15,11 @@ import {
   unsupportedMediaReason,
   filesSentTo,
   platformFilesReason,
+  platformSizeReason,
+  GBP_VIDEO_MAX_BYTES,
+  INSTAGRAM_VIDEO_MAX_BYTES,
+  INSTAGRAM_STORY_VIDEO_MAX_BYTES,
+  LINKEDIN_VIDEO_MAX_BYTES,
 } from "./platformLimits";
 import { UPLOAD_ALLOWED_CONTENT_TYPES } from "./mediaInput";
 
@@ -354,5 +362,86 @@ describe("platformFilesReason: every file a platform receives", () => {
   it("order no longer changes the answer for LinkedIn", () => {
     expect(platformFilesReason("linkedin", [jpg, webp, jpg])).not.toBeNull();
     expect(platformFilesReason("linkedin", [webp, jpg, jpg])).not.toBeNull();
+  });
+});
+
+// R73-C: the size and mode limits the publish step enforces, judged before
+// sending. Each limit is checked at the byte below, at, and above it.
+describe("platformSizeReason", () => {
+  const MiB = 1024 * 1024;
+  const video = (sizeBytes: number | null | undefined, mimeType = "video/mp4") => [{ mimeType, sizeBytes }];
+
+  const cases: Array<{ platform: Platform; limit: number; story?: boolean; reason: string }> = [
+    { platform: "google_business_profile", limit: 75 * MiB, reason: "over Google's 75 MB video limit" },
+    { platform: "instagram", limit: 300 * MiB, reason: "over Instagram's 300 MB video limit" },
+    { platform: "instagram", limit: 100 * MiB, story: true, reason: "over Instagram's 100 MB Story video limit" },
+    { platform: "linkedin", limit: 500 * MiB, reason: "over LinkedIn's 500 MB video limit" },
+  ];
+  for (const { platform, limit, story, reason } of cases) {
+    it(`${platform}${story ? " Story" : ""}: below and at ${limit} bytes pass, one byte more is refused`, () => {
+      const context = { instagramStory: story === true };
+      expect(platformSizeReason(platform, video(limit - 1), context)).toBeNull();
+      expect(platformSizeReason(platform, video(limit), context)).toBeNull();
+      expect(platformSizeReason(platform, video(limit + 1), context)).toBe(reason);
+    });
+  }
+
+  it("Instagram: a 150 MB video is fine for the feed, refused for a Story", () => {
+    expect(platformSizeReason("instagram", video(150 * MiB), { instagramStory: false })).toBeNull();
+    expect(platformSizeReason("instagram", video(150 * MiB), { instagramStory: true })).toBe(
+      "over Instagram's 100 MB Story video limit",
+    );
+  });
+
+  it("Pinterest: any video is refused in test mode, accepted live; a photo is fine in both", () => {
+    expect(platformSizeReason("pinterest", video(1000), { pinterestTestMode: true })).toBe(
+      "photos only while Pinterest is in test mode",
+    );
+    expect(platformSizeReason("pinterest", video(null), { pinterestTestMode: true })).toBe(
+      "photos only while Pinterest is in test mode",
+    );
+    expect(platformSizeReason("pinterest", video(1000), { pinterestTestMode: false })).toBeNull();
+    expect(platformSizeReason("pinterest", video(1000))).toBeNull();
+    expect(platformSizeReason("pinterest", [{ mimeType: "image/jpeg", sizeBytes: 1000 }], { pinterestTestMode: true })).toBeNull();
+  });
+
+  it("a photo is never refused by size", () => {
+    const huge = [{ mimeType: "image/jpeg", sizeBytes: 2000 * MiB }];
+    for (const platform of ["google_business_profile", "instagram", "linkedin", "pinterest"] as Platform[]) {
+      expect(platformSizeReason(platform, huge, { instagramStory: true })).toBeNull();
+    }
+  });
+
+  it("an unknown size gives no reason (the publish check still holds)", () => {
+    for (const platform of ["google_business_profile", "instagram", "linkedin"] as Platform[]) {
+      expect(platformSizeReason(platform, video(null), { instagramStory: true })).toBeNull();
+      expect(platformSizeReason(platform, video(undefined))).toBeNull();
+    }
+  });
+
+  it("no file, or a platform without a size rule, gives no reason", () => {
+    expect(platformSizeReason("google_business_profile", [])).toBeNull();
+    expect(platformSizeReason("youtube", video(5000 * MiB))).toBeNull();
+    expect(platformSizeReason("x", video(5000 * MiB))).toBeNull();
+  });
+
+  // The limits live here because the clients are server code the browser must
+  // not import; these tests read each client's own number, so they can't drift.
+  it("the byte limits equal the clients' own", () => {
+    const read = (file: string) =>
+      readFileSync(join(__dirname, "..", "server", "platforms", file), "utf8").replace(/\r\n/g, "\n");
+    const gbp = read("googleBusinessProfileClient.ts");
+    expect(gbp).toMatch(/const GBP_VIDEO_MAX_BYTES = 75 \* 1024 \* 1024;/);
+    expect(GBP_VIDEO_MAX_BYTES).toBe(75 * MiB);
+    // Instagram's and LinkedIn's clients hold their limits only in the
+    // sentences they show after a refusal; read as MiB like Google's.
+    const instagram = read("instagramClient.ts");
+    const reelMb = Number(/15 minutes long and under (\d+) MB/.exec(instagram)?.[1]);
+    const storyMb = Number(/60 seconds long and under (\d+) MB/.exec(instagram)?.[1]);
+    expect(INSTAGRAM_VIDEO_MAX_BYTES).toBe(reelMb * MiB);
+    expect(INSTAGRAM_STORY_VIDEO_MAX_BYTES).toBe(storyMb * MiB);
+    const linkedinMb = Number(/between 75 KB and (\d+) MB/.exec(read("linkedinClient.ts"))?.[1]);
+    expect(LINKEDIN_VIDEO_MAX_BYTES).toBe(linkedinMb * MiB);
+    expect(read("pinterestClient.ts")).toMatch(/kind === "video" && apiEnv === "sandbox"/);
   });
 });

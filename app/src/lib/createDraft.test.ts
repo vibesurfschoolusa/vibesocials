@@ -8,6 +8,8 @@ import {
   draftOfferText,
   draftToKeep,
   clearCreateDraftIfSavedAt,
+  clearCreateDraftIfSent,
+  draftMatchesSent,
   readCreateDraft,
   removeCreateDrafts,
   saveCreateDraft,
@@ -323,5 +325,75 @@ describe("createDraft: removed only while it is this tab's", () => {
       removeItem: () => {},
     };
     expect(clearCreateDraftIfSavedAt(throwing, "k", NOW)).toBe(false);
+  });
+});
+
+// R73-C B5 (found live 2 Dec): a post sent while its kept copy was still
+// offered stayed "unsent". After a send, the kept draft of the same caption
+// and media goes, whichever tab or time kept it; a different one stays.
+describe("createDraft: removed once the same post is sent", () => {
+  const library = { kind: "library", id: "m-1" } as const;
+  const keep = (store: DraftStorage, caption: string, media: Parameters<typeof draftToKeep>[0]["media"], savedAt = NOW) =>
+    saveCreateDraft(store, "k", draftToKeep({ ...base, caption, media, savedAt })!);
+
+  it("equal caption and media: removed, though another tab kept it at another time", () => {
+    const store = memoryStorage();
+    keep(store, "Surf lesson today", library, NOW - 60_000);
+    expect(clearCreateDraftIfSent(store, "k", { caption: "Surf lesson today", media: library })).toBe(true);
+    expect(store.map.has("k")).toBe(false);
+  });
+
+  it("equal file by its picked name and type: removed", () => {
+    const store = memoryStorage();
+    const file = { kind: "file", name: "IMG_1.HEIC", type: "image/heic" } as const;
+    keep(store, "Surf lesson today", file);
+    expect(clearCreateDraftIfSent(store, "k", { caption: "Surf lesson today", media: { ...file } })).toBe(true);
+  });
+
+  it("a different caption: kept", () => {
+    const store = memoryStorage();
+    keep(store, "Surf lesson today", library);
+    expect(clearCreateDraftIfSent(store, "k", { caption: "Surf lesson tomorrow", media: library })).toBe(false);
+    expect(store.map.has("k")).toBe(true);
+  });
+
+  it("different media: kept", () => {
+    const store = memoryStorage();
+    keep(store, "Surf lesson today", library);
+    expect(clearCreateDraftIfSent(store, "k", { caption: "Surf lesson today", media: { kind: "library", id: "m-2" } })).toBe(false);
+    expect(clearCreateDraftIfSent(store, "k", { caption: "Surf lesson today", media: null })).toBe(false);
+    expect(
+      clearCreateDraftIfSent(store, "k", { caption: "Surf lesson today", media: { kind: "file", name: "a.jpg", type: "image/jpeg" } }),
+    ).toBe(false);
+    expect(store.map.has("k")).toBe(true);
+  });
+
+  it("a text post equal to a kept text post: removed; nothing kept or unreadable storage: no error", () => {
+    const store = memoryStorage();
+    keep(store, "Open today", null);
+    expect(clearCreateDraftIfSent(store, "k", { caption: "Open today", media: null })).toBe(true);
+    expect(clearCreateDraftIfSent(store, "k", { caption: "Open today", media: null })).toBe(false);
+    const throwing: DraftStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    expect(clearCreateDraftIfSent(throwing, "k", { caption: "Open today", media: null })).toBe(false);
+  });
+
+  it("the other-tab rule still holds for an unequal draft", () => {
+    const store = memoryStorage();
+    keep(store, "Another post", library, NOW + 5);
+    expect(clearCreateDraftIfSent(store, "k", { caption: "Surf lesson today", media: library })).toBe(false);
+    expect(clearCreateDraftIfSavedAt(store, "k", NOW)).toBe(false);
+    expect(store.map.has("k")).toBe(true);
+  });
+
+  it("draftMatchesSent compares caption and media only", () => {
+    const kept = draftToKeep({ ...base, media: library })!;
+    expect(draftMatchesSent(kept, { caption: base.caption, media: library })).toBe(true);
+    expect(draftMatchesSent(kept, { caption: `${base.caption}!`, media: library })).toBe(false);
   });
 });
