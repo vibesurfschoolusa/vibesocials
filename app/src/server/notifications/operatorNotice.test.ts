@@ -264,11 +264,12 @@ describe("notifyOperatorAfterResponse", () => {
 // Fix round 2, item 3: a stored file's address ends in the customer's file name.
 describe("scrubOperatorLine and blob addresses", () => {
   it.each([
-    ["plain", "https://abc123.public.blob.vercel-storage.com/1764800000000-x7Kq2-Maria Lopez surf lesson.mp4"],
+    ["not encoded", "https://abc123.public.blob.vercel-storage.com/1764800000000-x7kq2-maria_lopez-surf-lesson.mp4"],
+    ["encoded twice", "https://abc123.public.blob.vercel-storage.com/1764800000000-x7Kq2-Maria%2520Lopez%2520surf%2520lesson.mp4"],
     ["encoded", "https://abc123.public.blob.vercel-storage.com/1764800000000-x7Kq2-Maria%20Lopez%20surf%20lesson.mp4"],
   ])("cuts a %s Vercel Blob URL to its host and lead", (_kind, url) => {
     const out = scrubOperatorLine(`Error: fetch failed for ${url} (status 404)`);
-    expect(out).not.toMatch(/Maria|Lopez|surf|lesson/);
+    expect(out).not.toMatch(/maria|lopez|surf|lesson/i);
     expect(out).toContain("abc123.public.blob.vercel-storage.com/");
     expect(out).toContain("(status 404)");
   });

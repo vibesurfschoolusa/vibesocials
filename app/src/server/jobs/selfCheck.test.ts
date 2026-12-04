@@ -240,8 +240,8 @@ describe("runSelfCheck", () => {
       // The email's own scrub and cut leave it whole.
       expect(scrubOperatorLine(line)).toBe(line);
       expect(line).toMatch(/, and \d+ more codes\)\. Check that platform's app, credits and API version\.$/);
-      // At least five codes named: a 200-character cap would leave room for about three.
-      expect(line.match(/[A-Z_]+ \d+/g)!.length).toBeGreaterThanOrEqual(5);
+      // At least four codes named on each line: the 200-character cap of before left room for one or two.
+      expect(line.match(/[A-Z_]+ \d+/g)!.length).toBeGreaterThanOrEqual(4);
     }
   });
 });

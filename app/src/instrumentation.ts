@@ -74,6 +74,9 @@ export const onRequestError: Instrumentation.onRequestError = async (error, requ
  * Nov, 19 hours) reached nobody. The operator is emailed (at most hourly): the
  * method, the path without its query, and what the error is. Never the
  * headers or the body. Node only: the notice sends through Resend. Never throws.
+ * Next awaits this hook before the failed request is answered (base-server.js
+ * instrumentationOnRequestError) and does not promise after() in its scope, so
+ * the notice is the quick one: no database claim, at most 1 s.
  */
 async function tellOperator(error: unknown, request: { path: string; method: string }): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
@@ -85,7 +88,7 @@ async function tellOperator(error: unknown, request: { path: string; method: str
       `Route: ${request.method} ${path}`,
       `Error: ${describeError(error, truncateGraphemesAtWord)}`,
       "Open the Vercel logs for this route around this time.",
-    ]);
+    ], { quick: true });
   } catch {
     // The notice is best-effort; the error itself is already in the Vercel log.
   }

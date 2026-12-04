@@ -1,5 +1,6 @@
 import { after } from "next/server";
 
+import { cutBlobUrls } from "@/lib/blobKey";
 import { logger } from "@/lib/logger";
 import { parseAdminEmails } from "@/lib/operator";
 import { redactLinkTokens } from "@/lib/sentryRedaction";
@@ -39,6 +40,13 @@ const NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 
 /** The longest a notice may hold its caller. */
 export const OPERATOR_NOTICE_SEND_BOUND_MS = 5_000;
+
+/**
+ * The bound of a quick notice (onRequestError: Next awaits that hook before it
+ * answers the failed request, and after() is not promised in its scope), which
+ * skips the database's claim and keeps to this process's own hour.
+ */
+export const OPERATOR_NOTICE_QUICK_BOUND_MS = 1_000;
 
 /** How long the database may take to claim the hour before the in-memory hour is used. */
 export const OPERATOR_NOTICE_CLAIM_BOUND_MS = 1_500;
@@ -81,7 +89,8 @@ const LONGEST_INPUT = 4_000;
 
 /** One line, secrets hidden and cut at a word to OPERATOR_LINE_MAX. Exported for its test. */
 export function scrubOperatorLine(text: string): string {
-  const cleaned = redactLinkTokens(truncateGraphemesAtWord(text, LONGEST_INPUT))
+  // A stored file's address ends in the customer's file name: cut to its host and lead first.
+  const cleaned = redactLinkTokens(cutBlobUrls(truncateGraphemesAtWord(text, LONGEST_INPUT)))
     .replace(EMAIL_ADDRESS, "[address]")
     .replace(BEARER, "Bearer [hidden]")
     .replace(JWT, "[hidden]")
@@ -131,6 +140,7 @@ export async function notifyOperator(
   kind: OperatorNoticeKind,
   subject: string,
   lines: readonly string[],
+  options: { quick?: boolean } = {},
 ): Promise<boolean> {
   const timers: Array<ReturnType<typeof setTimeout>> = [];
   const wait = <T>(ms: number, value: T) =>
@@ -142,6 +152,18 @@ export async function notifyOperator(
     if (operatorNoticeRecentlySent(kind, now)) return false;
     sentAt.set(kind, now);
     const email = buildEmail(kind, subject, lines);
+    if (options.quick) {
+      const quick = await Promise.race([
+        Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" }))).then(
+          (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
+          () => "threw",
+        ),
+        wait(OPERATOR_NOTICE_QUICK_BOUND_MS, "timeout"),
+      ]);
+      if (quick === "sent") return true;
+      logger.error("[operator] Couldn't email the operator", { kind, reason: quick });
+      return false;
+    }
 
     const sendAll = (): Promise<string> =>
       Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" }))).then(
