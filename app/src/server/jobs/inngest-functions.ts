@@ -2177,12 +2177,16 @@ export const youtubePostMetricsSync = inngest.createFunction(
     // the cron event's time and passed into every page, so a late, replayed or
     // retried run reads the same set. Without a usable event time, from the
     // run's start, taken once in a step so a replay sees the same instant
-    // (never silently hourly forever).
+    // (never silently hourly forever). The warning is logged in that step too,
+    // so a replay, which reuses the step's output, does not log it again.
     let scheduledAt = event.ts;
     if (scheduledAt === undefined || !Number.isFinite(scheduledAt)) {
-      scheduledAt = await step.run("metrics-run-started-at", () => Date.now());
-      logger.warn("[Inngest] YouTube metrics sync: no event time; deciding the daily run from the run's start", {
-        startedAt: new Date(scheduledAt).toISOString(),
+      scheduledAt = await step.run("metrics-run-started-at", () => {
+        const startedAt = Date.now();
+        logger.warn("[Inngest] YouTube metrics sync: no event time; deciding the daily run from the run's start", {
+          startedAt: new Date(startedAt).toISOString(),
+        });
+        return startedAt;
       });
     }
     const includeOlder = isDailyFullMetricsRun(scheduledAt);

@@ -1539,6 +1539,29 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
     }
   });
 
+  // R78-E: the warning was logged outside the step, so each replay logged it again.
+  it("a run without a timestamp warns once, however often it is replayed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const outputs: Record<string, unknown> = {};
+    const memoStep = () => {
+      const step = fakeStep();
+      step.run.mockImplementation(async (id: string, cb: () => unknown) => {
+        step.order.push(`run:${id}`);
+        if (id in outputs) return outputs[id];
+        const out = JSON.parse(JSON.stringify(await cb()));
+        outputs[id] = out;
+        return out;
+      });
+      return step;
+    };
+    syncPageMock.mockRejectedValueOnce(new Error("page 0 crashed"));
+    await expect(runNoTs(memoStep())).rejects.toThrow("page 0 crashed");
+    syncPageMock.mockResolvedValue(pageOf(0));
+    await runNoTs(memoStep());
+
+    expect(warn.mock.calls.filter((call) => JSON.stringify(call).includes("no event time"))).toHaveLength(1);
+  });
+
   it("a replay after a step failed reuses the finished pages: none is read twice", async () => {
     const outputs: Record<string, unknown> = {};
     // Inngest's memoization: a finished step returns its stored output.

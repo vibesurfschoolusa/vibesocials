@@ -66,7 +66,9 @@ export const METRICS_DAILY_FULL_HOUR_UTC = 8;
 /**
  * Whether the run scheduled at `eventTs` (the cron event's time, in ms) is the
  * daily one. From the event, not the clock in a step: a late, replayed or
- * retried run makes the same choice. No time (a manual run) is an hourly run.
+ * retried run makes the same choice. No usable time answers false, but the
+ * handler never passes none: without an event time it passes the run's start,
+ * taken once in a step (youtubePostMetricsSync in inngest-functions.ts).
  */
 export function isDailyFullMetricsRun(eventTs: number | undefined): boolean {
   if (eventTs === undefined || !Number.isFinite(eventTs)) return false;
