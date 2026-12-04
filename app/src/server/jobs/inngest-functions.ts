@@ -86,7 +86,9 @@ import {
   type WorkspaceStatusFields,
 } from "@/lib/workspaceStatus";
 import { PUBLISH_UNCONFIRMED_CODE, PUBLISH_UNCONFIRMED_MESSAGE } from "@/lib/publishOutcomes";
-import { publishErrorMessage } from "@/lib/publishFailureText";
+import { errorHttpStatus, platformApiRefusedMessage, publishErrorMessage } from "@/lib/publishFailureText";
+import { platformLabel } from "@/lib/platforms";
+import { notifyOperator } from "@/server/notifications/operatorNotice";
 import { coverFromJob, type PostCover } from "@/lib/videoCover";
 import { sweepOldCovers } from "@/server/jobs/coverBlobs";
 import { orphanBlobSweep } from "@/server/jobs/orphanBlobSweep";
@@ -763,16 +765,25 @@ async function publishToPlatform({
     });
     // F1 L7: the user reads the client's own sentence, or the platform's plain one;
     // status lines, database and network text stay in the log above.
+    const errorMessage = publishErrorMessage(connectionRef.platform, {
+      message,
+      code: err.code,
+      status: (err as { status?: unknown }).status,
+      connectionNeedsReconnect: await refreshRefusedForGood(err.code, connectionRef.id),
+    });
     await finalizeClaimedResult(resultRecordId, runId, {
       status: "failed",
       errorCode: err.code ?? "PUBLISH_FAILED",
-      errorMessage: publishErrorMessage(connectionRef.platform, {
-        message,
-        code: err.code,
-        status: (err as { status?: unknown }).status,
-        connectionNeedsReconnect: await refreshRefusedForGood(err.code, connectionRef.id),
-      }),
+      errorMessage,
     });
+    // R82-OP: the platform refused the way we call it (a retired endpoint or
+    // API version): only the operator can fix that. Platform, code and status.
+    if (errorMessage === platformApiRefusedMessage(connectionRef.platform)) {
+      await notifyOperator("platform-api", `${platformLabel(connectionRef.platform)} refused the way Vibe Socials calls it`, [
+        `Platform: ${connectionRef.platform}, code ${err.code ?? "PUBLISH_FAILED"}, status ${errorHttpStatus({ message, status: (err as { status?: unknown }).status }) ?? "unknown"}`,
+        "A retired endpoint or API version: check the platform's changelog and the client in src/server/platforms. Customers read that it is on our side.",
+      ]);
+    }
     return { platform: connectionRef.platform, status: "failed", error: message };
   }
 
