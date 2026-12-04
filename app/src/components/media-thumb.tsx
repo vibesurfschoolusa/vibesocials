@@ -56,10 +56,10 @@ export function MediaThumb({
     );
   }
 
+  // R82-T: the original upload (often 3-4 MB) for a 48 px box, up to 50 on a
+  // page, so each is fetched only near the screen. A <video> has no `loading`.
   const image = (
     // eslint-disable-next-line @next/next/no-img-element -- remote (already-public) Vercel Blob URL thumbnail; same pattern as create-post-form.tsx's reuse preview
-    // R82-T: the original upload (often 3-4 MB) for a 48 px box, up to 50 on a
-    // page, so each is fetched only near the screen. A <video> has no `loading`.
     <img
       src={media.url}
       alt=""
