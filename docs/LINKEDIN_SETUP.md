@@ -115,7 +115,7 @@ The app asks for exactly these (`LINKEDIN_SCOPES` in `app/src/lib/oauthScopes.ts
 
 ### Videos
 - **Max file size**: 500 MB (`LINKEDIN_VIDEO_MAX_BYTES` in `app/src/lib/platformLimits.ts`)
-- **Supported formats**: MP4
+- **Supported formats**: MP4 (LinkedIn's documented format); Vibe Socials also sends MOV, the iPhone's format, and if LinkedIn cannot process one the post fails with `LINKEDIN_VIDEO_PROCESSING_FAILED`. WebM is refused before sending.
 - **Duration**: 3 seconds to 30 minutes (`LINKEDIN_VIDEO_MIN_SEC` and `LINKEDIN_VIDEO_MAX_SEC`, same file)
 - **Recommended dimensions**: 1280 x 720 pixels or higher
 
