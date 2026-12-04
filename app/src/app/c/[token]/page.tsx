@@ -1,5 +1,6 @@
 import type { Platform } from "@prisma/client";
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 
 import { ClientPageShell } from "@/components/client-page-header";
 import { ExternalLink } from "@/components/external-link";
@@ -35,6 +36,7 @@ import { utcDisplayDateTime } from "@/lib/usageLimits";
 import { findActiveConnectLink, listLinkConnections } from "@/server/connectLink/link";
 
 import { ConnectLinkChoice } from "./connect-link-choice";
+import { inAppBrowserName, inAppBrowserSentence } from "./inAppBrowser";
 
 /**
  * /c/[token] — a workspace's client connect link (2026-11-11). Open signed out
@@ -193,6 +195,11 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
   const action = `/api/connect-link/${encodeURIComponent(token)}/start`;
   // R73: as on Settings, the client is told while Pinterest's Pins go to its test area.
   const pinterestTestMode = pinterestApiEnv() === "sandbox";
+  // R92-U safari L2: told only when the link offers a Google platform, the
+  // ones Google refuses to sign in to inside an app's own browser.
+  const inApp = platforms.some((platform) => platform === "youtube" || platform === "google_business_profile")
+    ? inAppBrowserName((await headers()).get("user-agent"))
+    : null;
 
   return (
     <ClientPageShell workspace={{ name: link.workspaceName, logoUrl }} title="Connect your accounts">
@@ -206,6 +213,11 @@ export default async function ConnectLinkPage({ params, searchParams }: ConnectL
           <div className="mb-6">
             <ConnectLinkChoice token={token} pendingId={pendingId} buttons={choiceButtons} />
           </div>
+        ) : null}
+        {inApp ? (
+          <Alert variant="warning" className="mb-6">
+            <p>{inAppBrowserSentence(inApp)}</p>
+          </Alert>
         ) : null}
 
         <p className="text-sm text-muted-foreground">

@@ -263,6 +263,13 @@ export function ConnectLinkSectionView({
                 This link can&apos;t be shown again. Replace it to get a new one.
               </p>
             ) : null}
+            {/* R92-U safari L2: Google refuses sign-in inside an app's own browser. */}
+            {link.url && !workspaceBlocked && !pausedByPlan ? (
+              <p className="text-sm text-muted-foreground">
+                Send it by text message or email: a link opened inside Instagram or Facebook can&apos;t connect Google
+                accounts.
+              </p>
+            ) : null}
             {/* R32 lead review: what the link really offers now, as /c shows it. */}
             {replacePlatforms(link, available).length > 0 ? (
               <p className="text-sm text-muted-foreground">
