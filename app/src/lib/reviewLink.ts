@@ -60,7 +60,7 @@ export const REVIEW_LINK_DECISIONS_PER_DAY = 300;
 /** New links (create or replace) one owner makes in an hour. */
 export const REVIEW_LINK_CREATES_PER_HOUR = 10;
 /** R44 new-customer L1: the reason before the wait (tooManyTriesResponse); the limit is per person, across every workspace they own. */
-export const REVIEW_LINK_CREATE_LIMIT_REASON = `You've made ${REVIEW_LINK_CREATES_PER_HOUR} new review links this hour, counted across all your workspaces.`;
+export const REVIEW_LINK_CREATE_LIMIT_REASON = `You've made ${REVIEW_LINK_CREATES_PER_HOUR} new client review links this hour, counted across all your workspaces.`;
 /** Longest note, in characters. */
 export const REVIEW_NOTE_MAX = 500;
 /** How far ahead the page lists scheduled posts. */

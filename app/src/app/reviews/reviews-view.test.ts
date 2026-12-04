@@ -558,3 +558,10 @@ describe("ReviewsView and the location it opens on", () => {
     );
   });
 });
+
+// R92-U words L6: the /v link is the client review link; this one is Google's.
+describe("ReviewsView names Google's link", () => {
+  it("the empty Needs reply card says Google review link", () => {
+    expect(source).toContain("To get more, send customers your Google review link from Get more reviews below.");
+  });
+});

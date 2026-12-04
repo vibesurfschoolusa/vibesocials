@@ -244,7 +244,7 @@ describe("GET /api/reviews/link", () => {
 
     expect(body).toEqual({
       url: null,
-      reason: "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your review link.",
+      reason: "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your Google review link.",
       signIn: true,
     });
     expect(mocks.fetchNewReviewUri).not.toHaveBeenCalled();
@@ -279,7 +279,7 @@ describe("GET /api/reviews/link", () => {
 
       expect(await (await GET()).json()).toEqual({
         url: null,
-        reason: "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your review link.",
+        reason: "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your Google review link.",
         signIn: true,
       });
       expect(mocks.flagRejectedToken).toHaveBeenCalledWith(
@@ -311,7 +311,7 @@ describe("GET /api/reviews/link", () => {
       mocks.refreshAccessToken.mockRejectedValue(failing({ code: "RECONNECT_REQUIRED" }));
 
       expect((await (await GET()).json()).reason).toBe(
-        "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your review link.",
+        "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your Google review link.",
       );
     });
 
@@ -357,7 +357,7 @@ describe("GET /api/reviews/link", () => {
       mocks.fetchNewReviewUri.mockRejectedValueOnce(failing({ status: 401 }));
       expect(await (await GET()).json()).toEqual({
         url: null,
-        reason: "The workspace owner can reconnect Google Business Profile; then the review link shows here.",
+        reason: "The workspace owner can reconnect Google Business Profile; then the Google review link shows here.",
       });
 
       mocks.fetchNewReviewUri.mockRejectedValueOnce(failing({ status: 404, code: "GBP_REVIEW_LINK_FETCH_FAILED" }));
@@ -384,7 +384,7 @@ describe("GET /api/reviews/link", () => {
       mocks.fetchNewReviewUri.mockRejectedValue(failing({ status: 404 }));
 
       expect((await (await GET()).json()).reason).toBe(
-        "Couldn't get your review link from Google. Reload this page to try again.",
+        "Couldn't get your Google review link. Reload this page to try again.",
       );
       const lines = warn.mock.calls.filter(([message]) => message === "[Google] request failed");
       expect(lines).toHaveLength(1);
@@ -410,7 +410,7 @@ describe("GET /api/reviews/link", () => {
 
     expect(body.url).toBeNull();
     expect(body.reason).toBe(
-      "Choose your Maps location for Google Business Profile in Settings, Connections to get your review link.",
+      "Choose your Maps location for Google Business Profile in Settings, Connections to get your Google review link.",
     );
     expect(mocks.fetchNewReviewUri).not.toHaveBeenCalled();
   });
@@ -478,7 +478,7 @@ describe("GET /api/reviews/link for a member", () => {
     mocks.findFirst.mockResolvedValue(null);
     expect(await ask()).toEqual({
       url: null,
-      reason: "The workspace owner can connect Google Business Profile; then the review link shows here.",
+      reason: "The workspace owner can connect Google Business Profile; then the Google review link shows here.",
     });
   });
 
@@ -486,12 +486,12 @@ describe("GET /api/reviews/link for a member", () => {
     mocks.findFirst.mockResolvedValue(connection({ metadata: {} }));
     expect(await ask()).toEqual({
       url: null,
-      reason: "The workspace owner can choose the Maps location for Google Business Profile; then the review link shows here.",
+      reason: "The workspace owner can choose the Maps location for Google Business Profile; then the Google review link shows here.",
     });
   });
 
   it("needs reconnecting, flagged or found when Google refuses", async () => {
-    const reason = "The workspace owner can reconnect Google Business Profile; then the review link shows here.";
+    const reason = "The workspace owner can reconnect Google Business Profile; then the Google review link shows here.";
     mocks.findFirst.mockResolvedValue(connection({ needsReconnect: true }));
     expect(await ask()).toEqual({ url: null, reason });
 

@@ -213,7 +213,7 @@ export function WorkingForClients({
               videos from their phone.
             </li>
             <li>
-              <Link href="/queue" className={linkClass}>Send a review link</Link>: your client approves scheduled
+              <Link href="/queue" className={linkClass}>Send a client review link</Link>: your client approves scheduled
               posts or asks for a change.
             </li>
           </ul>

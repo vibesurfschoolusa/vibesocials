@@ -232,7 +232,7 @@ describe("runMonthlyReportEmails", () => {
       select: { id: true },
     });
     const html: string = m.sendEmail.mock.calls[0][0].html;
-    expect(html).toContain("Your client can open the same report from their review link.");
+    expect(html).toContain("Your client can open the same report from their client review link.");
     expect(html).not.toContain("/v/");
   });
 

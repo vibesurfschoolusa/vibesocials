@@ -494,13 +494,13 @@ describe("replyErrorBody", () => {
 describe("reviewLinkReason", () => {
   it("an owner: the step in Settings, Connections, as before", () => {
     expect(reviewLinkReason("not_connected", "owner")).toBe(
-      "Connect Google Business Profile in Settings, Connections to get your review link.",
+      "Connect Google Business Profile in Settings, Connections to get your Google review link.",
     );
     expect(reviewLinkReason("no_location", "owner")).toBe(
-      "Choose your Maps location for Google Business Profile in Settings, Connections to get your review link.",
+      "Choose your Maps location for Google Business Profile in Settings, Connections to get your Google review link.",
     );
     expect(reviewLinkReason("needs_reconnect", "owner")).toBe(
-      "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your review link.",
+      "Google no longer accepts this connection. Sign in to Google again with the account that manages this listing to get your Google review link.",
     );
     expect(reviewLinkReason("google_has_none", "owner")).toBe(
       "Google has no review link for this location yet. Check that the listing is verified in Google Business Profile, then reload this page.",
@@ -509,13 +509,13 @@ describe("reviewLinkReason", () => {
 
   it("a member: who can take the step", () => {
     expect(reviewLinkReason("not_connected", "member")).toBe(
-      "The workspace owner can connect Google Business Profile; then the review link shows here.",
+      "The workspace owner can connect Google Business Profile; then the Google review link shows here.",
     );
     expect(reviewLinkReason("no_location", "member")).toBe(
-      "The workspace owner can choose the Maps location for Google Business Profile; then the review link shows here.",
+      "The workspace owner can choose the Maps location for Google Business Profile; then the Google review link shows here.",
     );
     expect(reviewLinkReason("needs_reconnect", "member")).toBe(
-      "The workspace owner can reconnect Google Business Profile; then the review link shows here.",
+      "The workspace owner can reconnect Google Business Profile; then the Google review link shows here.",
     );
     expect(reviewLinkReason("google_has_none", "member")).toBe(
       "Google has no review link for this location yet. The workspace owner can check that the listing is verified in Google Business Profile.",

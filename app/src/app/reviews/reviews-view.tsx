@@ -724,7 +724,7 @@ export function ReviewsView({
                 {needsReplyEmptyTitle(reviews.length)}
               </h3>
               <p className="mx-auto max-w-sm text-sm text-muted-foreground">
-                To get more, send customers your review link from Get more reviews below.
+                To get more, send customers your Google review link from Get more reviews below.
               </p>
             </div>
           </Card>

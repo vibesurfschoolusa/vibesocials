@@ -23,7 +23,7 @@ import { signedOutResponse } from "@/lib/signedOutResponse";
 
 export const dynamic = "force-dynamic";
 
-const GOOGLE_FAILED = "Couldn't get your review link from Google. Reload this page to try again.";
+const GOOGLE_FAILED = "Couldn't get your Google review link. Reload this page to try again.";
 
 function metadataOf(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)

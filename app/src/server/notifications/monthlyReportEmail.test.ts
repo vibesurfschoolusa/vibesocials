@@ -103,7 +103,7 @@ describe("buildMonthlyReportEmail", () => {
 
   it("says the client can open the same report when there is a link, never giving the link", () => {
     const withLink = build(report(), { hasClientLink: true }).html;
-    expect(withLink).toContain("Your client can open the same report from their review link.");
+    expect(withLink).toContain("Your client can open the same report from their client review link.");
     expect(withLink).not.toContain("/v/");
     expect(build(report()).html).not.toContain("Your client can open");
   });

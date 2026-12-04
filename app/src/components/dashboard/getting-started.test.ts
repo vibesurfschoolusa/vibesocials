@@ -156,7 +156,7 @@ describe("WorkingForClients", () => {
     expect(html).toContain("Working for clients?");
     expect(html).toMatch(/<a [^>]*href="\/settings#connect-link"[^>]*>Send a connect link<\/a>/);
     expect(html).toMatch(/<a [^>]*href="\/media"[^>]*>Send an upload link<\/a>/);
-    expect(html).toMatch(/<a [^>]*href="\/queue"[^>]*>Send a review link<\/a>/);
+    expect(html).toMatch(/<a [^>]*href="\/queue"[^>]*>Send a client review link<\/a>/);
     expect(html).not.toContain("!");
   });
 
@@ -191,7 +191,7 @@ describe("WorkingForClients where the plan pauses client links", () => {
     );
     expect(html).not.toContain("Send a connect link");
     expect(html).not.toContain("Send an upload link");
-    expect(html).not.toContain("Send a review link");
+    expect(html).not.toContain("Send a client review link");
   });
 });
 
