@@ -3,12 +3,14 @@ import {
   BILLING_FIELDS_SELECT,
   billingEnabled,
   billingFieldsSelect,
+  exemptFromBilling,
   offeredPlans,
   type BillingEnv,
   type BillingFields,
 } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { isOperatorUser } from "@/lib/operator";
 import { PLANS, type PlanLimits } from "@/lib/plans";
 import {
   DAILY_POST_LIMIT_CODE,
@@ -209,13 +211,15 @@ function planLimitNumber(limits: PlanLimits, kind: UsageLimitKind): number {
   return kind === "storage" ? limits.storageMb * 1024 * 1024 : limits[kind];
 }
 
-export type PlanChangeWorkspace = BillingFields & WorkspaceLimitOverrides & { stripeCustomerId?: string | null };
+/** R92-B: operatorOwned, an operator among the owners, so billed by hand (exemptFromBilling): no plan change. */
+export type PlanChangeWorkspace = BillingFields &
+  WorkspaceLimitOverrides & { stripeCustomerId?: string | null; operatorOwned?: boolean };
 
 /**
  * Whether changing the plan gives `kind` a higher number, the one rule for
  * where a higher limit comes from: the limit-reached email and Settings' usage
  * line say "change the plan" only when it does, and "write to us" otherwise.
- * All of: billing on; the Plan section offers the owner a plan action (F4,
+ * All of: billing on; not billed by hand (R92-B, exemptFromBilling); the Plan section offers the owner a plan action (F4,
  * R2-pages L3: never a section with no button); no override column fixes the
  * limit (an operator set it; no plan moves it); and a plan on offer has a
  * higher number than the workspace has now (R43 security L2: Pro, the top
@@ -228,6 +232,9 @@ export function planChangeRaisesLimit(
   env: BillingEnv = process.env,
 ): boolean {
   if (!billingEnabled(env)) return false;
+  // R92-B: billed by hand (flagged, or an operator among the owners): the
+  // portal may still open for a plan, but no plan change is the way up.
+  if (exemptFromBilling(workspace, workspace.operatorOwned ?? false)) return false;
   if (planSectionActions("owner", workspace, now, env) === null) return false;
   const override = workspace[OVERRIDE_COLUMN[kind]];
   if (override !== null && override !== undefined) return false;
@@ -248,14 +255,13 @@ export function planChangeRaisesEveryLimit(
   return LIMIT_KINDS.every((kind) => planChangeRaisesLimit(workspace, kind, now, env));
 }
 
-/** planChangeRaisesLimit for the email, read only once the email is going out. */
-async function planInSettingsFor(workspaceId: string, kind: UsageLimitKind): Promise<boolean> {
-  if (!billingEnabled()) return false;
-  const row = await prisma.workspace.findUnique({
+/** The row planChangeRaisesLimit needs for the email, read only once the email is going out. */
+async function planRowFor(workspaceId: string) {
+  if (!billingEnabled()) return null;
+  return prisma.workspace.findUnique({
     where: { id: workspaceId },
     select: { ...BILLING_FIELDS_SELECT, ...LIMIT_OVERRIDES_SELECT, stripeCustomerId: true },
   });
-  return row !== null && planChangeRaisesLimit(row, kind, new Date());
 }
 
 async function sendLimitReachedEmails(args: LimitNotice): Promise<void> {
@@ -270,13 +276,16 @@ async function sendLimitReachedEmails(args: LimitNotice): Promise<void> {
       perRecipientKeys: true,
     },
     async (sendStarted) => {
-      const [owners, planInSettings] = await Promise.all([
+      const [owners, planRow] = await Promise.all([
         prisma.workspaceMember.findMany({
           where: { workspaceId, role: "owner" },
-          select: { user: { select: { id: true, email: true, timeZone: true } } },
+          select: { user: { select: { id: true, email: true, timeZone: true, emailVerifiedAt: true } } },
         }),
-        planInSettingsFor(workspaceId, kind),
+        planRowFor(workspaceId),
       ]);
+      // R92-B: the owners read here also say whether an operator bills it by hand, as Settings asks.
+      const operatorOwned = owners.some((owner) => isOperatorUser(owner.user));
+      const planInSettings = planRow !== null && planChangeRaisesLimit({ ...planRow, operatorOwned }, kind, new Date());
       // A lost reply throws (the window is let go); the next try reuses each key.
       return sendToEach(owners, (owner) => {
         // R2-pages L4: built per owner, so each reads the times in their own zone.

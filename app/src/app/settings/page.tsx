@@ -266,7 +266,17 @@ export default async function SettingsPage({
           select: { stripeCustomerId: true, planEndsAt: true },
         })
       : null;
-  const planWorkspace = { ...context.workspace, ...(stripeRow ?? {}) };
+  // R8-new-customer L1 and R92-B: the owners, read before the Plan section
+  // and the Usage line decide: a workspace an operator owns is billed by hand,
+  // so it is offered no plan (exemptFromBilling), nobody is told to change the
+  // plan, and it carries no per-person note (usageLog.ts). Read for every
+  // viewer, since a member's Usage line asks the same question.
+  const planOwners = await prisma.workspaceMember.findMany({
+    where: { workspaceId: context.workspace.id, role: "owner" },
+    select: { user: { select: { email: true, emailVerifiedAt: true } } },
+  });
+  const operatorOwned = planOwners.some((owner) => isOperatorUser(owner.user));
+  const planWorkspace = { ...context.workspace, ...(stripeRow ?? {}), operatorOwned };
   // Review of R5-security L2: a member whose card still pays (made a member
   // after buying) reaches the Stripe portal to cancel or change the card.
   const payerEntry =
@@ -292,15 +302,7 @@ export default async function SettingsPage({
   const planNotice = paymentsConfigured() ? planReturnNotice(params.billing ?? undefined, planWorkspace, new Date()) : null;
   // R8-new-customer L1: the viewer's own daily number, where the per-person
   // limit counts this workspace; never for one an operator owns (usageLog.ts).
-  const planOwners = planLabel
-    ? await prisma.workspaceMember.findMany({
-        where: { workspaceId: context.workspace.id, role: "owner" },
-        select: { user: { select: { email: true, emailVerifiedAt: true } } },
-      })
-    : [];
-  const personalPostNote = planLabel
-    ? planPersonalPostNote(planWorkspace, context.user, planOwners.some((owner) => isOperatorUser(owner.user)), new Date())
-    : null;
+  const personalPostNote = planLabel ? planPersonalPostNote(planWorkspace, context.user, operatorOwned, new Date()) : null;
 
   // What the two delete confirmations say, computed with the same functions
   // the delete routes use, so the dialog shows the sentence the route would

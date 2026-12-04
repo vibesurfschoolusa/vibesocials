@@ -9,6 +9,8 @@ type Row = {
   stripeCustomerId: string | null;
   stripeSubscriptionId: string | null;
   billingUserId?: string | null;
+  planEndsAt?: Date | null;
+  planPaidAt?: Date | null;
 };
 
 const m = vi.hoisted(() => ({
@@ -23,6 +25,7 @@ const m = vi.hoisted(() => ({
   expireCheckoutSession: vi.fn(),
   updateCustomerEmail: vi.fn(),
   order: [] as string[],
+  owners: [] as Array<{ user: { email: string; emailVerifiedAt: Date | null } }>,
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -39,6 +42,8 @@ vi.mock("./stripeApi", async (importOriginal) => ({
 }));
 vi.mock("@/lib/db", () => ({
   prisma: {
+    // R92-B: who owns the workspace, for the operator's exemption.
+    workspaceMember: { findMany: async () => m.owners.map((owner) => ({ ...owner })) },
     workspace: {
       findUnique: async () => (m.row ? { ...m.row } : null),
       updateMany: async ({ where, data }: { where: { stripeCustomerId: null }; data: Partial<Row> }) => {
@@ -56,6 +61,8 @@ vi.mock("@/lib/db", () => ({
     },
   },
 }));
+
+import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 
 import { StripeApiError } from "./stripeApi";
 import { CHECKOUT_MESSAGES, openPortal, startCheckout } from "./checkout";
@@ -94,6 +101,7 @@ function trialRow(overrides: Partial<Row> = {}): Row {
 
 beforeEach(() => {
   m.row = trialRow();
+  m.owners = [{ user: { email: "owner@example.com", emailVerifiedAt: NOW } }];
   m.writes = [];
   m.payerWrites = [];
   m.createCustomer.mockReset();
@@ -266,6 +274,26 @@ describe("startCheckout", () => {
     expect(m.createCustomer).not.toHaveBeenCalled();
   });
 
+  // R92-B: the operator's own workspaces made while billing was off carry no flag.
+  it("refuses a workspace an operator owns, flag or not, with the same sentence and before any Stripe call", async () => {
+    const OPS = { ...ENV, ADMIN_EMAILS: "ops@example.com" };
+    m.owners = [
+      { user: { email: "client@example.com", emailVerifiedAt: NOW } },
+      { user: { email: "ops@example.com", emailVerifiedAt: NOW } },
+    ];
+    for (const row of [trialRow({ trialEndsAt: null }), trialRow(), trialRow({ plan: "starter", planStatus: "canceled" })]) {
+      m.row = row;
+      expect(await startCheckout(input(), OPS)).toEqual({ ok: false, status: 409, error: "This workspace is billed by invoice." });
+    }
+    expect(m.createCustomer).not.toHaveBeenCalled();
+    expect(m.listCustomerSubscriptions).not.toHaveBeenCalled();
+    expect(m.createCheckoutSession).not.toHaveBeenCalled();
+    // An unconfirmed address on the list is not the operator (lib/operator.ts).
+    m.owners = [{ user: { email: "ops@example.com", emailVerifiedAt: null } }];
+    m.row = trialRow();
+    expect((await startCheckout(input(), OPS)).ok).toBe(true);
+  });
+
   it("lets a workspace exempt only by having no plan and no trial buy a plan, without a trial", async () => {
     m.row = trialRow({ trialEndsAt: null });
     const result = await startCheckout(input(), ENV);
@@ -308,6 +336,54 @@ describe("startCheckout", () => {
   it("a missing workspace answers 404", async () => {
     m.row = null;
     expect(await startCheckout(input(), ENV)).toMatchObject({ ok: false, status: 404 });
+  });
+});
+
+/**
+ * R92-B (fix round 3): resource_missing means "not in this key's account and
+ * mode", not "never paid": with another account's key the stored plan may be
+ * real. So nothing is cleared; the owner is told to write to support, and the
+ * operator clears the link in /admin once it is known to be a test.
+ */
+describe("a stored customer Stripe no longer has", () => {
+  const missing = () => new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error");
+
+  beforeEach(() => {
+    m.row = trialRow({ stripeCustomerId: "cus_sandbox", stripeSubscriptionId: "sub_sandbox", planStatus: "canceled", plan: "starter" });
+    m.createCustomer.mockResolvedValue({ id: "cus_live" });
+  });
+
+  it("answers a plain sentence that names support, clears nothing and makes no new customer", async () => {
+    m.listCustomerSubscriptions.mockRejectedValue(missing());
+    expect(await startCheckout(input(), ENV)).toEqual({ ok: false, status: 409, error: CHECKOUT_MESSAGES.linkMissing });
+    expect(CHECKOUT_MESSAGES.linkMissing).toBe(
+      `This workspace's billing is linked to a record our payment provider can't find. Nothing was charged. Write to ${SUPPORT_EMAIL} and we'll sort it out.`,
+    );
+    expect(m.writes).toEqual([]);
+    expect(m.row).toMatchObject({ stripeCustomerId: "cus_sandbox", stripeSubscriptionId: "sub_sandbox", plan: "starter" });
+    expect(m.createCustomer).not.toHaveBeenCalled();
+    expect(m.createCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it("any other Stripe error reading the customer keeps the 502 and writes nothing", async () => {
+    for (const error of [
+      new StripeApiError("Stripe answered 500", 500),
+      new StripeApiError("Stripe answered 400 (parameter_invalid_empty)", 400, "parameter_invalid_empty"),
+      new StripeApiError("Stripe answered 404", 404),
+    ]) {
+      m.listCustomerSubscriptions.mockRejectedValueOnce(error);
+      expect(await startCheckout(input(), ENV)).toEqual({ ok: false, status: 502, error: CHECKOUT_MESSAGES.stripeDown });
+    }
+    expect(m.writes).toEqual([]);
+    expect(m.createCustomer).not.toHaveBeenCalled();
+  });
+
+  it("resource_missing from a later call (the price, a session) is not the customer: 502, nothing cleared", async () => {
+    m.listCustomerSubscriptions.mockResolvedValue([]);
+    m.createCheckoutSession.mockRejectedValue(missing());
+    expect(await startCheckout(input(), ENV)).toEqual({ ok: false, status: 502, error: CHECKOUT_MESSAGES.stripeDown });
+    expect(m.writes).toEqual([]);
+    expect(m.row?.stripeCustomerId).toBe("cus_sandbox");
   });
 });
 
@@ -494,6 +570,78 @@ describe("openPortal", () => {
     m.row = trialRow({ stripeCustomerId: "cus_1" });
     m.createPortalSession.mockRejectedValue(new StripeApiError("Stripe could not be reached (TypeError)", 0));
     expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ ok: false, status: 502 });
+  });
+
+  // R92-B: a customer this key's account does not have.
+  it("when Stripe has no such customer, answers the plain sentence and clears nothing", async () => {
+    m.row = trialRow({ stripeCustomerId: "cus_sandbox", stripeSubscriptionId: "sub_sandbox" });
+    m.createPortalSession.mockRejectedValue(
+      new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error"),
+    );
+    expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toEqual({
+      ok: false,
+      status: 409,
+      error: CHECKOUT_MESSAGES.portalLinkMissing,
+    });
+    // R92-B fix round 4: Manage plan has its own sentence; nothing is being charged there.
+    expect(CHECKOUT_MESSAGES.portalLinkMissing).toBe(
+      `We can't open billing for this workspace: it is linked to a record our payment provider can't find. Write to ${SUPPORT_EMAIL} and we'll sort it out.`,
+    );
+    expect(m.writes).toEqual([]);
+  });
+
+  // R92-B: a plan stored as active and paid whose customer this key's account
+  // does not have. Checkout sends the owner to Manage plan without asking
+  // Stripe; Manage plan tells them to write to support; nothing is cleared.
+  describe("a stored active sandbox plan", () => {
+    const sandboxPlan = (trialEndsAt: Date | null) =>
+      trialRow({
+        plan: "growth",
+        planStatus: "active",
+        currentPeriodEnd: new Date(NOW.getTime() + 20 * DAY),
+        planEndsAt: null,
+        planPaidAt: new Date(NOW.getTime() - 10 * DAY),
+        stripeCustomerId: "cus_sandbox",
+        stripeSubscriptionId: "sub_sandbox",
+        trialEndsAt,
+      });
+    const missing = () => new StripeApiError("Stripe answered 400 (resource_missing)", 400, "resource_missing", "invalid_request_error");
+
+    it("checkout refuses it without a Stripe call, with a sentence that sends the owner to Manage plan", async () => {
+      m.row = sandboxPlan(null);
+      expect(await startCheckout(input(), ENV)).toEqual({ ok: false, status: 409, error: "Use Manage plan to change it." });
+      expect(m.listCustomerSubscriptions).not.toHaveBeenCalled();
+      expect(m.writes).toEqual([]);
+    });
+
+    it("Manage plan answers the plain sentence and leaves the stored plan as it was", async () => {
+      m.row = sandboxPlan(null);
+      const before = { ...m.row };
+      m.createPortalSession.mockRejectedValue(missing());
+      expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toEqual({
+        ok: false,
+        status: 409,
+        error: CHECKOUT_MESSAGES.portalLinkMissing,
+      });
+      expect(m.writes).toEqual([]);
+      expect(m.row).toEqual(before);
+    });
+
+    it("any other Stripe error clears nothing", async () => {
+      m.row = sandboxPlan(null);
+      const before = { ...m.row };
+      m.createPortalSession.mockRejectedValue(new StripeApiError("Stripe answered 503", 503));
+      expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ status: 502 });
+      expect(m.writes).toEqual([]);
+      expect(m.row).toEqual(before);
+    });
+  });
+
+  it("any other Stripe error keeps the 502 and clears nothing", async () => {
+    m.row = trialRow({ stripeCustomerId: "cus_1" });
+    m.createPortalSession.mockRejectedValue(new StripeApiError("Stripe answered 400 (parameter_invalid_empty)", 400, "parameter_invalid_empty"));
+    expect(await openPortal({ workspaceId: "ws_1", now: NOW, baseUrl: BASE }, ENV)).toMatchObject({ ok: false, status: 502 });
+    expect(m.writes).toEqual([]);
   });
 });
 

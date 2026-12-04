@@ -869,6 +869,35 @@ describe("the limit-reached email - where a higher limit comes from (F4)", () =>
     expect(html).not.toContain("write to");
   });
 
+  // R92-B: an operator among the owners bills the workspace by hand (exemptFromBilling), flag or not.
+  it("billing on, an unflagged workspace an operator owns: the support address, as Settings says", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_example");
+    vi.stubEnv("STRIPE_PRICE_GROWTH", "price_example_growth");
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    db.workspaceFindUnique.mockResolvedValue({
+      ...workspaceRow(),
+      billingExempt: false,
+      plan: "starter",
+      planStatus: "active",
+      trialEndsAt: null,
+      currentPeriodEnd: new Date("2026-12-01T00:00:00Z"),
+    });
+    db.memberFindMany.mockResolvedValue([
+      { user: { id: "owner-1", email: "one@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z") } },
+      { user: { id: "ops-1", email: "ops@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z") } },
+    ]);
+    db.postJobCount.mockResolvedValue(1000);
+
+    await checkDailyPostLimit({ workspaceId: "ws-1", day: NOW, mode: "now" });
+
+    for (const [params] of sendEmailMock.mock.calls) {
+      expect((params as { html: string }).html).toContain("If you need a higher limit, write to");
+      expect((params as { html: string }).html).not.toContain("plan");
+    }
+    expect(sendEmailMock).toHaveBeenCalledTimes(2);
+  });
+
   it("billing on, an exempt workspace: the support address", async () => {
     vi.stubEnv("BILLING_ENABLED", "true");
     db.workspaceFindUnique.mockResolvedValue({ ...workspaceRow(), billingExempt: true });
@@ -1054,7 +1083,8 @@ describe("the limit-reached email - dates in each owner's zone", () => {
 
     expect(db.memberFindMany).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1", role: "owner" },
-      select: { user: { select: { id: true, email: true, timeZone: true } } },
+      // R92-B: emailVerifiedAt too, for the operator check.
+      select: { user: { select: { id: true, email: true, timeZone: true, emailVerifiedAt: true } } },
     });
     const [first, second] = sendEmailMock.mock.calls.map((call) => call[0] as { to: string; html: string });
     expect(first.to).toBe("one@example.com");

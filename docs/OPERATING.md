@@ -88,6 +88,63 @@ LinkedIn refuses again: change nothing in code. Record the reasons in `docs/LINK
 
 Pinterest refuses again: keep `PINTEREST_API_ENV=sandbox`, change nothing in code. Record the reasons in `docs/PINTEREST_SETUP.md` and request the upgrade again (one request can be open at a time).
 
+## Switching billing on (and off)
+
+Today billing is off: `BILLING_ENABLED` is `"false"` in production and the Stripe variables hold the sandbox's keys and prices. With billing off nobody is offered a plan and no trial is written; only an owner whose workspace already has a plan or a Stripe customer sees Manage plan.
+
+### The variables (Vercel, project `vibesocials`, Production)
+
+| Variable | What it does |
+| --- | --- |
+| `BILLING_ENABLED` | Billing is on exactly when this is `"true"`. The Terms, Privacy and Register pages are built at deploy time, so a change takes effect with the next deployment. |
+| `BILLING_TRIAL_DAYS` | Days of free trial for a person's first workspace made with billing on. Whole number, 1 to 90; unset or invalid means 14. |
+| `STRIPE_SECRET_KEY` | Stripe's secret key (`sk_live_...` for live). While it is set, deleting a workspace or an account cancels its plans first and Manage plan opens the customer portal, whatever `BILLING_ENABLED` says. |
+| `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_...`) of the webhook endpoint below. With it and the secret key set, the webhook handles events, billing on or off; without either, the endpoint answers 404. |
+| `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_GROWTH`, `STRIPE_PRICE_PRO` | Each plan's monthly Stripe price id. One id, or several separated by commas: the first is the one a new checkout uses and Settings shows, the others are older prices whose subscribers are still recognised. A plan without a price is not offered. |
+| `STRIPE_PRICE_STARTER_YEARLY`, `STRIPE_PRICE_GROWTH_YEARLY`, `STRIPE_PRICE_PRO_YEARLY` | The same for the yearly prices. Optional: a plan without one is offered monthly only. An id listed under two variables is a mistake, is logged as an error and maps to no plan. |
+| `NEXTAUTH_URL` | Already set. The address the trial and failed-payment emails link to. |
+| `ADMIN_EMAILS` | Already set. A workspace with an operator (a confirmed address on this list) among its owners is billed by hand while the operator stays an owner: it is offered no plan and checkout refuses it, flagged Exempt or not. |
+
+The plan buttons and the trial emails need all of these at once: `BILLING_ENABLED` `"true"`, both Stripe secrets, and at least one monthly price.
+
+### The webhook endpoint
+
+In Stripe (live mode), Developers, Webhooks, add an endpoint:
+
+- URL: `https://vibesocials.wtf/api/webhooks/stripe`
+- API version `2026-10-28.endive` (the version the app pins in `app/src/server/billing/stripeApi.ts`), with **Snapshot** payloads, not Thin. A thin event is logged as an error and ignored.
+- Events, exactly the ones `app/src/server/billing/stripeWebhook.ts` acts on:
+  - `checkout.session.completed`: the plan bought at checkout.
+  - `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`: every change of plan, card trial, renewal and cancel. The handler syncs on any `customer.subscription.` event, so `customer.subscription.paused`, `customer.subscription.resumed` and `customer.subscription.trial_will_end` may be added and do no harm.
+  - `invoice.paid`: the only event that records the payment (`planPaidAt`). Without it no workspace ever counts as paid: paying customers stay inside the free pools and the 15 posts a day per person, and their Plan section says "Until the first payment..." for good.
+  - `invoice.payment_failed`: emails the owners that the card failed.
+
+Copy the endpoint's signing secret into `STRIPE_WEBHOOK_SECRET`.
+
+### Switching on, in this order
+
+1. **Prices.** In live mode create the three plans' prices ($19, $39 and $79 a month; yearly ones if offered). In Settings, Billing, Customer portal, save the portal settings once in live mode, allowing customers to cancel and to switch between the plans' prices (Settings tells owners to switch plans there).
+2. **Keys and prices in Vercel.** Set `STRIPE_SECRET_KEY` to the live secret key and the six price variables to the live price ids.
+3. **Webhook.** Add the endpoint above and set `STRIPE_WEBHOOK_SECRET`.
+4. **Sandbox links.** Before setting `BILLING_ENABLED` to `"true"`: in /admin, find every workspace that shows "Has a Stripe customer" or "Has a Stripe subscription" from the sandbox tests, check it is a test, and press Clear the Stripe link (type `clear`; the old ids are kept in Admin actions). It clears the Stripe ids and the plan Stripe wrote, and keeps the trial date. The app never clears a link on its own: when Stripe cannot find a stored customer or subscription, checkout, Manage plan and deleting the workspace refuse, and the owner is asked to write to the support address.
+5. **Free workspaces.** A workspace is billed by hand (offered no plan, refused at checkout, left out of the free pools) only while it is marked Exempt in /admin or an operator is among its owners. Mark Exempt every done-for-you client's workspace that is to stay free, including the ones an operator owns today: once the client takes it over and no operator is an owner, an unmarked workspace is offered the plans.
+6. **Billing on.** Set `BILLING_ENABLED` to `"true"` (and `BILLING_TRIAL_DAYS` if not 14), then redeploy production.
+
+### Check it live
+
+Stripe's test clocks need a customer created on the clock, and the app makes its own customers, so test through the app instead. Do it in the sandbox first if the keys there are still at hand (card 4242 4242 4242 4242), then once in live mode with a real card:
+
+1. Sign in as an account that is not on `ADMIN_EMAILS` (the operator's own workspaces are never offered a plan), in a workspace with no trial running (made while billing was off, or whose trial has ended). A plan bought during a trial is not charged until the trial ends, so no `invoice.paid` would arrive.
+2. Settings, Plan shows the plans. Choose Starter, pay, and come back to "Thanks. Your plan appears here within a minute."
+3. In Stripe, the endpoint's deliveries for `checkout.session.completed`, `customer.subscription.created` and `invoice.paid` all answered 200. Settings, Plan reads "Starter plan, renews ..." and no longer says "Until the first payment...".
+4. Manage plan opens the portal. Cancel the plan there, then refund the payment in Stripe (Payments, the payment, Refund). A refund alone does not cancel the plan.
+
+### Switching off again
+
+Set `BILLING_ENABLED` to `"false"` and redeploy. The plan buttons, the trial emails and the trial for new workspaces stop. Keep both Stripe secrets set while any subscription is live: Stripe goes on charging until each plan is cancelled, the webhook keeps the plan columns true, Manage plan stays, and deleting a workspace still cancels its plan first. With billing off every workspace that is not exempt counts toward the free pools again, paying or not, so tell paying customers, or cancel their plans in Stripe.
+
+Never put another Stripe account's keys in while real customers have plans. Under the other account their stored ids name nothing: checkout, Manage plan and deleting refuse those workspaces, the webhook no longer hears about their plans, and the old account goes on charging them. Moving to a new Stripe account (for example the LLC's) is a migration to plan first, not a key swap.
+
 ## A deletion or disconnect request
 
 The data deletion page (`/data-deletion`) and the Privacy Policy send people who cannot help themselves to the support address. Answer within a few days.

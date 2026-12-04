@@ -4,6 +4,7 @@ import {
   BILLING_FIELDS_SELECT,
   billingEnabled,
   billingFieldsSelect,
+  exemptFromBilling,
   paysForPlan,
   planState,
   trialDays,
@@ -97,6 +98,19 @@ describe("paysForPlan", () => {
     expect(paysForPlan({ ...none, trialEndsAt: new Date(NOW.getTime() + DAY) }, NOW)).toBe(false);
     expect(paysForPlan({ ...pro, planStatus: "canceled", planPaidAt: paidAt }, NOW)).toBe(false);
     expect(paysForPlan({ ...pro, planStatus: "active", billingExempt: true, planPaidAt: paidAt }, NOW)).toBe(false);
+  });
+});
+
+// R92-B: an operator bills the workspaces they own by hand, flagged or not.
+describe("exemptFromBilling", () => {
+  const none: BillingFields = { billingExempt: false, plan: null, planStatus: null, trialEndsAt: null, currentPeriodEnd: null };
+
+  it("is the flag or an operator among the owners, and nothing else", () => {
+    expect(exemptFromBilling({ ...none, billingExempt: true }, false)).toBe(true);
+    expect(exemptFromBilling(none, true)).toBe(true);
+    expect(exemptFromBilling({ ...none, plan: "pro", planStatus: "active" }, true)).toBe(true);
+    expect(exemptFromBilling(none, false)).toBe(false);
+    expect(exemptFromBilling({ ...none, billingExempt: null }, false)).toBe(false);
   });
 });
 

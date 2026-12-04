@@ -1,6 +1,7 @@
 import { stripeReachable, type BillingEnv } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 
 import {
   cancelSubscription,
@@ -9,6 +10,7 @@ import {
   STRIPE_TIMEOUT_MS,
   StripeApiError,
 } from "./stripeApi";
+import { isResourceMissing } from "./missingStripeIds";
 import { isLiveSubscriptionStatus } from "./subscriptionSync";
 
 /**
@@ -26,11 +28,17 @@ import { isLiveSubscriptionStatus } from "./subscriptionSync";
  * return: if anything fails after a cancel, nothing is deleted and the
  * sentence says how many plans were cancelled; a retry skips those, because
  * Stripe no longer lists them as live.
+ *
+ * R92-B: Stripe's resource_missing for a stored customer or subscription
+ * means it is not in this key's account, not that nothing is paid (another
+ * account's key could be in): the deletion is refused with
+ * CANCEL_LINK_MISSING_MESSAGE and nothing is cleared (missingStripeIds.ts).
  */
 
 export const CANCEL_FAILED_MESSAGE =
   "We could not cancel your plan, so nothing was deleted. Try again, or cancel it under Settings, Plan first.";
 /** Put before a refusal's own sentence when the refusal comes after a cancel. */
+export const CANCEL_LINK_MISSING_MESSAGE = `Your plan is linked to a record our payment provider can't find, so nothing was deleted. Write to ${SUPPORT_EMAIL} and we'll sort it out.`;
 export const CANCELLED_WORKSPACE_KEPT_PREFIX = "Your plan was cancelled but the workspace could not be deleted.";
 export const CANCELLED_WORKSPACE_KEPT_MESSAGE = `${CANCELLED_WORKSPACE_KEPT_PREFIX} Try again.`;
 export const CANCELLED_ACCOUNT_KEPT_PREFIX = "Your plan was cancelled but your account could not be deleted.";
@@ -102,7 +110,7 @@ export async function cancelSubscriptionsBeforeDelete(
         continue;
       }
       logFailure("Reading the subscriptions", workspace.id, error);
-      return failed(0);
+      return isResourceMissing(error) ? { ok: false, status: 409, error: CANCEL_LINK_MISSING_MESSAGE } : failed(0);
     }
   }
   if (live.length === 0) return { ok: true, cancelled: 0 };
@@ -124,7 +132,9 @@ export async function cancelSubscriptionsBeforeDelete(
       const current = left > 0 ? await retrieveSubscription(subscriptionId, env, left).catch(() => null) : null;
       if (!current || isLiveSubscriptionStatus(current.status)) {
         logFailure("Cancelling a subscription", workspaceId, error);
-        return failed(cancelled);
+        return cancelled === 0 && isResourceMissing(error)
+          ? { ok: false, status: 409, error: CANCEL_LINK_MISSING_MESSAGE }
+          : failed(cancelled);
       }
     }
     cancelled++;

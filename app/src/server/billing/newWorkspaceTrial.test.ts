@@ -48,6 +48,16 @@ describe("newWorkspaceBillingData", () => {
     expect(updateMany).not.toHaveBeenCalled();
   });
 
+  // R92-B fix round 3: not flagged. While the operator owns it, exemptFromBilling
+  // covers it; a flag would stay after a client takes the workspace over.
+  it("with billing off, an operator's new workspace is not flagged either, and nothing is read", async () => {
+    vi.stubEnv("BILLING_ENABLED", "");
+    const { tx, findUnique, updateMany } = fakeTx({ email: "ops@example.com", emailVerifiedAt: NOW, trialStartedAt: null });
+    expect(await newWorkspaceBillingData(tx, "ops-1", NOW)).toEqual({});
+    expect(findUnique).not.toHaveBeenCalled();
+    expect(updateMany).not.toHaveBeenCalled();
+  });
+
   it("a new user's first workspace: a trial of N days, and trialStartedAt set to now", async () => {
     vi.stubEnv("BILLING_TRIAL_DAYS", "10");
     const { tx, row, updateMany } = fakeTx(CUSTOMER);

@@ -30,6 +30,30 @@ describe("planSectionActions for a workspace made while billing was off", () => 
     expect(planSectionActions("owner", NEW, NOW, CONFIGURED)).toEqual({ choose: ["starter", "pro"], manage: false });
   });
 
+  // R92-B: the operator's own workspaces made while billing was off carry no
+  // flag; they are exempt by the same rule as the pools (operator-owned).
+  it("offers no plan to one an operator owns, flag or not, and keeps the portal where there is a customer", () => {
+    expect(planSectionActions("owner", { ...NEW, operatorOwned: true }, NOW, CONFIGURED)).toBeNull();
+    const trial = { ...NEW, trialEndsAt: new Date(NOW.getTime() + 86_400_000), operatorOwned: true };
+    expect(planSectionActions("owner", trial, NOW, CONFIGURED)).toBeNull();
+    expect(planSectionActions("owner", { ...NEW, operatorOwned: true, stripeCustomerId: "cus_1" }, NOW, CONFIGURED)).toEqual({
+      choose: [],
+      manage: true,
+    });
+    expect(planNoPlanYet("owner", { ...NEW, operatorOwned: true }, NOW)).toBe(false);
+  });
+
+  it("says no plan is needed for one an operator owns, and nothing with billing off", () => {
+    expect(planSectionLabel("owner", { ...NEW, operatorOwned: true }, NOW, ON)).toBe("No plan is needed for this workspace.");
+    const trial = { ...NEW, trialEndsAt: new Date(NOW.getTime() + 86_400_000), operatorOwned: true };
+    expect(planSectionLabel("owner", trial, NOW, ON)).toBe("No plan is needed for this workspace.");
+    expect(planSectionLabel("owner", { ...NEW, operatorOwned: true }, NOW, {})).toBeNull();
+    // Without the operator, today's sentence.
+    expect(planSectionLabel("owner", { ...NEW, operatorOwned: false }, NOW, ON)).toBe(
+      "This workspace has no plan yet. The free limits apply until it has one.",
+    );
+  });
+
   it("offers none to one exempt by its flag, or to a member", () => {
     expect(planSectionActions("owner", { ...NEW, billingExempt: true }, NOW, CONFIGURED)).toBeNull();
     expect(planSectionActions("member", NEW, NOW, CONFIGURED)).toBeNull();
