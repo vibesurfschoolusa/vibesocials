@@ -85,6 +85,16 @@ describe("WorkspacesPage", () => {
     expect(html).not.toContain("Needs attention");
   });
 
+  // R77-U 6: "Posts this month" counts UTC months, as Reports does, and says so.
+  it("says its months are counted in UTC, in Reports' words", async () => {
+    getWorkspacesOverviewMock.mockResolvedValue([entry()]);
+
+    const html = await render();
+
+    expect(html).toContain("Posts this month");
+    expect(html).toContain("Months are counted in UTC.");
+  });
+
   it("marks the active workspace and the ones needing attention, with their details", async () => {
     getWorkspacesOverviewMock.mockResolvedValue([
       entry({

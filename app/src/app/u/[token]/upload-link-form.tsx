@@ -380,7 +380,7 @@ export function UploadLinkForm({ token }: { token: string }) {
               value={senderName}
               autoComplete="name"
               disabled={phase === "sending"}
-              className="text-base"
+              className="sm:text-base"
               aria-describedby="upload-link-name-count"
               onChange={(event) => {
                 setTextRefusal(null);
@@ -404,7 +404,7 @@ export function UploadLinkForm({ token }: { token: string }) {
               value={note}
               rows={3}
               disabled={phase === "sending"}
-              className="text-base"
+              className="sm:text-base"
               aria-describedby="upload-link-note-count"
               onChange={(event) => {
                 setTextRefusal(null);

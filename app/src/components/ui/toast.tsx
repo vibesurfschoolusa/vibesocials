@@ -174,7 +174,7 @@ function Toaster({
               type="button"
               onClick={() => onDismiss(toast.id)}
               aria-label="Dismiss notification"
-              className="flex-shrink-0 rounded p-0.5 opacity-70 hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-opacity"
+              className="-m-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded opacity-70 hover:opacity-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-opacity"
             >
               <X className="h-4 w-4" />
             </button>

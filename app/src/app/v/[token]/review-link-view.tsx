@@ -472,8 +472,8 @@ export function ReviewPostCard({
               ref={stateRef}
               className={
                 post.state === "approved"
-                  ? "inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-sm font-medium text-emerald-700 dark:text-emerald-400"
-                  : "inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-sm font-medium text-amber-700 dark:text-amber-400"
+                  ? "inline-flex items-center gap-1.5 rounded-full bg-success/10 px-3 py-1 text-sm font-medium text-success-ontint"
+                  : "inline-flex items-center gap-1.5 rounded-full bg-warning/10 px-3 py-1 text-sm font-medium text-warning-ontint"
               }
             >
               <span aria-hidden>{post.state === "approved" ? "✓" : "✎"}</span>
