@@ -13,10 +13,11 @@ import { prisma } from "@/lib/db";
  * Reconnect, and by the 08:00 UTC run of youtubePostMetricsSync
  * (refreshYouTubeChannelTitles): every connection that is not flagged for
  * reconnect, stalest read first (metadata channelTitleReadAt), as far as the
- * run's quota units go. A connection flagged for reconnect cannot be read;
- * once flagged for over 30 days its title is replaced by the neutral label
- * "YouTube channel" until a Reconnect writes the real one. The title goes with
- * the connection on disconnect.
+ * run's quota units go. A title not read for over 30 days (a connection
+ * flagged for reconnect that long, or one whose reads keep failing; never read
+ * counts from the connect time) is replaced by the neutral label "YouTube
+ * channel" until a later read or a Reconnect writes the real one. The title
+ * goes with the connection on disconnect.
  * The YouTube Developer Policies require stored statistics to be refreshed or
  * deleted within 30 days, and a user's YouTube data to be deleted when they
  * disconnect (https://developers.google.com/youtube/terms/developer-policies,

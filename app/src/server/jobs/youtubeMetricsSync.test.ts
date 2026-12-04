@@ -619,6 +619,7 @@ describe("refreshYouTubeChannelTitles", () => {
     accountIdentifier: string;
     metadata: Record<string, unknown>;
     updatedAt: Date;
+    createdAt: Date;
   };
   let rows: Row[] = [];
   /** One connection per workspace: stored title, and when it was last read (missing = never). */
@@ -632,6 +633,7 @@ describe("refreshYouTubeChannelTitles", () => {
       accountIdentifier: title,
       metadata: { channelId: `UC-${ws}`, channelTitle: title, ...(readAt ? { channelTitleReadAt: readAt } : {}) },
       updatedAt: UPDATED_AT,
+      createdAt: new Date("2026-11-30T00:00:00.000Z"),
       ...rest,
     };
   }
@@ -803,6 +805,69 @@ describe("refreshYouTubeChannelTitles", () => {
     expect(connectionUpdateManyMock).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result).toMatchObject({ cleared: 0, connections: 0 });
+  });
+
+  // R85 fix round 2: a title not read for over 30 days goes, flagged or not.
+  const daysAgo = (n: number) => new Date(NOW_R.getTime() - n * DAY).toISOString();
+
+  it("an unflagged row last read 31 days ago whose read fails today gets the neutral label", async () => {
+    serve([connection("a", "Kim's Surf Channel", { readAt: daysAgo(31) })]);
+    fetchMock.mockResolvedValue(new Response("{}", { status: 500 }));
+
+    const result = await refresh(10);
+
+    expect(connectionUpdateManyMock).toHaveBeenCalledTimes(1);
+    expect(connectionUpdateManyMock).toHaveBeenCalledWith({
+      where: { id: "conn-a", platform: "youtube", updatedAt: UPDATED_AT },
+      data: {
+        accountIdentifier: "YouTube channel",
+        metadata: { channelId: "UC-a", channelTitle: "YouTube channel", channelTitleReadAt: daysAgo(31) },
+      },
+    });
+    expect(result).toMatchObject({ failed: 1, cleared: 1 });
+  });
+
+  it("an unflagged row read 31 days ago with no units left is cleared too", async () => {
+    serve([connection("a", "Kim", { readAt: daysAgo(31) })]);
+
+    expect(await refresh(0)).toMatchObject({ cleared: 1, unitsUsed: 0 });
+  });
+
+  it("an unflagged row read 29 days ago keeps its title when today's read fails", async () => {
+    serve([connection("a", "Kim", { readAt: daysAgo(29) })]);
+    fetchMock.mockResolvedValue(new Response("{}", { status: 500 }));
+
+    const result = await refresh(10);
+
+    expect(connectionUpdateManyMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ cleared: 0 });
+  });
+
+  it("a row connected today with no read time keeps its title; one connected 31 days ago with none is cleared", async () => {
+    serve([
+      connection("a", "New", { createdAt: new Date(NOW_R.getTime() - 60_000) }),
+      connection("b", "Old", { createdAt: new Date(NOW_R.getTime() - 31 * DAY) }),
+    ]);
+
+    const result = await refresh(0);
+
+    expect(connectionUpdateManyMock).toHaveBeenCalledTimes(1);
+    expect(connectionUpdateManyMock.mock.calls[0][0].where.id).toBe("conn-b");
+    expect(result).toMatchObject({ cleared: 1 });
+  });
+
+  it("a stale row read successfully today keeps the real title, and a cleared one gets it back on a later read", async () => {
+    serve([connection("a", "YouTube channel", { readAt: daysAgo(40) })]);
+    fetchMock.mockResolvedValue(channel("a", "Kim's Surf Channel"));
+
+    const result = await refresh(10);
+
+    expect(connectionUpdateManyMock).toHaveBeenCalledTimes(1);
+    expect(connectionUpdateManyMock.mock.calls[0][0].data).toEqual({
+      accountIdentifier: "Kim's Surf Channel",
+      metadata: { channelId: "UC-a", channelTitle: "Kim's Surf Channel", channelTitleReadAt: NOW_R.toISOString() },
+    });
+    expect(result).toMatchObject({ updated: 1, cleared: 0 });
   });
 
   it("clears an old flagged title even when no units are left", async () => {

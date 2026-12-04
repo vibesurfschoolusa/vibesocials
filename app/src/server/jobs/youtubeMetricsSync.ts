@@ -395,10 +395,9 @@ async function readOwnChannel(accessToken: string): Promise<
  * old title and is not an error for the run; a token that is gone is left to
  * the connection-health path (resolveConnection skips it).
  *
- * A connection flagged for reconnect cannot be read. Once flagged for over 30
- * days (refreshFailedAt; no flag time counts as old), its title is replaced by
- * YOUTUBE_NEUTRAL_CHANNEL_LABEL, with no call and no unit, so no title is kept
- * unread for longer than 30 days; a Reconnect writes the real one back.
+ * A title not read for over 30 days (flagged for reconnect that long, or never
+ * read successfully in that time) is replaced by YOUTUBE_NEUTRAL_CHANNEL_LABEL,
+ * with no call and no unit; a later read or a Reconnect writes the real one back.
  * Every write is guarded on the row's updatedAt, so a reconnect or a token
  * refresh that wrote the row meanwhile wins.
  */
@@ -415,15 +414,83 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
       accountIdentifier: true,
       metadata: true,
       updatedAt: true,
+      createdAt: true,
     },
     orderBy: { id: "asc" },
   });
   const metadataOf = (row: { metadata: unknown }) => (row.metadata ?? {}) as Record<string, unknown>;
+  const readAt = (row: { metadata: unknown }) => {
+    const value = metadataOf(row).channelTitleReadAt;
+    const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+    return Number.isNaN(time) ? null : time;
+  };
+  /** Connections whose title was read and written this run. */
+  const readNow = new Set<string>();
 
+  if (opts.unitsLeft > 0) {
+    const due = rows
+      .filter((row) => !row.needsReconnect)
+      .sort((a, b) => (readAt(a) ?? -Infinity) - (readAt(b) ?? -Infinity));
+    const startedAt = Date.now();
+    const tokens = new Map<string, ResolvedConnection | null>();
+    for (const { workspaceId } of due) {
+      if (result.unitsUsed >= opts.unitsLeft || Date.now() - startedAt >= METRICS_PAGE_BUDGET_MS) break;
+      try {
+        const connection = await resolveConnection(workspaceId, tokens);
+        if (!connection) continue;
+        // Read after any token refresh, so the guard below sees the row as it is now.
+        const current = await prisma.socialConnection.findUnique({
+          where: { id: connection.id },
+          select: { metadata: true, accountIdentifier: true, updatedAt: true },
+        });
+        if (!current) continue;
+
+        result.connections += 1;
+        result.unitsUsed += 1;
+        const answer = await readOwnChannel(connection.accessToken);
+        if (!answer.ok) {
+          result.failed += 1;
+          if (answer.quota) {
+            result.stop = true;
+            break;
+          }
+          continue;
+        }
+        const metadata = metadataOf(current);
+        // Never write another channel's title onto this connection.
+        if (!answer.title || (typeof metadata.channelId === "string" && answer.id !== metadata.channelId)) {
+          result.failed += 1;
+          continue;
+        }
+        // The read time is written even when the title is the same: it orders tomorrow's reads.
+        const { count } = await prisma.socialConnection.updateMany({
+          where: { id: connection.id, platform: "youtube", updatedAt: current.updatedAt },
+          data: {
+            accountIdentifier: answer.title,
+            metadata: { ...metadata, channelTitle: answer.title, channelTitleReadAt: now.toISOString() },
+          },
+        });
+        if (count > 0) {
+          result.updated += 1;
+          readNow.add(connection.id);
+        }
+      } catch (error) {
+        result.failed += 1;
+        logger.warn("[Inngest] YouTube channel title: refresh failed (title kept)", { workspaceId, error });
+      }
+    }
+  }
+
+  // Then every title not read for over 30 days goes, whatever the reason: a
+  // connection flagged that long (refreshFailedAt; no flag time counts as old),
+  // or one whose reads keep failing (its last read, or its connect time when it
+  // was never read). No call and no unit, so it happens with no units left too.
+  const tooOld = (time: number | null | undefined) => now.getTime() - (time ?? 0) > CHANNEL_TITLE_MAX_AGE_MS;
   for (const row of rows) {
-    if (!row.needsReconnect) continue;
-    const flaggedAt = row.refreshFailedAt?.getTime() ?? 0;
-    if (now.getTime() - flaggedAt <= CHANNEL_TITLE_MAX_AGE_MS) continue;
+    if (readNow.has(row.id)) continue;
+    const flaggedTooLong = row.needsReconnect && tooOld(row.refreshFailedAt?.getTime());
+    const unreadTooLong = tooOld(readAt(row) ?? row.createdAt.getTime());
+    if (!flaggedTooLong && !unreadTooLong) continue;
     const metadata = metadataOf(row);
     if (
       row.accountIdentifier === YOUTUBE_NEUTRAL_CHANNEL_LABEL &&
@@ -433,7 +500,12 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
     }
     try {
       const { count } = await prisma.socialConnection.updateMany({
-        where: { id: row.id, platform: "youtube", needsReconnect: true, updatedAt: row.updatedAt },
+        where: {
+          id: row.id,
+          platform: "youtube",
+          ...(row.needsReconnect ? { needsReconnect: true } : {}),
+          updatedAt: row.updatedAt,
+        },
         data: {
           accountIdentifier: YOUTUBE_NEUTRAL_CHANNEL_LABEL,
           metadata: { ...metadata, channelTitle: YOUTUBE_NEUTRAL_CHANNEL_LABEL },
@@ -441,61 +513,7 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
       });
       if (count > 0) result.cleared += 1;
     } catch (error) {
-      logger.warn("[Inngest] YouTube channel title: clearing a flagged title failed", { workspaceId: row.workspaceId, error });
-    }
-  }
-
-  if (opts.unitsLeft <= 0) return result;
-  const readAt = (row: { metadata: unknown }) => {
-    const value = metadataOf(row).channelTitleReadAt;
-    const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
-    return Number.isNaN(time) ? -Infinity : time;
-  };
-  const due = rows.filter((row) => !row.needsReconnect).sort((a, b) => readAt(a) - readAt(b));
-
-  const startedAt = Date.now();
-  const tokens = new Map<string, ResolvedConnection | null>();
-  for (const { workspaceId } of due) {
-    if (result.unitsUsed >= opts.unitsLeft || Date.now() - startedAt >= METRICS_PAGE_BUDGET_MS) break;
-    try {
-      const connection = await resolveConnection(workspaceId, tokens);
-      if (!connection) continue;
-      // Read after any token refresh, so the guard below sees the row as it is now.
-      const current = await prisma.socialConnection.findUnique({
-        where: { id: connection.id },
-        select: { metadata: true, accountIdentifier: true, updatedAt: true },
-      });
-      if (!current) continue;
-
-      result.connections += 1;
-      result.unitsUsed += 1;
-      const answer = await readOwnChannel(connection.accessToken);
-      if (!answer.ok) {
-        result.failed += 1;
-        if (answer.quota) {
-          result.stop = true;
-          break;
-        }
-        continue;
-      }
-      const metadata = metadataOf(current);
-      // Never write another channel's title onto this connection.
-      if (!answer.title || (typeof metadata.channelId === "string" && answer.id !== metadata.channelId)) {
-        result.failed += 1;
-        continue;
-      }
-      // The read time is written even when the title is the same: it orders tomorrow's reads.
-      const { count } = await prisma.socialConnection.updateMany({
-        where: { id: connection.id, platform: "youtube", updatedAt: current.updatedAt },
-        data: {
-          accountIdentifier: answer.title,
-          metadata: { ...metadata, channelTitle: answer.title, channelTitleReadAt: now.toISOString() },
-        },
-      });
-      if (count > 0) result.updated += 1;
-    } catch (error) {
-      result.failed += 1;
-      logger.warn("[Inngest] YouTube channel title: refresh failed (title kept)", { workspaceId, error });
+      logger.warn("[Inngest] YouTube channel title: clearing an unread title failed", { workspaceId: row.workspaceId, error });
     }
   }
   return result;
