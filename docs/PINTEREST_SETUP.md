@@ -5,7 +5,7 @@ Pinterest was added on 2026-11-10 (API v5). It is live: Settings, the client con
 ## Status (4 Dec 2026)
 
 - The app ("Vibe Socials by Vibe Surf School", id 1637103, under the Pinterest account "Vibe Surf School") has Trial access. Pinterest refuses Trial apps' Pins in production (403 code 29, seen live on 2 Dec 2026), so production runs in **test mode** (`PINTEREST_API_ENV=sandbox`, see "Test mode" below): Pins go to Pinterest's test area, only photos, no numbers.
-- The upgrade to **Standard access** was submitted on 2 Dec 2026 with a recorded demo. When Pinterest approves it, switch test mode off as described under "Test mode".
+- The upgrade to **Standard access** was submitted on 2 Dec 2026 with a recorded demo. When Pinterest approves it (or refuses again), follow "When a platform approves Vibe Socials (or refuses again)" in `docs/OPERATING.md`; "Turn it off" below is the same in short.
 
 ## When Pinterest approves the app (Trial access)
 
@@ -36,11 +36,20 @@ What it does, when `PINTEREST_API_ENV` is `sandbox` (any case; anything else, or
 - A new sandbox has no boards. When the connect finds none, it makes one named "Vibe Socials" and connects to it. In live mode the app never creates a board.
 - Videos do not work: the sandbox has no video Pins. A video to Pinterest fails at once with "Pinterest's test mode takes photos only, so this video wasn't posted to Pinterest. It will work once Pinterest approves Vibe Socials."
 - The daily post numbers skip Pinterest (a sandbox Pin's numbers mean nothing).
-- Settings > Connections says so on the Pinterest card.
+- Settings > Connections says so on the Pinterest card, and so does the client's /c page.
+- Pinterest counts as still reviewing the app (`appReviewOpen` in `src/lib/platformApproval.ts`): /help, the client connect link's note and the owner's email when a client connects say so, the dashboard's first step does not name Pinterest, and the Privacy page's Pinterest paragraph describes the test area.
 
 Turn it on: in Vercel (project `vibesocials`, Production) add `PINTEREST_API_ENV` = `sandbox`, redeploy, then reconnect Pinterest in Settings (the live connection stops working until you do).
 
-Turn it off (once Pinterest grants Standard access): remove `PINTEREST_API_ENV` in Vercel, redeploy, then run the Connection Health Sweep once from the Inngest dashboard (or wait for 04:45 UTC). It marks every test-mode connection for reconnecting, so customers see Reconnect. Then reconnect Pinterest in Settings. Pins made in the sandbox stay there; they never appear on the real account.
+Turn it off (once Pinterest grants Standard access; the full list, with what to check live, is in `docs/OPERATING.md`):
+
+1. Remove `PINTEREST_API_ENV` in Vercel. Every "still reviewing" text, the dashboard's first step, the Settings card, /c and the photos-only rule follow it; nothing else in code needs changing.
+2. The Privacy page's Pinterest paragraph changes with it (no test area; the Pins' numbers are read), so release a commit that moves `PRIVACY_LAST_UPDATED` in `src/lib/legalLastUpdated.ts` to that day. Its deployment is the redeploy the variable needs.
+3. Run the Connection Health Sweep once from the Inngest dashboard (or wait for 04:45 UTC). It marks every test-mode connection for reconnecting, so customers see Reconnect.
+4. Reconnect Pinterest in Settings. If Reconnect is refused as a different account (see "Not yet confirmed" below), use Switch account in Settings; for a client who connected through a connect link, disconnect Pinterest in Settings and send them a new connect link (they cannot switch on /c).
+5. The dashboard's first step names Pinterest from then on (it reads the Pinterest row's `testMode` from the connections list).
+
+Pins made in the sandbox are not moved to the real account. Pinterest's sandbox page says sandbox boards and Pins are visible to their owner on pinterest.com, and to no one else.
 
 ## What the integration does
 
@@ -60,3 +69,4 @@ Confirmed 2 Dec 2026: a Trial app may not create Pins in production (403, code 2
 - The status Pinterest answers for a refresh with a dead refresh token. A 400 ends in "reconnect". A 401 does not: a wrong app secret gives a 401 too, and must not mark every customer's connection as broken. A dead connection is then caught when a post is refused.
 - Whether a 429 carries `Retry-After` (without it the run's own backoff applies).
 - Which image formats `image_url` accepts beyond JPEG and PNG.
+- Whether the sandbox gives a Pinterest account the same id as live. If not, Reconnect after test mode is turned off is refused as a different account, and the connection must be replaced with Switch account (or, for a client, a disconnect and a new connect link).

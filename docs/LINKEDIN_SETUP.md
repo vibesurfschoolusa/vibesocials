@@ -88,13 +88,12 @@ LINKEDIN_REDIRECT_URI=http://localhost:3000/api/auth/linkedin/callback
 
 ## API Scopes Used
 
-- `profile` - Access to basic profile information
-- `email` - Access to email address
-- `w_member_social` - Post content on behalf of the user (fallback, not used for company pages)
-- `w_organization_social` - **REQUIRED** - Post content to company pages
-- `r_organization_social` - **REQUIRED** - Read organization/company page data
+The app asks for exactly these (`LINKEDIN_SCOPES` in `app/src/lib/oauthScopes.ts`):
 
-**Important:** The `w_organization_social` and `r_organization_social` scopes require the **Community Management API** product to be enabled in your LinkedIn app.
+- `w_organization_social` - post as the company page (images, videos, posts)
+- `rw_organization_admin` - find the pages the member administers, and read each page's name
+
+**Important:** Both scopes require the **Community Management API** product to be enabled in your LinkedIn app.
 
 ## Supported Features
 
@@ -120,43 +119,15 @@ LINKEDIN_REDIRECT_URI=http://localhost:3000/api/auth/linkedin/callback
 - **Max duration**: 10 minutes
 - **Recommended dimensions**: 1280 x 720 pixels or higher
 
-## Technical Implementation (Videos)
+## Technical Implementation (Uploads)
 
-**Important:** LinkedIn has two different APIs for video uploads:
+Every call goes to LinkedIn's versioned REST APIs under `https://api.linkedin.com/rest`, with the `Linkedin-Version` header from `app/src/lib/linkedinApi.ts` (`app/src/server/platforms/linkedinClient.ts`):
 
-| API | Endpoint | Purpose | Use Case |
-|-----|----------|---------|----------|
-| **Videos API** | `/v2/videos` | LinkedIn Ads | ❌ Not for organic posts |
-| **Assets API** | `/v2/assets` | Organic content | ✅ Used by Vibe Socials |
+1. **Image** - `POST /rest/images?action=initializeUpload` with the page as `owner`, then a PUT of the bytes to the `uploadUrl` it answers.
+2. **Video** - `POST /rest/videos?action=initializeUpload` with the file size, a PUT of each part to its upload URL in order (keeping each answer's ETag), then `POST /rest/videos?action=finalizeUpload` with the ETags.
+3. **Post** - `POST /rest/posts` as `urn:li:organization:{id}`, PUBLIC, with the image or video URN as its media.
 
-### Why Assets API?
-
-The Videos API (`/v2/videos`) defaults to `purpose: "VIDEO_AD"` which causes ownership errors when trying to create organic UGC posts. The Assets API with UGC service relationships is the correct approach:
-
-```typescript
-// Register video with Assets API
-POST /v2/assets?action=registerUpload
-{
-  registerUploadRequest: {
-    recipes: ["urn:li:digitalmediaRecipe:feedshare-video"],
-    owner: "urn:li:organization:12345678",
-    serviceRelationships: [{
-      relationshipType: "OWNER",
-      identifier: "urn:li:userGeneratedContent"  // Key for organic posts!
-    }]
-  }
-}
-```
-
-This ensures videos are treated as **user-generated content** (organic posts) rather than advertising content.
-
-### Upload Flow
-
-1. **Register Upload** - Get upload URL and asset URN from Assets API
-2. **Upload Video** - Single PUT request with video bytes
-3. **Create Post** - Use asset URN in UGC Posts API
-
-No chunking or status polling required - the Assets API handles everything.
+Until November 2026 the client used the legacy `/v2/assets` and `/v2/ugcPosts` APIs; it no longer calls them.
 
 ## Troubleshooting
 
@@ -174,7 +145,7 @@ No chunking or status polling required - the Assets API handles everything.
 6. In Development Mode, access is granted immediately
 7. Try connecting again - it should work now!
 
-**Why this happens:** The scopes `w_organization_social` and `r_organization_social` require this specific API product. Without it, LinkedIn rejects the authorization request.
+**Why this happens:** The scopes `w_organization_social` and `rw_organization_admin` require this specific API product. Without it, LinkedIn rejects the authorization request.
 
 ### "Invalid client_id" error
 - Verify your `LINKEDIN_CLIENT_ID` is correct
@@ -197,9 +168,9 @@ No chunking or status polling required - the Assets API handles everything.
 
 ### "INVALID_CONTENT_OWNERSHIP" / "One or more of the contents is not owned by the author"
 
-**Cause:** Video was uploaded using the Videos API (`/v2/videos`) which creates advertising content.
+**Cause:** The image or video was uploaded with a different `owner` than the post's author. Both must be the same `urn:li:organization:{id}`.
 
-**Solution:** This has been fixed in Vibe Socials. Videos now use the Assets API (`/v2/assets`) with UGC service relationships, which properly marks them as organic content owned by the organization.
+**Solution:** The client sets the page as `owner` in `initializeUpload` and as the author of `/rest/posts` (`linkedinClient.ts`). If this appears, check that both still name the same page.
 
 ## Development vs Production
 
@@ -212,6 +183,12 @@ No chunking or status polling required - the Assets API handles everything.
 - Requires LinkedIn review (1-2 weeks)
 - Posts are public and visible to your network
 - Can post on behalf of any authorized user
+
+## Standard tier (the review still open)
+
+The Community Management API starts on the Development tier. The app requested the **Standard tier** on 9 November 2026 and is waiting for LinkedIn's decision. Until it is granted, LinkedIn may refuse to connect a company page (its list of the pages a member administers can answer 403 during the review), so the app says "LinkedIn is reviewing Vibe Socials" on /help, on the Settings card and under the client connect link.
+
+When LinkedIn grants Standard tier, or refuses again, follow "When a platform approves Vibe Socials (or refuses again)" in `docs/OPERATING.md`. The one code change is removing `"linkedin"` from `STILL_REVIEWING` in `app/src/lib/platformApproval.ts`; every "LinkedIn is reviewing" text follows it.
 
 ## LinkedIn App Review Process
 
@@ -228,7 +205,7 @@ When you're ready for production:
 ## Additional Resources
 
 - [LinkedIn API Documentation](https://learn.microsoft.com/en-us/linkedin/)
-- [UGC Post API](https://learn.microsoft.com/en-us/linkedin/marketing/integrations/community-management/shares/ugc-post-api)
+- [Posts API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api)
 - [LinkedIn OAuth 2.0](https://learn.microsoft.com/en-us/linkedin/shared/authentication/authentication)
 - [Rate Limits](https://learn.microsoft.com/en-us/linkedin/shared/api-guide/concepts/rate-limits)
 

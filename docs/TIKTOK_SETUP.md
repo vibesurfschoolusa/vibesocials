@@ -156,7 +156,7 @@ The Direct Post API supports captions through the `post_info.title` field:
 
 ### Production Mode (After Approval)
 - ✅ Public accounts supported
-- ✅ All privacy levels available (PUBLIC, FRIENDS, etc.)
+- ✅ The privacy levels TikTok's `creator_info` returns for the account are offered, none chosen in advance
 - ✅ No target user restrictions
 - Requires TikTok app review (1-2 weeks)
 
@@ -273,9 +273,9 @@ To post to public accounts and remove sandbox restrictions:
    - Privacy policy URL
    - Terms of service URL
 4. Wait for review (typically 1-2 weeks)
-5. After approval:
-   - Update `privacy_level` to `PUBLIC_TO_EVERYONE` or other options
-   - Users no longer need private accounts
+5. After approval: follow "When a platform approves Vibe Socials (or refuses again)" in `docs/OPERATING.md`. The one code change is removing `"tiktok"` from `STILL_REVIEWING` in `app/src/lib/platformApproval.ts`; every "TikTok is reviewing" text and Create's private-account line follow it.
+   - Do not set `privacy_level` to a fixed value. Create offers the options TikTok's `creator_info` returns, with none chosen, and the person picks one for each post, as TikTok's Content Sharing Guidelines require.
+   - Users no longer need private accounts.
 
 ## Related Documentation
 

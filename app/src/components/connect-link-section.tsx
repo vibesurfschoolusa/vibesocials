@@ -19,6 +19,7 @@ import { announceClientLinksReplaced } from "@/components/client-links-refresh";
 import { formatDisplayDate } from "@/lib/displayDate";
 import { focusAfterPress } from "@/lib/focusAfter";
 import { clientLinkLoadTexts, readClientLinkCard } from "@/lib/clientLinkCardRead";
+import { appReviewOpen } from "@/lib/platformApproval";
 import { PLATFORM_LABELS } from "@/lib/platforms";
 
 /**
@@ -152,18 +153,25 @@ export const REPLACE_NONE_OFFERED_MESSAGE =
 
 const REPLACE_NONE_ID = "connect-link-replace-none";
 
-/** Platforms whose review of the app is still open: remove each when it approves. */
-const STILL_REVIEWING: readonly Platform[] = ["linkedin", "tiktok"];
+/** The order the note names the platforms that may still review the app. */
+const REVIEW_NOTE_ORDER: readonly Platform[] = ["linkedin", "tiktok", "pinterest"];
 
 /**
  * R73-T: who may refuse a client today. Meta approved the app (26 Nov 2026);
- * Pinterest is named only while the link offers it and it runs in test mode.
+ * the others are named while lib/platformApproval.ts says their review is
+ * open, Pinterest only while the link offers it. R88-A: null once none is.
  */
-export function clientLinkReviewNote(available: readonly Platform[], pinterestTestMode: boolean): string {
-  const pinterestToo: readonly Platform[] = pinterestTestMode && available.includes("pinterest") ? ["pinterest"] : [];
-  const names = STILL_REVIEWING.concat(pinterestToo).map((platform) => PLATFORM_LABELS[platform]);
+export function clientLinkReviewNote(available: readonly Platform[], pinterestTestMode: boolean): string | null {
+  const names = REVIEW_NOTE_ORDER.filter(
+    (platform) => appReviewOpen(platform, { pinterestTestMode }) && (platform !== "pinterest" || available.includes(platform)),
+  ).map((platform) => PLATFORM_LABELS[platform]);
+  if (names.length === 0) return null;
+  const meta = "Anyone can connect Facebook and Instagram.";
+  if (names.length === 1) {
+    return `${meta} ${names[0]} is still reviewing this app, so it may refuse your client until it approves it.`;
+  }
   const list = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return `Anyone can connect Facebook and Instagram. ${list} are still reviewing this app, so they may refuse your client until they approve it.`;
+  return `${meta} ${list} are still reviewing this app, so they may refuse your client until they approve it.`;
 }
 
 export interface ConnectLinkViewProps {
@@ -219,6 +227,7 @@ export function ConnectLinkSectionView({
   workspaceBlocked = null,
   pinterestTestMode = false,
 }: ConnectLinkViewProps) {
+  const reviewNote = clientLinkReviewNote(available, pinterestTestMode);
   return (
     <Card>
       <CardHeader>
@@ -332,7 +341,7 @@ export function ConnectLinkSectionView({
             </Button>
           </>
         )}
-        <p className="text-xs text-muted-foreground">{clientLinkReviewNote(available, pinterestTestMode)}</p>
+        {reviewNote ? <p className="text-xs text-muted-foreground">{reviewNote}</p> : null}
       </CardContent>
       {dialog}
     </Card>
