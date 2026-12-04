@@ -169,6 +169,10 @@ export const PLATFORM_ACCEPTED_MEDIA: Record<Platform, readonly MediaKind[]> = {
   pinterest: ["image", "video"],
 };
 
+/** Why Instagram is unticked for a GIF (R88-P). */
+export const INSTAGRAM_GIF_REASON =
+  "Instagram doesn't play GIFs: it would post only the first frame. Post it as a video instead.";
+
 /**
  * Formats a platform refuses although it takes that kind of media, from the
  * platform's own docs, with the short reason the composer shows.
@@ -188,8 +192,10 @@ const PLATFORM_REFUSED_FORMATS: Partial<Record<Platform, Readonly<Record<string,
   facebook_page: { "image/webp": "JPG, PNG or GIF only" },
   // Instagram's content-publishing docs (checked 2026-11-15): Reels and video
   // Stories take "Container: MOV or MP4". A WebM failed Instagram's processing
-  // after the post was sent; now it is refused before.
-  instagram: { "video/webm": "MP4 or MOV only" },
+  // after the post was sent; now it is refused before. R88-P: a GIF goes as a
+  // JPEG of its first frame (instagramPhoto.ts toInstagramJpeg), so an animated
+  // one would read Posted while Instagram shows a still.
+  instagram: { "video/webm": "MP4 or MOV only", "image/gif": INSTAGRAM_GIF_REASON },
   // Google's photo guidelines (support.google.com/business/answer/6103862,
   // checked 2026-11-15): "Format: JPG or PNG". A scheduled post made before
   // this rule still runs and fails with the client's plain refusal text.
@@ -341,30 +347,66 @@ export const INSTAGRAM_VIDEO_MAX_BYTES = 300 * MIB;
 export const INSTAGRAM_STORY_VIDEO_MAX_BYTES = 100 * MIB;
 /** LinkedIn's Videos API, "Between 75kb and 500MB" (linkedinClient.ts processingFailed). */
 export const LINKEDIN_VIDEO_MAX_BYTES = 500 * MIB;
+/**
+ * R88-P: X's media best practices (docs.x.com) take an image up to 5 MB; a larger
+ * GIF needs the chunked upload, which xClient.ts uses for videos only, so X
+ * refused it with a vague error after the post was sent.
+ */
+export const X_GIF_MAX_BYTES = 5 * MIB;
+
+/**
+ * R88-P: video lengths in seconds, from each platform's docs: Google Business
+ * Profile "Up to 30 seconds long" (support.google.com/business/answer/6103862),
+ * Instagram Reels "15 mins maximum, 3 seconds minimum" (instagramClient.ts
+ * REEL_ERRORS), LinkedIn's Videos API 3 seconds to 30 minutes.
+ */
+export const GBP_VIDEO_MAX_SEC = 30;
+export const INSTAGRAM_REEL_MIN_SEC = 3;
+export const INSTAGRAM_REEL_MAX_SEC = 15 * 60;
+export const LINKEDIN_VIDEO_MIN_SEC = 3;
+export const LINKEDIN_VIDEO_MAX_SEC = 30 * 60;
+
+/** Instagram's Reels and Story videos: "Maximum columns (horizontal pixels): 1920". */
+export const INSTAGRAM_VIDEO_MAX_WIDTH = 1920;
+
+/**
+ * R88-P: the note for a video wider than Instagram asks for, or null. Only a
+ * note: Instagram may still take it, so Instagram stays ticked. The frame rate
+ * (23 to 60) can't be read in the browser, so it is not guessed at; the
+ * failure text names it (instagramClient.ts).
+ */
+export function instagramVideoWidthNote(widthPx: number | null | undefined): string | null {
+  if (typeof widthPx !== "number" || !(widthPx > INSTAGRAM_VIDEO_MAX_WIDTH)) return null;
+  return `Instagram asks for videos at most ${INSTAGRAM_VIDEO_MAX_WIDTH} pixels wide. If Instagram refuses this one, export it at 1080p.`;
+}
 
 /** Instagram's reason for a Story video over its limit; Create keeps the Feed or Story choice shown for it. */
 export const INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON = "over Instagram's 100 MB Story video limit";
 
-/** A file as the size rule sees it; `sizeBytes` unknown (null) gives no reason. */
+/** A file as the size rule sees it; `sizeBytes` or `durationSec` unknown (null) gives no reason. */
 export interface SizedFile {
   mimeType: string;
   sizeBytes?: number | null;
+  /** A video's measured length in seconds (R88-P). */
+  durationSec?: number | null;
 }
 
 /** What else the size rule depends on: a Story on Instagram, and Pinterest's test mode. */
 export interface SizeRuleContext {
   /** Instagram publishes a Story (Story, or Feed and Story). */
   instagramStory?: boolean;
+  /** Instagram publishes a Story only, no Reel, so the Reel's length rule does not apply (R88-P). */
+  instagramStoryOnly?: boolean;
   /** GET /api/connections said Pinterest is in test mode, which takes no video. */
   pinterestTestMode?: boolean;
 }
 
 /**
- * Why `platform` would refuse this post's files at publish time for their size
- * or for Pinterest's test mode, or null. Judged on the files the platform
- * receives ({@link filesSentTo}); a photo is never refused by size, and an
- * unknown size gives no reason (the publish check still holds). Shown and used
- * like {@link platformFilesReason}.
+ * Why `platform` would refuse this post's files at publish time for their size,
+ * a video's length (R88-P) or Pinterest's test mode, or null. Judged on the
+ * files the platform receives ({@link filesSentTo}); a photo is refused by size
+ * only as a GIF on X, and an unknown size or length gives no reason (the publish
+ * check still holds). Shown and used like {@link platformFilesReason}.
  */
 export function platformSizeReason(
   platform: Platform,
@@ -373,6 +415,14 @@ export function platformSizeReason(
 ): string | null {
   const received = files.slice(0, filesSentTo(platform, files.length));
   for (const file of received) {
+    if (
+      platform === "x" &&
+      file.mimeType === "image/gif" &&
+      typeof file.sizeBytes === "number" &&
+      file.sizeBytes > X_GIF_MAX_BYTES
+    ) {
+      return "X takes GIFs up to 5 MB from Vibe Socials. Make it smaller or post it as a video.";
+    }
     if (mediaKindOf(file.mimeType) !== "video") continue;
     if (platform === "pinterest" && context.pinterestTestMode) return "photos only while Pinterest is in test mode";
     const size = file.sizeBytes;
@@ -384,6 +434,38 @@ export function platformSizeReason(
       return INSTAGRAM_STORY_VIDEO_TOO_LARGE_REASON;
     }
     if (platform === "linkedin" && size > LINKEDIN_VIDEO_MAX_BYTES) return "over LinkedIn's 500 MB video limit";
+  }
+  for (const file of received) {
+    if (mediaKindOf(file.mimeType) !== "video") continue;
+    const reason = videoLengthReason(platform, file.durationSec, context);
+    if (reason !== null) return reason;
+  }
+  return null;
+}
+
+/**
+ * Why `platform` refuses a video of this measured length, or null (R88-P). An
+ * unknown length is sent as before. A Story's own length rule lives with the
+ * placement (storyPlacement.ts), so a Story-only Instagram is not held to the Reel's.
+ */
+function videoLengthReason(
+  platform: Platform,
+  durationSec: number | null | undefined,
+  context: SizeRuleContext,
+): string | null {
+  if (typeof durationSec !== "number" || !Number.isFinite(durationSec) || durationSec <= 0) return null;
+  if (platform === "google_business_profile" && durationSec > GBP_VIDEO_MAX_SEC) {
+    return "Google Business Profile takes videos up to 30 seconds.";
+  }
+  if (
+    platform === "instagram" &&
+    !context.instagramStoryOnly &&
+    (durationSec < INSTAGRAM_REEL_MIN_SEC || durationSec > INSTAGRAM_REEL_MAX_SEC)
+  ) {
+    return "Instagram Reels take videos from 3 seconds to 15 minutes.";
+  }
+  if (platform === "linkedin" && (durationSec < LINKEDIN_VIDEO_MIN_SEC || durationSec > LINKEDIN_VIDEO_MAX_SEC)) {
+    return "LinkedIn takes videos from 3 seconds to 30 minutes.";
   }
   return null;
 }

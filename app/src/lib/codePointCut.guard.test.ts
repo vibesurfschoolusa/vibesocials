@@ -329,7 +329,8 @@ const LISTED: Record<string, string> = {
   "server/billing/stripeSignature.ts: entry.slice(0, at)": "a Stripe-Signature entry cut at its '='",
   "server/connectLink/cookie.ts: part.slice(0, index)": "a cookie pair cut at its '='",
   "server/jobs/inngest-functions.ts: startedAt.slice(0, 10)": "an ISO date string (toISOString in the step above)",
-  "server/platforms/instagramClient.ts: text.slice(0, start)": "removes a matched hashtag at the space before it",
+  // R88-P item 7: moved with fitInstagramTags, so the preview and the client fit alike.
+  "lib/instagramCaption.ts: text.slice(0, start)": "removes a matched hashtag at the space before it",
 };
 
 /** A program of the planted sources, each its own file, with only the ES library. */

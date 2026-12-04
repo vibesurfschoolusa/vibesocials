@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type KeyboardEvent } from "react";
+import { useState, type KeyboardEvent, type SyntheticEvent } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { Platform } from "@prisma/client";
 
@@ -9,6 +9,7 @@ import { Card } from "@/components/ui/card";
 import { MediaCountBadge, mediaCountBadge } from "@/components/media-thumb";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
 import { cn } from "@/lib/cn";
+import { instagramCropPreviewNote } from "@/lib/instagramShape";
 import { countWord } from "@/lib/plural";
 import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
 import { platformCaptionCounter } from "@/lib/platformOverrides";
@@ -207,6 +208,16 @@ function PlatformPreviewCard({
 }) {
   const preview = buildPlatformPreview({ platform, caption, override, user });
   const willTruncate = !story && preview.willTruncate;
+  // R88-P item 3: the shown photo's size once it loads, so Instagram's card can
+  // say the feed copy will be cropped (lib/instagramShape.ts). A Story keeps its shape.
+  const [photoSize, setPhotoSize] = useState<{ width: number; height: number } | null>(null);
+  const readPhotoSize =
+    platform === "instagram" && !story
+      ? (event: SyntheticEvent<HTMLImageElement>) =>
+          setPhotoSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })
+      : undefined;
+  const cropNote =
+    platform === "instagram" && !story && photoSize ? instagramCropPreviewNote(photoSize.width, photoSize.height) : null;
   const headingId = `platform-preview-heading-${platform}`;
   const isImage = mediaMimeType?.startsWith("image/") ?? false;
   const isVideo = mediaMimeType?.startsWith("video/") ?? false;
@@ -237,6 +248,7 @@ function PlatformPreviewCard({
           <img
             src={mediaUrl}
             alt=""
+            onLoad={readPhotoSize}
             className="h-32 w-full rounded-[var(--radius)] border border-border object-cover"
           />
           <MediaCountBadge count={mediaCount} />
@@ -247,9 +259,11 @@ function PlatformPreviewCard({
         <img
           src={mediaUrl}
           alt=""
+          onLoad={readPhotoSize}
           className="h-32 w-full rounded-[var(--radius)] border border-border object-cover"
         />
       )}
+      {cropNote && isImage ? <p className="text-xs text-muted-foreground">{cropNote}</p> : null}
       {mediaUrl && isVideo && (
         <video
           src={mediaUrl}
@@ -277,6 +291,8 @@ function PlatformPreviewCard({
           </p>
           {/* YouTube's and Pinterest's counts run ahead of the letters: the counter's own hint, on its own line. */}
           {preview.countHint ? <p className="text-xs text-muted-foreground">{preview.countHint}</p> : null}
+          {/* R88-P item 7: what fitting Instagram's hashtag and mention limits left out of the text above. */}
+          {preview.tagNote ? <p className="text-xs text-muted-foreground">{preview.tagNote}</p> : null}
         </>
       )}
     </Card>

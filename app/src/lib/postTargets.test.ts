@@ -257,7 +257,8 @@ describe("deriveComposerPlatforms", () => {
         checked: false,
         disabledReason: "JPG or PNG only",
       });
-      expect(picked.selected).toEqual(["instagram", "x"]);
+      // R88-P: Instagram refuses the GIF too (it would post only the first frame).
+      expect(picked.selected).toEqual(image === "image/gif" ? ["x"] : ["instagram", "x"]);
     }
   });
 

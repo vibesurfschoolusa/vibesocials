@@ -18,6 +18,7 @@ import {
   platformSizeReason,
   GBP_VIDEO_MAX_BYTES,
   INSTAGRAM_VIDEO_MAX_BYTES,
+  INSTAGRAM_GIF_REASON,
   INSTAGRAM_STORY_VIDEO_MAX_BYTES,
   LINKEDIN_VIDEO_MAX_BYTES,
 } from "./platformLimits";
@@ -226,7 +227,8 @@ describe("media answers over every platform and every uploadable type (R17)", ()
       "video/mp4": OK, "video/quicktime": OK, "video/webm": OK,
     },
     instagram: {
-      "image/jpeg": OK, "image/png": OK, "image/gif": OK, "image/webp": OK,
+      // R88-P: a GIF would go out as its first frame only.
+      "image/jpeg": OK, "image/png": OK, "image/gif": INSTAGRAM_GIF_REASON, "image/webp": OK,
       "video/mp4": OK, "video/quicktime": OK, "video/webm": "MP4 or MOV only",
     },
     x: {

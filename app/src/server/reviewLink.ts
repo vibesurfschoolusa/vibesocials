@@ -4,7 +4,7 @@ import { buildCaptionWithFooter, type CaptionFooterUser } from "@/lib/captionFoo
 import { prisma } from "@/lib/db";
 import { hashInviteToken } from "@/lib/inviteToken";
 import { logger } from "@/lib/logger";
-import { buildPlatformPreview } from "@/lib/platformPreview";
+import { buildPlatformPreview, reviewShortenedLine, shortenedPlatforms } from "@/lib/platformPreview";
 import { platformAcceptsTextOnly } from "@/lib/platformLimits";
 import { PLATFORM_ORDER, platformCaptionEntries, platformLabel } from "@/lib/platforms";
 import {
@@ -263,7 +263,13 @@ export async function listReviewPosts(
     // A Story publishes no caption, so none may be shown as going out.
     // Only a platform the post goes to: a Story choice for any other adds nothing.
     const stories: Platform[] = storyPlatformsOf(row.publishMetadata).filter((p) => targets.includes(p));
-    const listing = storyListing(targets, resolvePlatformCaptions(row, row.mediaItem), stories);
+    const overrides = resolvePlatformCaptions(row, row.mediaItem);
+    const listing = storyListing(targets, overrides, stories);
+    // R88-P item 6: under the caption, the platforms that get a shortened
+    // version, by the rule Create's preview uses ("Will be shortened").
+    const shortened = reviewShortenedLine(
+      shortenedPlatforms({ platforms: targets, caption, overrides, user: footer, storyOnly: stories }),
+    );
     const story = storyOf.get(row.id);
     // A pair reads as approved only when the client's approval is on both halves.
     const approved = row.clientApprovedAt !== null && (!story || story.clientApprovedAt !== null);
@@ -271,7 +277,9 @@ export async function listReviewPosts(
       id: row.id,
       scheduledFor: row.scheduledFor?.toISOString() ?? null,
       platforms: listing.platformLabels,
-      caption: listing.storyOnly ? REVIEW_STORY_ONLY_LINE : buildCaptionWithFooter(caption, footer),
+      caption: listing.storyOnly
+        ? REVIEW_STORY_ONLY_LINE
+        : [buildCaptionWithFooter(caption, footer), shortened].filter(Boolean).join("\n\n"),
       // Each platform's own text as that platform posts it: footer added, X
       // without @-mentions, cut to the platform's length (lib/platformPreview.ts).
       platformCaptions: platformCaptionEntries(listing.platformCaptions).map(({ platform, label, text }) => ({

@@ -1882,6 +1882,8 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
   }
 
   const photoUrl = (i: number) => `https://blob.example.com/p${i}`;
+  /** R88-P item 3: the after-post read of each stored photo's shape, as shortName names it. */
+  const photoReads = (count: number) => Array.from({ length: count }, (_, i) => `p${i}?`);
 
   /** A post of `count` photos; the list carries file fields only, as the publish function builds it. */
   function ctx(
@@ -2049,6 +2051,9 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
         "carousel-1?status_code",
         "media_publish?",
         "media-9?permalink",
+        // R88-P item 3: after the post, each photo is read for its shape (the
+        // crop note); this stub answers none, so no note and nothing else changes.
+        ...photoReads(count),
       ]);
       expectChildren(graph.childRequests(), count);
       expectParent(graph.parentRequests()[0], count);
@@ -2079,7 +2084,12 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
       const second = await instagramClient.publishVideo(ctx(count, { store }));
 
       expect(second).toEqual(published);
-      expect(graph.requests.map(shortName)).toEqual(["carousel-1?status_code", "media_publish?", "media-9?permalink"]);
+      expect(graph.requests.map(shortName)).toEqual([
+        "carousel-1?status_code",
+        "media_publish?",
+        "media-9?permalink",
+        ...photoReads(count),
+      ]);
       expectOnePublish(graph.publishRequests());
     },
   );
@@ -2157,6 +2167,7 @@ describe("instagramClient.publishVideo — several photos (carousel)", () => {
       "carousel-1?status_code",
       "media_publish?",
       "media-9?permalink",
+      ...photoReads(2),
     ]);
     // Children numbered on from the first attempt: new containers, not the old ones.
     expect(graph.parentRequests()[0].searchParams.get("children")).toBe("child-3,child-4");
@@ -3197,9 +3208,9 @@ describe("instagramClient.publishVideo — video failure wording (R17)", () => {
   });
 
   const REEL_FAILED =
-    "Instagram could not process this video, so nothing was posted. Try an MP4 or MOV between 3 seconds and 15 minutes long and under 300 MB.";
+    "Instagram could not process this video, so nothing was posted. Instagram takes an MP4 or MOV between 3 seconds and 15 minutes long and under 300 MB, at most 1920 pixels wide and 23 to 60 frames a second. Export it at 1080p and 30 fps and try again.";
   const STORY_FAILED =
-    "Instagram could not process this video for your Story, so nothing was posted. Try an MP4 or MOV between 3 and 60 seconds long and under 100 MB.";
+    "Instagram could not process this video for your Story, so nothing was posted. Instagram takes an MP4 or MOV between 3 and 60 seconds long and under 100 MB, at most 1920 pixels wide and 23 to 60 frames a second. Export it at 1080p and 30 fps and try again.";
   const REEL_TIMEOUT = "Instagram was still processing the video, so nothing was posted. Try again in a few minutes.";
   const STORY_TIMEOUT =
     "Instagram was still processing the Story video, so nothing was posted. Try again in a few minutes.";

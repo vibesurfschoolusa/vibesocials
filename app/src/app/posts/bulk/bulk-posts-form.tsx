@@ -4,6 +4,8 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalSt
 import Link from "next/link";
 import { upload } from "@vercel/blob/client";
 import type { Platform } from "@prisma/client";
+
+import type { CaptionFooterUser } from "@/lib/captionFooter";
 import { UploadCloud } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
@@ -101,7 +103,8 @@ import {
   type RowAiRequest,
   initialBulkGoogleMetadata,
   readAiCaptionsChoice,
-  readVideoDuration,
+  bulkRowNotes,
+  readVideoFacts,
   requestImprovedCaption,
   rowPlatformsWithLimits,
   rowStoryRefusal,
@@ -149,6 +152,8 @@ export interface BulkRow {
   altTextError: string | null;
   /** A video's length in seconds; undefined until read, null when it could not be. */
   durationSec: number | null | undefined;
+  /** R88-P: a video's width in pixels once read; null or absent while unknown. */
+  videoWidth?: number | null;
   /** A video's cover, as Create's picker sets it. */
   cover: CoverChoice;
   /** datetime-local value. */
@@ -236,10 +241,10 @@ export interface BulkBatchCheck {
  * publish step enforces (size by the uploaded file's bytes, Pinterest's test
  * mode). The row's lines, its checks and its request all read this.
  */
-function rowTargets(row: Pick<BulkRow, "mimeType" | "blob">, batch: BulkBatchCheck) {
+function rowTargets(row: Pick<BulkRow, "mimeType" | "blob" | "durationSec">, batch: BulkBatchCheck) {
   return rowPlatformsWithLimits(
     batch.selectedPlatforms,
-    { mimeType: row.mimeType, sizeBytes: row.blob?.sizeBytes ?? null },
+    { mimeType: row.mimeType, sizeBytes: row.blob?.sizeBytes ?? null, durationSec: row.durationSec ?? null },
     { stories: batch.stories, pinterestTestMode: batch.pinterestTestMode ?? false },
   );
 }
@@ -374,8 +379,11 @@ export function BulkPostsForm({
   googleButtonDefault = null,
   youtubePrivacyDefault = null,
   isMember = false,
+  footerSettings,
 }: {
   workspaceId: string;
+  /** R88-P: the workspace footer added at publish time, so a row's shortened line counts it (as Create's preview). */
+  footerSettings?: CaptionFooterUser;
   /** R11-client-journey L2: the viewer is a member (page.tsx); for the no-platform line. */
   isMember?: boolean;
   /** The workspace's default Google button, which the batch's Google options start from (as on Create). */
@@ -691,8 +699,8 @@ export function BulkPostsForm({
   async function readRowMedia(id: string, row: BulkRow, blob: UploadedBlob): Promise<string[]> {
     // Read once, for the Story length rule and the cover slider.
     if (blob.mimeType.startsWith("video/") && row.durationSec === undefined) {
-      const durationSec = await readVideoDuration(filesRef.current.get(id) ?? blob.url);
-      updateRow(id, { durationSec });
+      const facts = await readVideoFacts(filesRef.current.get(id) ?? blob.url);
+      updateRow(id, { durationSec: facts.durationSec, videoWidth: facts.width });
     }
     // For a video, a few still frames let the AI see it, as on Create.
     const frames = blob.mimeType.startsWith("video/")
@@ -1542,6 +1550,14 @@ export function BulkPostsForm({
               aiCaptions={aiCaptions}
               skipped={rowTargets(row, batchCheck).skipped}
               limitSkipped={rowTargets(row, batchCheck).limitSkipped}
+              notes={bulkRowNotes({
+                caption: row.caption,
+                mimeType: row.mimeType,
+                videoWidth: row.videoWidth,
+                platforms: rowTargets(row, batchCheck).platforms,
+                stories,
+                footer: footerSettings,
+              })}
               locked={sendingMode !== null}
               minWhen={minRowTime(now ?? new Date())}
               storyRefusal={rowStoryRefusal({

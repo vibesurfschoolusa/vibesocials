@@ -206,22 +206,44 @@ const sentenceSegmenter = new Intl.Segmenter(undefined, { granularity: "sentence
  * one line; whole if it fits; else the whole sentences that fit; else one
  * sentence cut at its last whole word, with "…". A single word longer than the
  * limit is cut where it must be, with "…".
+ *
+ * R88-P: `unit` "utf16" counts UTF-16 code units instead (YouTube's title, whose
+ * docs don't say how they count): an emoji counts 2 or more, so the title fits
+ * every way of counting, and whole graphemes are still kept.
  */
-export function fitTitle(text: string, max: number): string {
+export function fitTitle(text: string, max: number, unit: "grapheme" | "utf16" = "grapheme"): string {
+  const length = unit === "utf16" ? (part: string) => part.length : (part: string) => toGraphemes(part).length;
   const oneLine = text.replace(/\s+/g, " ").trim();
-  if (toGraphemes(oneLine).length <= max) return oneLine;
+  if (length(oneLine) <= max) return oneLine;
 
   let fitted = "";
   for (const { segment } of sentenceSegmenter.segment(oneLine)) {
     const next = fitted + segment;
-    if (toGraphemes(next.trim()).length > max) break;
+    if (length(next.trim()) > max) break;
     fitted = next;
   }
   if (fitted.trim()) return fitted.trim();
 
-  const cut = truncateGraphemes(oneLine, max, { ellipsis: "…" }).slice(0, -1);
+  // Room is kept for the "…", one grapheme and one unit.
+  const cut =
+    unit === "utf16"
+      ? leadingGraphemesWithin(oneLine, max - 1, (part) => part.length)
+      : truncateGraphemes(oneLine, max, { ellipsis: "…" }).slice(0, -1);
   const lastSpace = cut.lastIndexOf(" ");
   return (lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trimEnd() + "…";
+}
+
+/** The leading whole graphemes of `text` whose `size` adds up to at most `max`. */
+function leadingGraphemesWithin(text: string, max: number, size: (grapheme: string) => number): string {
+  let used = 0;
+  let end = 0;
+  for (const { segment } of graphemeSegmenter.segment(text)) {
+    const cost = size(segment);
+    if (used + cost > max) break;
+    used += cost;
+    end += segment.length;
+  }
+  return text.slice(0, end);
 }
 
 /** What a cut needs to know about a link it keeps whole. */

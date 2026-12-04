@@ -21,7 +21,9 @@ import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
 import { tooManyTriesSentence, waitSecondsOf } from "@/lib/tooManyTriesText";
 import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
 import { platformsForRow } from "@/lib/bulkPosts";
-import { platformSizeReason } from "@/lib/platformLimits";
+import type { CaptionFooterUser } from "@/lib/captionFooter";
+import { instagramVideoWidthNote, platformSizeReason } from "@/lib/platformLimits";
+import { shortenedLine, shortenedPlatforms } from "@/lib/platformPreview";
 import { platformLabel } from "@/lib/platforms";
 
 /**
@@ -469,24 +471,35 @@ export function buildBulkRowBody(input: BulkRowBodyInput): BulkRowBody {
   };
 }
 
-/** A video's length in seconds, read from its metadata in the browser; null when it can't be read in time. */
-export function readVideoDuration(source: File | string, timeoutMs = 10_000): Promise<number | null> {
+/** What the browser reads from a video's metadata: its length and width (R88-P), each null when unknown. */
+export interface VideoFacts {
+  durationSec: number | null;
+  width: number | null;
+}
+
+/** A video's length and width, read from its metadata in the browser; both null when it can't be read in time. */
+export function readVideoFacts(source: File | string, timeoutMs = 10_000): Promise<VideoFacts> {
   return new Promise((resolve) => {
     const video = document.createElement("video");
     const objectUrl = typeof source === "string" ? null : URL.createObjectURL(source);
     // Called only after `timer` below is set: the video starts loading after it.
-    const finish = (value: number | null) => {
+    const finish = (value: VideoFacts) => {
       clearTimeout(timer);
       video.removeAttribute("src");
       video.load();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       resolve(value);
     };
+    const unknown: VideoFacts = { durationSec: null, width: null };
     video.preload = "metadata";
     video.muted = true;
-    video.onloadedmetadata = () => finish(Number.isFinite(video.duration) ? video.duration : null);
-    video.onerror = () => finish(null);
-    const timer = setTimeout(() => finish(null), timeoutMs);
+    video.onloadedmetadata = () =>
+      finish({
+        durationSec: Number.isFinite(video.duration) ? video.duration : null,
+        width: video.videoWidth > 0 ? video.videoWidth : null,
+      });
+    video.onerror = () => finish(unknown);
+    const timer = setTimeout(() => finish(unknown), timeoutMs);
     video.src = objectUrl ?? (source as string);
   });
 }
@@ -528,17 +541,22 @@ export interface RowLimitSkip {
 /**
  * R73-C A: the platforms a row goes to, judged by its kind of file
  * (platformsForRow) and then by the limits the publish step enforces (a
- * video's size, Pinterest's test mode: platformSizeReason), the same rule
- * Create uses. A size not known yet skips nothing; the publish check still holds.
+ * video's size and, R88-P, its length; a GIF's size on X; Pinterest's test
+ * mode: platformSizeReason), the same rule Create uses. A size or length not
+ * known yet skips nothing; the publish check still holds.
  */
 export function rowPlatformsWithLimits(
   selected: readonly Platform[],
-  row: { mimeType: string; sizeBytes: number | null },
+  row: { mimeType: string; sizeBytes: number | null; durationSec?: number | null },
   context: { stories: BulkStories; pinterestTestMode: boolean },
 ): { platforms: Platform[]; skipped: Platform[]; limitSkipped: RowLimitSkip[] } {
   const { platforms: byKind, skipped } = platformsForRow(selected, row.mimeType);
-  const files = [{ mimeType: row.mimeType, sizeBytes: row.sizeBytes }];
-  const sizeContext = { instagramStory: context.stories.instagram !== false, pinterestTestMode: context.pinterestTestMode };
+  const files = [{ mimeType: row.mimeType, sizeBytes: row.sizeBytes, durationSec: row.durationSec ?? null }];
+  const sizeContext = {
+    instagramStory: context.stories.instagram !== false,
+    instagramStoryOnly: context.stories.instagram === true,
+    pinterestTestMode: context.pinterestTestMode,
+  };
   const platforms: Platform[] = [];
   const limitSkipped: RowLimitSkip[] = [];
   for (const platform of byKind) {
@@ -553,4 +571,43 @@ export function rowPlatformsWithLimits(
 export function limitSkippedLine(limitSkipped: readonly RowLimitSkip[]): string | null {
   if (limitSkipped.length === 0) return null;
   return `Skips ${limitSkipped.map(({ platform, reason }) => `${platformLabel(platform)} (${reason})`).join(", ")} for this file.`;
+}
+
+/** The platforms of a row that publish a Story only, so no caption (BulkStories: true is Story, "both" is Feed and Story). */
+function storyOnlyPlatforms(platforms: readonly Platform[], stories: BulkStories): Platform[] {
+  return platforms.filter(
+    (platform) =>
+      (platform === "instagram" && stories.instagram === true) || (platform === "facebook_page" && stories.facebook === true),
+  );
+}
+
+/**
+ * R88-P: the notes under an Add many row, each null when it has nothing to
+ * say: the platforms that shorten its caption (Create's preview rule,
+ * shortenedPlatforms, with the workspace footer), and Instagram's width note
+ * for a video wider than it asks for.
+ */
+export function bulkRowNotes(input: {
+  caption: string;
+  mimeType: string;
+  /** The video's width in pixels once read; null or absent while unknown. */
+  videoWidth?: number | null;
+  /** The platforms this row goes to (rowPlatformsWithLimits). */
+  platforms: readonly Platform[];
+  stories: BulkStories;
+  footer?: CaptionFooterUser;
+}): { shortened: string | null; width: string | null } {
+  const shortened = shortenedLine(
+    shortenedPlatforms({
+      platforms: input.platforms,
+      caption: input.caption,
+      user: input.footer,
+      storyOnly: storyOnlyPlatforms(input.platforms, input.stories),
+    }),
+  );
+  const width =
+    input.mimeType.startsWith("video/") && input.platforms.includes("instagram")
+      ? instagramVideoWidthNote(input.videoWidth)
+      : null;
+  return { shortened, width };
 }

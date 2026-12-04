@@ -61,6 +61,7 @@ import { cardName, wasScheduledDraft } from "@/lib/queueLabelName";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import type { CaptionFooterUser } from "@/lib/captionFooter";
 import { platformOverridesEqual, queueEditToSend, type PlatformOverrides } from "@/lib/platformOverrides";
+import { shortenedLine, shortenedPlatforms } from "@/lib/platformPreview";
 import {
   PLATFORM_CAPTIONS_HEADING,
   PLATFORM_ORDER,
@@ -642,6 +643,16 @@ function QueueEditDialog({
     )
   );
   const editorPlatforms = queueEditorPlatforms(allPlatforms, storyPlatforms);
+  // R88-P item 6: the platforms that will shorten the caption as it stands, by
+  // the rule behind Create's "Will be shortened" (a Story has no caption to cut).
+  const shortened = shortenedLine(
+    shortenedPlatforms({
+      platforms: editorPlatforms.shown,
+      caption,
+      overrides: platformOverrides,
+      user: footerSettings,
+    }),
+  );
   // R30 publishing L1: why this post can't be edited any more (the route's 409), or null.
   const [movedOn, setMovedOn] = useState<string | null>(null);
   // R64 pages-a L2: a PATCH 400's sentence (the X refusal has three steps) stays in the
@@ -933,6 +944,11 @@ function QueueEditDialog({
             disabled={saving}
           />
           <CaptionCounter id="queue-edit-caption-count" text={caption} />
+          {shortened ? (
+            <p id="queue-edit-shortened" className="text-xs text-muted-foreground">
+              {shortened}
+            </p>
+          ) : null}
         </div>
         <PlatformCaptionEditor
           idPrefix="queue-edit-platform-caption"

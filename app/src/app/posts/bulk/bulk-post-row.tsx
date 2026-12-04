@@ -47,6 +47,8 @@ interface BulkPostRowProps {
   skipped: Platform[];
   /** R73-C: chosen platforms this file goes past for a limit the publish step enforces (rowPlatformsWithLimits). */
   limitSkipped?: readonly RowLimitSkip[];
+  /** R88-P: the platforms that shorten the caption, and Instagram's width note (bulkRowNotes); each null when silent. */
+  notes?: { shortened: string | null; width: string | null };
   /** True while the rows are being sent. */
   locked: boolean;
   /** Earliest schedulable time, as a datetime-local `min`. */
@@ -173,6 +175,7 @@ export function BulkPostRow({
   count,
   skipped,
   limitSkipped = [],
+  notes,
   locked,
   minWhen,
   storyRefusal,
@@ -292,6 +295,7 @@ export function BulkPostRow({
             }}
           />
           <CaptionCounter id={`bulk-row-${row.id}-caption-count`} text={row.caption} />
+          {notes?.shortened && !created ? <p className="text-sm text-muted-foreground">{notes.shortened}</p> : null}
           {/* R43 pages-a L4: one status line from the first render carries the
               work and both failures, so each failure is announced once. A new
               request empties it (the form clears both errors when one starts). */}
@@ -435,6 +439,8 @@ export function BulkPostRow({
         {limitSkipped.length > 0 && !created ? (
           <p className="text-sm text-muted-foreground">{limitSkippedLine(limitSkipped)}</p>
         ) : null}
+
+        {notes?.width && !created ? <p className="text-sm text-muted-foreground">{notes.width}</p> : null}
 
         {storyRefusal && !created ? (
           <p className="text-sm text-destructive" role="alert">
