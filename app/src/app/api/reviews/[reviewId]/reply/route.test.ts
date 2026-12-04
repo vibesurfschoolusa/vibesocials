@@ -186,6 +186,25 @@ describe("POST /api/reviews/[reviewId]/reply", () => {
     await expect(response.json()).resolves.toEqual({ error: "This review is no longer on Google. Reload the page.", code: "GBP_REVIEW_GONE" });
   });
 
+  // R80: the page now sends what the card showed, so the review is read before
+  // the reply; a review deleted since answers that READ with a 404.
+  it("a 404 on the read before the reply says the review is gone, and nothing is sent", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    fetchReviewMock.mockRejectedValue(
+      Object.assign(new Error("Failed (status 404)"), { status: 404, code: "GBP_REVIEW_FETCH_FAILED" }),
+    );
+
+    const response = await post({
+      comment: "Thanks",
+      reviewName: "accounts/1/locations/2/reviews/r1",
+      shownReply: null,
+      shownUpdateTime: "2026-12-01T10:00:00Z",
+    });
+
+    await expect(response.json()).resolves.toEqual({ error: "This review is no longer on Google. Reload the page.", code: "GBP_REVIEW_GONE" });
+    expect(replyToReviewMock).not.toHaveBeenCalled();
+  });
+
   // R25 lead review: an access refusal and a stale store code can't work on a
   // retry either; their status and text stay, with the kind's code.
   it("an access refusal and a stale store code carry their codes, with status and text as before", async () => {

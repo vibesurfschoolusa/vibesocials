@@ -47,6 +47,14 @@ describe("googleFailureKind", () => {
   });
 
   // R25 pages L5: the review was deleted on Google.
+  // R80: since #330 a reply first READS the review (to see whether it changed);
+  // a review the reviewer deleted answers that read with a 404, and "try again
+  // in a minute" would never help.
+  it("reviewGone: a 404 on the read before a reply", () => {
+    expect(googleFailureKind(failure({ status: 404, code: "GBP_REVIEW_FETCH_FAILED" }))).toBe("reviewGone");
+    expect(googleFailureKind(failure({ status: 503, code: "GBP_REVIEW_FETCH_FAILED" }))).toBe("tryLater");
+  });
+
   it("reviewGone: a 404 on a reply", () => {
     expect(googleFailureKind(failure({ status: 404, code: "GBP_REVIEWS_REPLY_FAILED" }))).toBe("reviewGone");
   });

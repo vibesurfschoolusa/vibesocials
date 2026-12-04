@@ -57,6 +57,8 @@ const LOCATION_CALL_CODES: ReadonlySet<string> = new Set(["GBP_REVIEWS_FETCH_FAI
 
 const STORE_CODE_CODES: ReadonlySet<string> = new Set(["GBP_STORE_CODE_NOT_FOUND", "GBP_STORE_CODE_NOT_UNIQUE"]);
 const REPLY_CODE = "GBP_REVIEWS_REPLY_FAILED";
+/** The single-review read a reply makes first (server/googleReviews.ts fetchReview, R79). */
+const REVIEW_READ_CODE = "GBP_REVIEW_FETCH_FAILED";
 
 const RECONNECT_CODES: ReadonlySet<string> = new Set(["RECONNECT_REQUIRED", "CONNECTION_GONE", "GOOGLE_NO_REFRESH_TOKEN"]);
 /**
@@ -267,7 +269,7 @@ export function googleFailureKind(error: unknown): GoogleFailureKind {
 
   if (isRejectedToken(error)) return "reconnect";
   if (status === 404) {
-    if (code === REPLY_CODE) return "reviewGone";
+    if (code === REPLY_CODE || code === REVIEW_READ_CODE) return "reviewGone";
     return code && LOCATION_CALL_CODES.has(code) ? "notFound" : "other";
   }
   if (status === 403) {
