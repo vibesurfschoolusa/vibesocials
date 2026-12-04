@@ -104,7 +104,7 @@ import {
 } from "./connectionHealthSweep";
 import { PUBLISH_STEP_BUDGET_MS } from "@/server/platforms/publishBudget";
 import { EmailRetryableError } from "@/server/notifications/email";
-import { METRICS_MAX_PAGES_PER_RUN, METRICS_UNITS_PER_RUN } from "@/server/jobs/metricsScanner";
+import { METRICS_MAX_PAGES_PER_RUN, METRICS_PAGE_SIZE, METRICS_UNITS_PER_RUN } from "@/server/jobs/metricsScanner";
 import type { MetricsPageResult as SyncPage } from "@/server/jobs/youtubeMetricsSync";
 
 type SentEvent = { id: string; name: string; data: Record<string, unknown> };
@@ -1359,6 +1359,56 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
       unitsUsed: 10,
       stopped: false,
     });
+  });
+
+  // R77-Y: a page shorter than METRICS_PAGE_SIZE drained the queue, so the run
+  // ends there instead of paying one more step to read an empty page.
+  const pageOf = (n: number) =>
+    page({ attempted: n, updated: n, notFound: 0, errors: 0, unitsUsed: Math.ceil(n / 50) });
+
+  it("0 posts: one step, nothing spent", async () => {
+    syncPageMock.mockResolvedValue(pageOf(0));
+    const step = fakeStep();
+
+    const summary = await run(step);
+
+    expect(step.order).toEqual(["run:sync-page-0"]);
+    expect(summary.unitsUsed).toBe(0);
+  });
+
+  it("1 post: one step, no trailing empty page", async () => {
+    syncPageMock.mockResolvedValueOnce(pageOf(1)).mockResolvedValue(pageOf(0));
+    const step = fakeStep();
+
+    const summary = await run(step);
+
+    expect(step.order).toEqual(["run:sync-page-0"]);
+    expect(summary).toMatchObject({ pages: 1, attempted: 1, unitsUsed: 1 });
+  });
+
+  it("exactly one full page: one more read, which finds the queue empty and spends nothing", async () => {
+    syncPageMock.mockResolvedValueOnce(pageOf(METRICS_PAGE_SIZE)).mockResolvedValue(pageOf(0));
+    const step = fakeStep();
+
+    const summary = await run(step);
+
+    expect(step.order).toEqual(["run:sync-page-0", "run:sync-page-1"]);
+    expect(summary).toMatchObject({ pages: 2, attempted: METRICS_PAGE_SIZE, unitsUsed: 4 });
+  });
+
+  it("450 posts: 3 pages (200, 200, 50) and the units of those pages only", async () => {
+    syncPageMock
+      .mockResolvedValueOnce(pageOf(200))
+      .mockResolvedValueOnce(pageOf(200))
+      .mockResolvedValueOnce(pageOf(50))
+      .mockResolvedValue(pageOf(0));
+    const step = fakeStep();
+
+    const summary = await run(step);
+
+    expect(step.order).toEqual(["run:sync-page-0", "run:sync-page-1", "run:sync-page-2"]);
+    // ceil(450 / 50) videos.list calls: the same units as before, one step fewer.
+    expect(summary).toMatchObject({ pages: 3, attempted: 450, unitsUsed: 9 });
   });
 
   it("stops right after a page that hit the YouTube quota", async () => {

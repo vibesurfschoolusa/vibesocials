@@ -33,6 +33,7 @@ import {
 } from "@/server/jobs/scheduledScanner";
 import {
   METRICS_MAX_PAGES_PER_RUN,
+  METRICS_PAGE_SIZE,
   METRICS_UNITS_PER_RUN,
 } from "@/server/jobs/metricsScanner";
 import {
@@ -2145,7 +2146,7 @@ export const sendNotification = inngest.createFunction(
  *    is the loop index, so it is deterministic on replay.
  *  - the run has a budget of 300 units (7,200 a day of the shared 10,000-unit
  *    general bucket) and at most 10 pages. It ends early on a page that attempted
- *    nothing (the queue is drained), or on a quota refusal (`stop`), or when the
+ *    fewer than a full page (the queue is drained), or on a quota refusal (`stop`), or when the
  *    units are spent. The units left come from the previous pages' step outputs,
  *    so a replay computes the same value.
  * `singleton: { mode: "skip" }` skips a tick that arrives while the previous run
@@ -2193,8 +2194,10 @@ export const youtubePostMetricsSync = inngest.createFunction(
         stopped = true;
         break;
       }
-      // Nothing attempted: the queue is drained (or the budget was already gone).
-      if (page.attempted === 0 || unitsLeft <= 0) break;
+      // A page shorter than METRICS_PAGE_SIZE drained the queue (R77-Y): reading
+      // on would cost one more step to find nothing. A page the time budget cut
+      // short also ends the run; what it did not reach is the stalest next hour.
+      if (page.attempted < METRICS_PAGE_SIZE || unitsLeft <= 0) break;
     }
 
     const summary = { pages, attempted, updated, notFound, errors, unitsUsed, stopped };

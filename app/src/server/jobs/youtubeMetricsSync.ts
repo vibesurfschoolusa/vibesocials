@@ -41,7 +41,7 @@ export const METRICS_PAGE_BUDGET_MS = 150_000;
  * an email or a video id (it is a step output, which Inngest persists).
  */
 export interface MetricsPageResult {
-  /** Results checked and stamped this page (`metricsCheckedAt`). 0 ends the run. */
+  /** Results checked and stamped this page (`metricsCheckedAt`). Fewer than a full page ends the run. */
   attempted: number;
   /** Results whose video was found with at least one count and upserted. */
   updated: number;
