@@ -67,7 +67,10 @@ beforeEach(() => {
     };
   });
   db.memberFindMany.mockImplementation(async ({ where }: { where: { workspaceId: string } }) => [
-    { userId: `owner-${where.workspaceId}`, user: { email: `owner@${where.workspaceId}.example.com` } },
+    {
+      userId: `owner-${where.workspaceId}`,
+      user: { email: `owner@${where.workspaceId}.example.com`, emailVerifiedAt: new Date("2026-11-01T00:00:00Z") },
+    },
   ]);
   db.sendEmail.mockResolvedValue(undefined);
   db.connectionUpdate.mockResolvedValue({});
@@ -104,6 +107,20 @@ describe("the new-review email by plan", () => {
     expect(db.connectionFindUnique.mock.calls[0][0]).toMatchObject({
       include: { workspace: { select: { name: true, billingExempt: true, plan: true } } },
     });
+  });
+
+  it("R93-F: with billing on, an ended trial with an operator among the owners is emailed; an ordinary one is not", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    vi.stubEnv("ADMIN_EMAILS", "owner@ws-ops.example.com");
+    WORKSPACES["ws-ops"] = { trialEndsAt: new Date("2026-11-01T00:00:00Z") };
+    WORKSPACES["ws-ended"] = { trialEndsAt: new Date("2026-11-01T00:00:00Z") };
+    try {
+      await run(sendReviewAlerts([alert("ws-ops"), alert("ws-ended")], NOW, () => 0));
+      expect(sentTo()).toEqual(["owner@ws-ops.example.com"]);
+    } finally {
+      delete WORKSPACES["ws-ops"];
+      delete WORKSPACES["ws-ended"];
+    }
   });
 
   it("with billing off, emails every workspace and reads only the name", async () => {

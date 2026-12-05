@@ -8,6 +8,7 @@ import { logger } from "@/lib/logger";
 import { WAITING_LOCATIONS_MAX } from "@/lib/needsYou";
 import { planIncludes } from "@/lib/planFeatures";
 import { utcDayKey } from "@/lib/usageLimits";
+import { withOperatorOwnership } from "@/lib/workspaceStatus";
 import {
   flagIfTokenRejected,
   googleFailureKind,
@@ -653,7 +654,9 @@ async function readAlert(alert: ReviewAlert, now: Date): Promise<ReadyAlert | nu
       });
       return null;
     }
-    const recipients = planIncludes(connection.workspace, "reviewAlerts", process.env, now)
+    // R93-F: billed by hand (an operator among the owners) is never ended.
+    const workspace = await withOperatorOwnership(alert.workspaceId, connection.workspace, now);
+    const recipients = planIncludes(workspace, "reviewAlerts", process.env, now)
       ? await prisma.workspaceMember.findMany({
           where: { workspaceId: alert.workspaceId, role: "owner", user: { notifyNewReviews: true } },
           select: { userId: true, user: { select: { email: true } } },

@@ -19,6 +19,7 @@ import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
 import { platformPostUrl } from "@/lib/platformPostUrl";
 import { METRIC_PLATFORMS } from "@/lib/postsDto";
 import { storyPlatformsOf } from "@/lib/storyPlacement";
+import { withOperatorOwnership } from "@/lib/workspaceStatus";
 
 /**
  * Monthly report (18a): one workspace's month, built on request from what the
@@ -74,11 +75,13 @@ export async function buildMonthlyReport(
   const inMonth = { gte: start, lt: end };
   const isInMonth = (date: Date) => date >= start && date < end;
 
-  const workspace = await prisma.workspace.findUnique({
+  const row = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     // P1: the plan columns too, only with billing on.
     select: { name: true, logoUrl: true, ...billingFieldsSelect() },
   });
+  // R93-F: billed by hand (an operator among the owners) is never ended.
+  const workspace = row ? await withOperatorOwnership(workspaceId, row, now) : null;
 
   // R88-N: posts per platform, a Feed and Story pair counted once on each
   // platform, as "Posts published" beside it counts it once. Rows (platform,

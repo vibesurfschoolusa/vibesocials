@@ -56,7 +56,8 @@ export type AdminWorkspaceRow = {
 const OWNERS_SELECT = {
   where: { role: "owner" },
   orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-  select: { user: { select: { email: true } } },
+  // R93-F: confirmed or not, so an operator among the owners reads billed by hand.
+  select: { user: { select: { email: true, emailVerifiedAt: true } } },
 } satisfies Prisma.Workspace$membersArgs;
 
 type Counts = Omit<
@@ -172,13 +173,22 @@ async function countsFor(ids: string[], now: Date): Promise<Map<string, Counts>>
   return counts;
 }
 
+/**
+ * R93-F: `operatorOwned` for planState, from the owners the query already
+ * read, only with billing on, as withOperatorOwnership sets it where it is
+ * enforced. With billing off the state is what the columns give, as before.
+ */
+function billedByHandField(owners: { user: { email: string; emailVerifiedAt: Date | null } }[]): { operatorOwned?: true } {
+  return billingEnabled() && owners.some((owner) => isOperatorUser(owner.user)) ? { operatorOwned: true } : {};
+}
+
 function toRow(
   workspace: {
     id: string;
     name: string;
     createdAt: Date;
     pausedAt: Date | null;
-    members: { user: { email: string } }[];
+    members: { user: { email: string; emailVerifiedAt: Date | null } }[];
     stripeCustomerId: string | null;
     stripeSubscriptionId: string | null;
   } & BillingColumns,
@@ -197,7 +207,7 @@ function toRow(
     failed30d: counts?.failed30d ?? 0,
     storageBytes: counts?.storageBytes ?? 0,
     pausedAt: workspace.pausedAt,
-    planState: planState(workspace, now),
+    planState: planState({ ...workspace, ...billedByHandField(workspace.members) }, now),
     stripeLinked: Boolean(workspace.stripeCustomerId || workspace.stripeSubscriptionId),
   };
 }
@@ -282,7 +292,7 @@ export type AdminWorkspaceDetail = {
   workspace: AdminWorkspaceRow;
   pausedReason: string | null;
   /** 21a: the stored plan fields, the state they give, and whether billing is on (enforced). */
-  billing: BillingColumns & { state: PlanState; enabled: boolean };
+  billing: BillingColumns & { state: PlanState; enabled: boolean; operatorOwned?: true };
   /** The override columns as stored; null means the default applies. */
   overrides: Record<LimitField, number | null>;
   effectiveLimits: WorkspaceLimits;
@@ -380,14 +390,16 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
     planPaidAt: workspace.planPaidAt,
   };
   // The limits resolve with the plan only with billing on, exactly as enforced.
+  // R93-F: and billed by hand where an operator is among the owners.
+  const planFields = { ...billingColumns, ...billedByHandField(workspace.members) };
 
   return {
     workspace: row,
     pausedReason: workspace.pausedReason,
-    billing: { ...billingColumns, state: row.planState, enabled: billingEnabled() },
+    billing: { ...planFields, state: row.planState, enabled: billingEnabled() },
     overrides,
-    effectiveLimits: resolveWorkspaceLimits({ ...overrides, ...billingColumns }, process.env, now),
-    defaultLimits: resolveWorkspaceLimits(billingColumns, process.env, now),
+    effectiveLimits: resolveWorkspaceLimits({ ...overrides, ...planFields }, process.env, now),
+    defaultLimits: resolveWorkspaceLimits(planFields, process.env, now),
     usage,
     actions,
     failures: failed.map((result) => ({

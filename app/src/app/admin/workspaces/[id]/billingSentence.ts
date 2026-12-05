@@ -31,6 +31,10 @@ export function adminPaidInvoiceValue(planPaidAt: Date | string | null | undefin
 
 function stateSentence(billing: BillingFields, now: Date): string {
   const state = planState(billing, now);
+  // R93-F: billed by hand (exemptFromBilling), as Settings and checkout treat it.
+  if (billing.operatorOwned && !billing.billingExempt && state !== "active") {
+    return "Billed by hand: an operator is among its owners, so it is offered no plan and never blocked for its plan.";
+  }
   if (state === "exempt") {
     return billing.billingExempt
       ? "Exempt: never blocked for its plan, and on the default limits unless overridden below."

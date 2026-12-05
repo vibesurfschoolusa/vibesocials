@@ -1,6 +1,7 @@
 import { billingFieldsSelect } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { planIncludes } from "@/lib/planFeatures";
+import { withOperatorOwnership } from "@/lib/workspaceStatus";
 
 /**
  * The workspace logo for a client page (/u, /v, /c). The workspace id comes
@@ -10,12 +11,14 @@ import { planIncludes } from "@/lib/planFeatures";
  */
 export async function findClientPageLogo(workspaceId: string): Promise<string | null> {
   try {
-    const workspace = await prisma.workspace.findUnique({
+    const row = await prisma.workspace.findUnique({
       where: { id: workspaceId },
       select: { logoUrl: true, ...billingFieldsSelect() },
     });
-    if (!workspace?.logoUrl) return null;
-    return planIncludes(workspace, "monthlyReportEmail") ? workspace.logoUrl : null;
+    if (!row?.logoUrl) return null;
+    // R93-F: billed by hand (an operator among the owners) is never ended.
+    const workspace = await withOperatorOwnership(workspaceId, row);
+    return planIncludes(workspace, "monthlyReportEmail") ? row.logoUrl : null;
   } catch {
     return null;
   }

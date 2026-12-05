@@ -64,7 +64,7 @@ vi.mock("@/lib/db", () => {
     OR?: Array<{ connections?: { some: object }; postJobs?: { some: object } }>;
     NOT?: {
       members: {
-        some: { role: "owner"; user: { email: { in: string[]; mode: "insensitive" }; emailVerifiedAt: { not: null } } };
+        some: { role: "owner"; user: { email: { in: string[] }; emailVerifiedAt: { not: null } } };
       };
     };
   };
@@ -72,11 +72,11 @@ vi.mock("@/lib/db", () => {
   const noOperator = (w: Ws, not: Where["NOT"]) => {
     if (not === undefined) return true;
     const some = not.members.some;
-    if (some.role !== "owner" || some.user.email.mode !== "insensitive" || some.user.emailVerifiedAt.not !== null) {
+    // Stored addresses and ADMIN_EMAILS are both normalized (normalizeEmail), so an exact match.
+    if (some.role !== "owner" || Object.keys(some.user.email).join() !== "in" || some.user.emailVerifiedAt.not !== null) {
       throw new Error(`unexpected NOT clause ${JSON.stringify(not)}`);
     }
-    const listed = some.user.email.in.map((email) => email.toLowerCase());
-    return !w.owners.some((o) => o.emailVerifiedAt && listed.includes(o.email.toLowerCase()));
+    return !w.owners.some((o) => o.emailVerifiedAt && some.user.email.in.includes(o.email));
   };
   // A relation filter: "has at least one connection or post". Any other shape fails the test.
   const used = (w: Ws, or: Where["OR"]) => {
@@ -201,11 +201,12 @@ describe("runBillingReminders: R93-F, billed by hand", () => {
   const ENDED = { trialEndsAt: new Date(NOW.getTime() - DAY), trialReminderSentAt: new Date(NOW.getTime() - 3 * DAY) };
   const opsOwners = [
     { userId: "owner-x", email: "x@example.com" },
-    { userId: "owner-ops", email: "Ops@Example.com", emailVerifiedAt: VERIFIED },
+    { userId: "owner-ops", email: "ops@example.com", emailVerifiedAt: VERIFIED },
   ];
 
   it("a workspace with a confirmed operator among its owners gets neither trial email; an ordinary one does", async () => {
-    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    // Listed as typed in the environment; parseAdminEmails normalizes it as the stored address is.
+    vi.stubEnv("ADMIN_EMAILS", " Ops@Example.com ,");
     try {
       m.rows = [
         ws("ops-ending", { owners: opsOwners }),

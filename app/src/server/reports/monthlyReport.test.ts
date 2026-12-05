@@ -10,11 +10,13 @@ const m = vi.hoisted(() => ({
   metricFindMany: vi.fn(),
   connectionFindUnique: vi.fn(),
   listingFindMany: vi.fn(),
+  memberFindMany: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
     workspace: { findUnique: m.workspaceFindUnique },
+    workspaceMember: { findMany: m.memberFindMany },
     postJobResult: { groupBy: m.resultGroupBy, findMany: m.resultFindMany },
     postJob: { count: m.postCount, findMany: m.postFindMany },
     postJobMedia: { groupBy: m.mediaGroupBy },
@@ -486,9 +488,22 @@ describe("buildMonthlyReport: the logo by plan", () => {
     }
   });
 
+  it("R93-F: billing on, an ended trial shows it only with an operator among the owners", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    const ENDED = { trialEndsAt: new Date("2026-10-01T00:00:00Z") };
+    m.workspaceFindUnique.mockResolvedValue({ name: "Surf Co", logoUrl: LOGO, ...ENDED });
+    m.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: NOW } }]);
+    expect((await buildMonthlyReport(WS, "2026-10", NOW)).logoUrl).toBe(LOGO);
+    expect(m.memberFindMany.mock.calls[0][0].where).toEqual({ workspaceId: WS, role: "owner" });
+    m.memberFindMany.mockResolvedValue([{ user: { email: "owner@example.com", emailVerifiedAt: NOW } }]);
+    expect((await buildMonthlyReport(WS, "2026-10", NOW)).logoUrl).toBeNull();
+  });
+
   it("with billing off reads only today's columns", async () => {
     vi.stubEnv("BILLING_ENABLED", "");
     await buildMonthlyReport(WS, "2026-10", NOW);
+    expect(m.memberFindMany).not.toHaveBeenCalled();
     expect(m.workspaceFindUnique.mock.calls[0][0].select).toEqual({ name: true, logoUrl: true });
   });
 });

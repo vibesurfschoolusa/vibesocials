@@ -47,7 +47,7 @@ function workspaceRow(id: string, createdAt: Date, owners: string[], extra: Reco
     name: `Name ${id}`,
     createdAt,
     pausedAt: null,
-    members: owners.map((email) => ({ user: { email } })),
+    members: owners.map((email) => ({ user: { email, emailVerifiedAt: new Date("2026-01-01T00:00:00Z") } })),
     ...extra,
   };
 }
@@ -204,7 +204,8 @@ describe("listAdminWorkspaces", () => {
       members: {
         where: { role: "owner" },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        select: { user: { select: { email: true } } },
+        // R93-F: confirmed or not, so an operator among the owners reads billed by hand.
+        select: { user: { select: { email: true, emailVerifiedAt: true } } },
       },
     });
     expect(db.connectionGroupBy).not.toHaveBeenCalled();
@@ -233,6 +234,27 @@ describe("listAdminWorkspaces", () => {
         "stripeLinked",
       ].sort(),
     );
+  });
+
+  it("R93-F: the list reads an operator-owned ended trial as billed by hand only with billing on", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    const ended = { trialEndsAt: new Date("2026-11-01T00:00:00Z") };
+    db.workspaceFindMany.mockResolvedValue([
+      workspaceRow("ws-a", CREATED_A, ["x@example.com", "ops@example.com"], ended),
+      workspaceRow("ws-b", CREATED_B, ["b@example.com"], ended),
+    ]);
+    stubCounts();
+    vi.stubEnv("BILLING_ENABLED", "true");
+    expect((await listAdminWorkspaces({ search: "", page: 0, now: NOW })).rows.map((row) => row.planState)).toEqual([
+      "exempt",
+      "ended",
+    ]);
+    vi.stubEnv("BILLING_ENABLED", "");
+    expect((await listAdminWorkspaces({ search: "", page: 0, now: NOW })).rows.map((row) => row.planState)).toEqual([
+      "ended",
+      "ended",
+    ]);
+    vi.unstubAllEnvs();
   });
 
   it("marks a row Stripe linked when a Stripe customer or subscription is stored, without the ids", async () => {
@@ -454,6 +476,25 @@ describe("getAdminWorkspaceDetail billing", () => {
     expect(detail!.defaultLimits.postsPerDay).toBe(
       Number(process.env.LIMIT_POSTS_PER_DAY ?? DEFAULT_WORKSPACE_LIMITS.postsPerDay),
     );
+  });
+
+  it("R93-F: billing on, an ended trial with an operator among the owners reads billed by hand, from the owners already read", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    vi.stubEnv("ADMIN_EMAILS", "a@example.com");
+    stubDetail({ trialEndsAt: new Date("2026-11-01T00:00:00Z") });
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+    expect(detail!.billing).toMatchObject({ state: "exempt", operatorOwned: true });
+    expect(detail!.workspace.planState).toBe("exempt");
+    expect(db.memberFindMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("R93-F: billing off, the same workspace reads as its columns say, as before", async () => {
+    vi.stubEnv("BILLING_ENABLED", "");
+    vi.stubEnv("ADMIN_EMAILS", "a@example.com");
+    stubDetail({ trialEndsAt: new Date("2026-11-01T00:00:00Z") });
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+    expect(detail!.billing.state).toBe("ended");
+    expect(detail!.billing).not.toHaveProperty("operatorOwned");
   });
 
   it("with billing on, the limits in effect and the defaults are the plan's", async () => {

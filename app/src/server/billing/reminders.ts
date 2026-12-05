@@ -102,8 +102,10 @@ const SELECT = {
 
 /**
  * R93-F: leaves out a workspace with a confirmed operator among its owners;
- * nothing when no operator is listed. ADMIN_EMAILS is lower-cased
- * (parseAdminEmails), so the address is matched ignoring case.
+ * nothing when no operator is listed. User.email is stored normalized
+ * (normalizeEmail: register, Google sign-in, change-email) and
+ * parseAdminEmails normalizes the list the same way, so an exact match; the
+ * address must be confirmed, as isOperatorUser requires.
  */
 function operatorOwnedExcluded() {
   const operators = [...parseAdminEmails(process.env.ADMIN_EMAILS)];
@@ -113,7 +115,7 @@ function operatorOwnedExcluded() {
       members: {
         some: {
           role: "owner" as const,
-          user: { email: { in: operators, mode: "insensitive" as const }, emailVerifiedAt: { not: null } },
+          user: { email: { in: operators }, emailVerifiedAt: { not: null } },
         },
       },
     },

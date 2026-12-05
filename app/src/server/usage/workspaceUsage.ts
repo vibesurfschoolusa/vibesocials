@@ -33,6 +33,7 @@ import {
   type WorkspaceLimits,
   type LimitSteps,
 } from "@/lib/usageLimits";
+import { withOperatorOwnership } from "@/lib/workspaceStatus";
 import { deferredPostCanSend } from "@/server/jobs/posting";
 import { pacificDayKey } from "@/server/platforms/rateLimited";
 import { buildLimitReachedEmail } from "@/server/notifications/limitReachedEmail";
@@ -111,7 +112,7 @@ function stillToday(postsToday: UsageMeter, people: readonly PersonalUsage[]): S
 async function loadWorkspace(
   workspaceId: string,
 ): Promise<{ name: string; limits: WorkspaceLimits; billing: BillingFields }> {
-  const row = await prisma.workspace.findUnique({
+  const found = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     select: {
       name: true,
@@ -123,6 +124,8 @@ async function loadWorkspace(
       ...billingFieldsSelect(),
     },
   });
+  // R93-F: billed by hand (an operator among the owners) is never ended.
+  const row = found ? await withOperatorOwnership(workspaceId, found) : null;
   return { name: row?.name ?? "Your workspace", limits: resolveWorkspaceLimits(row ?? {}), billing: row ?? {} };
 }
 

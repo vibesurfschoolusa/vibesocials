@@ -44,6 +44,16 @@ describe("adminBillingLines", () => {
     ).toBe("On a plan whose last payment failed. Posting stops on 15 November 2026 unless it is paid.");
   });
 
+  it("R93-F: billed by hand because an operator is among its owners, whatever its trial or plan says", () => {
+    const byHand =
+      "Billed by hand: an operator is among its owners, so it is offered no plan and never blocked for its plan.";
+    expect(lines({ operatorOwned: true, trialEndsAt: new Date("2026-11-01T00:00:00Z") }).state).toBe(byHand);
+    expect(lines({ operatorOwned: true, trialEndsAt: new Date("2026-11-24T00:00:00Z") }).state).toBe(byHand);
+    // A plan in use keeps its own line; the Exempt flag keeps its own.
+    expect(lines({ operatorOwned: true, plan: "growth", planStatus: "active" }).state).toBe("On a plan, with that plan's limits.");
+    expect(lines({ operatorOwned: true, billingExempt: true }).state).toMatch(/^Exempt: never blocked/);
+  });
+
   it("ended, for a trial or a plan", () => {
     const ended =
       "Ended: with billing on it cannot upload, create, schedule or publish, like a paused workspace. Posts that come due are marked failed and can be retried once a plan is active. Nothing is charged or deleted.";
