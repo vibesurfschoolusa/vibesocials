@@ -109,6 +109,59 @@ afterEach(async () => {
 
 const account = () => Promise.resolve(Response.json({ emailVerified: false }));
 
+// R109 bots L1: a mail scanner that opens the link (Safe Links) confirmed the
+// address before the person clicked, so the token is posted only on a press.
+describe("Verify email: nothing is confirmed until the person presses the button", () => {
+  async function open() {
+    await act(async () => {
+      root.render(createElement(VerifyEmailClient));
+    });
+    await settle();
+  }
+
+  it("opening the page posts nothing and shows the button", async () => {
+    await open();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(button("Confirm my email")).toBeTruthy();
+    expect(find(container, (n) => n.nodeName === "H1")?.textContent).toBe("Confirm your email");
+  });
+
+  it("the press posts the link's token and shows the answer", async () => {
+    fetchMock.mockReturnValueOnce(Promise.resolve(Response.json({ ok: true })));
+    await open();
+    await press("Confirm my email");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/auth/verify-email");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ token: "tok" });
+    expect(active().nodeName).toBe("H1");
+    expect(active().textContent).toBe("Email verified");
+  });
+
+  it("a used link still gets its own answer after the press", async () => {
+    fetchMock
+      .mockReturnValueOnce(Promise.resolve(Response.json({ error: "Invalid" }, { status: 400 })))
+      .mockReturnValueOnce(Promise.resolve(Response.json({ error: "Unauthorized" }, { status: 401 })));
+    await open();
+    await press("Confirm my email");
+    expect(active().nodeName).toBe("H1");
+    expect(active().textContent).toBe("This link isn't valid");
+    expect(container.textContent).toContain("log in to see whether your address is verified");
+  });
+
+  it("a reload shows the button again and posts nothing", async () => {
+    fetchMock.mockReturnValueOnce(Promise.resolve(Response.json({ ok: true })));
+    await open();
+    await press("Confirm my email");
+    await act(async () => root.unmount());
+    root = createRoot(container as unknown as HTMLElement);
+    await open();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(button("Confirm my email")).toBeTruthy();
+  });
+});
+
 describe("Verify email: focus after Try again", () => {
   it("goes to the loading line, then to the result's heading", async () => {
     const second = held();
@@ -121,6 +174,7 @@ describe("Verify email: focus after Try again", () => {
       root.render(createElement(VerifyEmailClient));
     });
     await settle();
+    await press("Confirm my email");
 
     await press("Try again");
     expect(active().attributes.role).toBe("status");
@@ -142,6 +196,7 @@ describe("Verify email: focus after Try again", () => {
       root.render(createElement(VerifyEmailClient));
     });
     await settle();
+    await press("Confirm my email");
 
     await press("Try again");
     expect(active().attributes.role).toBe("status");
