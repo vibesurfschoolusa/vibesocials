@@ -5,6 +5,7 @@ import { platformLabel } from "@/lib/platforms";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
 import { emailAllowanceSelfCheckLine } from "@/server/notifications/emailAllowance";
 import { OPERATOR_LINE_MAX, notifyOperator } from "@/server/notifications/operatorNotice";
+import { readServiceStorage, storageHighNotice, storageIsHigh } from "@/server/usage/storageCeiling";
 
 /** Failures that are the workspace's own state, not the platform refusing us (R83). */
 const WORKSPACE_OWN_CODES: ReadonlySet<string> = new Set([
@@ -153,8 +154,14 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
   return lines;
 }
 
-/** One pass: the lines, and the email when there are any. Never throws on the send. */
+/**
+ * One pass: the lines, and the email when there are any. Never throws on the send.
+ * R105-B: and the storage-high notice, its own kind, when the service's file
+ * storage is at 70% of its ceiling (a total that can't be read sends nothing).
+ */
 export async function runSelfCheck(now: Date): Promise<{ lines: number; sent: boolean }> {
+  const storage = await readServiceStorage(now);
+  if (storage && storageIsHigh(storage)) await notifyOperator("storage-high", ...storageHighNotice(storage));
   const lines = await selfCheckLines(now);
   if (lines.length === 0) return { lines: 0, sent: false };
   const sent = await notifyOperator("self-check", `Daily self-check: ${lines.length} things to look at`, lines);

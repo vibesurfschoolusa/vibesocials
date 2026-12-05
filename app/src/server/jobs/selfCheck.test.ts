@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { aggregateMock, countMock, resultGroupByMock, connectionGroupByMock, rateLimitFindManyMock, notifyOperatorMock } = vi.hoisted(() => ({
+const { aggregateMock, countMock, resultGroupByMock, connectionGroupByMock, rateLimitFindManyMock, notifyOperatorMock, queryRawMock } = vi.hoisted(() => ({
+  queryRawMock: vi.fn(),
   aggregateMock: vi.fn(),
   countMock: vi.fn(),
   resultGroupByMock: vi.fn(),
@@ -16,6 +17,8 @@ vi.mock("@/lib/db", () => ({
     socialConnection: { groupBy: connectionGroupByMock },
     // R92-E: yesterday's held and refused email counts.
     rateLimitEntry: { findMany: rateLimitFindManyMock },
+    // R105-B: the service's stored total (storageCeiling.ts).
+    $queryRaw: (...args: unknown[]) => queryRawMock(...args),
   },
 }));
 // Only the send is mocked: the line cap and the scrub are the real ones.
@@ -62,6 +65,12 @@ function quiet() {
   ]);
   connectionGroupByMock.mockResolvedValue([{ platform: "linkedin", _count: { _all: 2 } }]);
   rateLimitFindManyMock.mockResolvedValue([]);
+  storedTotal(100_000_000);
+}
+
+/** The service's stored total the storage read answers, in bytes (of the default 1 GB ceiling). */
+function storedTotal(bytes: number) {
+  queryRawMock.mockResolvedValue([{ media: BigInt(bytes), tokenKib: BigInt(0), registeredToday: BigInt(0) }]);
 }
 
 const lines = () => notifyOperatorMock.mock.calls[0][2] as string[];
@@ -72,6 +81,8 @@ beforeEach(() => {
   resultGroupByMock.mockReset();
   connectionGroupByMock.mockReset();
   rateLimitFindManyMock.mockReset();
+  queryRawMock.mockReset();
+  vi.unstubAllEnvs();
   notifyOperatorMock.mockReset();
   notifyOperatorMock.mockResolvedValue(true);
   quiet();
@@ -312,5 +323,43 @@ describe("runSelfCheck", () => {
       // At least four codes named on each line: the 200-character cap of before left room for one or two.
       expect(line.match(/[A-Z_]+ \d+/g)!.length).toBeGreaterThanOrEqual(4);
     }
+  });
+});
+
+// R105-B item 1: the daily self-check tells the operator when the service's
+// file storage is at 70% of its ceiling, as its own notice kind.
+describe("runSelfCheck and the service's file storage", () => {
+  it("sends nothing about storage at 69%", async () => {
+    storedTotal(690_000_000);
+    await runSelfCheck(NOW);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("sends storage-high at 70%, with the total and the ceiling", async () => {
+    storedTotal(700_000_000);
+    const summary = await runSelfCheck(NOW);
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, subject, sent] = notifyOperatorMock.mock.calls[0] as [string, string, string[]];
+    expect(kind).toBe("storage-high");
+    expect(subject).toBe("File storage is at 70% of its ceiling");
+    expect(sent.join(" ")).toContain("700 MB of the 1.0 GB ceiling");
+    // The other lines are their own email; storage is not one of them.
+    expect(summary).toEqual({ lines: 0, sent: false });
+  });
+
+  it("measures against BLOB_STORAGE_LIMIT_BYTES when it is set", async () => {
+    vi.stubEnv("BLOB_STORAGE_LIMIT_BYTES", "10000000000");
+    storedTotal(700_000_000);
+    await runSelfCheck(NOW);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("carries on with the other lines when the total can't be read", async () => {
+    queryRawMock.mockRejectedValue(new Error("db down"));
+    countMock.mockResolvedValue(2);
+    const summary = await runSelfCheck(NOW);
+    expect(summary).toEqual({ lines: 1, sent: true });
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    expect(notifyOperatorMock.mock.calls[0][0]).toBe("self-check");
   });
 });

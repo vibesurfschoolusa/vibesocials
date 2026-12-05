@@ -14,6 +14,7 @@ import { getWorkspaceContext } from "@/lib/workspace";
 import { logoAddressRefusal } from "@/lib/workspaceLogo";
 import { accessBlock, accessBlockResponse } from "@/lib/workspaceStatus";
 import { MISSING_WORKSPACE_ID_CODE, WORKSPACE_LEFT_CODE, renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
+import { serviceStorageFull, serviceStorageRefusal } from "@/server/usage/storageCeiling";
 import { checkStorageLimit } from "@/server/usage/workspaceUsage";
 
 import {
@@ -84,7 +85,8 @@ export async function GET(request: Request): Promise<Response> {
   if (!rateLimit.allowed) {
     return NextResponse.json({ storageFull: false });
   }
-  const refusal = await checkStorageLimit(context.workspace.id);
+  // R105-B: then the service's storage ceiling, which POST does not remember either.
+  const refusal = (await checkStorageLimit(context.workspace.id)) ?? (await serviceStorageFull(context.workspace.id));
   return NextResponse.json(refusal ? { storageFull: true, ...refusal } : { storageFull: false });
 }
 
@@ -203,6 +205,11 @@ export async function POST(request: Request): Promise<NextResponse> {
     const refusal = await checkStorageLimit(context.workspace.id);
     if (refusal) {
       return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: 403 });
+    }
+    // R105-B: the service's Blob store, shared by every workspace, before the day counts anything.
+    const ceiling = await serviceStorageRefusal(context.workspace.id, declared.size, "signed-in");
+    if (ceiling) {
+      return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
     }
     // R85-A: an unconfirmed account's day is 1 GB, not 20 GB.
     const allowance = await uploadDayAllowance(user, context.workspace.id);

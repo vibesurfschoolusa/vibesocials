@@ -23,6 +23,7 @@ import {
   uploadLinkStoragePrefix,
 } from "@/lib/uploadLink";
 import { findActiveUploadLink } from "@/server/uploadLink";
+import { serviceStorageRefusal } from "@/server/usage/storageCeiling";
 import { checkStorageLimit } from "@/server/usage/workspaceUsage";
 
 import { UPLOAD_EMPTY_MESSAGE, linkTakesFiles } from "@/app/api/upload/uploadBudget";
@@ -129,6 +130,11 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
   if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0 || size > MAX_MEDIA_BYTES) {
     return NextResponse.json({ error: "File is too large (max 512 MB)." }, { status: 400 });
   }
+
+  // R105-B: the service's Blob store, shared by every workspace; before the
+  // link's day counts this file, so a refusal leaves nothing to give back.
+  const ceiling = await serviceStorageRefusal(link.workspaceId, size, "link");
+  if (ceiling) return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
 
   const dayLimit = await checkRateLimit({
     userId: `upload-link:${link.id}`,

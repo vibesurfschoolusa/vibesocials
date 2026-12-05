@@ -10,7 +10,11 @@ const {
   consumeDayBytesMock,
   releaseDayBytesMock,
   dayAllowanceMock,
+  ceilingRefusalMock,
+  ceilingFullMock,
 } = vi.hoisted(() => ({
+  ceilingRefusalMock: vi.fn(),
+  ceilingFullMock: vi.fn(),
   getWorkspaceContextMock: vi.fn(),
   checkRateLimitMock: vi.fn(),
   handleUploadMock: vi.fn(),
@@ -44,6 +48,12 @@ vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 vi.mock("@vercel/blob/client", () => ({ handleUpload: handleUploadMock }));
 // Usage limits (2026-11-10): the storage sum has its own suite (workspaceUsage.test.ts).
 vi.mock("@/server/usage/workspaceUsage", () => ({ checkStorageLimit: checkStorageLimitMock }));
+// R105-B: the service's storage ceiling has its own suite (storageCeiling.test.ts); its sentences are real.
+vi.mock("@/server/usage/storageCeiling", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/usage/storageCeiling")>()),
+  serviceStorageRefusal: ceilingRefusalMock,
+  serviceStorageFull: ceilingFullMock,
+}));
 // The day's byte counter has its own suite (uploadBudget.test.ts); the size reader is real.
 vi.mock("./uploadBudget", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./uploadBudget")>()),
@@ -67,6 +77,7 @@ import {
   WORKSPACE_CHANGED_SAVE_MESSAGE,
 } from "@/lib/workspaceChanged";
 import { logger } from "@/lib/logger";
+import { SERVICE_STORAGE_FULL_CODE, SERVICE_STORAGE_FULL_MESSAGE } from "@/server/usage/storageCeiling";
 import { GET, POST } from "./route";
 
 /** R32: a read from a page drawn for `workspaceId` (the mock's own by default; null sends none). */
@@ -118,6 +129,44 @@ beforeEach(() => {
   releaseDayBytesMock.mockResolvedValue(undefined);
   dayAllowanceMock.mockReset();
   dayAllowanceMock.mockResolvedValue({ limitBytes: 20 * 1024 * MB, unconfirmed: false });
+  ceilingRefusalMock.mockReset();
+  ceilingRefusalMock.mockResolvedValue(null);
+  ceilingFullMock.mockReset();
+  ceilingFullMock.mockResolvedValue(null);
+});
+
+// R105-B item 1: one customer could fill the service's Blob store for every
+// customer. The rule (storageCeiling.ts) is asked with the file's declared size.
+describe("POST /api/upload — the service's storage ceiling", () => {
+  it("asks the ceiling about this workspace and this file's size", async () => {
+    const res = await POST(tokenRequest());
+    expect(res.status).toBe(200);
+    expect(ceilingRefusalMock).toHaveBeenCalledWith("ws-1", 2 * MB, "signed-in");
+  });
+
+  it("refuses with the storage sentence before any token or day byte is used", async () => {
+    ceilingRefusalMock.mockResolvedValue({ error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
+
+    const res = await POST(tokenRequest());
+
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({ error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
+    expect(handleUploadMock).not.toHaveBeenCalled();
+    expect(consumeDayBytesMock).not.toHaveBeenCalled();
+  });
+
+  it("GET tells the page the storage is full, so it shows that sentence", async () => {
+    ceilingFullMock.mockResolvedValue({ error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
+
+    const res = await GET(req());
+
+    await expect(res.json()).resolves.toEqual({
+      storageFull: true,
+      error: SERVICE_STORAGE_FULL_MESSAGE,
+      code: SERVICE_STORAGE_FULL_CODE,
+    });
+    expect(ceilingFullMock).toHaveBeenCalledWith("ws-1");
+  });
 });
 
 describe("POST /api/upload — storage limit (usage limits)", () => {

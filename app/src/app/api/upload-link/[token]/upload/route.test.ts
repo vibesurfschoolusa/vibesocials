@@ -8,8 +8,10 @@ const {
   consumeBytesMock,
   releaseMock,
   linkTakesFilesMock,
+  ceilingRefusalMock,
 } =
   vi.hoisted(() => ({
+    ceilingRefusalMock: vi.fn(),
     linkTakesFilesMock: vi.fn(),
     findActiveUploadLinkMock: vi.fn(),
     checkRateLimitMock: vi.fn(),
@@ -27,6 +29,11 @@ vi.mock("@/server/usage/workspaceUsage", () => ({ checkStorageLimit: checkStorag
 vi.mock("@/app/api/upload/uploadBudget", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/app/api/upload/uploadBudget")>()),
   linkTakesFiles: linkTakesFilesMock,
+}));
+// R105-B: the service's storage ceiling has its own suite (storageCeiling.test.ts); its sentences are real.
+vi.mock("@/server/usage/storageCeiling", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/usage/storageCeiling")>()),
+  serviceStorageRefusal: ceilingRefusalMock,
 }));
 vi.mock("./linkBytes", () => ({
   consumeUploadLinkDayBytes: consumeBytesMock,
@@ -46,6 +53,7 @@ import {
 import { uploadLimitText } from "@/app/u/[token]/send-file";
 
 import { logger } from "@/lib/logger";
+import { SERVICE_STORAGE_FULL_CODE, SERVICE_STORAGE_FULL_LINK_MESSAGE } from "@/server/usage/storageCeiling";
 
 import { POST } from "./route";
 
@@ -109,6 +117,8 @@ beforeEach(() => {
   linkTakesFilesMock.mockResolvedValue(true);
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   checkStorageLimitMock.mockResolvedValue(null);
+  ceilingRefusalMock.mockReset();
+  ceilingRefusalMock.mockResolvedValue(null);
   handleUploadMock.mockImplementation(
     async ({ body, onBeforeGenerateToken }: { body: { payload: { pathname: string } }; onBeforeGenerateToken: BeforeGenerate }) => {
       await onBeforeGenerateToken(body.payload.pathname, null, false);
@@ -261,6 +271,29 @@ describe("issuing a token", () => {
   it("gives a 400 when the storage SDK refuses", async () => {
     handleUploadMock.mockRejectedValue(new Error("bad"));
     expect((await call(tokenRequest())).status).toBe(400);
+  });
+});
+
+// R105-B item 1: the client link is refused by the same rule as the signed-in path.
+describe("the service's storage ceiling", () => {
+  it("asks the ceiling about the link's workspace and this file's size", async () => {
+    expect((await call(tokenRequest())).status).toBe(200);
+    expect(ceilingRefusalMock).toHaveBeenCalledWith("ws-1", 4_000_000, "link");
+  });
+
+  it("refuses with the link's storage sentence, counting nothing and issuing no token", async () => {
+    ceilingRefusalMock.mockResolvedValue({ error: SERVICE_STORAGE_FULL_LINK_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
+
+    const response = await call(tokenRequest());
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: SERVICE_STORAGE_FULL_LINK_MESSAGE,
+      code: SERVICE_STORAGE_FULL_CODE,
+    });
+    expect(handleUploadMock).not.toHaveBeenCalled();
+    expect(consumeBytesMock).not.toHaveBeenCalled();
+    expect(checkRateLimitMock).not.toHaveBeenCalledWith(expect.objectContaining({ route: "upload-link/upload-day" }));
   });
 });
 
