@@ -363,6 +363,8 @@ function inspectBulkDraft(
   }
   const draft = parseDraft(value);
   if (!draft) return { kind: "stale" };
+  // Fix round 3: a batch kept before rows carried the fact keeps its stored cover count.
+  const perRowCovers = rowsCarryCoverFact(value);
   const rows = draft.rows.filter((row) => now - row.uploadedAt <= maxAgeMs);
   if (rows.length === 0) return { kind: "expired", posts: draft.rows.length, notKept: draft.notKept, marker: false };
   if (rows.length === draft.rows.length) return { kind: "draft", draft };
@@ -370,7 +372,7 @@ function inspectBulkDraft(
     ...draft,
     rows,
     tooOld: draft.tooOld + (draft.rows.length - rows.length),
-    coversLost: rows.filter((one) => one.coverFromFile).length,
+    coversLost: perRowCovers ? rows.filter((one) => one.coverFromFile).length : Math.min(draft.coversLost, rows.length),
   };
   saveBulkDraft(storage, key, trimmed);
   return { kind: "draft", draft: trimmed };
@@ -520,6 +522,11 @@ function parseBatch(value: unknown): BulkDraftBatch | null {
 }
 
 /** Only the known fields, each of its own type; anything else is no batch. */
+/** Whether a stored batch's rows say each one's cover came from a file (R106-A), or it predates that. */
+function rowsCarryCoverFact(value: unknown): boolean {
+  return isObject(value) && Array.isArray(value.rows) && value.rows.some((one) => isObject(one) && "coverFromFile" in one);
+}
+
 function parseDraft(value: unknown): BulkDraft | null {
   if (!isObject(value) || !isNumber(value.savedAt) || !Array.isArray(value.rows)) return null;
   const rows = value.rows.map(parseRow);
@@ -528,7 +535,7 @@ function parseDraft(value: unknown): BulkDraft | null {
   if (!batch) return null;
   const count = (field: unknown) => (Number.isInteger(field) && (field as number) > 0 ? (field as number) : 0);
   // R106-A: counted on the rows themselves; a batch kept before rows carried it keeps its stored count.
-  const perRow = value.rows.some((one) => isObject(one) && "coverFromFile" in one);
+  const perRow = rowsCarryCoverFact(value);
   return {
     savedAt: value.savedAt,
     rows: rows as BulkDraftRow[],

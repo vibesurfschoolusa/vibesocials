@@ -232,6 +232,26 @@ describe("covers chosen from a file are counted on the rows that come back", () 
     expect(bulkDraftOfferText(draft, new Date(NOW))).not.toContain("cover");
   });
 
+  // Fix round 3: a batch kept by the version before rows carried the fact keeps its stored count.
+  it("a batch from before per-row covers, with rows dropped for age, keeps its stored cover count", () => {
+    const store = memoryStorage();
+    const kept = bulkDraftToKeep([row(monday), row(friday), row(friday)], batch, friday)!;
+    const legacy = {
+      ...kept,
+      coversLost: 1,
+      rows: kept.rows.map((one) => {
+        const rest: Record<string, unknown> = { ...one };
+        delete rest.coverFromFile;
+        return rest;
+      }),
+    };
+    store.setItem(KEY, JSON.stringify(legacy));
+    const draft = readBulkDraft(store, KEY, NOW, MAX_AGE)!;
+    expect(draft.rows).toHaveLength(2);
+    expect(draft.coversLost).toBe(1);
+    expect(bulkDraftOfferText(draft, new Date(NOW))).toContain("1 cover chosen from a file must be chosen again.");
+  });
+
   it("a kept row's file cover is still counted", () => {
     const store = memoryStorage();
     const file = { name: "c.jpg" } as unknown as File;
