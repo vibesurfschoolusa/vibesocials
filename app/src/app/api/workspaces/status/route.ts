@@ -7,6 +7,7 @@ import {
   PLAN_ENDED_CODE,
   trialDaysLeftNotice,
   trialEndingNotice,
+  withOperatorOwnership,
 } from "@/lib/workspaceStatus";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
@@ -36,8 +37,20 @@ export async function GET(request: Request) {
   const workspaceRefusal = renderedWorkspaceRefusal(sentWorkspaceId(request), context);
   if (workspaceRefusal) return workspaceRefusal;
   const block = accessBlock(context);
-  const trialNotice = block ? null : trialEndingNotice(context.workspace, context.role, new Date(), context.user.timeZone ?? null);
-  const trialDaysLeft = block || trialNotice ? null : trialDaysLeftNotice(context.workspace, context.role);
+  const now = new Date();
+  const lines = (workspace: typeof context.workspace) => {
+    const notice = block ? null : trialEndingNotice(workspace, context.role, now, context.user.timeZone ?? null);
+    return { notice, daysLeft: block || notice ? null : trialDaysLeftNotice(workspace, context.role, now) };
+  };
+  // R93-F fix round 3: only when a line would show, whether an operator is
+  // among the owners (billed by hand, offered no plan), so no other request
+  // reads the owners of a workspace in its trial.
+  let shown = lines(context.workspace);
+  if (shown.notice || shown.daysLeft) {
+    shown = lines(await withOperatorOwnership(context.workspace.id, context.workspace, now, ["trial"]));
+  }
+  const trialNotice = shown.notice;
+  const trialDaysLeft = shown.daysLeft;
   const planLink = block?.code === PLAN_ENDED_CODE && context.role === "owner";
   return NextResponse.json(
     {

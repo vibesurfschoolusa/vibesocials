@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { billingEnabled, planState, type BillingFields } from "./billing";
+import { billingEnabled, planState, type BillingFields, type PlanState } from "./billing";
 import { prisma } from "./db";
 import { isOperatorUser, parseAdminEmails } from "./operator";
 import { SUPPORT_EMAIL } from "./siteInfo";
@@ -98,14 +98,20 @@ export const OPERATOR_OWNERS_READ_MAX = 50;
  * reads a workspace's billing columns itself and then blocks on them, or gates
  * a plan feature on them, passes them through this first; getWorkspaceContext
  * does it for the routes.
+ *
+ * `states`: the plan states worth the read. "ended" by default; fix round 3:
+ * the status route asks for "trial" too, only when a trial line ("Choose a
+ * plan in Settings") would show, so a workspace billed by hand is not told
+ * to choose one.
  */
 export async function withOperatorOwnership<T extends BillingFields>(
   workspaceId: string,
   workspace: T,
   now: Date = new Date(),
+  states: readonly PlanState[] = ["ended"],
 ): Promise<T> {
   if (workspace.operatorOwned !== undefined) return workspace;
-  if (!billingEnabled() || planState(workspace, now) !== "ended") return workspace;
+  if (!billingEnabled() || !states.includes(planState(workspace, now))) return workspace;
   if (parseAdminEmails(process.env.ADMIN_EMAILS).size === 0) return workspace;
   const owners = await prisma.workspaceMember.findMany({
     where: { workspaceId, role: "owner" },
@@ -182,7 +188,8 @@ export function trialEndingNotice(
   now: Date = new Date(),
   timeZone: string | null = null,
 ): string | null {
-  if (role !== "owner" || !billingEnabled() || planState(workspace, now) !== "trial") return null;
+  // R93-F: none for a workspace billed by hand, which is offered no plan.
+  if (role !== "owner" || !billingEnabled() || workspace.operatorOwned || planState(workspace, now) !== "trial") return null;
   // planState is "trial" only with a valid trialEndsAt.
   const endsAt = new Date(workspace.trialEndsAt as Date | string);
   if (endsAt.getTime() - now.getTime() > TRIAL_NOTICE_MS) return null;
@@ -201,7 +208,7 @@ export function trialDaysLeftNotice(
   role: "owner" | "member",
   now: Date = new Date(),
 ): string | null {
-  if (role !== "owner" || !billingEnabled() || planState(workspace, now) !== "trial") return null;
+  if (role !== "owner" || !billingEnabled() || workspace.operatorOwned || planState(workspace, now) !== "trial") return null;
   const msLeft = new Date(workspace.trialEndsAt as Date | string).getTime() - now.getTime();
   if (msLeft <= TRIAL_NOTICE_MS) return null;
   return `Free trial: ${Math.ceil(msLeft / DAY_MS)} days left.`;

@@ -3,8 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeWorkspaceContext } from "../../__test-helpers__/workspaceContextMock";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 
-const { getWorkspaceContextMock } = vi.hoisted(() => ({ getWorkspaceContextMock: vi.fn() }));
+const { getWorkspaceContextMock, memberFindMany } = vi.hoisted(() => ({
+  getWorkspaceContextMock: vi.fn(),
+  memberFindMany: vi.fn(),
+}));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
+vi.mock("@/lib/db", () => ({ prisma: { workspaceMember: { findMany: memberFindMany } } }));
 
 import { GET } from "./route";
 
@@ -45,6 +49,7 @@ function context(
 
 beforeEach(() => {
   getWorkspaceContextMock.mockReset();
+  memberFindMany.mockReset();
   vi.stubEnv("BILLING_ENABLED", "true");
   vi.stubEnv("RESEND_API_KEY", "re_test_placeholder");
   vi.useFakeTimers();
@@ -53,6 +58,56 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+});
+
+// R93-F fix round 3: an operator among the owners means billed by hand
+// (exemptFromBilling), so no line tells the owner to choose a plan, as
+// Settings, Plan says none is needed. The owners are read only when a trial
+// line would show.
+describe("GET /api/workspaces/status: an operator among the owners", () => {
+  const VERIFIED = new Date("2026-11-01T00:00:00Z");
+  const operator = [{ user: { email: "ops@example.com", emailVerifiedAt: VERIFIED } }];
+  const ordinary = [{ user: { email: "owner@example.com", emailVerifiedAt: VERIFIED } }];
+  beforeEach(() => vi.stubEnv("ADMIN_EMAILS", "ops@example.com"));
+
+  it.each([
+    ["the last 3 days of a trial", 2 * DAY],
+    ["earlier in a trial", 10 * DAY],
+  ])("%s: no trial line", async (_name, left) => {
+    memberFindMany.mockResolvedValue(operator);
+    getWorkspaceContextMock.mockResolvedValue(context("owner", { trialEndsAt: new Date(NOW.getTime() + left) }));
+    expect(await (await GET(req())).json()).toEqual({ blockedMessage: null });
+    expect(memberFindMany).toHaveBeenCalledTimes(1);
+    expect(memberFindMany.mock.calls[0][0].where).toEqual({ workspaceId: "ws-1", role: "owner" });
+  });
+
+  it("no operator among the owners: the trial lines as today", async () => {
+    memberFindMany.mockResolvedValue(ordinary);
+    getWorkspaceContextMock.mockResolvedValue(context("owner", { trialEndsAt: new Date(NOW.getTime() + 2 * DAY) }));
+    expect((await (await GET(req())).json()).trialNotice).toMatch(/^Your free trial ends on /);
+    getWorkspaceContextMock.mockResolvedValue(context("owner", { trialEndsAt: new Date(NOW.getTime() + 10 * DAY) }));
+    expect((await (await GET(req())).json()).trialDaysLeft).toBe("Free trial: 10 days left.");
+  });
+
+  it("an ended trial the context marks billed by hand: no block and no plan link", async () => {
+    getWorkspaceContextMock.mockResolvedValue(
+      context("owner", { trialEndsAt: new Date(NOW.getTime() - DAY), operatorOwned: true }),
+    );
+    expect(await (await GET(req())).json()).toEqual({ blockedMessage: null });
+  });
+
+  it("billing off: no owners query", async () => {
+    vi.stubEnv("BILLING_ENABLED", "");
+    getWorkspaceContextMock.mockResolvedValue(context("owner", { trialEndsAt: new Date(NOW.getTime() + 2 * DAY) }));
+    expect(await (await GET(req())).json()).toEqual({ blockedMessage: null });
+    expect(memberFindMany).not.toHaveBeenCalled();
+  });
+
+  it("a member never sees the lines, so no owners query", async () => {
+    getWorkspaceContextMock.mockResolvedValue(context("member", { trialEndsAt: new Date(NOW.getTime() + 2 * DAY) }));
+    await GET(req());
+    expect(memberFindMany).not.toHaveBeenCalled();
+  });
 });
 
 describe("GET /api/workspaces/status with billing on", () => {
