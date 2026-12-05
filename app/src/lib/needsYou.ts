@@ -21,14 +21,21 @@ export interface DashboardSummary {
    * not include Add many. Optional: absent (an older server) keeps Add many.
    */
   addManyIncluded?: boolean;
+  /**
+   * R109-G: for a person in more than one workspace, this one's name and how
+   * many of the others need attention (lib/needsYou.ts needsAttentionRows, as
+   * the all-workspaces page marks them); null for one workspace or when they
+   * couldn't be read. Optional: an older server's answer has no such field.
+   */
+  otherWorkspaces?: { workspaceName: string; needingAttention: number } | null;
 }
 
+/** The rows that ask the person to act, in the card's order (not the next-post or Add many line). */
+export const NEEDS_ATTENTION_KINDS = ["google_location", "reviews", "problems", "approvals", "client_changes"] as const;
+
 export type NeedsYouRowKind =
-  | "google_location"
-  | "reviews"
-  | "problems"
-  | "approvals"
-  | "client_changes"
+  | (typeof NEEDS_ATTENTION_KINDS)[number]
+  | "other_workspaces"
   | "next_post"
   | "add_many";
 
@@ -39,7 +46,10 @@ export interface NeedsYouRow {
 }
 
 export interface NeedsYouCard {
-  title: "Needs you" | "You're all caught up";
+  /** "Needs you", or "You're all caught up" (naming the workspace when the person has more than one). */
+  title: string;
+  /** Nothing in this workspace asks for action. */
+  caughtUp: boolean;
   rows: NeedsYouRow[];
 }
 
@@ -188,12 +198,16 @@ function partlyCheckedRow(reviews: WaitingReviews): NeedsYouRow {
   };
 }
 
-export function needsYouRows(
+/**
+ * The one rule for "this workspace needs you" (R109-G): the card's rows that
+ * ask for action. The all-workspaces overview (server/overview/
+ * workspaceOverview.ts) marks a workspace by the same rows.
+ */
+export function needsAttentionRows(
   summary: DashboardSummary,
   reviewsNeedingReplyCount: number | WaitingReviews | null,
   role: "owner" | "member",
-  formatTime: (iso: string) => string = formatNextPostTime,
-): NeedsYouCard {
+): NeedsYouRow[] {
   const rows: NeedsYouRow[] = [];
   // First: until it is done, every post to Google fails.
   if (role === "owner" && summary.chooseGoogleLocation) {
@@ -229,8 +243,36 @@ export function needsYouRows(
       href: "/queue",
     });
   }
+  return rows;
+}
 
-  const title = rows.length > 0 ? "Needs you" : "You're all caught up";
+export function needsYouRows(
+  summary: DashboardSummary,
+  reviewsNeedingReplyCount: number | WaitingReviews | null,
+  role: "owner" | "member",
+  formatTime: (iso: string) => string = formatNextPostTime,
+): NeedsYouCard {
+  const rows = needsAttentionRows(summary, reviewsNeedingReplyCount, role);
+  const caughtUp = rows.length === 0;
+  // R109-G: on a phone the account menu hides the workspace's name, so "all
+  // caught up" says which one, and the others that need the person are a line.
+  const others = summary.otherWorkspaces ?? null;
+  const title = !caughtUp
+    ? "Needs you"
+    : others
+      ? `You're all caught up in ${others.workspaceName}`
+      : "You're all caught up";
+  if (others && others.needingAttention > 0) {
+    const n = others.needingAttention;
+    rows.push({
+      kind: "other_workspaces",
+      text:
+        n === 1
+          ? "1 other workspace needs you. Open Workspaces to see it."
+          : `${n} other workspaces need you. Open Workspaces to see them.`,
+      href: "/workspaces",
+    });
+  }
 
   const next = summary.nextScheduled;
   if (next) {
@@ -255,7 +297,7 @@ export function needsYouRows(
     });
   }
 
-  return { title, rows };
+  return { title, caughtUp, rows };
 }
 
 /**
@@ -280,8 +322,8 @@ export function needsYouView(input: {
 export const CHECKING_REVIEWS_TEXT = "Checking Google reviews…";
 
 /** The card's heading; none while checking would otherwise say all caught up. */
-export function needsYouHeading(card: NeedsYouCard, view: "card" | "checking"): NeedsYouCard["title"] | null {
-  return view === "checking" && card.title === "You're all caught up" ? null : card.title;
+export function needsYouHeading(card: NeedsYouCard, view: "card" | "checking"): string | null {
+  return view === "checking" && card.caughtUp ? null : card.title;
 }
 
 /**

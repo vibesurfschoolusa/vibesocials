@@ -10,8 +10,9 @@ import { makeWorkspaceContext } from "../../__test-helpers__/workspaceContextMoc
 
 type Row = Record<string, unknown>;
 
-const { state, getWorkspaceContextMock, checkRateLimitMock, afterMock, notifyOperatorMock, recentlySentMock } = vi.hoisted(() => ({
-  state: { jobs: [] as Row[], connections: [] as Row[], calls: [] as string[] },
+const { state, getWorkspaceContextMock, checkRateLimitMock, afterMock, notifyOperatorMock, recentlySentMock, overviewMock } = vi.hoisted(() => ({
+  state: { jobs: [] as Row[], connections: [] as Row[], calls: [] as string[], memberships: 1 },
+  overviewMock: vi.fn(),
   getWorkspaceContextMock: vi.fn(),
   checkRateLimitMock: vi.fn(),
   afterMock: vi.fn(),
@@ -111,6 +112,13 @@ vi.mock("@/lib/db", () => ({
           .map((job) => ({ id: job.id, storyOfPostJobId: job.storyOfPostJobId }));
       },
     },
+    workspaceMember: {
+      count: async ({ where }: { where: Row }) => {
+        state.calls.push("workspaceMember.count");
+        expect(where).toEqual({ userId: "user-1" });
+        return state.memberships;
+      },
+    },
     socialConnection: {
       count: async ({ where }: { where: Row }) => {
         state.calls.push("socialConnection.count");
@@ -135,6 +143,7 @@ vi.mock("@/server/notifications/operatorNotice", () => ({
   operatorNoticeRecentlySent: recentlySentMock,
 }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
+vi.mock("@/server/overview/workspaceOverview", () => ({ getWorkspacesOverview: overviewMock }));
 
 import {
   MISSING_WORKSPACE_ID_CODE,
@@ -187,6 +196,8 @@ beforeEach(() => {
   state.jobs = [];
   state.connections = [];
   state.calls = [];
+  state.memberships = 1;
+  overviewMock.mockReset();
   getWorkspaceContextMock.mockReset();
   getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext());
   checkRateLimitMock.mockReset();
@@ -250,6 +261,7 @@ describe("GET /api/dashboard/summary", () => {
       nextScheduled: null,
       chooseGoogleLocation: null,
       addManyIncluded: true,
+      otherWorkspaces: null,
     });
   });
 
@@ -556,5 +568,48 @@ describe("GET /api/dashboard/summary - a post overdue tells the operator", () =>
     const before = state.calls.filter((call) => call === "postJob.findFirst").length;
     await expect(runAfter()).resolves.toBeUndefined();
     expect(state.calls.filter((call) => call === "postJob.findFirst").length).toBe(before + 1);
+  });
+});
+
+// R109-G item 2: a person in several workspaces learns on this dashboard that
+// another needs them, by the all-workspaces page's rule and query.
+describe("GET /api/dashboard/summary - the person's other workspaces", () => {
+  const entry = (workspaceId: string, needsAttention: boolean) => ({ workspaceId, needsAttention });
+
+  it("counts the other workspaces that need attention, never this one, and names this one", async () => {
+    state.memberships = 3;
+    overviewMock.mockResolvedValue([entry("ws-1", true), entry("ws-12", true), entry("ws-7", false)]);
+
+    const { status, body } = await summary();
+
+    expect(status).toBe(200);
+    expect(body.otherWorkspaces).toEqual({ workspaceName: "Acme", needingAttention: 1 });
+    expect(overviewMock).toHaveBeenCalledWith("user-1", NOW);
+  });
+
+  it("answers 0 when none of the others needs attention", async () => {
+    state.memberships = 2;
+    overviewMock.mockResolvedValue([entry("ws-1", false), entry("ws-2", false)]);
+
+    expect((await summary()).body.otherWorkspaces).toEqual({ workspaceName: "Acme", needingAttention: 0 });
+  });
+
+  it("runs no overview for a person with one workspace: one count only", async () => {
+    const { body } = await summary();
+
+    expect(body.otherWorkspaces).toBeNull();
+    expect(overviewMock).not.toHaveBeenCalled();
+    expect(state.calls.filter((call) => call === "workspaceMember.count")).toHaveLength(1);
+  });
+
+  it("still answers this workspace's counts when the overview fails", async () => {
+    state.memberships = 2;
+    overviewMock.mockRejectedValue(new Error("db down"));
+
+    const { status, body } = await summary();
+
+    expect(status).toBe(200);
+    expect(body.otherWorkspaces).toBeNull();
+    expect(body.problemsLast7Days).toBe(0);
   });
 });

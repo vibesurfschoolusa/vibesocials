@@ -12,6 +12,8 @@ import type { DashboardSummary } from "@/lib/needsYou";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 import { notifyOperator, operatorNoticeRecentlySent } from "@/server/notifications/operatorNotice";
+import { getWorkspacesOverview } from "@/server/overview/workspaceOverview";
+import { logger } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
 
@@ -83,6 +85,31 @@ async function countPostsOnce(workspaceId: string, where: Prisma.PostJobWhereInp
 }
 
 /**
+ * R109-G: for a person in more than one workspace, this one's name and how
+ * many of the others need attention, by the all-workspaces page's rule and
+ * query (getWorkspacesOverview: one membership read, six grouped reads for all
+ * their workspaces together and at most two pair reads, whatever their
+ * number). A person with one workspace pays one indexed count. Never throws:
+ * a failure leaves the line out, never this workspace's counts.
+ */
+async function otherWorkspaces(
+  userId: string,
+  workspace: { id: string; name: string },
+  now: Date,
+): Promise<DashboardSummary["otherWorkspaces"]> {
+  try {
+    const memberships = await prisma.workspaceMember.count({ where: { userId } });
+    if (memberships < 2) return null;
+    const entries = await getWorkspacesOverview(userId, now);
+    const needingAttention = entries.filter((entry) => entry.workspaceId !== workspace.id && entry.needsAttention).length;
+    return { workspaceName: workspace.name, needingAttention };
+  } catch (error) {
+    logger.error("[dashboard/summary] Other workspaces could not be read; answering without them", { error });
+    return null;
+  }
+}
+
+/**
  * GET /api/dashboard/summary: the counts behind the dashboard's "Needs you"
  * card (N1). Any member may read; counts and one findFirst, so the cost does
  * not grow with the number of posts, and nothing but numbers and one time
@@ -112,7 +139,7 @@ export async function GET(request: Request) {
   const now = new Date();
   const isOwner = context.role === "owner";
 
-  const [problemsLast7Days, awaitingYourApproval, clientChangesRequested, next, google] = await Promise.all([
+  const [problemsLast7Days, awaitingYourApproval, clientChangesRequested, next, google, others] = await Promise.all([
     countPostsOnce(workspaceId, {
       // updatedAt, not createdAt: a post scheduled weeks ago that failed this
       // week is a problem of this week.
@@ -142,6 +169,7 @@ export async function GET(request: Request) {
           select: { metadata: true },
         })
       : Promise.resolve(null),
+    otherWorkspaces(context.user.id, context.workspace, now),
   ]);
   const locationName = (google?.metadata as { locationName?: unknown } | null | undefined)?.locationName;
   const chooseGoogleLocation =
@@ -168,6 +196,7 @@ export async function GET(request: Request) {
     chooseGoogleLocation,
     // R5-new-customer L6: Needs you offers Add many only where the plan includes it.
     addManyIncluded: planIncludes(context.workspace, "bulk"),
+    otherWorkspaces: others,
   };
   return NextResponse.json(body);
 }

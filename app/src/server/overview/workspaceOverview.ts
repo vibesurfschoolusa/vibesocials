@@ -4,6 +4,7 @@ import { APPROVAL_DECIDABLE_STATUSES } from "@/lib/approval";
 import { CONNECTION_EXPIRY_SELECT, connectionExpiryState } from "@/lib/connectionExpiry";
 import { countPostsOnce, withoutPairedStories, type PairableJob } from "@/lib/countOnce";
 import { prisma } from "@/lib/db";
+import { needsAttentionRows } from "@/lib/needsYou";
 import { utcMonthRange } from "@/lib/usageLimits";
 
 /**
@@ -16,7 +17,9 @@ import { utcMonthRange } from "@/lib/usageLimits";
  * R5-client-journey L2: a Feed and Story post counts once in every count, by
  * the rule in lib/countOnce.ts. L1: what needs attention is what the
  * dashboard's Needs you card lists, client change requests and a Google
- * listing without a location included.
+ * listing without a location included. R109-G: by the card's own rule
+ * (needsAttentionRows), never a copy of it; waiting Google reviews are read
+ * live from Google and stored nowhere, so they are not counted here.
  */
 
 export interface WorkspaceOverviewEntry {
@@ -246,15 +249,23 @@ export async function getWorkspacesOverview(userId: string, now: Date): Promise<
       ended,
       connected: own.length,
       needsAttention:
-        failedLast7Days > 0 ||
+        // The dashboard's Connections card asks for these; Needs you does not.
         needsReconnect.length > 0 ||
         endsSoon.length > 0 ||
         ended.length > 0 ||
-        // R6-client-journey L4: only an owner decides approvals (Needs you
-        // gives a member no approvals row either).
-        (role === "owner" && waiting > 0) ||
-        clientChangesRequested > 0 ||
-        chooseGoogleLocation,
+        // R6-client-journey L4: only an owner decides approvals or picks a
+        // location; the shared rule gives a member neither row.
+        needsAttentionRows(
+          {
+            problemsLast7Days: failedLast7Days,
+            awaitingYourApproval: role === "owner" ? waiting : null,
+            clientChangesRequested,
+            nextScheduled: null,
+            chooseGoogleLocation: chooseGoogleLocation ? workspace.name : null,
+          },
+          null,
+          role,
+        ).length > 0,
     };
   });
 

@@ -9,6 +9,7 @@ import {
   CalendarClock,
   CalendarPlus,
   ChevronRight,
+  LayoutGrid,
   MapPin,
   MessageSquare,
   Star,
@@ -35,6 +36,7 @@ const ICONS: Record<NeedsYouRowKind, LucideIcon> = {
   problems: AlertTriangle,
   approvals: UserCheck,
   client_changes: MessageSquare,
+  other_workspaces: LayoutGrid,
   next_post: CalendarClock,
   add_many: CalendarPlus,
 };

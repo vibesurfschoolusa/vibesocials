@@ -17,6 +17,7 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+import { NEEDS_ATTENTION_KINDS } from "@/lib/needsYou";
 import { getWorkspacesOverview, type WorkspaceOverviewEntry } from "./workspaceOverview";
 
 const NOW = new Date("2026-11-10T15:00:00.000Z");
@@ -510,5 +511,34 @@ describe("getWorkspacesOverview: connections that end", () => {
     ]);
     const calm = (await getWorkspacesOverview("user-1", NOW)).find((entry) => entry.workspaceId === "ws-calm");
     expect(calm).toMatchObject({ endsSoon: [], ended: [], needsAttention: false, connected: 2 });
+  });
+});
+
+// R109-G item 1: the overview marks a workspace by the dashboard's own rule
+// (needsAttentionRows), so every kind of Needs you row counts here too.
+describe("getWorkspacesOverview: every Needs you kind needs attention", () => {
+  type Kind = (typeof NEEDS_ATTENTION_KINDS)[number];
+  // Waiting Google reviews are read live from Google, never stored, so no
+  // database count can carry them yet (reported to the lead as NEEDS_CONTEXT).
+  const NOT_YET: Kind[] = ["reviews"];
+  const SCENARIOS: Record<Exclude<Kind, "reviews">, () => void> = {
+    google_location: () =>
+      db.connectionFindMany.mockResolvedValue([
+        { workspaceId: "ws-calm", platform: "google_business_profile", needsReconnect: false, metadata: {} },
+      ]),
+    problems: () =>
+      serveJobs({ failedPosts: [{ id: "f1", workspaceId: "ws-calm", storyOfPostJobId: null, results: [] }] }),
+    approvals: () => servePostJobGroups({ approval: [count("ws-calm", 1)] }),
+    client_changes: () => servePostJobGroups({ clientChanges: [count("ws-calm", 1)] }),
+  };
+
+  it("has a case for every kind but the stated exception", () => {
+    expect([...Object.keys(SCENARIOS), ...NOT_YET].sort()).toEqual([...NEEDS_ATTENTION_KINDS].sort());
+  });
+
+  it.each(Object.entries(SCENARIOS))("marks an owner's workspace with only %s", async (_kind, arrange) => {
+    arrange();
+    const overview = await getWorkspacesOverview("user-1", NOW);
+    expect(overview.find((entry) => entry.workspaceId === "ws-calm")?.needsAttention).toBe(true);
   });
 });
