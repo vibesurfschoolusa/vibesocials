@@ -56,7 +56,7 @@ import {
 
 const NOW = new Date("2026-12-05T12:00:00Z");
 /** This morning's sweep. */
-const MEASURED_AT = new Date("2026-12-05T00:10:00Z");
+const MEASURED_AT = new Date("2026-12-05T00:01:00Z");
 const OLD = new Date("2026-10-01T00:00:00Z");
 const MB = 1_000_000;
 const HOUR = 60 * 60 * 1000;
@@ -362,7 +362,7 @@ describe("the storage-high notice", () => {
     expect(subject).toBe("File storage is at 72% of its ceiling");
     const text = lines.join("\n");
     expect(text).toContain("720 MB of the 1.0 GB ceiling");
-    expect(text).toContain("measured 2026-12-05 00:10 UTC");
+    expect(text).toContain("measured 2026-12-05 00:01 UTC");
     expect(text).toContain("BLOB_STORAGE_LIMIT_BYTES");
     expect(text).toContain("docs/OPERATING.md");
     expect(text).toMatch(/30 days/);
@@ -375,13 +375,13 @@ describe("the storage-high notice", () => {
 // No measurement for over 48 hours, or none yet: the daily self-check says so.
 describe("the storage-unmeasured notice", () => {
   it("says since when, that uploads are not held back, and to check the sweep's runs in Inngest", () => {
-    const [subject, lines] = storageUnmeasuredNotice(new Date("2026-12-03T00:10:00Z"));
-    expect(subject).toBe("File storage couldn't be measured since 2026-12-03 00:10 UTC");
+    const [subject, lines] = storageUnmeasuredNotice(new Date("2026-12-03T00:01:00Z"));
+    expect(subject).toBe("File storage couldn't be measured since 2026-12-03 00:01 UTC");
     const text = lines.join("\n");
     expect(text).toContain("orphan-blob-sweep");
     expect(text).toContain("Inngest");
-    // R107-L: the sweep runs at 00:10 UTC.
-    expect(text).toContain("daily at 00:10 UTC");
+    // R107-L: the sweep runs at 00:01 UTC.
+    expect(text).toContain("daily at 00:01 UTC");
     expect(text).toMatch(/not held back/);
   });
 
@@ -431,11 +431,12 @@ describe("docs/OPERATING.md, where the notice sends the operator", () => {
     const start = doc.indexOf("## File storage is filling");
     const section = doc.slice(start, doc.indexOf("\n## ", start + 1));
     // R107-L: the measurement survives releases, so nothing is said about a release;
-    // the sweep runs at 00:10 UTC, so the day's counters overlap it by ten minutes.
+    // the sweep runs at 00:01 UTC, so the day's counters overlap it by about a minute.
     expect(section).not.toMatch(/release (before|between|after)/);
     expect(section).not.toContain("06:25");
-    expect(section).toContain("00:10 UTC");
-    expect(section).toContain("about ten minutes");
+    expect(section).toContain("00:01 UTC");
+    expect(section).not.toContain("00:10");
+    expect(section).toContain("about a minute");
     expect(section).toContain("lists its upload links' ids");
     expect(section).toContain("only about an hour");
     expect(section).toContain("can't be traced to a person");
@@ -461,13 +462,13 @@ describe("serviceStorageLine (/admin)", () => {
     expect(
       serviceStorageLine({ measured: true, storage: { storedBytes: 712 * MB, limitBytes: 1_000 * MB, measuredAt: MEASURED_AT } }),
     ).toBe(
-      "File storage, all workspaces: 712 MB of the 1.0 GB ceiling (71%): measured 2026-12-05 00:10 UTC, plus uploads since. From 70%, uploads to self-serve workspaces are refused.",
+      "File storage, all workspaces: 712 MB of the 1.0 GB ceiling (71%): measured 2026-12-05 00:01 UTC, plus uploads since. From 70%, uploads to self-serve workspaces are refused.",
     );
   });
 
   it("says when it hasn't been measured, and that uploads are not held back meanwhile", () => {
-    expect(serviceStorageLine({ measured: false, lastMeasuredAt: new Date("2026-12-03T00:10:00Z") })).toBe(
-      "File storage, all workspaces: not measured since 2026-12-03 00:10 UTC. Uploads are not held back until the daily sweep measures it again.",
+    expect(serviceStorageLine({ measured: false, lastMeasuredAt: new Date("2026-12-03T00:01:00Z") })).toBe(
+      "File storage, all workspaces: not measured since 2026-12-03 00:01 UTC. Uploads are not held back until the daily sweep measures it again.",
     );
     expect(serviceStorageLine({ measured: false, lastMeasuredAt: null })).toBe(
       "File storage, all workspaces: not measured yet. Uploads are not held back until the daily sweep measures it.",

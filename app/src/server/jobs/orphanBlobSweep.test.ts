@@ -435,7 +435,34 @@ describe("orphanBlobSweep (orphan-blob-sweep)", () => {
     const triggers = getConfig
       .call(orphanBlobSweep, { baseUrl: new URL("https://app.example/api/inngest"), appPrefix: "vibe-socials" })
       .find((config) => config.id === "vibe-socials-orphan-blob-sweep")?.triggers;
-    expect(triggers).toEqual([{ cron: "10 0 * * *" }]);
+    expect(triggers).toEqual([{ cron: "1 0 * * *" }]);
+  });
+
+  // R107-L follow-up: the sweep's minute (00:01 UTC, the first minute after
+  // midnight no other function uses) is its own, so it never starts with another job.
+  it("shares its minute with no other scheduled function", () => {
+    type Configurable = { getConfig(opts: { baseUrl: URL; appPrefix: string }): Array<{ id: string; triggers?: Array<{ cron?: string }> }> };
+    const crons = inngestFunctions.flatMap((fn) =>
+      (fn as unknown as Configurable)
+        .getConfig.call(fn, { baseUrl: new URL("https://app.example/api/inngest"), appPrefix: "vibe-socials" })
+        .flatMap((config) => (config.triggers ?? []).filter((t) => t.cron).map((t) => ({ id: config.id, cron: t.cron! }))),
+    );
+    /** Whether one cron field ("*", "*\/n", "a-b", "n", lists of these) takes `value`. */
+    const takes = (field: string, value: number): boolean =>
+      field.split(",").some((part) => {
+        if (part === "*") return true;
+        const step = /^\*\/(\d+)$/.exec(part);
+        if (step) return value % Number(step[1]) === 0;
+        const range = /^(\d+)-(\d+)$/.exec(part);
+        if (range) return value >= Number(range[1]) && value <= Number(range[2]);
+        return Number(part) === value;
+      });
+    const sweep = crons.find((entry) => entry.id === "vibe-socials-orphan-blob-sweep");
+    expect(sweep?.cron).toBe("1 0 * * *");
+    const others = crons.filter((entry) => entry.id !== sweep!.id && takes(entry.cron.split(" ")[0], 1) && takes(entry.cron.split(" ")[1], 0));
+    expect(others).toEqual([]);
+    // And the scanner and the hourly jobs are among what was read.
+    expect(crons.length).toBeGreaterThanOrEqual(13);
   });
 });
 

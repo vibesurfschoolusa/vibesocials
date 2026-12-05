@@ -85,7 +85,7 @@ function percentOf(storage: ServiceStorage): number {
   return Math.floor((storage.storedBytes * 100) / storage.limitBytes);
 }
 
-/** "2026-12-05 00:10 UTC". */
+/** "2026-12-05 00:01 UTC". */
 function utcMinute(at: Date): string {
   return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
@@ -142,8 +142,8 @@ export async function recordStorageMeasurement(measurement: { totalBytes: number
  * old, plus every upload day counter (signed-in, uploadBudget.ts, and client
  * link, linkBytes.ts) counted on or after the measurement's UTC day. That day's
  * counters are counted whole, though the measurement already saw the files
- * uploaded before its listing: a cautious over-count of about ten minutes, as
- * the sweep runs at 00:10 UTC (R107-L; at 06:25 it was six hours of the US
+ * uploaded before its listing: a cautious over-count of about a minute, as
+ * the sweep runs at 00:01 UTC (R107-L; at 06:25 it was six hours of the US
  * evening, enough to refuse self-serve uploads the next day). A counter
  * holds the size a page declared for its token, so a token that never uploads
  * counts only until the next measurement, which sees what is really stored.
@@ -237,7 +237,7 @@ export function storageUnmeasuredNotice(lastMeasuredAt: Date | null): [string, s
     lastMeasuredAt ? `File storage couldn't be measured since ${utcMinute(lastMeasuredAt)}` : "File storage hasn't been measured yet",
     [
       "The storage ceiling has no measurement under 48 hours old, so uploads are not held back by it until the store is measured again.",
-      "What to check: the orphan-blob-sweep runs in Inngest (daily at 00:10 UTC). It measures the store only when it finishes listing every file: a run that ran out of time, could not list storage or did not run records nothing. See 'File storage is filling' in docs/OPERATING.md.",
+      "What to check: the orphan-blob-sweep runs in Inngest (daily at 00:01 UTC). It measures the store only when it finishes listing every file: a run that ran out of time, could not list storage or did not run records nothing. See 'File storage is filling' in docs/OPERATING.md.",
     ],
   ];
 }
