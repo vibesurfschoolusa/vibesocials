@@ -27,7 +27,7 @@ import { giveBackOneUse, sendOncePer } from "@/server/notifications/onceADay";
  * notice by its process's memory only), since the
  * notices share the day's email allowance with resets and failure emails.
  * R101-N: a place is used only by a notice that went: a send that fails gives
- * its day's place back, as it gives back the hour.
+ * its database place back, as it gives back the hour, and each process counts only the notices it sent.
  * Never throws and never waits longer than OPERATOR_NOTICE_SEND_BOUND_MS.
  * Callers pass workspace ids, platform names, codes, counts and route paths
  * only; every line is still scrubbed here, so a token, a customer's address or
@@ -81,24 +81,22 @@ export const OPERATOR_LINE_MAX = 300;
 export const OPERATOR_LINES_MAX = 40;
 
 const sentAt = new Map<OperatorNoticeKind, number>();
-/** This process's notices of each kind on one UTC day (its start, ms): the day's count when the database can't keep it. */
-const triedToday = new Map<OperatorNoticeKind, { day: number; count: number }>();
+/**
+ * The notices of each kind this process sent on one UTC day (its start, ms):
+ * the day's count when the database can't keep it. R101-N: only notices that
+ * went, never an hour another instance held or a day the database called full.
+ */
+const sentToday = new Map<OperatorNoticeKind, { day: number; count: number }>();
 
 /** For tests: forget every notice sent in this process. */
 export function resetOperatorNoticesForTest(): void {
   sentAt.clear();
-  triedToday.clear();
+  sentToday.clear();
 }
 
-/** R101-N: gives back this process's place for `kind` on the UTC day starting at `day`, after a send that did not go. */
-function giveBackProcessPlace(kind: OperatorNoticeKind, day: number): void {
-  const entry = triedToday.get(kind);
-  if (entry && entry.day === day && entry.count > 0) triedToday.set(kind, { day, count: entry.count - 1 });
-}
-
-/** How many notices of `kind` this process sent (or tried) on the UTC day of `now`. */
+/** How many notices of `kind` this process sent on the UTC day of `now`. */
 function processCountToday(kind: OperatorNoticeKind, now: number): number {
-  const entry = triedToday.get(kind);
+  const entry = sentToday.get(kind);
   return entry && entry.day === Math.floor(now / DAY_MS) * DAY_MS ? entry.count : 0;
 }
 
@@ -194,11 +192,9 @@ export async function notifyOperator(
   try {
     const now = Date.now();
     if (operatorNoticeRecentlySent(kind, now)) return false;
-    const countToday = processCountToday(kind, now);
-    if (countToday >= OPERATOR_NOTICES_PER_KIND_PER_DAY) return false;
+    if (processCountToday(kind, now) >= OPERATOR_NOTICES_PER_KIND_PER_DAY) return false;
     sentAt.set(kind, now);
     const today = Math.floor(now / DAY_MS) * DAY_MS;
-    triedToday.set(kind, { day: today, count: countToday + 1 });
     const email = buildEmail(kind, subject, lines);
     const sendAll = (): Promise<string> =>
       Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" })))
@@ -209,8 +205,8 @@ export async function notifyOperator(
           () => "threw",
         )
         .then((result) => {
-          // By the send's own answer, not the bound: one that answers late may still have gone.
-          if (result !== "sent") giveBackProcessPlace(kind, today);
+          // By the send's own answer, not the bound: one that answers late still went.
+          if (result === "sent") sentToday.set(kind, { day: today, count: processCountToday(kind, today) + 1 });
           return result;
         });
 
@@ -257,7 +253,7 @@ export async function notifyOperator(
         sending = withinServiceDay(claimBound).then(async (place) => {
           if (place === "day-full") return "day-full";
           const result = await sendAll();
-          if (result !== "sent" && place === "counted") await giveBackOneUse(dayKey);
+          if (result !== "sent" && place === "counted") await giveBackOneUse(dayKey).catch(() => {});
           return result;
         });
         return (await sending) === "sent";
