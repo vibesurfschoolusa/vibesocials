@@ -21,6 +21,23 @@ type DialogVoice = (text: string, urgency: LiveUrgency) => void;
 
 /** The open dialogs' live regions, the topmost last. */
 const dialogVoices: DialogVoice[] = [];
+const openDialogListeners = new Set<() => void>();
+
+function openDialogsChanged() {
+  for (const listener of openDialogListeners) listener();
+}
+
+/** R96-K fix round 1: for useSyncExternalStore; the toast stack is quiet only while a dialog is open. */
+export function subscribeOpenDialogs(listener: () => void): () => void {
+  openDialogListeners.add(listener);
+  return () => {
+    openDialogListeners.delete(listener);
+  };
+}
+
+export function dialogIsOpen(): boolean {
+  return dialogVoices.length > 0;
+}
 
 /**
  * R96-K 1: every dialog is aria-modal, and a screen reader (VoiceOver) treats
@@ -41,17 +58,39 @@ export function sayInOpenDialog(text: string, urgency: LiveUrgency): boolean {
  * it is the topmost.
  */
 export function DialogLiveRegions() {
+  const outside = useContext(AnnouncerContext);
   const [polite, setPolite] = useState("");
   const [assertive, setAssertive] = useState("");
   useEffect(() => {
-    const say = { polite: createAnnouncer(setPolite, later, cancel), assertive: createAnnouncer(setAssertive, later, cancel) };
-    const voice: DialogVoice = (text, urgency) => say[urgency](text);
+    // Texts given to this dialog and not yet placed in its regions (they are
+    // placed 100 ms later, createAnnouncer).
+    const waiting: Record<LiveUrgency, string | null> = { polite: null, assertive: null };
+    const place = (urgency: LiveUrgency, set: (text: string) => void) => (text: string) => {
+      if (text) waiting[urgency] = null;
+      set(text);
+    };
+    const say = {
+      polite: createAnnouncer(place("polite", setPolite), later, cancel),
+      assertive: createAnnouncer(place("assertive", setAssertive), later, cancel),
+    };
+    const voice: DialogVoice = (text, urgency) => {
+      if (text.trim()) waiting[urgency] = text;
+      say[urgency](text);
+    };
     dialogVoices.push(voice);
+    openDialogsChanged();
     return () => {
       const at = dialogVoices.lastIndexOf(voice);
       if (at >= 0) dialogVoices.splice(at, 1);
+      openDialogsChanged();
+      // R96-K fix round 1: a dialog that closes right after a toast (the
+      // Queue's Edit Save, a ConfirmDialog) never placed it; it is said once
+      // outside instead, by the dialog below or the page. The assertive one last, so it wins.
+      const unplaced = [waiting.polite, waiting.assertive];
+      waiting.polite = waiting.assertive = null;
+      for (const text of unplaced) if (text) outside?.announce(text);
     };
-  }, []);
+  }, [outside]);
   return (
     <>
       <div aria-live="polite" aria-atomic="true" className="sr-only">

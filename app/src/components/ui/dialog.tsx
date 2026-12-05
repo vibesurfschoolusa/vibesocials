@@ -182,7 +182,12 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
       if (!(active instanceof Node) || !panel.contains(active)) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && (active === first || active === panel)) {
+      } else if (
+        event.shiftKey &&
+        // R96-K fix round 1: the title (tabIndex -1, where the focus keeper may
+        // put focus) is before the first control, like the panel itself.
+        (active === first || active === panel || (active as Element).getAttribute?.("id") === titleId)
+      ) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && active === last) {
@@ -193,7 +198,7 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
 
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, titleId]);
 
   // Render nothing on the server (no document) or when closed. `open` only
   // becomes true via client interaction, so the portal is client-only.

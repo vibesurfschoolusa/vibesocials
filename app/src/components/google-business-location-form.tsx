@@ -630,6 +630,8 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
                 size="sm"
                 onClick={handleSavePick}
                 loading={savingFrom === "pick"}
+                // R96-K fix round 1: the Advanced field's button shows the same words.
+                aria-label="Save location chosen in the list"
                 aria-disabled={!canSavePick || undefined}
                 aria-describedby="gbp-pick-status"
                 className="shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:w-auto"
@@ -669,6 +671,7 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
             size="sm"
             loading={fieldButton.loading}
             aria-disabled={fieldButton.ariaDisabled || undefined}
+            aria-label={fieldButton.loading ? undefined : "Save location typed in the box"}
             className="shrink-0 sm:w-auto"
           >
             {fieldButton.label}

@@ -8,11 +8,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
 
-import { sayInOpenDialog } from "@/components/ui/announcer";
+import { dialogIsOpen, sayInOpenDialog, subscribeOpenDialogs } from "@/components/ui/announcer";
 
 type ToastVariant = "success" | "error" | "info";
 
@@ -20,8 +21,6 @@ interface ToastItem {
   id: number;
   message: string;
   variant: ToastVariant;
-  /** Said in an open dialog's live region; the stack's own region stays quiet for it. */
-  saidInDialog: boolean;
 }
 
 interface ToastContextValue {
@@ -91,8 +90,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       idRef.current += 1;
       const id = idRef.current;
       // R96-K 1: outside an open aria-modal dialog the stack is not heard, so the dialog says it.
-      const saidInDialog = sayInOpenDialog(message, variant === "error" ? "assertive" : "polite");
-      setToasts((prev) => [...prev, { id, message, variant, saidInDialog }]);
+      sayInOpenDialog(message, variant === "error" ? "assertive" : "polite");
+      setToasts((prev) => [...prev, { id, message, variant }]);
       armDismiss(id, variant);
     },
     [armDismiss]
@@ -157,10 +156,12 @@ function Toaster({
   onPause: (id: number) => void;
   onResume: (id: number, variant: ToastVariant) => void;
 }) {
-  // A toast the dialog already said is not said again from here.
+  // While a dialog is open it says each toast (sayInOpenDialog), so the stack
+  // is quiet then; once it closes the stack is live again.
+  const dialogOpen = useSyncExternalStore(subscribeOpenDialogs, dialogIsOpen, () => false);
   return (
     <div
-      aria-live={toasts.some((toast) => toast.saidInDialog) ? "off" : "polite"}
+      aria-live={dialogOpen ? "off" : "polite"}
       aria-atomic="false"
       className="pointer-events-none fixed bottom-[calc(1rem+var(--publish-bar-offset,0px))] left-4 right-4 sm:left-auto sm:w-full sm:max-w-sm z-[60] flex flex-col gap-2"
     >

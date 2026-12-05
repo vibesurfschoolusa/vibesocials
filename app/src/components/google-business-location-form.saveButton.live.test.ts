@@ -161,3 +161,19 @@ describe("Google location dropdown: choosing and saving", () => {
     expect(saves).toHaveLength(2);
   }, 5_000);
 });
+
+// R96-K fix round 1: the dropdown's button and the Advanced field's both show
+// "Save location"; their names say which location each saves.
+describe("Google location form: the two Save location buttons", () => {
+  it("have different names that start with their visible words", async () => {
+    await open();
+    const named = (n: FakeNode) => n.nodeName === "BUTTON" && (n.textContent as string).trim() === "Save location";
+    const names: string[] = [];
+    const walk = (node: FakeNode) => {
+      if (named(node)) names.push(node.attributes["aria-label"] ?? "Save location");
+      node.childNodes.forEach(walk);
+    };
+    walk(container);
+    expect(names).toEqual(["Save location chosen in the list", "Save location typed in the box"]);
+  }, 5_000);
+});

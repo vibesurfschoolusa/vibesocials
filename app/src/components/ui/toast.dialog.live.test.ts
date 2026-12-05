@@ -149,3 +149,47 @@ describe("an announcement while a dialog is open", () => {
     expect(text(pageRegion)).toBe("Showing 4 photos and videos.");
   }, 5_000);
 });
+
+// R96-K fix round 1: the Queue's Edit Save and a ConfirmDialog toast and then
+// close at once, before the dialog's region is filled (100 ms later).
+describe("a dialog that closes right after a toast", () => {
+  it("hands the message to the page's region, where it is said once", async () => {
+    await show(true);
+    await act(async () => {
+      toast.error(REFUSAL);
+    });
+    await show(false);
+    await said(() => {});
+
+    expect(find(body, isDialog)).toBeNull();
+    const pageRegion = find(body, (n) => live("polite")(n) && !isToaster(n))!;
+    expect(text(pageRegion)).toBe(REFUSAL);
+    // The toast stack shows it but does not say it again.
+    const toaster = find(body, isToaster)!;
+    expect(text(toaster)).toContain(REFUSAL);
+  }, 5_000);
+
+  it("a message already placed in the dialog is not said again outside", async () => {
+    await show(true);
+    await said(() => toast.error(REFUSAL));
+    await show(false);
+    await said(() => {});
+
+    expect(text(find(body, (n) => live("polite")(n) && !isToaster(n)))).toBe("");
+  }, 5_000);
+});
+
+// R96-K fix round 1: the stack is quiet only while a dialog is open.
+describe("the toast stack after the dialog closes", () => {
+  it("is live again at once, while the toast said in the dialog still shows", async () => {
+    await show(true);
+    await said(() => toast.error(REFUSAL));
+    await show(false);
+
+    const toaster = find(body, isToaster)!;
+    expect(text(toaster)).toContain(REFUSAL);
+    expect(toaster.attributes["aria-live"]).toBe("polite");
+    await said(() => toast.error("The post was not deleted. Try again in a minute."));
+    expect(text(find(toaster, (n) => n.attributes?.role === "alert" && text(n)!.includes("not deleted")))).toContain("not deleted");
+  }, 5_000);
+});
