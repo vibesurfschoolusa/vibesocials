@@ -30,6 +30,12 @@ vi.mock("@/server/notifications/onceADay", () => ({
     store.claimed.delete(window.key);
     return "failed";
   },
+  // R101-N item 1: the day's place given back after a send that did not go.
+  giveBackOneUse: async (key: string) => {
+    if (store.mode !== "up") return;
+    const count = store.days.get(key) ?? 0;
+    if (count > 0) store.days.set(key, count - 1);
+  },
 }));
 // R100-I item 2: the day's count per kind is a fixed window in the same store.
 vi.mock("@/lib/rateLimit", () => ({
@@ -326,6 +332,45 @@ describe("notifyOperator: at most 4 of a kind a UTC day", () => {
     vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
     await hourly("server-error", [1, 2, 3, 4, 5], true);
     await expect(hourly("pool-refused", [6], true)).resolves.toEqual([true]);
+  });
+
+  // R101-N item 1: during a Resend outage four failed tries must not silence
+  // the kind until 00:00 UTC: a place is used only by a notice that went.
+  it("four failed sends then a good one: the good one goes (database answering, one process)", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    sendEmailMock.mockResolvedValue(false);
+    await expect(hourly("server-error", [1, 2, 3, 4], false)).resolves.toEqual([false, false, false, false]);
+    sendEmailMock.mockResolvedValue(true);
+    await expect(hourly("server-error", [5], false)).resolves.toEqual([true]);
+  });
+
+  it("four failed sends then a good one: the good one goes (a new process each time)", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    sendEmailMock.mockRejectedValue(new Error("down"));
+    await expect(hourly("server-error", [1, 2, 3, 4], true)).resolves.toEqual([false, false, false, false]);
+    sendEmailMock.mockResolvedValue(true);
+    await expect(hourly("server-error", [5, 6, 7, 8, 9], true)).resolves.toEqual([true, true, true, true, false]);
+  });
+
+  it("four failed sends then a good one: the good one goes (the database down, the process's count)", async () => {
+    store.mode = "down";
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    sendEmailMock.mockResolvedValue(false);
+    await expect(hourly("server-error", [1, 2, 3, 4], false)).resolves.toEqual([false, false, false, false]);
+    sendEmailMock.mockResolvedValue(true);
+    await expect(hourly("server-error", [5, 6, 7, 8, 9], false)).resolves.toEqual([true, true, true, true, false]);
+  });
+
+  it("quick notices: four failed sends then a good one, the good one goes", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    sendEmailMock.mockResolvedValue(false);
+    const sent: boolean[] = [];
+    for (const hour of [1, 2, 3, 4, 5]) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 4, hour, 5)));
+      if (hour === 5) sendEmailMock.mockResolvedValue(true);
+      sent.push(await notifyOperator("server-error", "A page failed", [`hour ${hour}`], { quick: true }));
+    }
+    expect(sent).toEqual([false, false, false, false, true]);
   });
 
   it("the database down: each process keeps its own four", async () => {
