@@ -95,7 +95,9 @@ export default function PrivacyPage() {
           <li>
             <strong className="text-foreground">Technical information:</strong> basic request data
             such as IP address and browser type in short-lived server logs, used for security and to
-            prevent abuse.
+            prevent abuse. IP addresses are also kept in our database as counters that limit repeated
+            requests to sign in, create an account, reset a password or use a client link; each
+            counter ends within an hour and is then deleted in routine cleanup.
           </li>
           <li>
             <strong className="text-foreground">Cookies and browser storage:</strong> we set only the
@@ -217,8 +219,8 @@ export default function PrivacyPage() {
           who reacted or what a comment says. We do not read your LinkedIn profile or your connections.
         </p>
         <p className="mt-2">
-          For Pinterest, you approve on Pinterest&apos;s own screen: creating Pins and boards, and
-          reading your boards and your username. We read your list of boards when you connect, so you
+          For Pinterest, you approve on Pinterest&apos;s own screen: creating and reading Pins,
+          creating boards, and reading your boards and your username. We read your list of boards when you connect, so you
           can choose the board your Pins go on.{" "}
           {/* R88-A: the test area only while Pinterest reviews the app (lib/platformApproval.ts). */}
           {pinterestReviewOpen() ? (
@@ -252,6 +254,8 @@ export default function PrivacyPage() {
           <li>Neon (database);</li>
           <li>Inngest (running scheduled and background publishing jobs);</li>
           <li>Resend (account and notification emails);</li>
+          <li>ImprovMX (forwarding email sent to our support address);</li>
+          <li>Sentry (reports of errors in the Service, only while we have error reporting switched on);</li>
           <li>xAI or OpenAI (AI caption and reply suggestions, for the media and text involved).</li>
         </ul>
         {/* Billing on only (src/lib/billingTerms.ts); with it off nothing renders here. */}

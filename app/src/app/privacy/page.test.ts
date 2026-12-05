@@ -250,7 +250,7 @@ describe("Privacy: Pinterest", () => {
     vi.stubEnv("PINTEREST_API_ENV", "sandbox");
     const page = text();
     expect(page).toContain(
-      "For Pinterest, you approve on Pinterest's own screen: creating Pins and boards, and reading your boards and your username. We read your list of boards when you connect, so you can choose the board your Pins go on. While Pinterest is reviewing the app, Pins go to Pinterest's test area, and if your account has no board there we can post to, we create one named \"Vibe Socials\". We store your username and that board's ID and name, to show them in Settings and to publish to the board, and the ID of each Pin we create, to link to it. Once Pinterest has approved the app, we also read those Pins' views, saves and clicks.",
+      "For Pinterest, you approve on Pinterest's own screen: creating and reading Pins, creating boards, and reading your boards and your username. We read your list of boards when you connect, so you can choose the board your Pins go on. While Pinterest is reviewing the app, Pins go to Pinterest's test area, and if your account has no board there we can post to, we create one named \"Vibe Socials\". We store your username and that board's ID and name, to show them in Settings and to publish to the board, and the ID of each Pin we create, to link to it. Once Pinterest has approved the app, we also read those Pins' views, saves and clicks.",
     );
     expect(page).not.toContain("For those Pins we also read their views, saves and clicks.");
   });
@@ -259,7 +259,7 @@ describe("Privacy: Pinterest", () => {
     vi.stubEnv("PINTEREST_API_ENV", undefined);
     const page = text();
     expect(page).toContain(
-      "For Pinterest, you approve on Pinterest's own screen: creating Pins and boards, and reading your boards and your username. We read your list of boards when you connect, so you can choose the board your Pins go on. We store your username and that board's ID and name, to show them in Settings and to publish to the board, and the ID of each Pin we create, to link to it and to read its views, saves and clicks. We do not read your other Pins,",
+      "For Pinterest, you approve on Pinterest's own screen: creating and reading Pins, creating boards, and reading your boards and your username. We read your list of boards when you connect, so you can choose the board your Pins go on. We store your username and that board's ID and name, to show them in Settings and to publish to the board, and the ID of each Pin we create, to link to it and to read its views, saves and clicks. We do not read your other Pins,",
     );
     expect(page).not.toContain("While Pinterest is reviewing the app");
     expect(page).not.toContain("test area");
@@ -315,5 +315,28 @@ describe("Privacy: deletion for an account connected through a link", () => {
       "If you connected an account through a link a business sent you, remove our access in that platform's settings and ask the business to disconnect it, or email hello@vibesocials.wtf and we disconnect it and delete its tokens and the numbers we read from it; the business's own record of posts it published remains.",
     );
     expect(seven).not.toContain("delete what we stored from it");
+  });
+});
+
+// R100-P (reader "legal"): the lists name everything the app does.
+describe("Privacy: Pinterest, service providers and IP addresses", () => {
+  it("Pinterest: reading Pins is among the permissions approved (pins:read)", () => {
+    expect(text()).toContain("you approve on Pinterest's own screen: creating and reading Pins, creating boards");
+  });
+
+  it("section 5 names ImprovMX, which forwards the support address", () => {
+    expect(text()).toContain("ImprovMX (forwarding email sent to our support address);");
+  });
+
+  it("section 5 names Sentry, only when it is set up", () => {
+    expect(text()).toContain(
+      "Sentry (reports of errors in the Service, only while we have error reporting switched on);",
+    );
+  });
+
+  it("IP addresses: also kept briefly in the database as abuse-limit counters, with how long", () => {
+    expect(text()).toContain(
+      "IP addresses are also kept in our database as counters that limit repeated requests to sign in, create an account, reset a password or use a client link; each counter ends within an hour and is then deleted in routine cleanup.",
+    );
   });
 });
