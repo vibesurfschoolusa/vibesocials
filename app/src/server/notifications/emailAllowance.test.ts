@@ -178,7 +178,8 @@ describe("the day's email allowance, through sendEmail", () => {
   });
 
   it("a password reset is sent after 70 success emails (60 went, 10 were held)", async () => {
-    for (let i = 0; i < 70; i += 1) await sendEmail(message, routine);
+    // R93-F: ten different emails held; the same one held again counts once (below).
+    for (let i = 0; i < 70; i += 1) await sendEmail({ ...message, to: `owner${i}@example.com` }, routine);
     expect(sendMock).toHaveBeenCalledTimes(60);
     expect(count(`emails-held:${DAY}`)).toBe(10);
 
@@ -223,6 +224,52 @@ describe("the day's email allowance, through sendEmail", () => {
     sentToday(299);
     await expect(sendEmail(message, essential)).resolves.toBe(true);
     await expect(sendEmail(message, essential)).resolves.toBe(false);
+  });
+
+  // R93-F item 2: a held email is counted once a day per identity, so a notice
+  // tried again (onceADay.ts lets its claim go when nothing went out) is not
+  // counted again.
+  it("the same held notice tried 25 times counts once per recipient", async () => {
+    sentToday(60);
+    const notice = (to: string) =>
+      sendEmail({ ...message, to }, { idempotencyKey: `client-upload/l1/h/${to}`, throwOnRetryable: true });
+    for (let i = 0; i < 25; i += 1) {
+      await notice("a@example.com");
+      await notice("b@example.com");
+    }
+    expect(sendMock).not.toHaveBeenCalled();
+    expect(count(`emails-held:${DAY}`)).toBe(2);
+  });
+
+  it("without an idempotency key, the same kind to the same recipient counts once; two different notices count two", async () => {
+    sentToday(60);
+    for (let i = 0; i < 25; i += 1) await sendEmail(message, routine);
+    expect(count(`emails-held:${DAY}`)).toBe(1);
+    await sendEmail(message, { label: "reviews" });
+    expect(count(`emails-held:${DAY}`)).toBe(2);
+  });
+
+  it("a held essential email the same, and the marks name no address", async () => {
+    sentToday(100);
+    for (let i = 0; i < 25; i += 1) await sendEmail(message, essential);
+    expect(count(`emails-held-essential:${DAY}`)).toBe(1);
+    await sendEmail(message, { idempotencyKey: "reconnect/c1/2026-12-04/u1" });
+    expect(count(`emails-held-essential:${DAY}`)).toBe(2);
+    for (const key of rows.keys()) expect(key).not.toContain("owner@example.com");
+    const marks = [...rows.values()].filter((row) => row.key.startsWith("email-held-once:"));
+    expect(marks).toHaveLength(2);
+    // Each mark outlives the day by no more than the counts do.
+    for (const mark of marks) expect(mark.expiresAt.getTime()).toBeGreaterThan(new Date(`${DAY}T23:59:59.000Z`).getTime());
+  });
+
+  it("the next day the same held notice counts again", async () => {
+    sentToday(60);
+    await sendEmail(message, routine);
+    vi.setSystemTime(new Date("2026-12-05T09:00:00.000Z"));
+    sentToday(60, "2026-12-05");
+    await sendEmail(message, routine);
+    expect(count(`emails-held:${DAY}`)).toBe(1);
+    expect(count("emails-held:2026-12-05")).toBe(1);
   });
 
   it("a store that fails lets the email go", async () => {

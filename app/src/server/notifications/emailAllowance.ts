@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { countWord } from "@/lib/plural";
@@ -42,6 +44,15 @@ const refusedKey = (day: string) => `emails-refused:${day}`;
 /** A keyed email counted once: Resend keeps an idempotency key 24 hours, and so does this mark. */
 const keyMark = (idempotencyKey: string) => `email-key:${idempotencyKey}`;
 const KEY_MARK_MS = 24 * 60 * 60 * 1000;
+/**
+ * R93-F: a held email's mark for its UTC day. The identity is its idempotency
+ * key, else its kind and recipient, hashed so the store holds no address.
+ */
+const heldOnceKey = (day: string, identity: string) =>
+  `email-held-once:${day}:${createHash("sha256").update(identity).digest("hex")}`;
+
+/** What tells one held email from another: sendEmailOutcome passes both. */
+export type HeldEmailIdentity = { idempotencyKey?: string; to?: string };
 
 /** The held and refused counts live past the next morning's self-check (07:35 UTC). */
 const KEEP_COUNTS_MS = 2 * 24 * 60 * 60 * 1000;
@@ -62,12 +73,37 @@ async function addOne(key: string, now: Date): Promise<void> {
 }
 
 /**
+ * R93-F: whether this held email is the first of its identity today. A notice
+ * tried again (onceADay.ts lets its claim go when nothing went out) would
+ * otherwise be counted at every try. A store error counts it: the count is a
+ * warning, and a missed one hides a full day.
+ */
+async function firstHoldToday(kind: string, identity: HeldEmailIdentity, now: Date): Promise<boolean> {
+  const id = identity.idempotencyKey ? `key:${identity.idempotencyKey}` : `to:${kind}:${(identity.to ?? "").trim().toLowerCase()}`;
+  try {
+    await prisma.rateLimitEntry.create({
+      data: { key: heldOnceKey(utcDayKey(now), id), count: 1, expiresAt: utcDayRange(now).end },
+    });
+    return true;
+  } catch (error) {
+    if (isUniqueClash(error)) return false;
+    console.error("[Notifications] Email count store error (ignored)", error);
+    return true;
+  }
+}
+
+/**
  * Whether one more email of `kind` may go now: a read of the day's count, never
  * a use of it (only an email Resend accepted counts, countAcceptedEmail). Two
  * sends at once may both pass at the ceiling; that small overshoot is accepted.
- * A held email is counted for the self-check, routine and essential apart.
+ * A held email is counted for the self-check, routine and essential apart,
+ * once a day per identity (its idempotency key, else its kind and recipient).
  */
-export async function emailAllowed(kind: string, now: Date = new Date()): Promise<boolean> {
+export async function emailAllowed(
+  kind: string,
+  now: Date = new Date(),
+  identity: HeldEmailIdentity = {},
+): Promise<boolean> {
   const day = utcDayKey(now);
   const limit = emailDailyLimit();
   const priority = emailPriority(kind);
@@ -81,7 +117,9 @@ export async function emailAllowed(kind: string, now: Date = new Date()): Promis
   }
   if (sent < ceiling) return true;
   logger.warn("[Notifications] Email held: the day's email allowance is used", { kind, priority, limit });
-  await addOne(priority === "routine" ? heldKey(day) : heldEssentialKey(day), now);
+  if (await firstHoldToday(kind, identity, now)) {
+    await addOne(priority === "routine" ? heldKey(day) : heldEssentialKey(day), now);
+  }
   return false;
 }
 

@@ -250,7 +250,8 @@ export async function sendEmailOutcome(
   }
 
   // Held: not sent and not an error. A later day can send it, but nothing retries it.
-  if (!(await emailAllowed(kind))) {
+  // R93-F: who and which, so a held email tried again is counted once.
+  if (!(await emailAllowed(kind, new Date(), { idempotencyKey, to }))) {
     onHeld?.();
     return TRY_LATER;
   }

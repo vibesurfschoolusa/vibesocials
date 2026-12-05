@@ -360,7 +360,11 @@ describe("deliverAccountEmail", () => {
 
     await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
 
-    expect(emailAllowedMock).toHaveBeenCalledWith("account-email");
+    // R93-F: with who and which, so a held email tried again is counted once.
+    expect(emailAllowedMock).toHaveBeenCalledWith("account-email", expect.any(Date), {
+      idempotencyKey: undefined,
+      to: "user@example.com",
+    });
     expect(sendMock).not.toHaveBeenCalled();
   });
 
