@@ -73,6 +73,8 @@ export function buildLinkAuthorizeUrl(platform: Exclude<Platform, "x">, state: s
       url.searchParams.set("response_type", "code");
       url.searchParams.set("scope", scopes.join(","));
       url.searchParams.set("state", state);
+      // R105-P: as the start routes, so a client's reconnect asks again for a declined permission.
+      url.searchParams.set("auth_type", "rerequest");
       return url.toString();
     }
     case "linkedin": {

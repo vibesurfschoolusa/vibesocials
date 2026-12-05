@@ -173,6 +173,21 @@ describe("the sentence the visitor reads after a flow", () => {
     });
   });
 
+  // R105-P item 1c: a Meta permission switched off on Facebook's screen.
+  it("a Meta permission switched off: which one, and to connect again with every permission on", () => {
+    expect(describe_({ error: "facebook_page_declined_pages_manage_posts" })).toEqual({
+      variant: "danger",
+      message:
+        "Facebook Page wasn't connected: the permission to post to your Page (pages_manage_posts) was switched off on Facebook's screen. Press Connect again and leave every permission switched on.",
+    });
+    expect(
+      describeConnectLinkResult(new URLSearchParams({ error: "instagram_declined_instagram_basic" }), { shown: () => "reconnect" })
+        ?.message,
+    ).toBe(
+      "Instagram wasn't reconnected: the permission to see your Instagram account (instagram_basic) was switched off on Facebook's screen. Press Reconnect and leave every permission switched on.",
+    );
+  });
+
   // R28 (new-customer L6, platform-clients L2 and L3, pages L4): the control the row shows.
   it("a missing Google permission names the control the row shows", () => {
     const withShown = (error: string, shown: ShownControl) =>

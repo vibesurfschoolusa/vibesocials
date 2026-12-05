@@ -243,6 +243,54 @@ export function googlePermissionMessage(code: GooglePermissionCode, shown: Shown
 }
 
 /**
+ * R105-P: what each permission a Meta connect asks for (lib/oauthScopes.ts) is
+ * for, in the words of the sentence after Facebook's screen came back with it
+ * switched off. Facebook shows such a permission as a switch the person can
+ * turn off, and the callback reads which (GET /me/permissions).
+ */
+const META_PERMISSION_USES: Record<string, string> = {
+  pages_show_list: "to see the Pages you manage",
+  pages_manage_posts: "to post to your Page",
+  pages_read_engagement: "to read your Page's posts",
+  business_management: "to reach the Pages your business owns",
+  instagram_basic: "to see your Instagram account",
+  instagram_content_publish: "to post to your Instagram account",
+};
+
+/** The code suffix a Meta callback sends (oauthErrorRedirect) for a needed permission switched off. */
+export function metaDeclinedSuffix(permission: string): string {
+  return `declined_${permission}`;
+}
+
+/** The Meta platform and permission a `<platform>_declined_<permission>` code names, or null. */
+function metaDeclined(code: string): { platform: "facebook_page" | "instagram"; permission: string } | null {
+  for (const platform of ["facebook_page", "instagram"] as const) {
+    const prefix = `${platform}_${metaDeclinedSuffix("")}`;
+    if (!code.startsWith(prefix)) continue;
+    const permission = code.slice(prefix.length);
+    return Object.hasOwn(META_PERMISSION_USES, permission) ? { platform, permission } : null;
+  }
+  return null;
+}
+
+/**
+ * The sentence after Facebook's screen came back with a permission the
+ * connect needs switched off: nothing was saved. Settings says "Click", the
+ * connect link page (`link`) "Press"; the button is the one the row shows.
+ * Null for any other code.
+ */
+export function metaPermissionDeclinedMessage(code: string, shown: ShownControl, page: "settings" | "link"): string | null {
+  const declined = metaDeclined(code);
+  if (!declined) return null;
+  const label = PLATFORM_LABELS[declined.platform];
+  const reason = `the permission ${META_PERMISSION_USES[declined.permission]} (${declined.permission}) was switched off on Facebook's screen`;
+  const button = signInButton(shown);
+  if (!button) return `Nothing changed: ${reason}, and ${label} stays connected as before.`;
+  const what = button === "Reconnect" ? "reconnected" : "connected";
+  return `${label} wasn't ${what}: ${reason}. ${pressAgain(page === "settings" ? "Click" : "Press", button)} and leave every permission switched on.`;
+}
+
+/**
  * `shown`: the control the page shows for the platform the code names
  * (R28). Without it, a missing permission reads as before this rule:
  * YouTube's Connect, the Business Profile card's sign-in link.
@@ -264,6 +312,8 @@ export function describeOAuthResult(
   }
   // R29 OO1: a code naming no platform reads as a first Connect, as before.
   const shown = platform && options.shown ? options.shown(platform) : "connect";
+  const declined = params.error ? metaPermissionDeclinedMessage(params.error, shown, "settings") : null;
+  if (declined && platform) return { variant: "danger", message: declined, platform };
   const described = describeCode(params, shown);
   return described && code ? { ...described, platform } : null;
 }

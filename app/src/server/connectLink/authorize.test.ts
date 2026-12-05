@@ -126,6 +126,15 @@ describe.each(STATE_PLATFORMS)("$platform: the link's authorize address", ({ pla
   });
 });
 
+// R105-P item 1c: a client's reconnect through a link asks again for a
+// permission they switched off, as the owner's start route does.
+describe("Meta: the link's dialog asks again for declined permissions", () => {
+  it.each(["instagram", "facebook_page"] as const)("%s carries auth_type=rerequest", (platform) => {
+    const built = new URL(buildLinkAuthorizeUrl(platform, "S") as string);
+    expect(built.searchParams.get("auth_type")).toBe("rerequest");
+  });
+});
+
 describe("linkedin: the link never sends the vanity-name suffix", () => {
   it("passes the state exactly as given", () => {
     const built = new URL(buildLinkAuthorizeUrl("linkedin", "ONLY-THIS") as string);
