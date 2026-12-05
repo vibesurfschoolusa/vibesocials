@@ -71,6 +71,17 @@ describe("MonthlyReportView", () => {
     expect(render(report())).not.toMatch(/<img[^>]*data-report-logo/);
   });
 
+  // R109 screens L2: a dark logo with a transparent background vanished on the
+  // dark theme. On screen it sits on a light backing; print drops the padding
+  // (the print sheet already clears every background).
+  it("shows the logo on a light backing on screen, with no padding in print", () => {
+    const html = render(report({ logoUrl: "https://abc.public.blob.vercel-storage.com/logos/ws-1/0123456789abcdef.png" }));
+    const img = html.match(/<img[^>]*data-report-logo[^>]*>/)?.[0] ?? "";
+    expect(img).toMatch(/class="[^"]*\bbg-white\b[^"]*"/);
+    expect(img).toMatch(/class="[^"]*\bp-1\b[^"]*"/);
+    expect(img).toMatch(/class="[^"]*\bprint:p-0\b[^"]*"/);
+  });
+
   it("keeps the logo's own shape in print, at most 48 pixels high", () => {
     const block = printBlock();
     expect(block).toMatch(/\[data-report\] img\[data-report-logo\][^{]*\{[^}]*height: auto !important[^}]*max-height: 48px !important/);

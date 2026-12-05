@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type Ref } from "react";
+import { useRef, useState, type Ref } from "react";
 import Link from "next/link";
 
 import { Alert } from "@/components/ui/alert";
@@ -40,40 +40,36 @@ function CardShell({
  * (SEC-1). The fragment is only readable client-side, so it is pulled from
  * `window.location.hash` and POSTed in the request BODY.
  *
- * The POST is fired ONCE on mount (a `useRef` guard makes it survive React
- * StrictMode's double-invoke in development); Try again repeats it only when
- * the link was not used up (no network, server failure). What the page says
- * is decided in ./verifyOutcome.ts.
+ * R109 bots L1: the POST waits for the person's press, as on the new-address
+ * and undo pages: a mail scanner that opens the link (Safe Links) must not
+ * verify the address, which also guards who becomes operator. Try again
+ * repeats it only when the link was not used up (no network, server failure).
+ * What the page says is decided in ./verifyOutcome.ts.
  */
 export function VerifyEmailClient() {
   const [view, setView] = useState<VerifyView | null>(null);
+  const [busy, setBusy] = useState(false);
   const [resend, setResend] = useState<{ sending: boolean; result: { ok: boolean; message: string } | null }>({
     sending: false,
     result: null,
   });
-  const started = useRef(false);
   // R43 pages-a L2: Try again swaps the whole card, so focus fell to the logo
   // link. It goes to the loading line while the link is checked, then to the
-  // answer's heading, as on /c, /v and Join.
+  // answer's heading, as on /c, /v and Join. The pressed Verify button stays,
+  // busy, and keeps focus (components/ui/button.tsx).
   const statusRef = useRef<HTMLParagraphElement>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement>(null);
-  const retried = useRetryFocus(view === null, statusRef, [resultHeadingRef]);
+  const pressed = useRetryFocus(busy, statusRef, [resultHeadingRef]);
 
-  // State updates happen inside the async callback, never synchronously in
-  // the effect body, so each try resolves to exactly one answer.
-  const verify = useCallback(async (retried = false) => {
-    setView(null);
+  async function verify(retried = false) {
+    pressed();
+    setBusy(true);
     const { attempt, waitSeconds } = await attemptVerify(fetch, window.location.hash.slice(1));
     // Only a failure needs to know who is reading (lib comment in verifyOutcome.ts).
     const account = attempt === "ok" ? "unknown" : await readAccountState(fetch);
     setView(verifyView(attempt, account, { retried, waitSeconds }));
-  }, []);
-
-  useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    void verify();
-  }, [verify]);
+    setBusy(false);
+  }
 
   async function handleResend() {
     setResend({ sending: true, result: null });
@@ -81,29 +77,35 @@ export function VerifyEmailClient() {
     setResend({ sending: false, result });
   }
 
-  // The status line is on the page from the first render (Try again empties
-  // it and fills it again); it says what the spinner shows.
+  // While Try again runs, the loading card takes the answer's place, so the
+  // same answer twice still mounts anew and its heading takes focus.
   return (
     <>
       <p ref={statusRef} role="status" className="sr-only">
-        {view ? "" : "Verifying your email…"}
+        {busy ? "Verifying your email…" : ""}
       </p>
-      {view ? (
-        <VerifyResult
-          view={view}
-          resend={resend}
-          onResend={handleResend}
-          onRetry={() => {
-            retried();
-            void verify(true);
-          }}
-          headingRef={resultHeadingRef}
-        />
-      ) : (
+      {view && busy ? (
         <CardShell title="Verifying your email">
           <div className="flex justify-center py-4">
             <Spinner />
           </div>
+        </CardShell>
+      ) : view ? (
+        <VerifyResult
+          view={view}
+          resend={resend}
+          onResend={handleResend}
+          onRetry={() => void verify(true)}
+          headingRef={resultHeadingRef}
+        />
+      ) : (
+        <CardShell title="Verify your email">
+          <p className="text-sm text-muted-foreground">
+            Press the button to verify this is your email address.
+          </p>
+          <Button className="mt-4" loading={busy} onClick={() => void verify()}>
+            Verify my email
+          </Button>
         </CardShell>
       )}
     </>

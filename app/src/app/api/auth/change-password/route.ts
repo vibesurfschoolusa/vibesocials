@@ -84,6 +84,9 @@ export async function POST(request: Request) {
       // R6-security L2: an email-change link asked for before now may be the
       // work of whoever the new password locks out.
       await tx.emailChangeRequest.deleteMany({ where: { userId: user.id, usedAt: null } });
+      // R109 tokens: so is a reset link sent before now, which would otherwise
+      // set a new password over this one for up to an hour.
+      await tx.accountToken.deleteMany({ where: { userId: user.id, type: "password_reset", usedAt: null } });
     });
   } catch (error) {
     logger.error("[POST /api/auth/change-password] Unexpected error", { error });

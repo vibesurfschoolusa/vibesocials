@@ -33,7 +33,8 @@ export default function VerifyEmailPage() {
 
         {/* The Card (with its state-dependent header) lives in the client
             component, which reads the token from the URL fragment and POSTs it
-            on mount, then shows the answer verifyOutcome.ts chooses. */}
+            when the person presses its button (never on load: mail scanners
+            open links), then shows the answer verifyOutcome.ts chooses. */}
         <VerifyEmailClient />
       </div>
     </main>
