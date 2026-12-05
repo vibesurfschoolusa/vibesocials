@@ -12,7 +12,7 @@ import type { DashboardSummary } from "@/lib/needsYou";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 import { notifyOperator, operatorNoticeRecentlySent } from "@/server/notifications/operatorNotice";
-import { getWorkspacesOverview } from "@/server/overview/workspaceOverview";
+import { getWorkspacesNeedingAttention } from "@/server/overview/workspaceOverview";
 import { logger } from "@/lib/logger";
 
 export const dynamic = "force-dynamic";
@@ -86,10 +86,11 @@ async function countPostsOnce(workspaceId: string, where: Prisma.PostJobWhereInp
 
 /**
  * R109-G: for a person in more than one workspace, this one's name and how
- * many of the others need attention, by the all-workspaces page's rule and
- * query (getWorkspacesOverview: one membership read, six grouped reads for all
- * their workspaces together and at most two pair reads, whatever their
- * number). A person with one workspace pays one indexed count. Never throws:
+ * many of the others need attention, by the all-workspaces page's mark
+ * (getWorkspacesNeedingAttention: one membership read, two grouped counts, the
+ * week's failed posts and the connections, for all their workspaces together;
+ * none of it grows with the month's posts). A person with one workspace pays
+ * one indexed count. Never throws:
  * a failure leaves the line out, never this workspace's counts.
  */
 async function otherWorkspaces(
@@ -100,7 +101,7 @@ async function otherWorkspaces(
   try {
     const memberships = await prisma.workspaceMember.count({ where: { userId } });
     if (memberships < 2) return null;
-    const entries = await getWorkspacesOverview(userId, now);
+    const entries = await getWorkspacesNeedingAttention(userId, now);
     const needingAttention = entries.filter((entry) => entry.workspaceId !== workspace.id && entry.needsAttention).length;
     return { workspaceName: workspace.name, needingAttention };
   } catch (error) {
@@ -111,9 +112,10 @@ async function otherWorkspaces(
 
 /**
  * GET /api/dashboard/summary: the counts behind the dashboard's "Needs you"
- * card (N1). Any member may read; counts and one findFirst, so the cost does
- * not grow with the number of posts, and nothing but numbers and one time
- * leaves the server.
+ * card (N1). Any member may read; counts, the week's failed posts and one
+ * findFirst, plus the other-workspaces reads above for a person in several, so
+ * the cost does not grow with the month's posts, and nothing but numbers, one
+ * time and the open workspace's own name leaves the server.
  */
 export async function GET(request: Request) {
   const context = await getWorkspaceContext();

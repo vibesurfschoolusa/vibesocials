@@ -143,7 +143,7 @@ vi.mock("@/server/notifications/operatorNotice", () => ({
   operatorNoticeRecentlySent: recentlySentMock,
 }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
-vi.mock("@/server/overview/workspaceOverview", () => ({ getWorkspacesOverview: overviewMock }));
+vi.mock("@/server/overview/workspaceOverview", () => ({ getWorkspacesNeedingAttention: overviewMock }));
 
 import {
   MISSING_WORKSPACE_ID_CODE,
