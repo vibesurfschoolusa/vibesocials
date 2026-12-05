@@ -40,7 +40,7 @@ vi.mock("@/components/ui/toast", () => ({
 }));
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
-import { SETTINGS_LEAVE_MESSAGE } from "@/lib/leaveWarning";
+import { SETTINGS_INVITE_LEAVE_MESSAGE, SETTINGS_LEAVE_MESSAGE } from "@/lib/leaveWarning";
 import type { UserSettings } from "@/lib/userSettings";
 
 import { GoogleBusinessLocationForm } from "./google-business-location-form";
@@ -72,6 +72,7 @@ const LISTING = {
 
 let root: Root;
 let container: FakeNode;
+const clipboardWrite = vi.fn(async (_text: string) => {});
 
 function all(node: FakeNode, test: (n: FakeNode) => boolean, hits: FakeNode[] = []): FakeNode[] {
   if (test(node)) hits.push(node);
@@ -148,10 +149,12 @@ beforeEach(() => {
   Object.assign(made.doc.defaultView as object, frames);
   vi.stubGlobal("window", made.doc.defaultView);
   vi.stubGlobal("document", made.doc);
-  vi.stubGlobal("navigator", { onLine: true });
+  vi.stubGlobal("navigator", { onLine: true, clipboard: { writeText: clipboardWrite } });
   vi.stubGlobal("requestAnimationFrame", frames.requestAnimationFrame);
   vi.stubGlobal("cancelAnimationFrame", frames.cancelAnimationFrame);
   guards.clear();
+  clipboardWrite.mockReset();
+  clipboardWrite.mockImplementation(async () => {});
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: unknown, init?: { method?: string; body?: string }) => {
@@ -218,11 +221,32 @@ describe("Settings: the leave guard follows unsaved changes", () => {
     expect(guardLevels()).toEqual([]);
   }, 5_000);
 
-  it("Team: a new invite link shown, the guard is up (it can't be shown again)", async () => {
+  it("Team: a new invite link shown, the guard is up and names the link; copied, it comes down", async () => {
     await mount(createElement(TeamSection, { workspaceId: "ws-1", role: "owner", workspaceName: "Surf Co" }));
     await press(button("Create invite link"));
     expect(String(container.textContent)).toContain("Copy link");
     expect(guardLevels()).toEqual(["all"]);
+    expect([...guards][0].message).toBe(SETTINGS_INVITE_LEAVE_MESSAGE);
+    await press(button("Copy link"));
+    expect(clipboardWrite).toHaveBeenCalledWith("https://vibesocials.wtf/join/abc");
+    expect(guardLevels()).toEqual([]);
+  }, 5_000);
+
+  it("Team: a copy that fails keeps the link's guard up", async () => {
+    clipboardWrite.mockImplementation(async () => {
+      throw new Error("denied");
+    });
+    await mount(createElement(TeamSection, { workspaceId: "ws-1", role: "owner", workspaceName: "Surf Co" }));
+    await press(button("Create invite link"));
+    await press(button("Copy link"));
+    expect(guardLevels()).toEqual(["all"]);
+    expect([...guards][0].message).toBe(SETTINGS_INVITE_LEAVE_MESSAGE);
+  }, 5_000);
+
+  it("Team: only a name typed, the plain Settings question", async () => {
+    await mount(createElement(TeamSection, { workspaceId: "ws-1", role: "owner", workspaceName: "Surf Co" }));
+    await type("workspace-name", "Surf Club");
+    expect([...guards][0].message).toBe(SETTINGS_LEAVE_MESSAGE);
   }, 5_000);
 
   it("Google location: a name typed in Advanced, the guard is up; saved, it comes down", async () => {

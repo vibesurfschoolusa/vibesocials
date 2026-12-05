@@ -8,12 +8,15 @@ export const CREATE_LEAVE_MESSAGE = "Leave this page? Your post isn't sent yet, 
 export const BULK_LEAVE_MESSAGE = "Leave this page? Your posts aren't sent yet, and what you've added will be lost.";
 
 /**
- * R100-P: Settings, while a form there has unsaved changes or a new invite
- * link is on the page. A save's refresh can become a full page load after a
- * release, and that load would take both.
+ * R100-P: Settings, while a form there has unsaved changes. A save's refresh
+ * can become a full page load after a release, and that load would take them.
+ * Each guard says what it holds: only the invite link's names the link.
  */
-export const SETTINGS_LEAVE_MESSAGE =
-  "Leave this page? Changes you haven't saved will be lost, and a new invite link shown here can't be shown again.";
+export const SETTINGS_LEAVE_MESSAGE = "Leave this page? You have changes in Settings that aren't saved.";
+
+/** R100-P: Settings, while a new invite link is shown and not yet copied. */
+export const SETTINGS_INVITE_LEAVE_MESSAGE =
+  "Leave this page? The new invite link shown here hasn't been copied, and it can't be shown again.";
 
 /** R72 client-journey L4: /u while the client's files are still being sent. */
 export const UPLOAD_LINK_LEAVE_MESSAGE = "Your files are still being sent. If you leave now, the rest won't arrive.";

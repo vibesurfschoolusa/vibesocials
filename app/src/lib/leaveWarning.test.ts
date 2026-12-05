@@ -11,6 +11,7 @@ import {
   installLeaveGuard as putUpGuard,
   leavingLinkHref,
   rearmLeaveGuards,
+  SETTINGS_INVITE_LEAVE_MESSAGE,
   SETTINGS_LEAVE_MESSAGE,
   dropLeaveGuards,
 } from "./leaveWarning";
@@ -436,9 +437,11 @@ describe("several guards on one page (Settings)", () => {
     };
   }
 
-  it("the Settings question says what is lost", () => {
-    expect(SETTINGS_LEAVE_MESSAGE).toBe(
-      "Leave this page? Changes you haven't saved will be lost, and a new invite link shown here can't be shown again.",
+  // R100-P fix round: each guard says what it holds; only an invite-link guard names the link.
+  it("the Settings questions say what is lost", () => {
+    expect(SETTINGS_LEAVE_MESSAGE).toBe("Leave this page? You have changes in Settings that aren't saved.");
+    expect(SETTINGS_INVITE_LEAVE_MESSAGE).toBe(
+      "Leave this page? The new invite link shown here hasn't been copied, and it can't be shown again.",
     );
   });
 

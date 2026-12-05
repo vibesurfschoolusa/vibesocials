@@ -31,7 +31,7 @@ import { useToast } from "@/components/ui/toast";
 import { answerLostText } from "@/lib/answerLost";
 import { afterWorkspaceChange } from "@/lib/afterWorkspaceChange";
 import { useLeaveWarning } from "@/hooks/useLeaveWarning";
-import { SETTINGS_LEAVE_MESSAGE, dropLeaveGuards } from "@/lib/leaveWarning";
+import { SETTINGS_INVITE_LEAVE_MESSAGE, SETTINGS_LEAVE_MESSAGE, dropLeaveGuards } from "@/lib/leaveWarning";
 import { browserDraftStorage, removeCreateDrafts } from "@/lib/createDraft";
 import { CLIENT_LINKS_NOT_MADE_MESSAGE, copiesWorkAgainWhen, type ClientLinkBlockKind } from "@/lib/clientLinkWording";
 import { formatDisplayDate } from "@/lib/displayDate";
@@ -927,10 +927,16 @@ function OwnerView({
   const [inviteAttempt, setInviteAttempt] = useState(0);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [revokeOpen, setRevokeOpen] = useState(false);
-  // R100-P: a typed name not yet saved, or a new invite link (it can't be shown
-  // again), asks before a leave or a full load (Settings' saves refresh the page).
-  const unsaved = workspaceNameToSave(name) !== workspaceNameToSave(savedName) || freshUrl !== null;
-  useLeaveWarning(unsaved ? "all" : "none", SETTINGS_LEAVE_MESSAGE);
+  // R100-P: a new invite link (it can't be shown again) until it is copied, or a
+  // typed name not yet saved, asks before a leave or a full load (Settings'
+  // saves refresh the page). The question names the link while it holds one.
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const linkUncopied = freshUrl !== null && freshUrl !== copiedUrl;
+  const nameUnsaved = workspaceNameToSave(name) !== workspaceNameToSave(savedName);
+  useLeaveWarning(
+    linkUncopied || nameUnsaved ? "all" : "none",
+    linkUncopied ? SETTINGS_INVITE_LEAVE_MESSAGE : SETTINGS_LEAVE_MESSAGE,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -1034,6 +1040,7 @@ function OwnerView({
     if (!freshUrl) return;
     try {
       await navigator.clipboard.writeText(freshUrl);
+      setCopiedUrl(freshUrl);
       toast.success("Invite link copied.");
     } catch {
       toast.error("Couldn't copy the link. Copy it manually instead.");

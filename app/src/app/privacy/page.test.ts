@@ -336,7 +336,7 @@ describe("Privacy: Pinterest, service providers and IP addresses", () => {
 
   it("IP addresses: also kept briefly in the database as abuse-limit counters, with how long", () => {
     expect(text()).toContain(
-      "IP addresses are also kept in our database as counters that limit repeated requests to sign in, create an account, reset a password or use a client link; each counter expires after an hour at most and is deleted soon after, in a cleanup that runs as the Service is used.",
+      "IP addresses are also kept in our database as counters that limit repeated attempts to sign in, create an account, reset a password, verify or change an email address (including confirming or undoing that change), and use a client link; each counter expires after an hour at most and is deleted soon after, in a cleanup that runs as the Service is used.",
     );
   });
 });

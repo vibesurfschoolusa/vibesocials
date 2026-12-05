@@ -96,7 +96,8 @@ export default function PrivacyPage() {
             <strong className="text-foreground">Technical information:</strong> basic request data
             such as IP address and browser type in short-lived server logs, used for security and to
             prevent abuse. IP addresses are also kept in our database as counters that limit repeated
-            requests to sign in, create an account, reset a password or use a client link; each
+            attempts to sign in, create an account, reset a password, verify or change an email
+            address (including confirming or undoing that change), and use a client link; each
             counter expires after an hour at most and is deleted soon after, in a cleanup that runs as
             the Service is used.
           </li>
