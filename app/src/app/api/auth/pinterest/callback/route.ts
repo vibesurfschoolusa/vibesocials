@@ -193,7 +193,15 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       return NextResponse.redirect(settingsUrl);
     }
 
-    const saved = await savePinterestConnection({ userId, workspaceId, token, account, board: boards[0], apiEnv });
+    const saved = await savePinterestConnection({
+      userId,
+      workspaceId,
+      viaConnectLink: link !== null,
+      token,
+      account,
+      board: boards[0],
+      apiEnv,
+    });
     if (!saved.ok) {
       // R6 review low 1: a different account (or, for Business Profile, one
       // that couldn't be checked) than the one connected; nothing changed.

@@ -42,6 +42,8 @@ const HEALTHY = {
 interface ConnectionOwner {
   userId: string;
   workspaceId: string;
+  /** R101: this sign-in came through a client's connect link (the mark, VIA_CONNECT_LINK_KEY). */
+  viaConnectLink?: boolean;
 }
 
 /**
@@ -72,6 +74,48 @@ export function connectionAccountKey(row: { platform: Platform; accountIdentifie
   }
   if (row.platform === Platform.google_business_profile) return null;
   return row.accountIdentifier || null;
+}
+
+/**
+ * R101: the metadata key a connection made through a client's connect link
+ * carries. Such a connection is saved in the link creator's name, but the
+ * account signed in to is the client's (revokeAtPlatform.ts reads it). Every
+ * save sets it from how that sign-in came: a later Reconnect or Switch by an
+ * owner drops it. A connection saved before R101 has no key.
+ */
+export const VIA_CONNECT_LINK_KEY = "viaConnectLink";
+
+export function madeThroughConnectLink(metadata: unknown): boolean {
+  return (
+    !!metadata &&
+    typeof metadata === "object" &&
+    !Array.isArray(metadata) &&
+    (metadata as Record<string, unknown>)[VIA_CONNECT_LINK_KEY] === true
+  );
+}
+
+/** The metadata with the mark set or removed; anything but an object counts as empty. */
+function withConnectLinkMark(metadata: unknown, via: boolean): Prisma.InputJsonValue {
+  const fields: Record<string, unknown> =
+    metadata && typeof metadata === "object" && !Array.isArray(metadata) ? { ...(metadata as Record<string, unknown>) } : {};
+  if (via) fields[VIA_CONNECT_LINK_KEY] = true;
+  else delete fields[VIA_CONNECT_LINK_KEY];
+  return fields as Prisma.InputJsonValue;
+}
+
+/**
+ * The mark on an update: set for a link's sign-in; for an owner's, removed
+ * from the metadata it writes, or from the stored metadata when the update
+ * keeps it (Business Profile), and written only then.
+ */
+function markedUpdate(
+  data: Prisma.SocialConnectionUncheckedUpdateManyInput,
+  stored: Prisma.JsonValue,
+  via: boolean,
+): Prisma.SocialConnectionUncheckedUpdateManyInput {
+  const metadata = data.metadata === undefined ? stored : data.metadata;
+  if (!via && !madeThroughConnectLink(metadata)) return data;
+  return { ...data, metadata: withConnectLinkMark(metadata, via) };
 }
 
 export type SaveConnectionResult =
@@ -254,6 +298,7 @@ function isUniqueViolation(error: unknown): boolean {
 export async function saveSocialConnection({
   userId,
   workspaceId,
+  viaConnectLink = false,
   platform,
   signedInName,
   create,
@@ -282,7 +327,8 @@ export async function saveSocialConnection({
     });
     if (!existing) {
       try {
-        await prisma.socialConnection.create({ data: { userId, workspaceId, platform, ...create } });
+        const fields = viaConnectLink ? { ...create, metadata: withConnectLinkMark(create.metadata, true) } : create;
+        await prisma.socialConnection.create({ data: { userId, workspaceId, platform, ...fields } });
         return { ok: true };
       } catch (error) {
         // Another sign-in made the row meanwhile: compare against it.
@@ -320,6 +366,7 @@ export async function saveSocialConnection({
     if (data.refreshExpiresAt instanceof Date) {
       data = { ...data, refreshExpiresAt: keptRefreshEnd(existing.refreshExpiresAt, data.refreshExpiresAt) };
     }
+    data = markedUpdate(data, existing.metadata, viaConnectLink);
     const { count } = await prisma.socialConnection.updateMany({
       where: { id: existing.id, updatedAt: existing.updatedAt },
       data,
@@ -340,6 +387,7 @@ export interface FacebookPageAccount {
 export async function saveFacebookPageConnection({
   userId,
   workspaceId,
+  viaConnectLink,
   page,
   expiresAt,
 }: ConnectionOwner & { page: FacebookPageAccount; expiresAt: Date }): Promise<SaveConnectionResult> {
@@ -357,6 +405,7 @@ export async function saveFacebookPageConnection({
   return saveSocialConnection({
     userId,
     workspaceId,
+    viaConnectLink,
     platform: Platform.facebook_page,
     signedInName: page.name,
     create: fields,
@@ -417,6 +466,7 @@ export async function fetchInstagramAccountDetails(
 export async function saveInstagramConnection({
   userId,
   workspaceId,
+  viaConnectLink,
   igAccountId,
   pageId,
   pageAccessToken,
@@ -446,6 +496,7 @@ export async function saveInstagramConnection({
   return saveSocialConnection({
     userId,
     workspaceId,
+    viaConnectLink,
     platform: Platform.instagram,
     signedInName: details.username ? `@${details.username}` : null,
     create: fields,
@@ -485,6 +536,7 @@ export interface LinkedInOrganization {
 export async function saveLinkedInConnection({
   userId,
   workspaceId,
+  viaConnectLink,
   token,
   profile,
   organization,
@@ -518,6 +570,7 @@ export async function saveLinkedInConnection({
   return saveSocialConnection({
     userId,
     workspaceId,
+    viaConnectLink,
     platform: Platform.linkedin,
     signedInName: organization.name ?? null,
     create: { ...fields, accountIdentifier: profile.sub },
@@ -544,6 +597,7 @@ export interface PinterestToken {
 export async function savePinterestConnection({
   userId,
   workspaceId,
+  viaConnectLink,
   token,
   account,
   board,
@@ -578,6 +632,7 @@ export async function savePinterestConnection({
   return saveSocialConnection({
     userId,
     workspaceId,
+    viaConnectLink,
     platform: Platform.pinterest,
     signedInName: account.username,
     create: fields,

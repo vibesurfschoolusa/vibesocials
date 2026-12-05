@@ -111,6 +111,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     const saved = await saveSocialConnection({
       userId,
       workspaceId,
+      viaConnectLink: link !== null,
       platform: Platform.google_business_profile,
       signedInName: null,
       create: {

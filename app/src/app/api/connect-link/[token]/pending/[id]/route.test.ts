@@ -215,6 +215,8 @@ describe("POST: the visitor's choice", () => {
     expect(h.saveFacebookPage).toHaveBeenCalledWith({
       workspaceId: "ws-1",
       userId: "user-creator",
+      // R101: marked as made through the link.
+      viaConnectLink: true,
       page: { id: "page-2", name: "Client Cafe", accessToken: "page-token-2" },
       expiresAt: new Date(PAYLOAD.expiresAt),
     });

@@ -3,6 +3,7 @@ import { Platform, type Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { FETCH_TIMEOUT_CODE, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
+import { madeThroughConnectLink } from "@/server/connections/saveConnection";
 
 /**
  * R100-V: removing a connection also withdraws the app's access at the
@@ -20,6 +21,14 @@ import { logger } from "@/lib/logger";
  *   (developers.tiktok.com/doc/oauth-revoke-a-user-access-token).
  * So it is sent only when no live connection may still use that grant; the
  * person has not withdrawn the app while one does.
+ *
+ * R101: a connection made through a client's connect link is saved in the
+ * link creator's name, but its Google account is the client's. So the
+ * same-person rule holds only between connections no link made (the
+ * saveConnection.ts mark); the workspace and same-account rules hold for all.
+ * A connection saved before R101 has no mark and counts as the person's own,
+ * so its revoke is skipped as before whenever that person has another Google
+ * connection.
  *
  * Meta (Facebook Page, Instagram): we keep Page tokens only, and Meta's
  * permission delete needs the person's user token. LinkedIn, Pinterest and X:
@@ -62,13 +71,19 @@ export interface RevokeTarget {
   token: string;
   /** The live connections that may share the grant, looked for again right before the call. */
   sharedWhere: Prisma.SocialConnectionWhereInput;
+  /**
+   * R101: the live Google connections the same person connected (or handed
+   * over); they share the grant unless a connect link made them. Null when
+   * the rule does not apply: TikTok, or a removed connection a link made.
+   */
+  sameUserWhere?: Prisma.SocialConnectionWhereInput | null;
 }
 
 type ReadClient = {
   socialConnection: Pick<Prisma.TransactionClient["socialConnection"], "findMany" | "findUnique">;
   $executeRaw: Prisma.TransactionClient["$executeRaw"];
 };
-type CheckClient = { socialConnection: Pick<Prisma.TransactionClient["socialConnection"], "findFirst"> };
+type CheckClient = { socialConnection: Pick<Prisma.TransactionClient["socialConnection"], "findFirst" | "findMany"> };
 
 const revokes = (platform: Platform) => GOOGLE_PLATFORMS.includes(platform) || platform === Platform.tiktok;
 
@@ -132,12 +147,12 @@ function businessProfileAccount(metadata: unknown): string | null {
 
 /**
  * The live connections that may hold the same grant. Google: any YouTube or
- * Business Profile connection in the same workspace, connected by the same
- * person, or of the same channel or Business Profile account (a Business
- * Profile token names no Google account, so this is as near as we can tell).
+ * Business Profile connection in the same workspace, or of the same channel or
+ * Business Profile account (a Business Profile token names no Google account,
+ * so this is as near as we can tell); the same person's are sameUserWhere.
  * TikTok: the same TikTok account (open_id) anywhere.
  */
-function sharedGrantWhere(row: RemovedConnection, sameAccountIds: readonly string[]): Prisma.SocialConnectionWhereInput {
+function sharedGrantWhere(row: RemovedConnection): Prisma.SocialConnectionWhereInput {
   if (row.platform === Platform.tiktok) {
     return { platform: Platform.tiktok, accountIdentifier: row.accountIdentifier };
   }
@@ -153,12 +168,36 @@ function sharedGrantWhere(row: RemovedConnection, sameAccountIds: readonly strin
       metadata: { path: ["locationName"], string_starts_with: `${account}/` },
     });
   }
-  // Connected by this person and handed over to someone else since (account deletion).
-  if (sameAccountIds.length > 0) sameAccount.push({ id: { in: [...sameAccountIds] } });
   return {
     platform: { in: GOOGLE_PLATFORMS },
-    OR: [{ workspaceId: row.workspaceId }, { userId: row.userId }, ...sameAccount],
+    OR: [{ workspaceId: row.workspaceId }, ...sameAccount],
   };
+}
+
+/**
+ * R101: the Google connections connected by the same person, including those
+ * handed over to someone else since (account deletion). Which of them a link
+ * made is read from the rows (mayShareGrant): a JSON "not" filter would also
+ * drop the rows that have no mark. Null for TikTok and for a removed
+ * connection a link made: the client's Google account is not the creator's.
+ */
+function sameUserWhere(
+  row: RemovedConnection,
+  sameAccountIds: readonly string[],
+  removedIds: readonly string[],
+): Prisma.SocialConnectionWhereInput | null {
+  if (!GOOGLE_PLATFORMS.includes(row.platform) || madeThroughConnectLink(row.metadata)) return null;
+  const samePerson: Prisma.SocialConnectionWhereInput[] = [{ userId: row.userId }];
+  if (sameAccountIds.length > 0) samePerson.push({ id: { in: [...sameAccountIds] } });
+  return { AND: [{ platform: { in: GOOGLE_PLATFORMS }, OR: samePerson }, { id: { notIn: [...removedIds] } }] };
+}
+
+/** Whether a live connection may hold the target's grant: the decision and the look right before the call. */
+async function mayShareGrant(client: CheckClient, target: Pick<RevokeTarget, "sharedWhere" | "sameUserWhere">): Promise<boolean> {
+  if (await client.socialConnection.findFirst({ where: target.sharedWhere, select: { id: true } })) return true;
+  if (!target.sameUserWhere) return false;
+  const samePerson = await client.socialConnection.findMany({ where: target.sameUserWhere, select: { metadata: true } });
+  return samePerson.some((connection) => !madeThroughConnectLink(connection.metadata));
 }
 
 type RevokeIds = { platform: Platform; connectionId: string; workspaceId: string };
@@ -186,15 +225,15 @@ export async function revokesAfterRemoval(
   for (const row of removed) {
     const token = revokeToken(row);
     if (!token) continue;
-    const sharedWhere: Prisma.SocialConnectionWhereInput = {
-      AND: [sharedGrantWhere(row, options.sameAccountIds ?? []), { id: { notIn: removedIds } }],
+    const check = {
+      sharedWhere: { AND: [sharedGrantWhere(row), { id: { notIn: removedIds } }] },
+      sameUserWhere: sameUserWhere(row, options.sameAccountIds ?? [], removedIds),
     };
-    const shared = await tx.socialConnection.findFirst({ where: sharedWhere, select: { id: true } });
-    if (shared) {
+    if (await mayShareGrant(tx, check)) {
       logSkipped({ platform: row.platform, connectionId: row.id, workspaceId: row.workspaceId });
       continue;
     }
-    targets.push({ connectionId: row.id, workspaceId: row.workspaceId, platform: row.platform, token, sharedWhere });
+    targets.push({ connectionId: row.id, workspaceId: row.workspaceId, platform: row.platform, token, ...check });
   }
   return targets;
 }
@@ -225,7 +264,7 @@ async function revokeOne(target: RevokeTarget): Promise<void> {
   // A connection saved since the commit (Switch account to the same account)
   // may hold the grant now; one that cannot be checked is left alone too.
   try {
-    if (await prisma.socialConnection.findFirst({ where: target.sharedWhere, select: { id: true } })) {
+    if (await mayShareGrant(prisma, target)) {
       logSkipped(ids);
       return;
     }

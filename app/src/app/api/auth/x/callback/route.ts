@@ -198,6 +198,7 @@ async function handleCallback(request: Request, link: ConnectLinkFlow | null) {
     const saved = await saveSocialConnection({
       userId,
       workspaceId,
+      viaConnectLink: link !== null,
       platform: Platform.x,
       signedInName: screenName ? `@${screenName}` : null,
       update: {

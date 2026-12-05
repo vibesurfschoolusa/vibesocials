@@ -154,6 +154,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     const saved = await saveSocialConnection({
       userId,
       workspaceId,
+      viaConnectLink: link !== null,
       platform: Platform.tiktok,
       signedInName: displayName,
       create: {

@@ -47,11 +47,19 @@ export default function DataDeletionPage() {
               Sign in, open <strong>Settings</strong>, and choose <strong>Disconnect</strong> next
               to the platform you want to remove. This immediately deletes the stored access and
               refresh tokens for that platform. For YouTube, Google Business Profile and TikTok it
-              also withdraws Vibe Socials&apos; access at the platform, unless another connection in
-              Vibe Socials may still use the same Google or TikTok account (for example a YouTube
-              channel and a Business Profile signed in with one Google account). Then the access
-              stays until that one is disconnected too, or until you remove it in the
-              platform&apos;s settings (step 5). It also deletes the post numbers read from that
+              also withdraws Vibe Socials&apos; access at the platform. It does not when another
+              connection in Vibe Socials may still use the same account: for Google, a YouTube or
+              Business Profile connection in the same workspace, one of the same channel or
+              Business Profile account, or one the same person connected in another workspace; for
+              TikTok, the same TikTok account in any workspace. An account connected through a link
+              a business sent you counts as yours, not the business owner&apos;s, so the
+              owner&apos;s own Google connections do not keep its access. One connected that way
+              before Vibe Socials began noting this (December 2026) may still count as the
+              owner&apos;s. When the access stays, it stays until that other connection is
+              disconnected too, or until you remove Vibe Socials yourself: for Google, in your
+              Google Account under <strong>Security</strong>,{" "}
+              <strong>Your connections to third-party apps and services</strong>{" "}
+              (myaccount.google.com/permissions); for the other platforms, see step 5. It also deletes the post numbers read from that
               platform; disconnecting Google Business Profile also deletes the listing&apos;s numbers.
               They cannot be brought back. Your past posts and their per-platform results
               stay in your Activity history, no longer linked to the removed connection; they are
