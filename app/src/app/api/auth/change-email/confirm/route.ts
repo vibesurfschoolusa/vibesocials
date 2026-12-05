@@ -185,7 +185,9 @@ export async function POST(request: Request) {
         rawUndoToken: undo.raw,
         baseUrl: process.env.NEXTAUTH_URL ?? "",
       });
-      if (!(await deliverChangedNotice(() => deliverAccountEmail(record.user.email, notice, "notice")))) {
+      // One key for every try (the change's own id): a try whose answer was lost can't make a second copy.
+      const idempotencyKey = `security-notice/email-changed/${record.id}`;
+      if (!(await deliverChangedNotice(() => deliverAccountEmail(record.user.email, notice, "notice", { idempotencyKey })))) {
         // The user id only: never an address.
         logger.error("[POST /api/auth/change-email/confirm] The old address's notice was not sent", {
           userId: record.userId,

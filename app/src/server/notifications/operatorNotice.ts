@@ -23,7 +23,8 @@ import { sendOncePer } from "@/server/notifications/onceADay";
  * OPERATOR_NOTICE_CLAIM_BOUND_MS; when the database is down or slow (often the
  * very thing being reported) each process falls back to its own in-memory hour.
  * R100-I: and at most OPERATOR_NOTICES_PER_KIND_PER_DAY of a kind a UTC day,
- * counted the same way (the database, else each process's memory), since the
+ * counted the same way (the database, else each process's memory; a quick
+ * notice by its process's memory only), since the
  * notices share the day's email allowance with resets and failure emails.
  * Never throws and never waits longer than OPERATOR_NOTICE_SEND_BOUND_MS.
  * Callers pass workspace ids, platform names, codes, counts and route paths
@@ -200,8 +201,10 @@ export async function notifyOperator(
 
     // R100-I: the service's count for the day, in the store that just claimed
     // the hour. When it fails (consumeFixedWindow then allows) or is slow,
-    // this process's own count (checked above) decides.
+    // this process's own count (checked above) decides. A quick notice makes
+    // no second database call inside its one second: its process's count decides.
     const withinServiceDay = async (bound: number): Promise<boolean> => {
+      if (options.quick) return true;
       const day = dayWindow(now);
       const counted = await Promise.race([
         Promise.resolve()

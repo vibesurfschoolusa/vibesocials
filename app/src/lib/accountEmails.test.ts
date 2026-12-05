@@ -345,6 +345,17 @@ describe("deliverAccountEmail", () => {
     expect(JSON.stringify(loggerErrorMock.mock.calls)).not.toContain("user@example.com");
   });
 
+  // R100-I fix round: a security notice the route tries again carries one key to Resend.
+  it("passes a security notice's idempotency key to Resend", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+
+    await expect(
+      deliverAccountEmail("user@example.com", email, "notice", { idempotencyKey: "security-notice/email-changed/req-1" }),
+    ).resolves.toBe(true);
+
+    expect(sendMock).toHaveBeenCalledWith(expect.anything(), { idempotencyKey: "security-notice/email-changed/req-1" });
+  });
+
   it("does not log an error for a successful send", async () => {
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
 

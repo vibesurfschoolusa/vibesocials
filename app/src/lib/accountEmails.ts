@@ -245,6 +245,12 @@ export type DeliverAccountEmailOptions = {
    * it; the others need not.
    */
   onSkipped?: (reason: AccountEmailSkipReason) => void;
+  /**
+   * R100-I: Resend's idempotency key, for a caller that tries one email again
+   * (the change-email confirm route's notice): a try whose answer was lost
+   * cannot make a second copy. Unique to the event, never to the person.
+   */
+  idempotencyKey?: string;
 };
 
 /** R85-A: which cap stopped an account email. */
@@ -361,7 +367,9 @@ export async function deliverAccountEmail(
   const message = { to, subject: email.subject, html: email.html, text: email.text };
   // R100-I: a security notice is never held by the service's day (emailAllowance.ts
   // SECURITY_NOTICE_EMAIL_LABEL), and still counts in it.
-  if (kind === "notice") return (await sendEmailOutcome(message, { label: "security-notice" })).sent;
+  if (kind === "notice") {
+    return (await sendEmailOutcome(message, { label: "security-notice", idempotencyKey: options.idempotencyKey })).sent;
+  }
   // Every other account email is essential in the service's day. Held by it
   // reads as the service's day, so the routes say "after midnight UTC".
   const outcome = await sendEmailOutcome(message, {

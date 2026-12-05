@@ -217,6 +217,10 @@ describe("POST /api/auth/change-email/confirm", () => {
     const texts = deliverAccountEmailMock.mock.calls.map((call) => call[1].text);
     expect(new Set(texts).size).toBe(1);
     expect(deliverAccountEmailMock.mock.calls.every((call) => call[0] === "old@example.com" && call[2] === "notice")).toBe(true);
+    // R100-I fix round: one idempotency key for all three, so a try whose
+    // answer was lost cannot make a second copy.
+    const keys = deliverAccountEmailMock.mock.calls.map((call) => call[3]?.idempotencyKey);
+    expect(keys).toEqual(Array(3).fill("security-notice/email-changed/req-1"));
     expect(loggerErrorMock).not.toHaveBeenCalled();
     expect(notifyOperatorMock).not.toHaveBeenCalled();
   }, 5_000);

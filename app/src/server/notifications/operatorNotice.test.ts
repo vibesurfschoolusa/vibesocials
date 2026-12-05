@@ -4,7 +4,12 @@ const { sendEmailMock, loggerErrorMock, store } = vi.hoisted(() => ({
   sendEmailMock: vi.fn(),
   loggerErrorMock: vi.fn(),
   /** The database's once-per-window claims (sendOncePer): up, down (answers failed at once) or slow (never answers). */
-  store: { mode: "up" as "up" | "down" | "slow", claimed: new Set<string>(), days: new Map<string, number>() },
+  store: {
+    mode: "up" as "up" | "down" | "slow" | "delayed",
+    claimed: new Set<string>(),
+    days: new Map<string, number>(),
+    dayCalls: 0,
+  },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
 // after(): a request scope collects the task; outside one, Next's after() throws.
@@ -17,6 +22,8 @@ vi.mock("@/server/notifications/onceADay", () => ({
   sendOncePer: async (window: { key: string }, send: (started: () => void) => Promise<boolean>) => {
     if (store.mode === "down") return "failed";
     if (store.mode === "slow") return new Promise(() => {});
+    // R100-I fix round: a store that answers, but only after 250 ms.
+    if (store.mode === "delayed") await new Promise((resolve) => setTimeout(resolve, 250));
     if (store.claimed.has(window.key)) return "skipped";
     store.claimed.add(window.key);
     if (await send(() => {})) return "sent";
@@ -30,6 +37,8 @@ vi.mock("@/lib/rateLimit", () => ({
     // Not fail-closed: a store error allows, as consumeFixedWindow does.
     if (store.mode === "down") return { allowed: true };
     if (store.mode === "slow") return new Promise(() => {});
+    store.dayCalls += 1;
+    if (store.mode === "delayed") await new Promise((resolve) => setTimeout(resolve, 250));
     const count = (store.days.get(key) ?? 0) + 1;
     store.days.set(key, count);
     return count > limit ? { allowed: false, retryAfterSeconds: 60 } : { allowed: true };
@@ -62,6 +71,7 @@ describe("notifyOperator", () => {
     store.mode = "up";
     store.claimed.clear();
     store.days.clear();
+    store.dayCalls = 0;
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     loggerErrorMock.mockReset();
@@ -201,6 +211,7 @@ describe("notifyOperator across instances", () => {
     store.mode = "up";
     store.claimed.clear();
     store.days.clear();
+    store.dayCalls = 0;
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     loggerErrorMock.mockReset();
@@ -246,6 +257,7 @@ describe("notifyOperator: at most 4 of a kind a UTC day", () => {
     store.mode = "up";
     store.claimed.clear();
     store.days.clear();
+    store.dayCalls = 0;
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     loggerErrorMock.mockReset();
@@ -282,6 +294,34 @@ describe("notifyOperator: at most 4 of a kind a UTC day", () => {
     expect(sendEmailMock).toHaveBeenCalledTimes(5);
   });
 
+  // R100-I fix round: a quick notice (onRequestError's, 1 s in all) makes no
+  // second database call for the day; its process's own four decide.
+  it("a quick notice with a slow store (250 ms): the send starts right after the claim, the day's count stays in memory", async () => {
+    store.mode = "delayed";
+    store.dayCalls = 0;
+    let startedAt = 0;
+    const started = performance.now();
+    sendEmailMock.mockImplementation(async () => {
+      startedAt = performance.now() - started;
+      return true;
+    });
+    await expect(notifyOperator("server-error", "A page failed", ["one"], { quick: true })).resolves.toBe(true);
+    expect(store.dayCalls).toBe(0);
+    expect(startedAt).toBeLessThan(250 + 150);
+    expect(performance.now() - started).toBeLessThan(OPERATOR_NOTICE_QUICK_BOUND_MS);
+  }, 5_000);
+
+  it("quick notices keep their process's four a day while the database answers", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    const sent: boolean[] = [];
+    for (const hour of [1, 2, 3, 4, 5]) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 4, hour, 5)));
+      sent.push(await notifyOperator("server-error", "A page failed", [`hour ${hour}`], { quick: true }));
+    }
+    expect(sent).toEqual([true, true, true, true, false]);
+    expect(store.dayCalls).toBe(0);
+  });
+
   it("another kind has its own four", async () => {
     vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
     await hourly("server-error", [1, 2, 3, 4, 5], true);
@@ -306,6 +346,7 @@ describe("notifyOperatorAfterResponse", () => {
     store.mode = "up";
     store.claimed.clear();
     store.days.clear();
+    store.dayCalls = 0;
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     afterMock.mockReset();
@@ -363,6 +404,7 @@ describe("notifyOperator quick (short database claim, at most 1 s)", () => {
     store.mode = "up";
     store.claimed.clear();
     store.days.clear();
+    store.dayCalls = 0;
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
@@ -395,6 +437,7 @@ describe("notifyOperator quick (memory only)", () => {
     store.mode = "slow";
     store.claimed.clear();
     store.days.clear();
+    store.dayCalls = 0;
     sendEmailMock.mockReset();
     vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
   });
