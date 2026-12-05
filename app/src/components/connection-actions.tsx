@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { answerLostText } from "@/lib/answerLost";
+import { confirmLeaveIfUnsent, dropLeaveGuards, rearmLeaveGuards } from "@/lib/leaveWarning";
 import { appReviewOpen } from "@/lib/platformApproval";
 import { platformLabel } from "@/lib/platforms";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
@@ -326,33 +327,45 @@ export function ConnectionActions({
     router.refresh();
   }
 
+  // R101: both Switch account flows leave the page for the sign-in, so
+  // unsaved Settings changes are asked about before the disconnect removes
+  // (and revokes) the account, as the account menu does; after it, Cancel
+  // would keep a page whose connection is gone. The guards come back if the
+  // disconnect fails, and go just before the page is left, so nothing asks twice.
+
   // LinkedIn switch: disconnect, then connect again after the user has had the
   // chance to sign out of linkedin.com (LinkedInAccountDialog). Throws to keep
-  // the dialog open when the disconnect fails.
+  // the dialog open when the person stays or the disconnect fails.
   async function disconnectForLinkedInSwitch() {
+    if (!confirmLeaveIfUnsent()) throw new ConfirmFailureShown("LEAVE_CANCELLED");
     try {
       await disconnect();
     } catch (err) {
+      rearmLeaveGuards();
       // Thrown on, so the dialog does not go on to LinkedIn.
       if (shownReplaced(err)) throw err;
       console.error("[Switch Account] Error:", err);
       toast.error(err instanceof Error ? err.message : DISCONNECT_MAYBE_MESSAGE);
       throw new ConfirmFailureShown("DISCONNECT_FAILED");
     }
+    dropLeaveGuards();
   }
 
   // Standard switch: disconnect the current account, then redirect to the
   // platform's OAuth start so a different account can be connected. Same flow as
   // before, minus the native confirm().
   async function handleStandardSwitch() {
+    if (!confirmLeaveIfUnsent()) return;
     try {
       await disconnect();
     } catch (err) {
+      rearmLeaveGuards();
       if (shownReplaced(err)) return;
       console.error("[Switch Account] Error:", err);
       toast.error(err instanceof Error ? err.message : DISCONNECT_MAYBE_MESSAGE);
       throw new ConfirmFailureShown("DISCONNECT_FAILED");
     }
+    dropLeaveGuards();
     window.location.href = authUrl;
   }
 
