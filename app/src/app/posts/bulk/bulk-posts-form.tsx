@@ -699,7 +699,7 @@ export function BulkPostsForm({
     const added = fresh.slice(0, take).map(restoredRow);
     setTooMany(over);
     if (fresh.length < draft.rows.length) setDuplicateNote(draft.rows.length - fresh.length);
-    setRestoredLine(added.length > 0 ? bulkDraftRestoredText(added.length, draft.notKept) : null);
+    setRestoredLine(added.length > 0 ? bulkDraftRestoredText(added.length, draft.notKept, draft.coversLost) : null);
     respread((current) => [...current, ...added]);
     void runWork();
   }

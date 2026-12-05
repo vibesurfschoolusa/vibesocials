@@ -101,6 +101,8 @@ export interface BulkDraft {
   rows: BulkDraftRow[];
   /** Rows not yet uploaded (or failed) when it was kept: they must be added again. */
   notKept: number;
+  /** Kept rows whose cover was chosen from a file: it must be chosen again. */
+  coversLost: number;
   batch: BulkDraftBatch;
 }
 
@@ -133,7 +135,9 @@ function keptRow(
     altTextAsked: row.altTextAsked && !row.altTextWriting,
     durationSec: row.durationSec,
     videoWidth: row.videoWidth ?? null,
-    // A cover chosen from a file can't be stored; the row goes back to the default.
+    // A cover chosen from a file is uploaded only when its post is sent, so it
+    // has no stored address yet: the row goes back to the default, and
+    // bulkDraftToKeep counts it so the person is told.
     cover: row.cover.kind === "frame" ? { kind: "frame", timeMs: row.cover.timeMs } : { kind: "default" },
     when: row.when,
     whenSetByHand: row.whenSetByHand,
@@ -156,14 +160,18 @@ export function bulkDraftToKeep(
 ): BulkDraft | null {
   const kept: BulkDraftRow[] = [];
   let notKept = 0;
+  let coversLost = 0;
   for (const row of rows) {
     if (row.postId !== null) continue;
     const one = keptRow(row, now, maxAgeMs, sendingMode);
-    if (one) kept.push(one);
-    else notKept += 1;
+    if (!one) notKept += 1;
+    else {
+      kept.push(one);
+      if (row.cover.kind === "upload") coversLost += 1;
+    }
   }
   if (kept.length === 0) return null;
-  return { savedAt: now, rows: kept, notKept, batch: { ...batch, deselected: [...batch.deselected] } };
+  return { savedAt: now, rows: kept, notKept, coversLost, batch: { ...batch, deselected: [...batch.deselected] } };
 }
 
 export function saveBulkDraft(storage: DraftStorage | null, key: string, draft: BulkDraft): void {
@@ -316,8 +324,8 @@ function parseDraft(value: unknown): BulkDraft | null {
   if (rows.length === 0 || rows.some((row) => row === null)) return null;
   const batch = parseBatch(value.batch);
   if (!batch) return null;
-  const notKept = Number.isInteger(value.notKept) && (value.notKept as number) > 0 ? (value.notKept as number) : 0;
-  return { savedAt: value.savedAt, rows: rows as BulkDraftRow[], notKept, batch };
+  const count = (field: unknown) => (Number.isInteger(field) && (field as number) > 0 ? (field as number) : 0);
+  return { savedAt: value.savedAt, rows: rows as BulkDraftRow[], notKept: count(value.notKept), coversLost: count(value.coversLost), batch };
 }
 
 function filesToAddAgain(count: number): string {
@@ -331,13 +339,27 @@ export function bulkDraftOfferText(draft: BulkDraft, now: Date): string {
   const when = today ? `at ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : `on ${at.toLocaleDateString()}`;
   const count = draft.rows.length;
   const posts = count === 1 ? "1 unsent post" : `${count} unsent posts`;
-  const lost = draft.notKept > 0 ? ` ${filesToAddAgain(draft.notKept)} and must be added again.` : "";
+  const covers = draft.coversLost;
+  const lost =
+    (draft.notKept > 0 ? ` ${filesToAddAgain(draft.notKept)} and must be added again.` : "") +
+    (covers > 0 ? ` ${coversFromFile(covers)} must be chosen again.` : "");
   return `You have ${posts} from Add many, kept ${when}.${lost} Restore ${count === 1 ? "it" : "them"} or discard ${count === 1 ? "it" : "them"}.`;
 }
 
+function coversFromFile(count: number): string {
+  return `${count === 1 ? "1 cover" : `${count} covers`} chosen from a file`;
+}
+
 /** The line after Restore. */
-export function bulkDraftRestoredText(restored: number, notKept: number): string {
+export function bulkDraftRestoredText(restored: number, notKept: number, coversLost = 0): string {
   const back = restored === 1 ? "Your unsent post is back." : `Your ${restored} unsent posts are back.`;
-  if (notKept === 0) return back;
-  return `${back} ${filesToAddAgain(notKept)}, so ${notKept === 1 ? "it isn't: choose it" : "they aren't: choose them"} again.`;
+  const files =
+    notKept > 0
+      ? ` ${filesToAddAgain(notKept)}, so ${notKept === 1 ? "it isn't: choose it" : "they aren't: choose them"} again.`
+      : "";
+  const covers =
+    coversLost > 0
+      ? ` ${coversFromFile(coversLost)} ${coversLost === 1 ? "isn't back: choose it again on its post" : "aren't back: choose them again on their posts"}.`
+      : "";
+  return `${back}${files}${covers}`;
 }

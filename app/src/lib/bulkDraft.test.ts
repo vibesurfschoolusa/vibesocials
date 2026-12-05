@@ -159,10 +159,33 @@ describe("bulkDraft", () => {
     expect(draft?.rows[0]).toMatchObject({ captionStatus: "waiting", altTextAsked: false });
   });
 
-  it("a cover chosen from a file can't be kept: the row keeps the default cover", () => {
+  // Fix round 1: a cover chosen from a file is uploaded only when its post is
+  // sent (uploadCoverImage in the form), so a kept row never has its address.
+  // The row comes back with the default cover, and the cover is counted.
+  it("a cover chosen from a file goes back to the default and is counted, never silently", () => {
     const file = { name: "c.jpg" } as unknown as File;
-    const draft = bulkDraftToKeep([row({ mimeType: "video/mp4", cover: { kind: "upload", file } })], batch, NOW);
-    expect(draft?.rows[0].cover).toEqual({ kind: "default" });
+    const video = { mimeType: "video/mp4" };
+    const draft = bulkDraftToKeep(
+      [row({ ...video, cover: { kind: "upload", file } }), row({ ...video, cover: { kind: "upload", file } }), row(video)],
+      batch,
+      NOW,
+    );
+    expect(draft?.rows.map((one) => one.cover)).toEqual([{ kind: "default" }, { kind: "default" }, { kind: "default" }]);
+    expect(draft?.coversLost).toBe(2);
+    expect(bulkDraftToKeep([row(video)], batch, NOW)?.coversLost).toBe(0);
+  });
+
+  it("a cover picked from the video's frames is kept as that frame", () => {
+    const draft = bulkDraftToKeep([row({ mimeType: "video/mp4", cover: { kind: "frame", timeMs: 2500 } })], batch, NOW);
+    expect(draft?.rows[0].cover).toEqual({ kind: "frame", timeMs: 2500 });
+    expect(draft?.coversLost).toBe(0);
+  });
+
+  it("the file cover count survives storage", () => {
+    const store = memoryStorage();
+    const file = { name: "c.jpg" } as unknown as File;
+    saveBulkDraft(store, key, bulkDraftToKeep([row({ mimeType: "video/mp4", cover: { kind: "upload", file } })], batch, NOW)!);
+    expect(readBulkDraft(store, key, NOW, MAX_AGE)?.coversLost).toBe(1);
   });
 
   it("another workspace or person reads nothing", () => {
@@ -232,6 +255,15 @@ describe("bulkDraft", () => {
     expect(bulkDraftOfferText(two, now)).toBe(
       `You have 2 unsent posts from Add many, kept at ${time}. 1 file hadn't finished uploading and must be added again. Restore them or discard them.`,
     );
+    const file = { name: "c.jpg" } as unknown as File;
+    const cover = bulkDraftToKeep(
+      [row({ mimeType: "video/mp4", cover: { kind: "upload", file } }), row({ upload: "failed", blob: null })],
+      batch,
+      NOW - HOUR,
+    )!;
+    expect(bulkDraftOfferText(cover, now)).toBe(
+      `You have 1 unsent post from Add many, kept at ${time}. 1 file hadn't finished uploading and must be added again. 1 cover chosen from a file must be chosen again. Restore it or discard it.`,
+    );
     const older = bulkDraftToKeep([row()], batch, NOW - 3 * 24 * HOUR)!;
     expect(bulkDraftOfferText(older, now)).toContain(`kept on ${new Date(NOW - 3 * 24 * HOUR).toLocaleDateString()}.`);
   });
@@ -241,6 +273,12 @@ describe("bulkDraft", () => {
     expect(bulkDraftRestoredText(1, 0)).toBe("Your unsent post is back.");
     expect(bulkDraftRestoredText(3, 2)).toBe(
       "Your 3 unsent posts are back. 2 files hadn't finished uploading, so they aren't: choose them again.",
+    );
+    expect(bulkDraftRestoredText(2, 0, 1)).toBe(
+      "Your 2 unsent posts are back. 1 cover chosen from a file isn't back: choose it again on its post.",
+    );
+    expect(bulkDraftRestoredText(2, 1, 2)).toBe(
+      "Your 2 unsent posts are back. 1 file hadn't finished uploading, so it isn't: choose it again. 2 covers chosen from a file aren't back: choose them again on their posts.",
     );
     expect(bulkDraftRestoredText(1, 1)).toBe(
       "Your unsent post is back. 1 file hadn't finished uploading, so it isn't: choose it again.",

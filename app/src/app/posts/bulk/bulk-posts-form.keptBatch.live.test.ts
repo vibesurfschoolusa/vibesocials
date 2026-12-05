@@ -28,6 +28,11 @@ vi.mock("@vercel/blob/client", () => ({
     uploads.hang.has(file.name) ? new Promise(() => {}) : Promise.resolve({ url: `https://blob.example/${key}` }),
 }));
 
+vi.mock("@/lib/captureVideoFrame", () => ({
+  captureVideoFrame: (_source: unknown, timeMs: number) =>
+    Promise.resolve(new File(["frame"], `frame-${timeMs}.jpg`, { type: "image/jpeg" })),
+}));
+
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { ToastProvider } from "@/components/ui/toast";
 import { bulkDraftKey } from "@/lib/bulkDraft";
@@ -46,11 +51,13 @@ let posts: number;
 // From this POST on (1-based), the answer is a refusal, or never comes.
 let refuseFrom: number;
 let hangFrom: number;
+let sentBodies: Record<string, unknown>[];
 
 const fetchMock = vi.fn(async (input: unknown, init?: { method?: string }) => {
   const url = String(input);
   if (url.startsWith("/api/posts/scheduled-times")) return Response.json({ times: [], slots: [] });
   if (url === "/api/posts" && init?.method === "POST") {
+    sentBodies.push(JSON.parse(String((init as { body?: unknown }).body)) as Record<string, unknown>);
     const attempt = posts + 1;
     if (attempt >= hangFrom) return new Promise<Response>(() => {});
     if (attempt >= refuseFrom) return Response.json({ error: "This post was refused." }, { status: 400 });
@@ -178,6 +185,7 @@ beforeEach(async () => {
   });
   Object.assign(made.doc, { addEventListener() {}, removeEventListener() {} });
   posts = 0;
+  sentBodies = [];
   refuseFrom = Number.POSITIVE_INFINITY;
   hangFrom = Number.POSITIVE_INFINITY;
   root = createRoot(container as unknown as HTMLElement);
@@ -297,5 +305,59 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     expect(store.size).toBe(0);
     await run(() => props(button("Save all as drafts")).onClick({ currentTarget: null }));
     expect(posts).toBe(2);
+  }, 20_000);
+
+  // Fix round 1: a video's cover, as a kept batch from an earlier page holds it.
+  function keptVideo(cover: unknown) {
+    const now = Date.now();
+    return {
+      fileName: "v.mp4",
+      mimeType: "video/mp4",
+      blob: { url: "https://blob.example/v.mp4", filename: "v.mp4", mimeType: "video/mp4", sizeBytes: 1000 },
+      uploadedAt: now - 60_000,
+      mediaItemId: null,
+      caption: "Video caption",
+      captionStatus: "done",
+      captionError: null,
+      altText: "",
+      altTextAsked: false,
+      durationSec: 12,
+      videoWidth: 1080,
+      cover,
+      when: "",
+      whenSetByHand: false,
+      uncertain: false,
+      uncertainMode: null,
+    };
+  }
+  const keptBatchOf = (rows: unknown[], coversLost: number) =>
+    JSON.stringify({
+      savedAt: Date.now() - 60_000,
+      rows,
+      notKept: 0,
+      coversLost,
+      batch: { deselected: [], youtubePrivacy: "public", googleMetadata: { postType: "update" }, timeOfDay: "18:00", everyDays: 1, firstDay: "", useSlots: false },
+    });
+
+  it("a cover chosen from a file (not uploaded until the send) comes back as the default, and the restore line says so", async () => {
+    store.set(KEY, keptBatchOf([keptVideo({ kind: "default" })], 1));
+    await mount();
+    expect(text()).toContain("1 cover chosen from a file must be chosen again.");
+    await run(() => props(button("Restore")).onClick());
+    expect(text()).toContain("Your unsent post is back. 1 cover chosen from a file isn't back: choose it again on its post.");
+    await run(() => props(button("Save all as drafts")).onClick({ currentTarget: null }));
+    expect(posts).toBe(1);
+    expect(sentBodies[0]).not.toHaveProperty("cover");
+  }, 20_000);
+
+  it("a cover picked from the video's frames comes back as that frame and is sent with it", async () => {
+    store.set(KEY, keptBatchOf([keptVideo({ kind: "frame", timeMs: 2500 })], 0));
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(text()).toContain("Your unsent post is back.");
+    expect(text()).not.toContain("cover chosen from a file");
+    await run(() => props(button("Save all as drafts")).onClick({ currentTarget: null }));
+    expect(posts).toBe(1);
+    expect(sentBodies[0].cover).toMatchObject({ timeMs: 2500, imageUrl: expect.stringContaining("https://blob.example/") });
   }, 20_000);
 });
