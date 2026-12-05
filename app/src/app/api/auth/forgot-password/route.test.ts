@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { emailLimitKey } from "@/lib/emailLimitKey";
 
 // vi.mock + vi.hoisted are hoisted above imports by vitest (mirrors
 // invites/[token]/accept/route.test.ts). route.ts imports `@/lib/db`,
@@ -66,6 +68,11 @@ beforeEach(() => {
   tokenTable.current = store.db.accountToken;
   buildPasswordResetEmailMock.mockReturnValue(BUILT_EMAIL);
   deliverAccountEmailMock.mockResolvedValue(true);
+  vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("POST /api/auth/forgot-password", () => {
@@ -103,7 +110,7 @@ describe("POST /api/auth/forgot-password", () => {
     await POST(req({ email: "user@x.com" }));
 
     expect(checkRateLimitMock).toHaveBeenCalledWith({
-      userId: "email:user@x.com",
+      userId: `email:${emailLimitKey("user@x.com")}`,
       route: "auth/forgot",
       limit: 3,
       windowMs: 15 * 60 * 1000,
@@ -118,6 +125,17 @@ describe("POST /api/auth/forgot-password", () => {
     });
   });
 
+  // R109-C item 5: the limit row is keyed by a keyed hash, never the address.
+  it("the per-email throttle key never holds the address", async () => {
+    await POST(req({ email: "Someone.Unique@Example.test" }));
+
+    const keys = checkRateLimitMock.mock.calls.map(([call]) => String(call.userId));
+    expect(keys).toContain(`email:${emailLimitKey("someone.unique@example.test")}`);
+    for (const key of keys) {
+      expect(key).not.toMatch(/someone|example/i);
+    }
+  });
+
   it("normalizes the per-email throttle key and looks the user up normalized", async () => {
     findUniqueUserMock.mockResolvedValue(null);
 
@@ -126,7 +144,7 @@ describe("POST /api/auth/forgot-password", () => {
     // Case rotation ("User@x.com", "uSer@X.com", ...) must not mint fresh
     // rate-limit buckets for the same mailbox.
     expect(checkRateLimitMock).toHaveBeenCalledWith({
-      userId: "email:user@x.com",
+      userId: `email:${emailLimitKey("user@x.com")}`,
       route: "auth/forgot",
       limit: 3,
       windowMs: 15 * 60 * 1000,

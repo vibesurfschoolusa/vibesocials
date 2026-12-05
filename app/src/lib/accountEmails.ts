@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { normalizeEmail } from "@/lib/email";
+import { emailLimitKey } from "@/lib/emailLimitKey";
 import { logger } from "@/lib/logger";
 import { consumeFixedWindow } from "@/lib/rateLimit";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
@@ -262,8 +262,8 @@ export type AccountEmailSkipReason = "gap" | "recipient-day" | "service-day";
  * conditional update, or a create when there is no row; a unique clash means
  * another request holds it). A store that fails lets the email go.
  */
-async function claimResetGap(address: string, now: Date): Promise<boolean> {
-  const key = `email-gap:password-reset:${address}`;
+async function claimResetGap(addressKey: string, now: Date): Promise<boolean> {
+  const key = `email-gap:password-reset:${addressKey}`;
   const expiresAt = new Date(now.getTime() + PASSWORD_RESET_GAP_MS);
   try {
     const claimed = await prisma.rateLimitEntry.updateMany({
@@ -306,16 +306,18 @@ async function accountEmailAllowed(
   const now = new Date();
   const day = utcDayKey(now);
   const resetAt = utcDayRange(now).end;
-  const address = normalizeEmail(to);
+  // R109-C: the per-address rows are keyed by a keyed hash of the normalised
+  // address (lib/emailLimitKey.ts), so none holds the address.
+  const addressKey = emailLimitKey(to);
   if (kind === "password-reset") {
-    if (!(await claimResetGap(address, now))) {
+    if (!(await claimResetGap(addressKey, now))) {
       logger.warn("[Account] Account email skipped: one went to this address within 2 minutes", { kind });
       options.onSkipped?.("gap");
       return false;
     }
   }
   const recipient = await consumeFixedWindow({
-    key: `email-to:${kind}:${address}:${day}`,
+    key: `email-to:${kind}:${addressKey}:${day}`,
     limit: ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY[kind],
     resetAt,
   });

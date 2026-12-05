@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { emailLimitKey } from "@/lib/emailLimitKey";
+
 // Mock the `resend` package itself (mirrors server/notifications/email.test.ts)
 // so no real network call can ever happen from this file. `deliverAccountEmail`
 // calls `new Resend(apiKey)`, and an arrow function cannot be a `new` target
@@ -408,6 +410,7 @@ describe("deliverAccountEmail: caps by kind", () => {
     vi.setSystemTime(START);
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
     vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "");
+    vi.stubEnv("NEXTAUTH_SECRET", "test-secret");
     counts.clear();
     gapRows.clear();
     consumeFixedWindowMock.mockClear();
@@ -431,6 +434,23 @@ describe("deliverAccountEmail: caps by kind", () => {
     }
     return sent;
   }
+
+  // R109-C item 5: the per-address rows are keyed by a keyed hash of the
+  // normalised address, never the address itself.
+  it("no per-address limit row holds the address: the gap and each kind's day are keyed by its hash", async () => {
+    await deliverAccountEmail(" Ana@Example.com", email, "password-reset");
+    await deliverAccountEmail("ana@example.com", email, "verify");
+    await deliverAccountEmail("ana@example.com", email, "email-change");
+    const keys = [...consumeFixedWindowMock.mock.calls.map(([call]) => call.key), ...gapRows.keys()];
+    for (const key of keys) {
+      expect(key).not.toMatch(/ana|example/i);
+    }
+    const hashed = emailLimitKey("ana@example.com");
+    expect(gapRows.has(`email-gap:password-reset:${hashed}`)).toBe(true);
+    for (const kind of ["password-reset", "verify", "email-change"]) {
+      expect(keys).toContain(`email-to:${kind}:${hashed}:2026-12-04`);
+    }
+  });
 
   it("password resets 2 minutes apart all go, 20 a UTC day to one address; the 21st does not", async () => {
     const sent = await resets(21, 2);
