@@ -38,6 +38,7 @@ import { workspacePlanNoteShown } from "@/lib/planCopy";
 import { getPlanOffers, getYearlyPlanOffers } from "@/server/billing/planPrices";
 import { getWorkspaceUsageOrNull, LIMIT_OVERRIDES_SELECT, planChangeRaisesEveryLimit } from "@/server/usage/workspaceUsage";
 import { Alert } from "@/components/ui/alert";
+import { AnnounceOnPageLoad } from "@/components/ui/announcer";
 import {
   describeOAuthResult,
   differentAccountBanner,
@@ -325,36 +326,40 @@ export default async function SettingsPage({
 
   return (
     <div className={APP_PAGE_CLASS}>
-      {oauthResult ? (
-        <Alert variant={oauthResult.variant} className="mb-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 max-w-full [overflow-wrap:anywhere]">
-              <p>{oauthResult.message}</p>
-              {oauthResult.variant === "danger" && oauthResult.platform && oauthResult.helpLink !== false ? (
-                <Link
-                  href={platformHelpHref(oauthResult.platform)}
-                  className="mt-1 inline-block text-sm font-medium text-primary underline-offset-4 hover:underline"
-                >
-                  See how to connect {platformLabel(oauthResult.platform)}
-                </Link>
-              ) : null}
-            </div>
-            <Link
-              href="/settings"
-              className="text-sm font-medium text-primary underline-offset-4 hover:underline"
-            >
-              Dismiss
-            </Link>
-          </div>
-        </Alert>
-      ) : null}
-
       <header className="mb-6">
         <h1 className="text-2xl font-bold tracking-tight text-foreground">Settings</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Your post defaults and emails, posting times, connections, team, usage and your account.
         </p>
       </header>
+
+      {/* R96-K 4: under the heading, and said once when the page opens with it. */}
+      {oauthResult ? (
+        <>
+          <AnnounceOnPageLoad text={oauthResult.message} />
+          <Alert variant={oauthResult.variant} className="mb-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 max-w-full [overflow-wrap:anywhere]">
+                <p>{oauthResult.message}</p>
+                {oauthResult.variant === "danger" && oauthResult.platform && oauthResult.helpLink !== false ? (
+                  <Link
+                    href={platformHelpHref(oauthResult.platform)}
+                    className="mt-1 inline-block text-sm font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    See how to connect {platformLabel(oauthResult.platform)}
+                  </Link>
+                ) : null}
+              </div>
+              <Link
+                href="/settings"
+                className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+              >
+                Dismiss
+              </Link>
+            </div>
+          </Alert>
+        </>
+      ) : null}
 
       {/* Below lg the links are a sticky row above the sections; from lg a
           sticky column beside them. */}

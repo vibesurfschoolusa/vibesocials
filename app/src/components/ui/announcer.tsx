@@ -132,6 +132,23 @@ export function useAnnounceOnShow(read: () => string, enabled: boolean, onMount 
 }
 
 /**
+ * R96-K 4: says `text` once when it is in the page's first render, which
+ * useAnnounceOnShow leaves unread (Settings opened with a connect result).
+ * One added later is said by its own Alert (or role="alert"), so this stays
+ * quiet then. Renders nothing; the text shows where the page puts it.
+ */
+export function AnnounceOnPageLoad({ text }: { text: string }) {
+  const announcer = useContext(AnnouncerContext);
+  const checked = useRef(false);
+  useEffect(() => {
+    if (!announcer || checked.current) return;
+    checked.current = true;
+    if (!announcer.pageReady()) announcer.announce(text);
+  }, [announcer, text]);
+  return null;
+}
+
+/**
  * R30 lead review: a line that is read out when it appears after the page's
  * first render or its text changes, for a line that comes and goes with its
  * view (a loading line), where a status region of its own would appear
