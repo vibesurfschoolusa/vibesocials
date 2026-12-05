@@ -4,6 +4,7 @@ import { logger } from "@/lib/logger";
 import { MAX_MEDIA_BYTES } from "@/lib/mediaInput";
 import { isOperatorUser } from "@/lib/operator";
 import type { RateLimitResult } from "@/lib/rateLimit";
+import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/server/jobs/orphanBlobSweep";
 import { serviceCapApplies } from "@/server/usage/usageLog";
 
 import { UPLOAD_DAY_LIMIT_MESSAGE, UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, type UploadRefusalReason } from "./uploadRefusal";
@@ -20,9 +21,11 @@ export const UPLOAD_BYTES_PER_DAY = 20 * 1024 * 1024 * 1024;
 /**
  * R85-A: the bytes a day of an account whose email is not confirmed, so a
  * throwaway sign-up can't park 20 GB a day in the Blob store. Fix round 3: a
- * confirmed account has the full day from its first day.
+ * confirmed account has the full day from its first day. R105-B: 250 MB (it
+ * was 1 GB, the whole store on Vercel Hobby); the service's storage ceiling
+ * (server/usage/storageCeiling.ts) bounds the store. A whole number of KiB.
  */
-export const UNCONFIRMED_UPLOAD_BYTES_PER_DAY = 1024 * 1024 * 1024;
+export const UNCONFIRMED_UPLOAD_BYTES_PER_DAY = 250 * 1024 * 1024;
 
 /** A page that sends no size was opened before sizes were sent: it needs a reload. */
 export const UPLOAD_SIZE_MISSING_MESSAGE = UPLOAD_PAGE_OUT_OF_DATE_MESSAGE;
@@ -36,9 +39,24 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** The row's count is a 32-bit Int, so bytes are counted in KiB (20 GB fits easily). */
 const KIB = 1024;
 
-function dayKey(userId: string, now: number): { key: string; resetAt: Date } {
+/**
+ * R105-B: how long a day's byte counter is kept after its day: the orphan
+ * sweep's wait for a signed-in upload nobody registered, plus a day for the
+ * sweep's daily run. Until then such a file is still in the Blob store and the
+ * counter is the only record of it, so the service's stored total
+ * (server/usage/storageCeiling.ts) counts these rows, and media registered
+ * before this window by size.
+ */
+export const UPLOAD_COUNT_WINDOW_MS = SIGNED_IN_UPLOAD_MIN_AGE_MS + DAY_MS;
+
+function dayKey(userId: string, now: number): { key: string; resetAt: Date; keepUntil: Date } {
   const bucket = Math.floor(now / DAY_MS);
-  return { key: `${userId}:upload/bytes-day:${bucket}`, resetAt: new Date((bucket + 1) * DAY_MS) };
+  const resetAt = new Date((bucket + 1) * DAY_MS);
+  return {
+    key: `${userId}:upload/bytes-day:${bucket}`,
+    resetAt,
+    keepUntil: new Date(resetAt.getTime() + UPLOAD_COUNT_WINDOW_MS),
+  };
 }
 
 function toKib(bytes: number): number {
@@ -145,14 +163,15 @@ export async function consumeUploadDayBytes(
   now: number = Date.now(),
   limitBytes: number = UPLOAD_BYTES_PER_DAY,
 ): Promise<RateLimitResult & { unavailable?: true; leftBytes?: number }> {
-  const { key, resetAt } = dayKey(userId, now);
+  const { key, resetAt, keepUntil } = dayKey(userId, now);
   const kib = toKib(bytes);
   const limitKib = limitBytes / KIB;
   try {
+    // The key ends the day at midnight UTC; the row is kept for the storage window.
     const entry = await prisma.rateLimitEntry.upsert({
       where: { key },
-      create: { key, count: kib, expiresAt: resetAt },
-      update: { count: { increment: kib } },
+      create: { key, count: kib, expiresAt: keepUntil },
+      update: { count: { increment: kib }, expiresAt: keepUntil },
     });
     if (entry.count <= limitKib) return { allowed: true };
     await prisma.rateLimitEntry

@@ -1,8 +1,10 @@
-import { unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
+import { UPLOAD_COUNT_WINDOW_MS, unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
+import { SERVICE_STORAGE_FULL_CODE, SERVICE_STORAGE_FULL_MESSAGE } from "@/app/api/upload/uploadRefusal";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { utcDayRange } from "@/lib/usageLimits";
 import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
+
+export { SERVICE_STORAGE_FULL_CODE, SERVICE_STORAGE_FULL_MESSAGE };
 
 /**
  * R105-B: the service's own file storage ceiling. Every workspace's media
@@ -25,11 +27,14 @@ export const STORAGE_HIGH_SHARE = 0.7;
 /** The longest the total may take to read before an upload goes on without it. */
 export const SERVICE_STORAGE_READ_BOUND_MS = 1_000;
 
-export const SERVICE_STORAGE_FULL_CODE = "SERVICE_STORAGE_FULL";
+/**
+ * The window the total reads uploads through their day counters instead of
+ * media rows: the orphan sweep's wait plus a day (uploadBudget.ts).
+ */
+export const STORAGE_COUNT_WINDOW_MS = UPLOAD_COUNT_WINDOW_MS;
 
-/** Signed in (Create, Add many, Media). */
-export const SERVICE_STORAGE_FULL_MESSAGE =
-  "Vibe Socials' file storage is full for now, so this file wasn't uploaded. We've been told and are making room. Meanwhile, use photos and videos already in Media, or try again later.";
+/** How long one process keeps the media rows' sums (the counters are read every time). */
+export const STORAGE_ROWS_CACHE_MS = 60_000;
 
 /** A client's upload link (/u): the client has no Media page. */
 export const SERVICE_STORAGE_FULL_LINK_MESSAGE =
@@ -64,35 +69,69 @@ function percentOf(storage: ServiceStorage): number {
   return Math.floor((storage.storedBytes * 100) / storage.limitBytes);
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /**
- * The bytes the database knows are stored. Only MediaItem holds a file's size:
- * its live rows (a soft-deleted row's file is gone) are summed, and two rows
- * sharing one file count twice, which errs high. Covers (PostJob.coverImageUrl),
- * report logos (Workspace.logoUrl) and files waiting for deletion
- * (PendingBlobDeletion) hold no size and are not counted. Added: the bytes the
- * upload tokens of today (UTC) were signed for, from the day counters of
- * uploadBudget.ts and the client links' linkBytes.ts (KiB, an upper bound on
- * what was written), less the media registered today: files uploaded and not
- * (yet) registered. Earlier days' counters are deleted by the rate limiter's
- * clean-up, so files left unregistered on earlier days (the orphan sweep keeps
- * them up to 7 days) are not counted.
+ * The stored total, one rule (R105-B fix round 1). Uploads that were never
+ * registered as media stay in the Blob store until the orphan sweep deletes
+ * them (7 days for a signed-in upload) and Vercel counts them, so media rows
+ * alone would let one account fill the store with files it never registers.
+ * Window W = UPLOAD_COUNT_WINDOW_MS (the sweep's wait plus a day). The total is:
+ *
+ * - Live media rows registered BEFORE the window, by size. Only MediaItem
+ *   holds a file's size. Two rows sharing one file count twice (errs high).
+ * - Every signed-in upload day counter of the window (uploadBudget.ts keeps
+ *   each row for W after its day, so the rows not yet expired are exactly the
+ *   window's): the bytes each token was signed for, an upper bound of what
+ *   was written, registered or not. A file deleted inside the window is still
+ *   counted until its counter expires: over-counted, which is the cautious side.
+ * - The client links (/u): their day counter (linkBytes.ts) is kept only until
+ *   the end of its day, so it counts today's link uploads; link files
+ *   registered earlier in the window are counted by their live rows (under
+ *   ul/). Today's registered link files are in both: over-counted by at most a
+ *   day of link uploads. A link upload never registered on an earlier day is
+ *   not counted (the sweep deletes those after a day).
+ *
+ * Left out: covers (PostJob.coverImageUrl) and report logos
+ * (Workspace.logoUrl) have no size anywhere, and files waiting for deletion
+ * (PendingBlobDeletion) neither. docs/OPERATING.md says the total is an
+ * estimate. Counters written before this release ended with their day, so
+ * for the first week only the uploads since then are counted that way.
+ *
+ * The media rows' sums are kept STORAGE_ROWS_CACHE_MS in this process: they
+ * are the heavy part (a scan of MediaItem on every token request) and change
+ * slowly, as a new file is counted by its counter, not its row, inside the
+ * window. The counters are read every time: one account can sign 20 GB in
+ * a minute, and a cached counter would let all of it past the ceiling.
  */
 async function storedBytesNow(now: Date): Promise<number> {
-  const { start, end } = utcDayRange(now);
-  const bucket = Math.floor(now.getTime() / DAY_MS);
-  const rows = await prisma.$queryRaw<{ media: bigint | number | null; tokenKib: bigint | number | null; registeredToday: bigint | number | null }[]>`
+  const rows = await mediaRowsBytes(now);
+  const counters = await prisma.$queryRaw<{ kib: bigint | number | null }[]>`
+    SELECT COALESCE(SUM("count"), 0)::bigint AS "kib" FROM "RateLimitEntry"
+    WHERE "expiresAt" > ${now}
+      AND ("key" LIKE '%:upload/bytes-day:%' OR "key" LIKE '%:upload-link/bytes-day:%')`;
+  return rows + Number(counters[0]?.kib ?? 0) * 1024;
+}
+
+let rowsCache: { at: number; bytes: number } | null = null;
+
+/** For tests: forget the cached media rows' sums. */
+export function resetServiceStorageCacheForTest(): void {
+  rowsCache = null;
+}
+
+async function mediaRowsBytes(now: Date): Promise<number> {
+  const at = now.getTime();
+  if (rowsCache && at >= rowsCache.at && at - rowsCache.at < STORAGE_ROWS_CACHE_MS) return rowsCache.bytes;
+  const windowStart = new Date(at - STORAGE_COUNT_WINDOW_MS);
+  const rows = await prisma.$queryRaw<{ settled: bigint | number | null; linkRows: bigint | number | null }[]>`
     SELECT
-      (SELECT COALESCE(SUM("sizeBytes"), 0) FROM "MediaItem" WHERE "deletedAt" IS NULL)::bigint AS "media",
-      (SELECT COALESCE(SUM("count"), 0) FROM "RateLimitEntry"
-        WHERE "expiresAt" = ${end}
-          AND ("key" LIKE ${`%:upload/bytes-day:${bucket}`} OR "key" LIKE ${`%:upload-link/bytes-day:${bucket}`}))::bigint AS "tokenKib",
-      (SELECT COALESCE(SUM("sizeBytes"), 0) FROM "MediaItem" WHERE "createdAt" >= ${start})::bigint AS "registeredToday"`;
-  const row = rows[0];
-  const media = Number(row?.media ?? 0);
-  const unregistered = Number(row?.tokenKib ?? 0) * 1024 - Number(row?.registeredToday ?? 0);
-  return media + Math.max(0, unregistered);
+      (SELECT COALESCE(SUM("sizeBytes"), 0) FROM "MediaItem"
+        WHERE "deletedAt" IS NULL AND "createdAt" < ${windowStart})::bigint AS "settled",
+      (SELECT COALESCE(SUM("sizeBytes"), 0) FROM "MediaItem"
+        WHERE "deletedAt" IS NULL AND "createdAt" >= ${windowStart}
+          AND "storageLocation" LIKE '%blob.vercel-storage.com/ul/%')::bigint AS "linkRows"`;
+  const bytes = Number(rows[0]?.settled ?? 0) + Number(rows[0]?.linkRows ?? 0);
+  rowsCache = { at, bytes };
+  return bytes;
 }
 
 /**
@@ -162,18 +201,6 @@ async function ceilingRefuses(workspaceId: string, declaredBytes: number, now: D
   const storage = await readServiceStorage(now);
   if (!storage || storage.storedBytes + declaredBytes <= highBytes(storage.limitBytes)) return null;
   return storage;
-}
-
-/**
- * GET /api/upload's answer after a refused upload: whether any file at all (one
- * byte) is refused now, by the same rule, so the page shows the storage
- * sentence. Neither logged as a refusal nor sent to the operator: the POST
- * that refused did both.
- */
-export async function serviceStorageFull(workspaceId: string, now: Date = new Date()): Promise<{ error: string; code: string } | null> {
-  return (await ceilingRefuses(workspaceId, 1, now))
-    ? { error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE }
-    : null;
 }
 
 /**

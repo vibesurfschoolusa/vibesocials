@@ -50,7 +50,7 @@ import {
   UPLOAD_LINK_STORAGE_FULL_MESSAGE,
 } from "@/lib/uploadLink";
 
-import { uploadLimitText } from "@/app/u/[token]/send-file";
+import { sendClientFile, uploadLimitText } from "@/app/u/[token]/send-file";
 
 import { logger } from "@/lib/logger";
 import { SERVICE_STORAGE_FULL_CODE, SERVICE_STORAGE_FULL_LINK_MESSAGE } from "@/server/usage/storageCeiling";
@@ -294,6 +294,21 @@ describe("the service's storage ceiling", () => {
     expect(handleUploadMock).not.toHaveBeenCalled();
     expect(consumeBytesMock).not.toHaveBeenCalled();
     expect(checkRateLimitMock).not.toHaveBeenCalledWith(expect.objectContaining({ route: "upload-link/upload-day" }));
+  });
+
+  it("the /u page shows the client the link's storage sentence", async () => {
+    ceilingRefusalMock.mockResolvedValue({ error: SERVICE_STORAGE_FULL_LINK_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
+    const put = vi.fn();
+    const sent = sendClientFile(
+      { token: TOKEN, file: new File(["x".repeat(10)], "IMG_1.jpg", { type: "image/jpeg" }), senderName: "", note: "", onProgress: () => {} },
+      {
+        prepare: async (file) => file,
+        put,
+        fetch: (url, init) => call(new Request(new URL(url, "http://localhost"), init)),
+      },
+    );
+    await expect(sent).rejects.toMatchObject({ kind: "refused", message: SERVICE_STORAGE_FULL_LINK_MESSAGE });
+    expect(put).not.toHaveBeenCalled();
   });
 });
 

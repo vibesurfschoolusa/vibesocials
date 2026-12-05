@@ -14,7 +14,7 @@ import { getWorkspaceContext } from "@/lib/workspace";
 import { logoAddressRefusal } from "@/lib/workspaceLogo";
 import { accessBlock, accessBlockResponse } from "@/lib/workspaceStatus";
 import { MISSING_WORKSPACE_ID_CODE, WORKSPACE_LEFT_CODE, renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
-import { serviceStorageFull, serviceStorageRefusal } from "@/server/usage/storageCeiling";
+import { serviceStorageRefusal } from "@/server/usage/storageCeiling";
 import { checkStorageLimit } from "@/server/usage/workspaceUsage";
 
 import {
@@ -85,8 +85,7 @@ export async function GET(request: Request): Promise<Response> {
   if (!rateLimit.allowed) {
     return NextResponse.json({ storageFull: false });
   }
-  // R105-B: then the service's storage ceiling, which POST does not remember either.
-  const refusal = (await checkStorageLimit(context.workspace.id)) ?? (await serviceStorageFull(context.workspace.id));
+  const refusal = await checkStorageLimit(context.workspace.id);
   return NextResponse.json(refusal ? { storageFull: true, ...refusal } : { storageFull: false });
 }
 
@@ -209,9 +208,12 @@ export async function POST(request: Request): Promise<NextResponse> {
     // R105-B: the service's Blob store, shared by every workspace, before the day counts anything.
     const ceiling = await serviceStorageRefusal(context.workspace.id, declared.size, "signed-in");
     if (ceiling) {
+      // Remembered: the total may be under 70% while this file alone would
+      // cross it, so GET's own sums could not tell the page why.
+      await recordUploadRefusal(user.id, "service-storage-full");
       return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
     }
-    // R85-A: an unconfirmed account's day is 1 GB, not 20 GB.
+    // R85-A: an unconfirmed account's day is smaller (R105-B: 250 MB), not 20 GB.
     const allowance = await uploadDayAllowance(user, context.workspace.id);
     const day = await consumeUploadDayBytes(user.id, declared.size, Date.now(), allowance.limitBytes);
     if (!day.allowed && day.unavailable) {

@@ -24,7 +24,9 @@ vi.mock("@/lib/db", () => ({
 // The operator notice runs for real (its hour and its day's cap); only the email is mocked.
 vi.mock("@/server/notifications/email", () => ({ sendEmail: (...args: unknown[]) => m.sendEmail(...args) }));
 
+import { UPLOAD_COUNT_WINDOW_MS } from "@/app/api/upload/uploadBudget";
 import { logger } from "@/lib/logger";
+import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/server/jobs/orphanBlobSweep";
 import { resetOperatorNoticesForTest } from "@/server/notifications/operatorNotice";
 
 import {
@@ -33,9 +35,10 @@ import {
   SERVICE_STORAGE_FULL_LINK_MESSAGE,
   SERVICE_STORAGE_FULL_MESSAGE,
   SERVICE_STORAGE_READ_BOUND_MS,
+  STORAGE_COUNT_WINDOW_MS,
   blobStorageLimitBytes,
   readServiceStorage,
-  serviceStorageFull,
+  resetServiceStorageCacheForTest,
   serviceStorageLine,
   serviceStorageRefusal,
   storageHighNotice,
@@ -46,9 +49,26 @@ const NOW = new Date("2026-12-05T12:00:00Z");
 const OLD = new Date("2026-10-01T00:00:00Z");
 const MB = 1_000_000;
 
-/** What the one total query answers: live media, today's signed token bytes (KiB), media registered today. */
-function totals(media: number, tokenKib = 0, registeredToday = 0) {
-  m.queryRaw.mockResolvedValue([{ media: BigInt(media), tokenKib: BigInt(tokenKib), registeredToday: BigInt(registeredToday) }]);
+/** The SQL text of a $queryRaw call (a tagged template: its strings first). */
+const sqlOf = (call: unknown[]) => (call[0] as readonly string[]).join("?");
+const isCounterQuery = (call: unknown[]) => sqlOf(call).includes("RateLimitEntry");
+
+/**
+ * What the two reads answer. `settled`: live media registered before the
+ * window; `linkRows`: live client-link media registered inside it; `kib`: the
+ * upload day counters kept (signed-in for the window, /u for today).
+ */
+function store(parts: { settled?: number; linkRows?: number; kib?: number }) {
+  m.queryRaw.mockImplementation(async (...call: unknown[]) =>
+    isCounterQuery(call)
+      ? [{ kib: BigInt(parts.kib ?? 0) }]
+      : [{ settled: BigInt(parts.settled ?? 0), linkRows: BigInt(parts.linkRows ?? 0) }],
+  );
+}
+
+/** A total of `bytes`, all of it in settled media. */
+function totals(bytes: number) {
+  store({ settled: bytes });
 }
 
 function selfServe() {
@@ -64,6 +84,7 @@ beforeEach(() => {
   vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
   vi.stubEnv("RESEND_API_KEY", "re_test");
   resetOperatorNoticesForTest();
+  resetServiceStorageCacheForTest();
   m.sendEmail.mockResolvedValue(true);
   selfServe();
   totals(100 * MB);
@@ -97,18 +118,63 @@ describe("blobStorageLimitBytes", () => {
 });
 
 describe("readServiceStorage", () => {
-  it("adds live media and today's signed bytes not yet registered", async () => {
-    // 1,000,000 KiB signed today, 300 MB of it already registered as media.
-    totals(400 * MB, 1_000_000, 300 * MB);
-    await expect(readServiceStorage(NOW)).resolves.toEqual({
-      storedBytes: 400 * MB + (1_000_000 * 1024 - 300 * MB),
-      limitBytes: DEFAULT_BLOB_STORAGE_LIMIT_BYTES,
-    });
+  const windowStartOf = (now: Date) => new Date(now.getTime() - STORAGE_COUNT_WINDOW_MS);
+  const rowsCalls = () => m.queryRaw.mock.calls.filter((call) => !isCounterQuery(call));
+  const counterCalls = () => m.queryRaw.mock.calls.filter((call) => isCounterQuery(call));
+
+  it("the window is the orphan sweep's wait for a signed-in upload plus a day", () => {
+    expect(STORAGE_COUNT_WINDOW_MS).toBe(SIGNED_IN_UPLOAD_MIN_AGE_MS + 24 * 60 * 60 * 1000);
+    expect(UPLOAD_COUNT_WINDOW_MS).toBe(STORAGE_COUNT_WINDOW_MS);
   });
 
-  it("never subtracts below the live media when more was registered than signed today", async () => {
-    totals(400 * MB, 10, 300 * MB);
-    await expect(readServiceStorage(NOW)).resolves.toEqual({ storedBytes: 400 * MB, limitBytes: DEFAULT_BLOB_STORAGE_LIMIT_BYTES });
+  it("counts uploads that were never registered: the day counters' bytes", async () => {
+    // 250,000 KiB signed today and never registered: no media row at all.
+    store({ kib: 250_000 });
+    await expect(readServiceStorage(NOW)).resolves.toEqual({
+      storedBytes: 250_000 * 1024,
+      limitBytes: DEFAULT_BLOB_STORAGE_LIMIT_BYTES,
+    });
+    // The counters kept are read by their expiry: the signed-in ones live for
+    // the window, the /u ones until the end of their day.
+    const [call] = counterCalls();
+    expect(sqlOf(call)).toContain(":upload/bytes-day:");
+    expect(sqlOf(call)).toContain(":upload-link/bytes-day:");
+    expect(call).toContainEqual(NOW);
+  });
+
+  it("counts media rows registered before the window once, by their size", async () => {
+    store({ settled: 400 * MB });
+    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ storedBytes: 400 * MB });
+    const [call] = rowsCalls();
+    expect(sqlOf(call)).toMatch(/"createdAt" < \?/);
+    expect(call).toContainEqual(windowStartOf(NOW));
+  });
+
+  it("a signed-in row registered inside the window is counted only through its upload's counter, never also by its size", async () => {
+    // 300 MB uploaded and registered yesterday: its counter holds it (an upper
+    // bound), and the rows read takes only rows from before the window.
+    store({ settled: 100 * MB, kib: 300_000 });
+    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ storedBytes: 100 * MB + 300_000 * 1024 });
+    expect(sqlOf(rowsCalls()[0])).toMatch(/"createdAt" >= \?[^]*\/ul\//);
+  });
+
+  it("counts a client link's files registered inside the window by their rows, as /u's counter lasts only its day", async () => {
+    store({ settled: 100 * MB, linkRows: 50 * MB, kib: 0 });
+    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ storedBytes: 150 * MB });
+  });
+
+  it("keeps the rows' sums a minute, and reads the counters every time", async () => {
+    store({ settled: 400 * MB, kib: 0 });
+    await readServiceStorage(NOW);
+    store({ settled: 999 * MB, kib: 1024 });
+    await expect(readServiceStorage(new Date(NOW.getTime() + 59_000))).resolves.toMatchObject({
+      storedBytes: 400 * MB + 1024 * 1024,
+    });
+    expect(rowsCalls()).toHaveLength(1);
+    expect(counterCalls()).toHaveLength(2);
+    await expect(readServiceStorage(new Date(NOW.getTime() + 61_000))).resolves.toMatchObject({
+      storedBytes: 999 * MB + 1024 * 1024,
+    });
   });
 
   it("reads the ceiling from the environment", async () => {
@@ -219,27 +285,6 @@ describe("serviceStorageRefusal", () => {
       await expect(serviceStorageRefusal("ws-1", MB, "signed-in", NOW)).resolves.not.toBeNull();
     }
     expect(m.sendEmail).toHaveBeenCalledTimes(1);
-  });
-});
-
-// The page's question after a refused upload (GET /api/upload): any file at all.
-describe("serviceStorageFull", () => {
-  it("is the sentence once the total is at 70% in a self-serve workspace, without a refusal's log or notice", async () => {
-    totals(700 * MB);
-    await expect(serviceStorageFull("ws-1", NOW)).resolves.toEqual({
-      error: SERVICE_STORAGE_FULL_MESSAGE,
-      code: SERVICE_STORAGE_FULL_CODE,
-    });
-    expect(warn).not.toHaveBeenCalled();
-    expect(m.sendEmail).not.toHaveBeenCalled();
-  });
-
-  it("is null under 70%, and for the operator's workspace", async () => {
-    totals(699 * MB);
-    await expect(serviceStorageFull("ws-1", NOW)).resolves.toBeNull();
-    totals(990 * MB);
-    m.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: OLD } }]);
-    await expect(serviceStorageFull("ws-ops", NOW)).resolves.toBeNull();
   });
 });
 

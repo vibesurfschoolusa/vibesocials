@@ -30,6 +30,7 @@ vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
 import { platformLabel } from "@/lib/platforms";
 import { scrubOperatorLine } from "@/server/notifications/operatorNotice";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
+import { resetServiceStorageCacheForTest } from "@/server/usage/storageCeiling";
 
 import {
   OVERDUE_AFTER_MS,
@@ -70,7 +71,12 @@ function quiet() {
 
 /** The service's stored total the storage read answers, in bytes (of the default 1 GB ceiling). */
 function storedTotal(bytes: number) {
-  queryRawMock.mockResolvedValue([{ media: BigInt(bytes), tokenKib: BigInt(0), registeredToday: BigInt(0) }]);
+  // Two reads (storageCeiling.ts): the media rows, and the upload day counters (none here).
+  queryRawMock.mockImplementation(async (strings: readonly string[]) =>
+    strings.join("?").includes("RateLimitEntry")
+      ? [{ kib: BigInt(0) }]
+      : [{ settled: BigInt(bytes), linkRows: BigInt(0) }],
+  );
 }
 
 const lines = () => notifyOperatorMock.mock.calls[0][2] as string[];
@@ -82,6 +88,7 @@ beforeEach(() => {
   connectionGroupByMock.mockReset();
   rateLimitFindManyMock.mockReset();
   queryRawMock.mockReset();
+  resetServiceStorageCacheForTest();
   vi.unstubAllEnvs();
   notifyOperatorMock.mockReset();
   notifyOperatorMock.mockResolvedValue(true);

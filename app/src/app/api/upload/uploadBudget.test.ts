@@ -28,7 +28,9 @@ import {
   linkTakesFiles,
   unconfirmedRuleFor,
   uploadDayAllowance,
+  UPLOAD_COUNT_WINDOW_MS,
 } from "./uploadBudget";
+import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/server/jobs/orphanBlobSweep";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 10, 14, 15, 0, 0);
@@ -87,14 +89,22 @@ describe("consumeUploadDayBytes", () => {
     expect(UPLOAD_BYTES_PER_DAY).toBe(20 * 1024 * 1024 * 1024);
   });
 
-  it("counts in kilobytes under one key per person and UTC day, ending at midnight UTC", async () => {
+  it("counts in kilobytes under one key per person and UTC day, the row kept for the storage window after its day", async () => {
     countingStore();
     await expect(consumeUploadDayBytes("user-1", 5000, NOW)).resolves.toEqual({ allowed: true });
+    // R105-B: the service's stored total reads these rows for the window
+    // (files never registered stay until the orphan sweep), so they outlive
+    // their day by it; the day itself still ends at midnight UTC (the key).
+    const keptUntil = new Date((BUCKET + 1) * DAY_MS + UPLOAD_COUNT_WINDOW_MS);
     expect(upsertMock).toHaveBeenCalledWith({
       where: { key: KEY },
-      create: { key: KEY, count: 5, expiresAt: new Date((BUCKET + 1) * DAY_MS) },
-      update: { count: { increment: 5 } },
+      create: { key: KEY, count: 5, expiresAt: keptUntil },
+      update: { count: { increment: 5 }, expiresAt: keptUntil },
     });
+  });
+
+  it("the window outlasts the orphan sweep's wait for a signed-in upload by a day", () => {
+    expect(UPLOAD_COUNT_WINDOW_MS).toBe(SIGNED_IN_UPLOAD_MIN_AGE_MS + DAY_MS);
   });
 
   it("refuses the file that would go over the day and gives its share back, so a smaller one still fits", async () => {
@@ -154,8 +164,9 @@ describe("releaseUploadDayBytes", () => {
 
 // R85-A: an unconfirmed throwaway account could park 20 GB a day in the Blob
 // store. Fix round 3: while its email is unconfirmed it has 1 GB a day; a
-// confirmed account has 20 GB from its first day.
-describe("uploadDayAllowance and an unconfirmed account's 1 GB", () => {
+// confirmed account has 20 GB from its first day. R105-B: 250 MB, since the
+// whole store holds 1 GB on Vercel Hobby.
+describe("uploadDayAllowance and an unconfirmed account's 250 MB", () => {
   const AT = new Date(NOW);
   const OLD = new Date("2026-10-01T00:00:00Z");
   const GB = 1024 * MB;
@@ -175,8 +186,8 @@ describe("uploadDayAllowance and an unconfirmed account's 1 GB", () => {
     vi.unstubAllEnvs();
   });
 
-  it("is 1 GB a day", () => {
-    expect(UNCONFIRMED_UPLOAD_BYTES_PER_DAY).toBe(GB);
+  it("is 250 MB a day", () => {
+    expect(UNCONFIRMED_UPLOAD_BYTES_PER_DAY).toBe(250 * MB);
   });
 
   it("a confirmed account made on an earlier day keeps 20 GB", async () => {
@@ -186,10 +197,10 @@ describe("uploadDayAllowance and an unconfirmed account's 1 GB", () => {
     });
   });
 
-  it("an unconfirmed account has 1 GB, made today or earlier", async () => {
+  it("an unconfirmed account has 250 MB, made today or earlier", async () => {
     for (const createdAt of [OLD, new Date(NOW - 60 * 60 * 1000)]) {
       await expect(uploadDayAllowance(person({ emailVerifiedAt: null, createdAt }), "ws-1", AT)).resolves.toEqual({
-        limitBytes: GB,
+        limitBytes: 250 * MB,
         unconfirmed: true,
       });
     }
@@ -218,9 +229,9 @@ describe("uploadDayAllowance and an unconfirmed account's 1 GB", () => {
     });
   });
 
-  it("a workspace that can't be read leaves a new account at 1 GB, never more", async () => {
+  it("a workspace that can't be read leaves a new account at 250 MB, never more", async () => {
     memberFindManyMock.mockRejectedValue(new Error("db down"));
-    await expect(uploadDayAllowance(person({ emailVerifiedAt: null }), "ws-1", AT)).resolves.toMatchObject({ limitBytes: GB });
+    await expect(uploadDayAllowance(person({ emailVerifiedAt: null }), "ws-1", AT)).resolves.toMatchObject({ limitBytes: 250 * MB });
   });
 
   it("counts against the limit it is given: 1 GB refuses the file that 20 GB lets through", async () => {
