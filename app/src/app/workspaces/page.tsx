@@ -153,7 +153,10 @@ export default async function WorkspacesPage() {
 
       {anyAttention ? null : (
         <Alert variant="success" className="mb-6">
-          Nothing needs your attention in any workspace.
+          Nothing needs your attention in any workspace.{" "}
+          {/* R109-G: reviews are read live from Google on each dashboard, never for this page. */}
+          Waiting Google reviews aren&apos;t counted on this page: open a workspace and see its dashboard or Reviews
+          page.
         </Alert>
       )}
 

@@ -15,11 +15,13 @@ import { utcMonthRange } from "@/lib/usageLimits";
  * to 25 or more).
  *
  * R5-client-journey L2: a Feed and Story post counts once in every count, by
- * the rule in lib/countOnce.ts. L1: what needs attention is what the
- * dashboard's Needs you card lists, client change requests and a Google
- * listing without a location included. R109-G: by the card's own rule
- * (needsAttentionRows), never a copy of it; waiting Google reviews are read
- * live from Google and stored nowhere, so they are not counted here.
+ * the rule in lib/countOnce.ts. What needs attention is decided by the
+ * dashboard Needs you card's own rule (needsAttentionRows, R109-G), from the
+ * counts the database holds: failed posts, approvals, client change requests
+ * and a Google listing without a location, plus connections to reconnect.
+ * Waiting Google reviews are NOT counted: they are read live from Google on
+ * each workspace's dashboard and stored nowhere (the lead's decision, R109-G),
+ * so /workspaces says so under its all-clear.
  */
 
 export interface WorkspaceOverviewEntry {
