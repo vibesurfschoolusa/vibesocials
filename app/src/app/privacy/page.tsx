@@ -337,11 +337,13 @@ export default function PrivacyPage() {
         </ul>
         <p className="mt-2">
           Copies held by our service providers are removed by them within their own periods, also
-          after you delete something here: our email provider keeps sent emails, with the
-          addresses, captions and client names and notes in them, for 30 days; our background-job
-          provider keeps each job&apos;s history, which can include captions and what a client sent
-          with a file, for 24 hours; and our database provider&apos;s restore history keeps earlier
-          states of the database for up to 7 days.
+          after you delete something here. These include: our email provider keeps sent emails,
+          with the addresses, captions and client names and notes in them, for 30 days; our
+          background-job provider keeps each job&apos;s history, which can include captions and what
+          a client sent with a file, for 24 hours; and our database provider&apos;s restore history
+          keeps earlier states of the database for up to 30 days, depending on our plan. Error
+          reports are kept as described above, and our AI provider keeps what it was sent under its
+          own data terms.
         </p>
       </LegalSection>
 

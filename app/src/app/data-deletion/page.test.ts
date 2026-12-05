@@ -184,7 +184,7 @@ describe("Data deletion: copies held elsewhere (R109-C)", () => {
 
   it("names each provider's period for its copies", () => {
     expect(text()).toContain(
-      "Copies held by our service providers are removed by them within their own periods: sent emails after 30 days at our email provider, background-job history after 24 hours, and our database provider's restore history after up to 7 days.",
+      "Copies held by our service providers are removed by them within their own periods, including: sent emails after 30 days at our email provider, background-job history after 24 hours, and our database provider's restore history after up to 30 days, depending on our plan. Our error reporting and AI providers keep what they were sent as our Privacy Policy describes.",
     );
   });
 });

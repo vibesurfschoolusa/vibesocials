@@ -106,9 +106,11 @@ export default function DataDeletionPage() {
               </li>
             </ul>
             <p className="mt-2">
-              Copies held by our service providers are removed by them within their own periods:
-              sent emails after 30 days at our email provider, background-job history after 24
-              hours, and our database provider&apos;s restore history after up to 7 days.
+              Copies held by our service providers are removed by them within their own periods,
+              including: sent emails after 30 days at our email provider, background-job history
+              after 24 hours, and our database provider&apos;s restore history after up to 30 days,
+              depending on our plan. Our error reporting and AI providers keep what they were sent
+              as our Privacy Policy describes.
             </p>
             <p className="mt-2">
               An unsent post that Create kept in your browser, and the posts Add many kept there, are

@@ -373,7 +373,7 @@ describe("Privacy: copies and how long they last (R109-C)", () => {
   it("section 6 names each provider's copies and how long they last", () => {
     const six = section(text(), "6. How long we keep it", "7. Your choices and deletion");
     expect(six).toContain(
-      "Copies held by our service providers are removed by them within their own periods, also after you delete something here: our email provider keeps sent emails, with the addresses, captions and client names and notes in them, for 30 days; our background-job provider keeps each job's history, which can include captions and what a client sent with a file, for 24 hours; and our database provider's restore history keeps earlier states of the database for up to 7 days.",
+      "Copies held by our service providers are removed by them within their own periods, also after you delete something here. These include: our email provider keeps sent emails, with the addresses, captions and client names and notes in them, for 30 days; our background-job provider keeps each job's history, which can include captions and what a client sent with a file, for 24 hours; and our database provider's restore history keeps earlier states of the database for up to 30 days, depending on our plan. Error reports are kept as described above, and our AI provider keeps what it was sent under its own data terms.",
     );
   });
 
