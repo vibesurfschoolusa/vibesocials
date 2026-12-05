@@ -59,6 +59,7 @@ import { platformLabel } from "@/lib/platforms";
 import { type ConnectionSummary, toSettingsConnectionSummary } from "@/lib/connectionSummary";
 import {
   CONNECTION_EXPIRY_SELECT,
+  connectionEndsAt,
   SAME_END_PARAM,
   expiryEnded,
   inExpiryWarningWindow,
@@ -225,21 +226,21 @@ export default async function SettingsPage({
     oauthResult = {
       variant: "warning",
       platform: "linkedin",
-      message: sameEndDateMessage("linkedin", sameEndRow.expiresAt!),
+      message: sameEndDateMessage("linkedin", connectionEndsAt(sameEndRow)!),
     };
   }
   const reconnectSoon = rows.filter((row) => inExpiryWarningWindow(row, now)).map((row) => row.platform);
   const endedAt = Object.fromEntries(
-    rows.filter((row) => expiryEnded(row, now)).map((row) => [row.platform, new Date(row.expiresAt!).toISOString()]),
+    rows.filter((row) => expiryEnded(row, now)).map((row) => [row.platform, connectionEndsAt(row)!.toISOString()]),
   );
   // R13-pages L3: of those, the ends still ahead, so a member's Ends soon row says when.
   const endsAt = Object.fromEntries(
     rows
       .filter((row) => inExpiryWarningWindow(row, now) && !expiryEnded(row, now))
-      .map((row) => [row.platform, new Date(row.expiresAt!).toISOString()]),
+      .map((row) => [row.platform, connectionEndsAt(row)!.toISOString()]),
   );
   // R8-pages L5: the row says LinkedIn kept the date while that warning shows.
-  const sameEndAt = sameEndRow ? { linkedin: new Date(sameEndRow.expiresAt!).toISOString() } : {};
+  const sameEndAt = sameEndRow ? { linkedin: connectionEndsAt(sameEndRow)!.toISOString() } : {};
 
   // Posting times (brief 11): read here, not carried in every route's context.
   const slotRow = await prisma.workspace.findUnique({

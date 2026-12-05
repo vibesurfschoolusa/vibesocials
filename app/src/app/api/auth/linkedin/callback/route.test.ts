@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   lookupByVanity: vi.fn(),
   lookupPrevious: vi.fn(),
   save: vi.fn(),
+  createPending: vi.fn(),
 }));
 
 vi.mock("@/server/connectLink/callback", () => ({
@@ -41,8 +42,10 @@ vi.mock("@/server/connections/linkedinOrganizations", () => ({
   lookupOrganizationOutcome: m.lookupById,
   lookupOrganizationByVanityNameOutcome: m.lookupByVanity,
 }));
-vi.mock("@/server/connections/pendingConnection", () => ({ createPendingConnection: vi.fn() }));
+vi.mock("@/server/connections/pendingConnection", () => ({ createPendingConnection: m.createPending }));
 vi.mock("@/server/connections/saveConnection", () => ({ saveLinkedInConnection: m.save }));
+
+import { fetchWithinLimit } from "@/lib/fetchWithTimeout";
 
 import { GET } from "./route";
 
@@ -112,5 +115,59 @@ describe("LinkedIn callback: the vanity-name hint", () => {
     expect(m.lookupById).not.toHaveBeenCalled();
     expect(m.lookupByVanity).not.toHaveBeenCalled();
     expect(response.headers.get("location")).toBe(`${ORIGIN}/settings?linkedin_setup=true`);
+  });
+});
+
+// R96: LinkedIn's refresh token lasts a fixed 365 days and refreshing does not
+// extend it; its end (refresh_token_expires_in) is stored so the owners are
+// warned a week ahead.
+describe("LinkedIn callback: the refresh token's end", () => {
+  const NOW = new Date("2026-12-04T12:00:00.000Z");
+  const YEAR_S = 365 * 24 * 60 * 60;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  function tokenAnswer(fields: Record<string, unknown>) {
+    vi.mocked(fetchWithinLimit).mockResolvedValueOnce(
+      Response.json({ access_token: "li-access", expires_in: 3600, scope: "w_organization_social", ...fields }),
+    );
+  }
+
+  it("one page: the save gets now + refresh_token_expires_in", async () => {
+    tokenAnswer({ refresh_token: "li-refresh", refresh_token_expires_in: YEAR_S });
+    m.findAdministered.mockResolvedValue([{ id: "101", name: "Acme", vanityName: "acme" }]);
+    await callback(null);
+    expect(m.save.mock.calls[0][0].token).toMatchObject({
+      refreshToken: "li-refresh",
+      refreshExpiresAt: new Date(NOW.getTime() + YEAR_S * 1000),
+    });
+  });
+
+  it("several pages: the waiting choice carries it", async () => {
+    tokenAnswer({ refresh_token: "li-refresh", refresh_token_expires_in: YEAR_S });
+    m.findAdministered.mockResolvedValue([
+      { id: "101", name: "Acme" },
+      { id: "102", name: "Beta" },
+    ]);
+    m.createPending.mockResolvedValue("pending-1");
+    await callback(null);
+    expect(m.createPending.mock.calls[0][0].payload.token.refreshExpiresAt).toBe(
+      new Date(NOW.getTime() + YEAR_S * 1000).toISOString(),
+    );
+  });
+
+  it("no refresh token (or no lifetime said): none stored, so a reconnect clears an old one", async () => {
+    tokenAnswer({ refresh_token_expires_in: YEAR_S });
+    m.findAdministered.mockResolvedValue([{ id: "101", name: "Acme" }]);
+    await callback(null);
+    expect(m.save.mock.calls[0][0].token.refreshExpiresAt).toBeNull();
+
+    tokenAnswer({ refresh_token: "li-refresh" });
+    await callback(null);
+    expect(m.save.mock.calls[1][0].token.refreshExpiresAt).toBeNull();
   });
 });

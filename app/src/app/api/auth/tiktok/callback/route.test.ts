@@ -66,6 +66,37 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// R96: TikTok's refresh token lasts 180 days; refresh_expires_in (the time left)
+// is stored so the owners are warned a week before it ends.
+describe("TikTok callback: the refresh token's end", () => {
+  it("create and update both store now + refresh_expires_in", async () => {
+    const left = 180 * 24 * 60 * 60;
+    fetchMock.mockImplementation(async (input: string | URL) => {
+      if (String(input).startsWith(USER_INFO)) return userInfo("Surf Co");
+      return new Response(
+        JSON.stringify({ access_token: "access", refresh_token: "refresh", expires_in: 86400, refresh_expires_in: left, open_id: "-000Ab", scope: "user.info.basic" }),
+        { status: 200 },
+      );
+    });
+    const before = Date.now();
+    await callback();
+    const after = Date.now();
+    const { create, update } = saveMock.mock.calls[0][0];
+    for (const data of [create, update]) {
+      expect(data.refreshExpiresAt.getTime()).toBeGreaterThanOrEqual(before + left * 1000);
+      expect(data.refreshExpiresAt.getTime()).toBeLessThanOrEqual(after + left * 1000);
+    }
+  });
+
+  it("none said: null, so a reconnect clears an old end", async () => {
+    userInfoMock.mockResolvedValue(userInfo("Surf Co"));
+    await callback();
+    const { create, update } = saveMock.mock.calls[0][0];
+    expect(create.refreshExpiresAt).toBeNull();
+    expect(update.refreshExpiresAt).toBeNull();
+  });
+});
+
 describe("TikTok callback: the account name on reconnect", () => {
   it("a reconnect with no name keeps the stored name: the update leaves metadata alone", async () => {
     userInfoMock.mockResolvedValue(userInfo(null));

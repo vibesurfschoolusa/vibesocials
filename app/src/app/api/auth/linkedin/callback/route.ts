@@ -23,6 +23,7 @@ import { Platform } from "@prisma/client";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
 import { CONNECT_CALL_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
+import { refreshExpiresAtFrom } from "@/lib/refreshExpiry";
 
 async function handleCallback(request: Request, link: ConnectLinkFlow | null) {
   const { searchParams } = new URL(request.url);
@@ -284,6 +285,9 @@ async function handleCallback(request: Request, link: ConnectLinkFlow | null) {
     // Calculate token expiry
     const expiresAt = new Date(Date.now() + tokenData.expires_in * 1000);
     const refreshToken: string | null = tokenData.refresh_token || null;
+    // R96: the refresh token lasts a fixed 365 days and refreshing does not
+    // extend it, so its end is stored and warned about a week ahead.
+    const refreshExpiresAt = refreshToken ? refreshExpiresAtFrom(tokenData.refresh_token_expires_in) : null;
     const scope: string | null = tokenData.scope || null;
 
     // Several company pages (an agency administering its own and its
@@ -299,6 +303,7 @@ async function handleCallback(request: Request, link: ConnectLinkFlow | null) {
             accessToken: tokenData.access_token,
             refreshToken,
             expiresAt: expiresAt.toISOString(),
+            refreshExpiresAt: refreshExpiresAt?.toISOString() ?? null,
             scope,
           },
           profile,
@@ -318,7 +323,7 @@ async function handleCallback(request: Request, link: ConnectLinkFlow | null) {
     const saved = await saveLinkedInConnection({
       userId,
       workspaceId,
-      token: { accessToken: tokenData.access_token, refreshToken, expiresAt, scope },
+      token: { accessToken: tokenData.access_token, refreshToken, expiresAt, refreshExpiresAt, scope },
       profile,
       organization: organizations[0],
     });
@@ -334,7 +339,7 @@ async function handleCallback(request: Request, link: ConnectLinkFlow | null) {
     // Unconfirmed (R7 client-journey): LinkedIn may answer a reconnect with the
     // same end date; then the new sign-in already ends inside the warning
     // window, and Settings (or /c) says so instead of nothing.
-    if (signInEndsSoon(Platform.linkedin, expiresAt, refreshToken)) {
+    if (signInEndsSoon(Platform.linkedin, { expiresAt, refreshToken, refreshExpiresAt })) {
       settingsUrl.searchParams.set(SAME_END_PARAM, "1");
     }
     return NextResponse.redirect(settingsUrl);

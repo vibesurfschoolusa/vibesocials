@@ -9,6 +9,7 @@ import { blobLogRef } from "@/lib/blobKey";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit, fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { asStorageReadFailure } from "@/lib/publishFailureText";
 import { LINKEDIN_REST_BASE_URL, linkedinRestHeaders, toLinkedInLittleText } from "@/lib/linkedinApi";
+import { refreshExpiresAtFrom } from "@/lib/refreshExpiry";
 import { truncateGraphemesWithinCodePoints, truncateKeepingLinksAtWord } from "@/lib/truncate";
 import type { PostCover } from "@/lib/videoCover";
 import type { UploadSnapshot, UploadStateStore } from "@/server/jobs/uploadState";
@@ -338,6 +339,7 @@ export async function refreshLinkedInToken(
   const tokenData = (await response.json()) as {
     access_token: string;
     expires_in?: number;
+    refresh_token_expires_in?: number;
   };
 
   // Guard: fall back to LinkedIn's standard ~60-day TTL if expires_in is
@@ -347,6 +349,9 @@ export async function refreshLinkedInToken(
       ? tokenData.expires_in
       : LINKEDIN_DEFAULT_TOKEN_TTL_SECONDS;
   const expiresAt = new Date(Date.now() + expiresInSeconds * 1000);
+  // R96: the refresh token lasts a fixed 365 days and refreshing does not
+  // extend it; the end LinkedIn says is stored for the week-ahead warning.
+  const refreshExpiresAt = refreshExpiresAtFrom(tokenData.refresh_token_expires_in);
 
   // Update accessToken + expiresAt and clear the reconnect-health flags — a
   // successful refresh means the connection works again. Never refreshToken or
@@ -357,6 +362,7 @@ export async function refreshLinkedInToken(
     data: {
       accessToken: tokenData.access_token,
       expiresAt,
+      ...(refreshExpiresAt ? { refreshExpiresAt } : {}),
       needsReconnect: false,
       lastRefreshErrorCode: null,
       refreshFailedAt: null,

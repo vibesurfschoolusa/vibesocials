@@ -69,6 +69,7 @@ function photoCtx() {
       refreshFailedAt: null,
       reconnectEmailedAt: null,
       expiryWarnedFor: null,
+      refreshExpiresAt: null,
       createdAt: new Date("2020-01-01T00:00:00Z"),
       updatedAt: new Date("2020-01-01T00:00:00Z"),
     } as SocialConnection,

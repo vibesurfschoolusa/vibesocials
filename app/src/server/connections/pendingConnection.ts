@@ -66,6 +66,8 @@ export type PendingConnectionPayload =
         accessToken: string;
         refreshToken: string | null;
         expiresAt: string;
+        /** R96: when the refresh token ends (ISO); absent in a choice saved before it existed. */
+        refreshExpiresAt?: string | null;
         scope: string | null;
       };
       profile: LinkedInProfile;
@@ -324,6 +326,7 @@ export async function connectPendingCandidate(
           accessToken: payload.token.accessToken,
           refreshToken: payload.token.refreshToken,
           expiresAt: new Date(payload.token.expiresAt),
+          refreshExpiresAt: payload.token.refreshExpiresAt ? new Date(payload.token.refreshExpiresAt) : null,
           scope: payload.token.scope,
         },
         profile: payload.profile,

@@ -9,9 +9,12 @@ import {
   FAILED_INLINE_REFRESH_SHARE_MS,
   INLINE_REFRESH_BUDGET_MS,
   REFRESH_HORIZON_MS,
+  connectionEndsAt,
   expiryNoticeDue,
   expiryNoticeWhere,
   hasUnrenewableExpiry,
+  refreshEndNoticeWhere,
+  sameEndWhere,
   inlineRefreshQueue,
   isProactiveRefreshEligible,
   proactiveRefreshWhere,
@@ -499,5 +502,74 @@ describe("expiryNoticeWhere", () => {
       platform: { notIn: ["facebook_page", "instagram"] },
       expiresAt: { not: null, lte: new Date(NOW.getTime() + 7 * DAY) },
     });
+  });
+});
+
+// R96 (LinkedIn's refresh token lasts a fixed 365 days, TikTok's 180): a sign-in
+// whose refresh token ends on a date the platform told us is warned a week ahead.
+describe("connectionEndsAt", () => {
+  it("no refresh token: the access expiry (not for a Page token, nor with no expiry)", () => {
+    const expiresAt = new Date(NOW.getTime() + DAY);
+    expect(connectionEndsAt(conn({ platform: "linkedin", refreshToken: null, expiresAt }))).toEqual(expiresAt);
+    expect(connectionEndsAt(conn({ platform: "facebook_page", refreshToken: null, expiresAt }))).toBeNull();
+    expect(connectionEndsAt(conn({ platform: "x", refreshToken: null, expiresAt: null }))).toBeNull();
+  });
+
+  it("a refresh token whose end the platform said: that end, not the access expiry", () => {
+    const refreshExpiresAt = new Date(NOW.getTime() + 6 * DAY);
+    expect(connectionEndsAt({ ...conn({ expiresAt: new Date(NOW.getTime() - DAY) }), refreshExpiresAt })).toEqual(refreshExpiresAt);
+    expect(connectionEndsAt({ ...conn(), refreshExpiresAt: refreshExpiresAt.toISOString() })).toEqual(refreshExpiresAt);
+  });
+
+  it("a refresh token with no end said: none", () => {
+    expect(connectionEndsAt({ ...conn(), refreshExpiresAt: null })).toBeNull();
+    expect(connectionEndsAt(conn())).toBeNull();
+  });
+});
+
+describe("expiryNoticeDue: a refresh token that ends", () => {
+  const tiktok = (endsIn: number, expiryWarnedFor: Date | null = null) => ({
+    ...conn({ platform: "tiktok", expiresAt: new Date(NOW.getTime() + HOUR) }),
+    refreshExpiresAt: new Date(NOW.getTime() + endsIn),
+    expiryWarnedFor,
+  });
+
+  it("6 days away: a warning; 8 days away: nothing", () => {
+    expect(expiryNoticeDue(tiktok(6 * DAY), NOW)).toBe("warning");
+    expect(expiryNoticeDue(tiktok(8 * DAY), NOW)).toBeNull();
+  });
+
+  it("warned once for that end; a reconnect's new end inside the week is warned again", () => {
+    const row = tiktok(6 * DAY);
+    expect(expiryNoticeDue({ ...row, expiryWarnedFor: row.refreshExpiresAt }, NOW)).toBeNull();
+    expect(expiryNoticeDue(tiktok(2 * DAY, row.refreshExpiresAt), NOW)).toBe("warning");
+  });
+
+  it("a reconnect that brings a later end (or none) clears it", () => {
+    expect(expiryNoticeDue({ ...tiktok(6 * DAY), refreshExpiresAt: new Date(NOW.getTime() + 180 * DAY) }, NOW)).toBeNull();
+    expect(expiryNoticeDue({ ...tiktok(6 * DAY), refreshExpiresAt: null }, NOW)).toBeNull();
+  });
+
+  it("'lapsed' once it has passed; nothing once flagged", () => {
+    expect(expiryNoticeDue(tiktok(-HOUR), NOW)).toBe("lapsed");
+    expect(expiryNoticeDue({ ...tiktok(-HOUR), needsReconnect: true }, NOW)).toBeNull();
+  });
+});
+
+describe("refreshEndNoticeWhere", () => {
+  it("selects unflagged connections with a refresh token whose end is within 7 days (or past)", () => {
+    expect(refreshEndNoticeWhere(NOW)).toEqual({
+      needsReconnect: false,
+      refreshToken: { not: null },
+      refreshExpiresAt: { not: null, lte: new Date(NOW.getTime() + 7 * DAY) },
+    });
+  });
+});
+
+describe("sameEndWhere", () => {
+  it("guards a write on the column the end was read from", () => {
+    const end = new Date(NOW.getTime() + DAY);
+    expect(sameEndWhere(false, end)).toEqual({ refreshToken: null, expiresAt: end });
+    expect(sameEndWhere(true, end)).toEqual({ refreshToken: { not: null }, refreshExpiresAt: end });
   });
 });

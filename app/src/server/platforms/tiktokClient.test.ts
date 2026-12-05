@@ -83,6 +83,7 @@ function makeConnection(overrides: Partial<SocialConnection> = {}): SocialConnec
     refreshFailedAt: null,
     reconnectEmailedAt: null,
     expiryWarnedFor: null,
+    refreshExpiresAt: null,
     createdAt: new Date("2020-01-01T00:00:00Z"),
     updatedAt: new Date("2020-01-01T00:00:00Z"),
     ...overrides,
@@ -709,6 +710,7 @@ describe("refreshTikTokToken", () => {
       "expiresAt",
       "lastRefreshErrorCode",
       "needsReconnect",
+      "refreshExpiresAt",
       "refreshFailedAt",
     ]);
     expect(data.accessToken).toBe("new-access-token");
@@ -757,6 +759,29 @@ describe("refreshTikTokToken", () => {
 
     expect(updateCalls()[0].data).not.toHaveProperty("refreshToken");
     expect(updateCalls()[1].data).not.toHaveProperty("refreshToken");
+  });
+
+  // R96: TikTok's refresh token lasts 180 days; refresh_expires_in is the time
+  // left, so each refresh stores now + that (it moves only if TikTok resets it).
+  it("stores the refresh token's end from refresh_expires_in; leaves it when none is said", async () => {
+    const left = 120 * 24 * 60 * 60;
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({ access_token: "a1", expires_in: 86_400, refresh_expires_in: left }))
+        .mockResolvedValueOnce(jsonResponse({ access_token: "a2", expires_in: 86_400 })),
+    );
+
+    const before = Date.now();
+    await refreshTikTokToken(makeConnection());
+    const after = Date.now();
+    await refreshTikTokToken(makeConnection());
+
+    const endMs = (updateCalls()[0].data.refreshExpiresAt as Date).getTime();
+    expect(endMs).toBeGreaterThanOrEqual(before + left * 1000);
+    expect(endMs).toBeLessThanOrEqual(after + left * 1000);
+    expect(updateCalls()[1].data).not.toHaveProperty("refreshExpiresAt");
   });
 
   it("falls back to TikTok's 24h access-token TTL when expires_in is missing, never persisting an Invalid Date", async () => {

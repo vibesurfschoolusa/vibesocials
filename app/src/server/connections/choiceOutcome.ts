@@ -36,5 +36,5 @@ export async function connectedWasOffered(pending: LoadedPendingConnection, work
  */
 export function pendingSignInEndsSoon(pending: LoadedPendingConnection): boolean {
   const { payload } = pending;
-  return payload.platform === "linkedin" && signInEndsSoon("linkedin", payload.token.expiresAt, payload.token.refreshToken);
+  return payload.platform === "linkedin" && signInEndsSoon("linkedin", payload.token);
 }

@@ -444,6 +444,8 @@ export interface LinkedInToken {
   accessToken: string;
   refreshToken: string | null;
   expiresAt: Date;
+  /** R96: when the refresh token ends, as LinkedIn said; null clears an old one. */
+  refreshExpiresAt?: Date | null;
   scope?: string | null;
 }
 
@@ -482,6 +484,7 @@ export async function saveLinkedInConnection({
     accessToken: token.accessToken,
     refreshToken: token.refreshToken,
     expiresAt: token.expiresAt,
+    refreshExpiresAt: token.refreshExpiresAt ?? null,
     scopes: token.scope || LINKEDIN_SCOPES.join(" "),
     metadata: {
       name: profile.name,

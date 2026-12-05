@@ -1,7 +1,7 @@
 import type { Platform } from "@prisma/client";
 
 import { platformLabel } from "@/lib/platforms";
-import { EXPIRY_WARNING_LEAD_MS, hasUnrenewableExpiry } from "@/server/jobs/connectionHealthSweep";
+import { EXPIRY_WARNING_LEAD_MS, connectionEndsAt } from "@/server/jobs/connectionHealthSweep";
 
 /**
  * R6-pages M1 / R6-client-journey M1 (2026-11-14): the owners are warned a
@@ -14,6 +14,8 @@ import { EXPIRY_WARNING_LEAD_MS, hasUnrenewableExpiry } from "@/server/jobs/conn
  * replace it (the save updates the same row, so its numbers stay).
  *
  * Server side only: it reads `refreshToken`, so callers pass the boolean on.
+ * R96: the end is {@link connectionEndsAt}'s, so a refresh token that ends on
+ * a date the platform said (LinkedIn, TikTok) is covered too.
  */
 
 /** The columns {@link inExpiryWarningWindow} reads. */
@@ -21,6 +23,7 @@ export const CONNECTION_EXPIRY_SELECT = {
   platform: true,
   expiresAt: true,
   refreshToken: true,
+  refreshExpiresAt: true,
   needsReconnect: true,
 } as const;
 
@@ -29,14 +32,15 @@ export function inExpiryWarningWindow(
     platform: Platform;
     expiresAt: Date | string | null;
     refreshToken: string | null;
+    refreshExpiresAt?: Date | string | null;
     needsReconnect: boolean;
   },
   now: Date = new Date(),
 ): boolean {
   // A flagged connection already shows Reconnect, and a link may replace it.
-  if (connection.needsReconnect || !hasUnrenewableExpiry(connection)) return false;
-  // Includes an expiry that has passed before the daily sweep flagged it.
-  return new Date(connection.expiresAt!).getTime() - EXPIRY_WARNING_LEAD_MS <= now.getTime();
+  const endsAt = connection.needsReconnect ? null : connectionEndsAt(connection);
+  // Includes an end that has passed before the daily sweep flagged it.
+  return endsAt !== null && endsAt.getTime() - EXPIRY_WARNING_LEAD_MS <= now.getTime();
 }
 
 /**
@@ -45,7 +49,7 @@ export function inExpiryWarningWindow(
  * that it ends soon.
  */
 export function expiryEnded(connection: Parameters<typeof inExpiryWarningWindow>[0], now: Date = new Date()): boolean {
-  return inExpiryWarningWindow(connection, now) && new Date(connection.expiresAt!).getTime() <= now.getTime();
+  return inExpiryWarningWindow(connection, now) && connectionEndsAt(connection)!.getTime() <= now.getTime();
 }
 
 /**
@@ -98,12 +102,19 @@ export function connectionEndNextStep(role: "owner" | "member", count: number): 
  */
 export function signInEndsSoon(
   platform: Platform,
-  expiresAt: Date | string | null,
-  refreshToken: string | null,
+  token: {
+    expiresAt: Date | string | null;
+    refreshToken: string | null;
+    refreshExpiresAt?: Date | string | null;
+  },
   now: Date = new Date(),
 ): boolean {
-  return inExpiryWarningWindow({ platform, expiresAt, refreshToken, needsReconnect: false }, now);
+  const { expiresAt, refreshToken, refreshExpiresAt } = token;
+  return inExpiryWarningWindow({ platform, expiresAt, refreshToken, refreshExpiresAt, needsReconnect: false }, now);
 }
+
+// The end date the pages show (Settings' Ends soon and Ended rows).
+export { connectionEndsAt };
 
 // Client-safe (lib/differentAccount.ts); re-exported for the server callers.
 export { SAME_END_PARAM, connectedSuccessQuery } from "@/lib/differentAccount";

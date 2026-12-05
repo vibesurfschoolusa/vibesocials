@@ -89,6 +89,7 @@ function row(id: string, fields: Record<string, unknown> = {}) {
     workspaceId: "ws-1",
     refreshToken: null,
     expiresAt: new Date(NOW.getTime() + 30 * DAY_MS),
+    refreshExpiresAt: null,
     needsReconnect: false,
     lastRefreshErrorCode: null,
     refreshFailedAt: null,
@@ -662,6 +663,72 @@ describe("sendConnectionNotices", () => {
 
     expect(await run()).toEqual({ warned: 0, lapsed: 0, reconnectEmails: 0 });
     expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
+  // R96: TikTok's refresh token lasts 180 days, LinkedIn's a fixed 365; the date
+  // the platform said is stored as refreshExpiresAt.
+  describe("a refresh token that ends on a known date", () => {
+    const tiktok = (id: string, endsIn: number, fields: Record<string, unknown> = {}) =>
+      row(id, {
+        platform: "tiktok",
+        refreshToken: "refresh-token",
+        // The ~24 h access token: not the end of this sign-in.
+        expiresAt: new Date(NOW.getTime() + 60 * 60 * 1000),
+        refreshExpiresAt: new Date(NOW.getTime() + endsIn),
+        ...fields,
+      });
+
+    it("6 days away: each owner is warned once, dated by that end, and no token is loaded", async () => {
+      const end = new Date(NOW.getTime() + 6 * DAY_MS);
+      tiktok("conn-t", 6 * DAY_MS);
+
+      expect(await run()).toEqual({ warned: 1, lapsed: 0, reconnectEmails: 0 });
+
+      expect(sendEmailMock).toHaveBeenCalledTimes(2);
+      expect(sendEmailMock.mock.calls[0][0].subject).toBe("TikTok needs reconnecting by Thursday, November 19, 2026 (Acme)");
+      expect(sendEmailMock.mock.calls[0][1]).toEqual({
+        idempotencyKey: `expiry-warning/conn-t/${end.toISOString()}/user-a`,
+        throwOnRetryable: true,
+      });
+      expect(time(table.get("conn-t")!.expiryWarnedFor)).toBe(end.getTime());
+      for (const call of findManyMock.mock.calls) {
+        expect(Object.keys(call[0].select)).not.toContain("refreshToken");
+        expect(Object.keys(call[0].select)).not.toContain("accessToken");
+      }
+      sendEmailMock.mockClear();
+      expect(await run()).toEqual({ warned: 0, lapsed: 0, reconnectEmails: 0 });
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("8 days away: nothing", async () => {
+      tiktok("conn-t", 8 * DAY_MS);
+
+      expect(await run()).toEqual({ warned: 0, lapsed: 0, reconnectEmails: 0 });
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("a reconnect that brings a new end clears it", async () => {
+      tiktok("conn-t", 6 * DAY_MS);
+      expect(await run()).toEqual({ warned: 1, lapsed: 0, reconnectEmails: 0 });
+      table.get("conn-t")!.refreshExpiresAt = new Date(NOW.getTime() + 180 * DAY_MS);
+      sendEmailMock.mockClear();
+
+      expect(await run()).toEqual({ warned: 0, lapsed: 0, reconnectEmails: 0 });
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("LAPSED: flagged only while that end is the one stored, and the owners get the reconnect email", async () => {
+      const end = new Date(NOW.getTime() - 60 * 60 * 1000);
+      tiktok("conn-t", -60 * 60 * 1000);
+
+      expect(await run()).toEqual({ warned: 0, lapsed: 1, reconnectEmails: 2 });
+
+      expect(updateManyMock).toHaveBeenCalledWith({
+        where: { id: "conn-t", needsReconnect: false, refreshToken: { not: null }, refreshExpiresAt: end },
+        data: { needsReconnect: true, lastRefreshErrorCode: CONNECTION_EXPIRED_CODE, refreshFailedAt: NOW },
+      });
+      expect(sendEmailMock.mock.calls[0][0].html).toContain("its sign-in expired");
+    });
   });
 
   it("LAPSED: the sign-in ended: the connection is flagged (only if unchanged) and the owners get the reconnect email", async () => {

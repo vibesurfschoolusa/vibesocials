@@ -262,37 +262,58 @@ export function hasUnrenewableExpiry(connection: {
 }
 
 /**
- * Which notice the daily sweep owes a connection whose expiry cannot be renewed:
- *  - "warning": the expiry is at most EXPIRY_WARNING_LEAD_MS away and no warning
- *    was sent for THIS expiry (`expiryWarnedFor` holds the `expiresAt` the last
- *    warning was about; a reconnect writes a new `expiresAt`, so the next expiry
- *    is warned about again without anything being cleared);
- *  - "lapsed": the expiry has passed; the sweep flags the connection and the
+ * R96: when the stored sign-in stops working and only a reconnect brings it
+ * back, or null. With no refresh token, its access expiry
+ * ({@link hasUnrenewableExpiry}); with one, the refresh token's own end when
+ * the platform said it (`refreshExpiresAt`: LinkedIn's refresh token lasts a
+ * fixed 365 days and refreshing does not extend it; TikTok's 180 days). The
+ * two never both apply, so this is the earlier of them. A reconnect writes a
+ * new end, or none, which moves or clears it.
+ */
+export function connectionEndsAt(connection: {
+  platform: Platform;
+  expiresAt: Date | string | null;
+  refreshToken: string | null;
+  refreshExpiresAt?: Date | string | null;
+}): Date | null {
+  if (connection.refreshToken === null) {
+    return hasUnrenewableExpiry(connection) ? new Date(connection.expiresAt!) : null;
+  }
+  return connection.refreshExpiresAt == null ? null : new Date(connection.refreshExpiresAt);
+}
+
+/**
+ * Which notice the daily sweep owes a connection whose sign-in ends on a known
+ * date ({@link connectionEndsAt}):
+ *  - "warning": the end is at most EXPIRY_WARNING_LEAD_MS away and no warning
+ *    was sent for THIS end (`expiryWarnedFor` holds the end the last warning
+ *    was about; a reconnect writes a new end, so the next one is warned about
+ *    again without anything being cleared);
+ *  - "lapsed": the end has passed; the sweep flags the connection and the
  *    owners get the reconnect email;
- *  - null: nothing (not due, already warned, already flagged, or renewable).
+ *  - null: nothing (not due, already warned, already flagged, or no end).
  */
 export function expiryNoticeDue(
-  connection: {
-    platform: Platform;
-    expiresAt: Date | string | null;
-    refreshToken: string | null;
+  connection: Parameters<typeof connectionEndsAt>[0] & {
     needsReconnect: boolean;
     expiryWarnedFor: Date | string | null;
   },
   now: Date,
 ): "warning" | "lapsed" | null {
-  if (connection.needsReconnect || !hasUnrenewableExpiry(connection)) return null;
-  const expiresAt = new Date(connection.expiresAt!).getTime();
-  if (expiresAt <= now.getTime()) return "lapsed";
-  if (expiresAt - EXPIRY_WARNING_LEAD_MS > now.getTime()) return null;
+  const endsAt = connection.needsReconnect ? null : connectionEndsAt(connection);
+  if (endsAt === null) return null;
+  const end = endsAt.getTime();
+  if (end <= now.getTime()) return "lapsed";
+  if (end - EXPIRY_WARNING_LEAD_MS > now.getTime()) return null;
   const warnedFor = connection.expiryWarnedFor === null ? null : new Date(connection.expiryWarnedFor).getTime();
-  return warnedFor === expiresAt ? null : "warning";
+  return warnedFor === end ? null : "warning";
 }
 
 /**
- * The candidates for {@link expiryNoticeDue} as a Prisma WHERE: every connection
- * the rule could answer non-null for. Already-warned rows still match until they
- * lapse; the rule filters them. A small set: only unrenewable expiries within a week.
+ * The candidates for {@link expiryNoticeDue} whose access expiry is the end (no
+ * refresh token) as a Prisma WHERE: every such connection the rule could answer
+ * non-null for. Already-warned rows still match until they lapse; the rule
+ * filters them. A small set: only unrenewable expiries within a week.
  */
 export function expiryNoticeWhere(now: Date): Prisma.SocialConnectionWhereInput {
   return {
@@ -302,3 +323,28 @@ export function expiryNoticeWhere(now: Date): Prisma.SocialConnectionWhereInput 
     expiresAt: { not: null, lte: new Date(now.getTime() + EXPIRY_WARNING_LEAD_MS) },
   };
 }
+
+/** R96: the same for the connections whose refresh token's end is within a week (or past). */
+export function refreshEndNoticeWhere(now: Date): Prisma.SocialConnectionWhereInput {
+  return {
+    needsReconnect: false,
+    refreshToken: { not: null },
+    refreshExpiresAt: { not: null, lte: new Date(now.getTime() + EXPIRY_WARNING_LEAD_MS) },
+  };
+}
+
+/**
+ * What a write about one end (the warning's record, the lapse flag) adds to
+ * its WHERE, so it applies only while the row still ends then: `renewable`
+ * says which column the end was read from. A reconnect or a refresh that
+ * brought a new end meanwhile makes it match nothing.
+ */
+export function sameEndWhere(renewable: boolean, endsAt: Date): Prisma.SocialConnectionWhereInput {
+  return renewable ? { refreshToken: { not: null }, refreshExpiresAt: endsAt } : { refreshToken: null, expiresAt: endsAt };
+}
+
+/**
+ * Stands in for a refresh token the notices job knows is stored (its WHERE
+ * said so) but never loads, when it asks {@link expiryNoticeDue}.
+ */
+export const STORED_REFRESH_TOKEN = "(stored, not loaded)";
