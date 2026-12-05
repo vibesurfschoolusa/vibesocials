@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label";
 import { afterWorkspaceChange } from "@/lib/afterWorkspaceChange";
 import { dropLeaveGuards } from "@/lib/leaveWarning";
 import { answerLostText } from "@/lib/answerLost";
+import { removeBulkDrafts } from "@/lib/bulkDraft";
 import { browserDraftStorage, removeCreateDrafts } from "@/lib/createDraft";
 import { accountDeleteLockedSentence, emailChangeLockedSentence, formatDisplayDate } from "@/lib/displayDate";
 import { focusAfterPress } from "@/lib/focusAfter";
@@ -505,7 +506,11 @@ function DeleteAccount({
     // show an error, so the page leaves as deleted whatever it does. `busy`
     // stays set while the page unloads. R32 new-customer L2: signOutChecked
     // never leaves for next-auth's own sign-out page.
-    if (userId) removeCreateDrafts(browserDraftStorage(), { userId });
+    if (userId) {
+      removeCreateDrafts(browserDraftStorage(), { userId });
+      // R106-A: and what Add many kept for this person.
+      removeBulkDrafts(browserDraftStorage(), { userId });
+    }
     await signOutChecked();
     // A full load, as after deleting a workspace: the account and its workspaces are gone.
     dropLeaveGuards();

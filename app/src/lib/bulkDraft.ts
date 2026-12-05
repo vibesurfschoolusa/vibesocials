@@ -110,6 +110,12 @@ export interface BulkDraft {
   notKept: number;
   /** Kept rows whose cover was chosen from a file: it must be chosen again. */
   coversLost: number;
+  /**
+   * R106-A: finished uploads left out because they passed the age limit (the
+   * sweep may delete their files): they must be added again. Not `notKept`,
+   * which is for uploads that never finished.
+   */
+  tooOld: number;
   batch: BulkDraftBatch;
 }
 
@@ -129,9 +135,9 @@ function keptRow(
   now: number,
   maxAgeMs: number,
   sendingMode: BulkFinishMode | null,
-): BulkDraftRow | null {
-  if (row.upload !== "done" || !row.blob || typeof row.uploadedAt !== "number") return null;
-  if (now - row.uploadedAt > maxAgeMs) return null;
+): BulkDraftRow | "unfinished" | "too-old" {
+  if (row.upload !== "done" || !row.blob || typeof row.uploadedAt !== "number") return "unfinished";
+  if (now - row.uploadedAt > maxAgeMs) return "too-old";
   const captionPending = row.captionStatus === "waiting" || row.captionStatus === "writing";
   // Write again on its way: the box holds the earlier caption, which stays.
   const writeAgainLost = captionPending && row.captionOverwrite === true;
@@ -180,17 +186,19 @@ export function bulkDraftToKeep(
   const kept: BulkDraftRow[] = [];
   let notKept = 0;
   let coversLost = 0;
+  let tooOld = 0;
   for (const row of rows) {
     if (row.postId !== null) continue;
     const one = keptRow(row, now, maxAgeMs, sendingMode);
-    if (!one) notKept += 1;
+    if (one === "unfinished") notKept += 1;
+    else if (one === "too-old") tooOld += 1;
     else {
       kept.push(one);
       if (row.cover.kind === "upload") coversLost += 1;
     }
   }
   if (kept.length === 0) return null;
-  return { savedAt: now, rows: kept, notKept, coversLost, batch: { ...batch, deselected: [...batch.deselected] } };
+  return { savedAt: now, rows: kept, notKept, coversLost, tooOld, batch: { ...batch, deselected: [...batch.deselected] } };
 }
 
 /**
@@ -263,15 +271,26 @@ export function clearBulkDraft(storage: DraftStorage | null, key: string): void 
   }
 }
 
-/** The kept batch, or null. One whose oldest upload is past `maxAgeMs` is removed. */
-export function readBulkDraft(storage: DraftStorage | null, key: string, now: number, maxAgeMs: number): BulkDraft | null {
+/**
+ * The kept batch, with each row judged by its own upload time (R106-A): a row
+ * past `maxAgeMs` is left out and counted in `tooOld`, and the batch is kept
+ * again without it. A batch with no row left is removed; `expiredRows` is how
+ * many posts it held, for the page to say so once.
+ */
+export function openBulkDraft(
+  storage: DraftStorage | null,
+  key: string,
+  now: number,
+  maxAgeMs: number,
+): { draft: BulkDraft | null; expiredRows: number } {
+  const none = { draft: null, expiredRows: 0 };
   let raw: string | null;
   try {
     raw = storage?.getItem(key) ?? null;
   } catch {
-    return null;
+    return none;
   }
-  if (raw === null) return null;
+  if (raw === null) return none;
   let draft: BulkDraft | null;
   try {
     draft = parseDraft(JSON.parse(raw));
@@ -280,14 +299,22 @@ export function readBulkDraft(storage: DraftStorage | null, key: string, now: nu
   }
   if (!draft) {
     clearBulkDraft(storage, key);
-    return null;
+    return none;
   }
-  const oldest = Math.min(...draft.rows.map((row) => row.uploadedAt));
-  if (now - oldest > maxAgeMs) {
+  const rows = draft.rows.filter((row) => now - row.uploadedAt <= maxAgeMs);
+  if (rows.length === 0) {
     clearBulkDraft(storage, key);
-    return null;
+    return { draft: null, expiredRows: draft.rows.length };
   }
-  return draft;
+  if (rows.length === draft.rows.length) return { draft, expiredRows: 0 };
+  const trimmed = { ...draft, rows, tooOld: draft.tooOld + (draft.rows.length - rows.length) };
+  saveBulkDraft(storage, key, trimmed);
+  return { draft: trimmed, expiredRows: 0 };
+}
+
+/** The kept batch, or null (see openBulkDraft). */
+export function readBulkDraft(storage: DraftStorage | null, key: string, now: number, maxAgeMs: number): BulkDraft | null {
+  return openBulkDraft(storage, key, now, maxAgeMs).draft;
 }
 
 /**
@@ -306,6 +333,31 @@ export function sweepBulkDrafts(storage: DraftStorage | null, now: number, maxAg
     return;
   }
   for (const key of keys) readBulkDraft(storage, key, now, maxAgeMs);
+}
+
+/**
+ * R106-A L2, by Create's rules (removeCreateDrafts): after an account or a
+ * workspace is deleted, what Add many kept for it in this browser (captions,
+ * descriptions, file addresses) goes too. Keys are
+ * `vs:bulk-draft:<version>:<workspace>:<user>`, every version.
+ */
+export function removeBulkDrafts(storage: DraftStorage | null, owner: { userId?: string; workspaceId?: string }): void {
+  const keys: string[] = [];
+  try {
+    if (!storage || typeof storage.key !== "function" || typeof storage.length !== "number") return;
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(KEY_PREFIX)) keys.push(key);
+    }
+  } catch {
+    return;
+  }
+  for (const key of keys) {
+    const [, , , workspaceId, userId] = key.split(":");
+    const ofUser = owner.userId !== undefined && userId === owner.userId;
+    const ofWorkspace = owner.workspaceId !== undefined && workspaceId === owner.workspaceId;
+    if (ofUser || ofWorkspace) clearBulkDraft(storage, key);
+  }
 }
 
 
@@ -398,11 +450,32 @@ function parseDraft(value: unknown): BulkDraft | null {
   const batch = parseBatch(value.batch);
   if (!batch) return null;
   const count = (field: unknown) => (Number.isInteger(field) && (field as number) > 0 ? (field as number) : 0);
-  return { savedAt: value.savedAt, rows: rows as BulkDraftRow[], notKept: count(value.notKept), coversLost: count(value.coversLost), batch };
+  return {
+    savedAt: value.savedAt,
+    rows: rows as BulkDraftRow[],
+    notKept: count(value.notKept),
+    coversLost: count(value.coversLost),
+    tooOld: count(value.tooOld),
+    batch,
+  };
 }
 
 function filesToAddAgain(count: number): string {
   return `${count === 1 ? "1 file" : `${count} files`} hadn't finished uploading`;
+}
+
+/** R106-A: finished uploads left out for their age, said apart from unfinished ones. */
+function tooOldToRestore(count: number): string {
+  return count === 1
+    ? "1 file is too old to restore and must be added again."
+    : `${count} files are too old to restore and must be added again.`;
+}
+
+/** Said once when every row of the kept batch was too old to restore and it was removed. */
+export function bulkDraftTooOldText(posts: number): string {
+  return posts === 1
+    ? "The unsent post kept from Add many is too old to restore. Add its file again."
+    : `The ${posts} unsent posts kept from Add many are too old to restore. Add their files again.`;
 }
 
 /** The offer's line: how many, when they were kept (the time today, else the date), and what is lost. */
@@ -415,6 +488,7 @@ export function bulkDraftOfferText(draft: BulkDraft, now: Date): string {
   const covers = draft.coversLost;
   const lost =
     (draft.notKept > 0 ? ` ${filesToAddAgain(draft.notKept)} and must be added again.` : "") +
+    (draft.tooOld > 0 ? ` ${tooOldToRestore(draft.tooOld)}` : "") +
     (covers > 0 ? ` ${coversFromFile(covers)} must be chosen again.` : "");
   return `You have ${posts} from Add many, kept ${when}.${lost} Restore ${count === 1 ? "it" : "them"} or discard ${count === 1 ? "it" : "them"}.`;
 }
@@ -424,7 +498,7 @@ function coversFromFile(count: number): string {
 }
 
 /** The line after Restore. */
-export function bulkDraftRestoredText(restored: number, notKept: number, coversLost = 0): string {
+export function bulkDraftRestoredText(restored: number, notKept: number, coversLost = 0, tooOld = 0): string {
   const back = restored === 1 ? "Your unsent post is back." : `Your ${restored} unsent posts are back.`;
   const files =
     notKept > 0
@@ -434,5 +508,6 @@ export function bulkDraftRestoredText(restored: number, notKept: number, coversL
     coversLost > 0
       ? ` ${coversFromFile(coversLost)} ${coversLost === 1 ? "isn't back: choose it again on its post" : "aren't back: choose them again on their posts"}.`
       : "";
-  return `${back}${files}${covers}`;
+  const old = tooOld > 0 ? ` ${tooOldToRestore(tooOld)}` : "";
+  return `${back}${files}${old}${covers}`;
 }

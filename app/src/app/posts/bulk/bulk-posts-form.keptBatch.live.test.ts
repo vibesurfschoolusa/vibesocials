@@ -284,16 +284,34 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     expect(store.has(KEY)).toBe(true);
   }, 20_000);
 
-  it("a batch older than the limit is dropped", async () => {
+  // R106-A: every row too old: the batch goes, and the page says so once.
+  it("a batch whose every row is older than the limit is dropped, and the page says so", async () => {
     await mount();
     await aiOff();
-    await addPhotos(["a"]);
+    await addPhotos(["a", "b"]);
     const raw = JSON.parse(store.get(KEY)!) as { rows: { uploadedAt: number }[] };
-    raw.rows[0].uploadedAt = Date.now() - MAX_AGE - 60_000;
+    for (const one of raw.rows) one.uploadedAt = Date.now() - MAX_AGE - 60_000;
     store.set(KEY, JSON.stringify(raw));
     await reload();
     expect(buttons("Restore")).toHaveLength(0);
     expect(store.has(KEY)).toBe(false);
+    expect(text()).toContain("The 2 unsent posts kept from Add many are too old to restore. Add their files again.");
+  }, 20_000);
+
+  // R106-A: only the rows past the limit go; the rest come back, and the line counts them apart.
+  it("a mixed-age batch: the newer rows come back, the old ones are said to be too old", async () => {
+    await mount();
+    await aiOff();
+    await addPhotos(["a", "b"]);
+    const raw = JSON.parse(store.get(KEY)!) as { rows: { uploadedAt: number }[] };
+    raw.rows[0].uploadedAt = Date.now() - MAX_AGE - 60_000;
+    store.set(KEY, JSON.stringify(raw));
+    await reload();
+    expect(text()).toContain("1 file is too old to restore and must be added again.");
+    expect(text()).not.toContain("hadn't finished uploading");
+    await run(() => props(button("Restore")).onClick());
+    expect(captions()).toEqual(["Caption 1"]);
+    expect(text()).toContain("Your unsent post is back. 1 file is too old to restore and must be added again.");
   }, 20_000);
 
   it("storage that can't be reached: the page works and nothing is kept", async () => {

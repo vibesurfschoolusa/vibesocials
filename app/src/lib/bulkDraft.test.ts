@@ -199,9 +199,13 @@ describe("bulkDraft", () => {
     expect(readBulkDraft(store, key, NOW, MAX_AGE)).not.toBeNull();
   });
 
-  it("a batch whose oldest upload is past the limit is dropped and removed", () => {
+  // R106-A: each row by its own upload time; a batch goes only when none is left.
+  it("a row whose upload is past the limit is dropped; a batch with none left is removed", () => {
     const store = memoryStorage();
-    const old = bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 }), row({ uploadedAt: NOW })], batch, NOW);
+    const mixed = bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 }), row({ uploadedAt: NOW })], batch, NOW);
+    saveBulkDraft(store, key, mixed!);
+    expect(readBulkDraft(store, key, NOW, MAX_AGE)).toMatchObject({ rows: [{ uploadedAt: NOW }], tooOld: 1 });
+    const old = bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 })], batch, NOW);
     saveBulkDraft(store, key, old!);
     expect(readBulkDraft(store, key, NOW, MAX_AGE)).toBeNull();
     expect(store.map.has(key)).toBe(false);
@@ -213,7 +217,9 @@ describe("bulkDraft", () => {
   it("a row past the limit is never kept, even on a page left open", () => {
     const draft = bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 }), row()], batch, NOW, { maxAgeMs: MAX_AGE });
     expect(draft?.rows).toHaveLength(1);
-    expect(draft?.notKept).toBe(1);
+    // R106-A: counted as too old, not as an upload that never finished.
+    expect(draft?.notKept).toBe(0);
+    expect(draft?.tooOld).toBe(1);
   });
 
   it("Add many opening removes other workspaces' batches past the limit, and keeps fresh ones", () => {

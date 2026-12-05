@@ -32,6 +32,7 @@ import { answerLostText } from "@/lib/answerLost";
 import { afterWorkspaceChange } from "@/lib/afterWorkspaceChange";
 import { useLeaveWarning } from "@/hooks/useLeaveWarning";
 import { SETTINGS_INVITE_LEAVE_MESSAGE, SETTINGS_LEAVE_MESSAGE, dropLeaveGuards } from "@/lib/leaveWarning";
+import { removeBulkDrafts } from "@/lib/bulkDraft";
 import { browserDraftStorage, removeCreateDrafts } from "@/lib/createDraft";
 import { CLIENT_LINKS_NOT_MADE_MESSAGE, copiesWorkAgainWhen, type ClientLinkBlockKind } from "@/lib/clientLinkWording";
 import { formatDisplayDate } from "@/lib/displayDate";
@@ -1666,6 +1667,8 @@ export function DeleteWorkspace({
       // the menu naming the deleted workspace. `busy` stays set while the page
       // unloads. R72 RA-4: what Create kept in this browser for it goes too.
       removeCreateDrafts(browserDraftStorage(), { workspaceId });
+      // R106-A: and what Add many kept for it.
+      removeBulkDrafts(browserDraftStorage(), { workspaceId });
       dropLeaveGuards();
       afterWorkspaceChange("/");
     } catch (error) {
