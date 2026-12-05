@@ -142,6 +142,16 @@ export function verifyView(
       message: `This link has expired or was already used. It may have verified your email when you first pressed it: ${SEE_WHETHER_VERIFIED}.`,
     };
   }
+  // R105 signal L2: a signed-out reader may be opening, or reloading, a link
+  // that already verified the address (iOS reloads a tab left in the background;
+  // a second tap on the email's button), so the page says that first.
+  if (signedOut) {
+    return {
+      ...base,
+      title: "This link isn't valid",
+      message: `This link has expired or was already used. If you opened it before, your email may already be verified: ${SEE_WHETHER_VERIFIED}. If you asked for a link more than once, open the newest email.`,
+    };
+  }
   return {
     ...base,
     offerResend: account === "unverified",

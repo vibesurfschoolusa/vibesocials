@@ -75,8 +75,19 @@ describe("verifyView", () => {
   const DEAD =
     "This link has expired or was already used. If you asked for a link more than once, open the newest email. If it is for another account, sign in to that account first.";
 
+  // R105: signed out, the first open of a dead link may be a reload of one
+  // that already verified the address.
+  it("a signed-out first open of a dead link says the email may already be verified", () => {
+    const view = verifyView("invalid", "signed_out");
+    expect(view.title).toBe("This link isn't valid");
+    expect(view.message).toBe(
+      "This link has expired or was already used. If you opened it before, your email may already be verified: log in to see whether your address is verified. If you asked for a link more than once, open the newest email.",
+    );
+    expect(view.offerResend).toBeFalsy();
+  });
+
   it("a dead link is answered about the link, whoever reads it", () => {
-    for (const account of ["unverified", "signed_out", "unknown"] as const) {
+    for (const account of ["unverified", "unknown"] as const) {
       const view = verifyView("invalid", account);
       expect(view.title).toBe("This link isn't valid");
       expect(view.message).toBe(DEAD);
