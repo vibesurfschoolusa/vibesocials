@@ -13,6 +13,8 @@ import { gbpSignInUrl } from "@/lib/gbpSignIn";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
 import { WAITING_LOCATIONS_MAX, watchedAmong } from "@/lib/needsYou";
+import { useLeaveWarning } from "@/hooks/useLeaveWarning";
+import { SETTINGS_LEAVE_MESSAGE } from "@/lib/leaveWarning";
 
 import { SignInAgainLink } from "./gbp-sign-in-link";
 import { isWorkspaceChanged, workspaceChangedText } from "./reviews/workspace-changed";
@@ -320,6 +322,13 @@ function WatchReviewsAt({
   const [watchSaving, setWatchSaving] = useState(false);
   const ticked: ReadonlySet<string> | null =
     edited?.key === listKey ? edited.ticked : saved && names.length > 0 ? new Set(watchedTicked(names, saved.value)) : null;
+  // R100-P: ticks that differ from the saved choice ask before a leave or a full load.
+  const savedTicks = saved ? watchedTicked(names, saved.value) : [];
+  const watchUnsaved =
+    edited?.key === listKey &&
+    saved !== null &&
+    (edited.ticked.size !== savedTicks.length || savedTicks.some((name) => !edited.ticked.has(name)));
+  useLeaveWarning(watchUnsaved ? "all" : "none", SETTINGS_LEAVE_MESSAGE);
 
   useEffect(() => {
     // R78-E: the mount's read, then one per Fetch press: the line tells the owner
@@ -455,6 +464,11 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
   const fieldFailure = saveFailureAt(saveFailure, "field");
   const fieldButton = fieldSaveButton(savingFrom);
   const canSavePick = pickSaveAvailable(picked, savedName, saving);
+  // R100-P: a location chosen or typed but not saved asks before a leave or a
+  // full load (Settings' saves refresh the page).
+  const locationUnsaved =
+    (picked !== "" && picked !== savedName) || locationName.trim() !== (savedName ?? "").trim();
+  useLeaveWarning(locationUnsaved ? "all" : "none", SETTINGS_LEAVE_MESSAGE);
 
   // Saves a location: picked from Google's list (with its name, saved at once)
   // or typed in the Advanced field (no name). 2026-11-09 first-run check:

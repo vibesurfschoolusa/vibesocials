@@ -289,7 +289,8 @@ describe("Settings, Account: sign-out after a delete", () => {
   // R32 new-customer L2: through the checked sign-out, which never throws and
   // never leaves for next-auth's own sign-out page; the page then loads home.
   it("signs out through signOutChecked, and leaves for the home page whatever it says", () => {
-    expect(remove).toMatch(/await signOutChecked\(\);\s+(\/\/[^\n]*\n\s+)*afterWorkspaceChange\("\/"\);/);
+    // R100-P: Settings' leave guards come down first; the account is already gone.
+    expect(remove).toMatch(/await signOutChecked\(\);\s+(\/\/[^\n]*\n\s+)*dropLeaveGuards\(\);\s+afterWorkspaceChange\("\/"\);/);
     const failure = remove.slice(remove.indexOf("} catch (error) {"), remove.indexOf("return;", remove.indexOf("} catch (error) {")));
     expect(failure).toContain("ACCOUNT_MAYBE_DELETED_MESSAGE");
     expect(failure).not.toContain("signOut");
@@ -308,7 +309,8 @@ describe("Settings, Account: sign-out after a password change", () => {
     expect(form).toMatch(/signOutChecked\(\)/);
     // R33 security-billing L1: this card's own sentence for every outcome.
     expect(form).toMatch(/else setSignOutError\(passwordChangeSignOutText\(signedOut\)\);/);
-    expect(form).toMatch(/if \(signedOut\.ok\) afterWorkspaceChange\("\/login"\);/);
+    // R100-P: Settings' leave guards come down first; the password is already changed.
+    expect(form).toMatch(/if \(signedOut\.ok\) \{\s+(\/\/[^\n]*\n\s+)*dropLeaveGuards\(\);\s+afterWorkspaceChange\("\/login"\);\s+\}/);
     // The sentence shows with the success line (the form is gone by then).
     const alert = form.indexOf('<Alert variant="success">');
     expect(form.indexOf("signOutError", alert)).toBeGreaterThan(alert);

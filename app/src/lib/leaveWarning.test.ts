@@ -11,6 +11,8 @@ import {
   installLeaveGuard as putUpGuard,
   leavingLinkHref,
   rearmLeaveGuards,
+  SETTINGS_LEAVE_MESSAGE,
+  dropLeaveGuards,
 } from "./leaveWarning";
 
 // Guards are listed for confirmLeaveIfUnsent, so every one a test puts up comes
@@ -385,5 +387,99 @@ describe("rearmLeaveGuards", () => {
     t.confirm.mockReturnValue(false);
     expect(confirmLeaveIfUnsent()).toBe(false);
     expect(t.confirm).toHaveBeenCalledTimes(2);
+  });
+});
+
+// R100-P: Settings puts up one guard per form with unsaved changes, so a page
+// can hold several. A link click is one question, whatever the count.
+describe("several guards on one page (Settings)", () => {
+  function sharedTargets(confirmAnswer: boolean) {
+    const winListeners: Array<[string, unknown]> = [];
+    const clickListeners: Array<(event: unknown) => void> = [];
+    const confirm = vi.fn(() => confirmAnswer);
+    const win = {
+      location: { href: "https://vibesocials.wtf/settings" },
+      confirm,
+      addEventListener: (type: string, fn: unknown) => winListeners.push([type, fn]),
+      removeEventListener: (type: string, fn: unknown) => {
+        const at = winListeners.findIndex(([t, f]) => t === type && f === fn);
+        if (at >= 0) winListeners.splice(at, 1);
+      },
+    };
+    const doc = {
+      addEventListener: (_type: string, fn: (event: unknown) => void) => clickListeners.push(fn),
+      removeEventListener: (_type: string, fn: unknown) => {
+        const at = clickListeners.indexOf(fn as (event: unknown) => void);
+        if (at >= 0) clickListeners.splice(at, 1);
+      },
+    };
+    /** As the browser runs a document's listeners: in order, until one stops the rest. */
+    const dispatch = (event: ReturnType<typeof click>) => {
+      let stopped = false;
+      event.stopImmediatePropagation.mockImplementation(() => {
+        stopped = true;
+      });
+      for (const fn of [...clickListeners]) {
+        if (stopped) break;
+        // A listener removed during the dispatch is not called (DOM spec).
+        if (!clickListeners.includes(fn)) continue;
+        fn(event);
+      }
+    };
+    return {
+      win: win as unknown as Parameters<typeof installLeaveGuard>[0],
+      doc: doc as unknown as Parameters<typeof installLeaveGuard>[1],
+      winListeners,
+      clickListeners,
+      confirm,
+      dispatch,
+    };
+  }
+
+  it("the Settings question says what is lost", () => {
+    expect(SETTINGS_LEAVE_MESSAGE).toBe(
+      "Leave this page? Changes you haven't saved will be lost, and a new invite link shown here can't be shown again.",
+    );
+  });
+
+  it("OK on a link: asked once, and every guard comes down, so the load asks nothing more", () => {
+    const t = sharedTargets(true);
+    installLeaveGuard(t.win, t.doc, SETTINGS_LEAVE_MESSAGE);
+    installLeaveGuard(t.win, t.doc, SETTINGS_LEAVE_MESSAGE);
+    t.dispatch(click(el("A", { href: "/queue" })));
+    expect(t.confirm).toHaveBeenCalledTimes(1);
+    expect(t.winListeners).toHaveLength(0);
+    expect(t.clickListeners).toHaveLength(0);
+  });
+
+  it("Cancel on a link: asked once, and both guards stay up", () => {
+    const t = sharedTargets(false);
+    installLeaveGuard(t.win, t.doc, SETTINGS_LEAVE_MESSAGE);
+    installLeaveGuard(t.win, t.doc, SETTINGS_LEAVE_MESSAGE);
+    const event = click(el("A", { href: "/queue" }));
+    t.dispatch(event);
+    expect(t.confirm).toHaveBeenCalledTimes(1);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(t.winListeners).toHaveLength(2);
+    expect(t.clickListeners).toHaveLength(2);
+  });
+});
+
+// R100-P: Settings' own full loads after a change already made (leave or
+// delete the workspace, delete the account, a changed password's sign-out):
+// the change is done, so the page goes without a question that Cancel could
+// only answer with a page of a workspace or account that is gone.
+describe("dropLeaveGuards", () => {
+  it("takes every guard down without asking, and rearm does not put them back", () => {
+    const t = fakeTargets(false);
+    installLeaveGuard(t.win, t.doc, SETTINGS_LEAVE_MESSAGE);
+    dropLeaveGuards();
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.winListeners.size).toBe(0);
+    expect(t.docListeners.size).toBe(0);
+    rearmLeaveGuards();
+    expect(t.winListeners.size).toBe(0);
+    expect(confirmLeaveIfUnsent()).toBe(true);
+    expect(t.confirm).not.toHaveBeenCalled();
   });
 });
