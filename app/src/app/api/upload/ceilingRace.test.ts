@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // R105-B fix round 2: token requests sent at once must not pass the storage
 // ceiling together. Each request adds its file to its day counter first (the
@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   settledBytes: 0,
   getWorkspaceContext: vi.fn(),
   notify: vi.fn(),
+  /** Fix round 3: run while the counters are read (the clock passing midnight). */
+  onCounterRead: null as null | (() => void),
 }));
 
 /** Let other requests run between two store calls, as a database round trip does. */
@@ -73,6 +75,7 @@ vi.mock("@/lib/db", () => ({
     $queryRaw: async (strings: readonly string[], ...values: unknown[]) => {
       await turn();
       if (strings.join("?").includes("RateLimitEntry")) {
+        h.onCounterRead?.();
         const now = values[0] as Date;
         let kib = 0;
         for (const row of h.rows.values()) {
@@ -174,6 +177,50 @@ describe("the storage ceiling under requests sent at once", () => {
     expect(answers.every((answer) => answer.status === 200 || answer.status === 403)).toBe(true);
     expect(h.settledBytes + passed * FILE).toBeLessThanOrEqual(HIGH);
     expect(counterBytes(":upload-link/bytes-day:")).toBe(passed * FILE);
+  });
+
+  // Fix round 3: counted at 23:59:59.900 UTC, refused at 00:00:00.300: the
+  // bytes go back to the day they were counted on, not the new day.
+  describe("across midnight UTC", () => {
+    const COUNTED = Date.UTC(2026, 11, 5, 23, 59, 59, 900);
+    const REFUSED = Date.UTC(2026, 11, 6, 0, 0, 0, 300);
+    const yesterday = Math.floor(COUNTED / DAY_MS);
+    const today = yesterday + 1;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(COUNTED);
+      h.settledBytes = 690_000_000;
+      // The total is read after midnight: the clock moves while it is read.
+      h.onCounterRead = () => vi.setSystemTime(REFUSED);
+    });
+
+    afterEach(() => {
+      h.onCounterRead = null;
+      vi.useRealTimers();
+    });
+
+    it("signed in: yesterday's counter goes back to what it was, today's is untouched", async () => {
+      const key = (day: number) => `user-1:upload/bytes-day:${day}`;
+      h.rows.set(key(yesterday), { key: key(yesterday), count: 1000, expiresAt: new Date((yesterday + 9) * DAY_MS) });
+      h.rows.set(key(today), { key: key(today), count: 500, expiresAt: new Date((today + 9) * DAY_MS) });
+
+      expect((await POST(signedInRequest())).status).toBe(403);
+
+      expect(h.rows.get(key(yesterday))?.count).toBe(1000);
+      expect(h.rows.get(key(today))?.count).toBe(500);
+    });
+
+    it("the client link: the same for the link's bytes", async () => {
+      const key = (day: number) => `upload-link:link-1:upload-link/bytes-day:${day}`;
+      h.rows.set(key(yesterday), { key: key(yesterday), count: 1000, expiresAt: new Date((yesterday + 1) * DAY_MS) });
+      h.rows.set(key(today), { key: key(today), count: 500, expiresAt: new Date((today + 1) * DAY_MS) });
+
+      expect((await linkRequest()).status).toBe(403);
+
+      expect(h.rows.get(key(yesterday))?.count).toBe(1000);
+      expect(h.rows.get(key(today))?.count).toBe(500);
+    });
   });
 
   it("a refusal on its own leaves the person's day as it was", async () => {

@@ -160,6 +160,9 @@ export async function POST(request: Request): Promise<NextResponse> {
   // R2 M1: the bytes this token request counted against the person's day, given
   // back when signing then fails. The same size is the token's maximum.
   let countedBytes = 0;
+  // R105-B fix round 3: when they were counted. Every give-back names this
+  // time, so bytes counted just before midnight UTC go back to that day.
+  let countedAt = 0;
   // R3-security M1: a cover token is signed for the cover image types and size only.
   let coverToken = false;
 
@@ -207,7 +210,8 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     // R85-A: an unconfirmed account's day is smaller (R105-B: 250 MB), not 20 GB.
     const allowance = await uploadDayAllowance(user, context.workspace.id);
-    const day = await consumeUploadDayBytes(user.id, declared.size, Date.now(), allowance.limitBytes);
+    countedAt = Date.now();
+    const day = await consumeUploadDayBytes(user.id, declared.size, countedAt, allowance.limitBytes);
     if (!day.allowed && day.unavailable) {
       // The counter blinked; nothing is used up, and the page's "wait a few
       // minutes" fallback is right, so nothing is remembered.
@@ -231,7 +235,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     // total read including it, so requests sent at once see each other.
     const ceiling = await serviceStorageRefusal(context.workspace.id, "signed-in");
     if (ceiling) {
-      await releaseUploadDayBytes(user.id, declared.size);
+      await releaseUploadDayBytes(user.id, declared.size, countedAt);
       // Remembered: the total may have been under 70% before this file, so
       // GET's own sums could not tell the page why.
       await recordUploadRefusal(user.id, "service-storage-full");
@@ -276,7 +280,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json(jsonResponse);
   } catch (error) {
     logger.error("[Upload] Error", { error });
-    if (countedBytes > 0) await releaseUploadDayBytes(user.id, countedBytes);
+    if (countedBytes > 0) await releaseUploadDayBytes(user.id, countedBytes, countedAt);
     return NextResponse.json(
       { error: (error as Error).message },
       { status: 400 },

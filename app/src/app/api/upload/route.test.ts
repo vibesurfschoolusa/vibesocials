@@ -149,7 +149,7 @@ describe("POST /api/upload — the service's storage ceiling", () => {
     expect(res.status).toBe(403);
     await expect(res.json()).resolves.toEqual({ error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
     expect(handleUploadMock).not.toHaveBeenCalled();
-    expect(releaseDayBytesMock).toHaveBeenCalledWith("user-1", 2 * MB);
+    expect(releaseDayBytesMock).toHaveBeenCalledWith("user-1", 2 * MB, consumeDayBytesMock.mock.calls[0][2]);
   });
 
   // The ceiling refuses a file that alone would cross 70% while the total is
@@ -423,7 +423,7 @@ describe("POST /api/upload — declared size and the day's bytes", () => {
     const res = await tokenWith(SIZE_PAYLOAD);
 
     expect(res.status).toBe(400);
-    expect(releaseDayBytesMock).toHaveBeenCalledWith("user-1", 2 * MB);
+    expect(releaseDayBytesMock).toHaveBeenCalledWith("user-1", 2 * MB, consumeDayBytesMock.mock.calls[0][2]);
   });
 
   it("counts nothing for the storage's upload-completed callback", async () => {

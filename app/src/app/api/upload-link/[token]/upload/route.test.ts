@@ -294,7 +294,7 @@ describe("the service's storage ceiling", () => {
       code: SERVICE_STORAGE_FULL_CODE,
     });
     expect(handleUploadMock).not.toHaveBeenCalled();
-    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 4_000_000 });
+    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 4_000_000 }, consumeBytesMock.mock.calls[0][2]);
   });
 
   it("the /u page shows the client the link's storage sentence", async () => {
@@ -398,12 +398,12 @@ describe("a full shoot through one link", () => {
 describe("the bytes a link takes in a day", () => {
   it("counts the size the browser asked for against the link", async () => {
     await call(tokenRequest({ size: 7_500_000 }));
-    expect(consumeBytesMock).toHaveBeenCalledWith("link-1", 7_500_000);
+    expect(consumeBytesMock).toHaveBeenCalledWith("link-1", 7_500_000, expect.any(Number));
   });
 
   it("counts the largest file when the browser names no size", async () => {
     await call(tokenRequest({ size: undefined }));
-    expect(consumeBytesMock).toHaveBeenCalledWith("link-1", MAX_MEDIA_BYTES);
+    expect(consumeBytesMock).toHaveBeenCalledWith("link-1", MAX_MEDIA_BYTES, expect.any(Number));
     const { onBeforeGenerateToken } = handleUploadMock.mock.calls[0][0] as { onBeforeGenerateToken: BeforeGenerate };
     await expect(onBeforeGenerateToken("ul/link-1/abc-IMG_1.jpg", null, false)).resolves.toMatchObject({
       maximumSizeInBytes: MAX_MEDIA_BYTES,
@@ -469,19 +469,19 @@ describe("a request refused after it counted", () => {
   it("gives back the file and the bytes when the workspace's storage is full", async () => {
     checkStorageLimitMock.mockResolvedValue({ error: "full", code: "WORKSPACE_STORAGE_FULL" });
     await call(tokenRequest({ size: 9_000 }));
-    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 9_000 });
+    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 9_000 }, consumeBytesMock.mock.calls[0][2]);
   });
 
   it("gives back the file and the bytes when storage refuses to sign", async () => {
     handleUploadMock.mockRejectedValue(new Error("bad"));
     await call(tokenRequest({ size: 9_000 }));
-    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 9_000 });
+    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 9_000 }, consumeBytesMock.mock.calls[0][2]);
   });
 
   it("gives back the file when the bytes are refused (the byte counter gives back its own)", async () => {
     consumeBytesMock.mockResolvedValue({ allowed: false, retryAfterSeconds: 60 });
     await call(tokenRequest({ size: 9_000 }));
-    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 0 });
+    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 0 }, consumeBytesMock.mock.calls[0][2]);
   });
 
   // R39 client-journey L1: the byte counter's store failed, so no limit was reached.
@@ -491,7 +491,7 @@ describe("a request refused after it counted", () => {
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("60");
     await expect(response.json()).resolves.toEqual({ error: LIMIT_UNCHECKED_MESSAGE });
-    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 0 });
+    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 0 }, consumeBytesMock.mock.calls[0][2]);
     expect(checkStorageLimitMock).not.toHaveBeenCalled();
     expect(handleUploadMock).not.toHaveBeenCalled();
   });
