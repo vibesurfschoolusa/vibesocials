@@ -50,8 +50,11 @@ const throwing = {
   },
 };
 
+let rowIds = 0;
 function row(over: Partial<BulkDraftRowInput> = {}): BulkDraftRowInput {
+  rowIds += 1;
   return {
+    id: `row-${rowIds}`,
     fileName: "a.jpg",
     mimeType: "image/jpeg",
     upload: "done",

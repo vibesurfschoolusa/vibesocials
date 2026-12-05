@@ -311,6 +311,7 @@ describe("Add many: the unsent batch is kept in this browser", () => {
   function keptVideo(cover: unknown) {
     const now = Date.now();
     return {
+      id: "kept-video",
       fileName: "v.mp4",
       mimeType: "video/mp4",
       blob: { url: "https://blob.example/v.mp4", filename: "v.mp4", mimeType: "video/mp4", sizeBytes: 1000 },
