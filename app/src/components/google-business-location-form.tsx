@@ -149,12 +149,21 @@ export function saveFailureAt(failure: SaveFailure | null, place: SavePlace): Pi
 }
 
 /**
- * R26 new-customer L1: what the dropdown shows once a save ends. After a failed
- * pick it goes back to its placeholder, so picking the same location fires a
- * change and saves again; a save from the Advanced field leaves it there too.
+ * What the dropdown shows once a save ends. R96-K 2: choosing only selects and
+ * Save location saves, so a pick stays chosen after a failed save and Save
+ * location can be pressed again. A save from the Advanced field leaves the
+ * dropdown on its placeholder (R26 new-customer L1).
  */
-export function pickAfterSave(name: string, from: SavePlace, ok: boolean): string {
-  return ok && from === "pick" ? name : "";
+export function pickAfterSave(name: string, from: SavePlace): string {
+  return from === "pick" ? name : "";
+}
+
+/**
+ * R96-K 2: the dropdown's Save location is available only for a choice that
+ * differs from the saved location, and not while a save runs.
+ */
+export function pickSaveAvailable(picked: string, savedName: string | null, saving: boolean): boolean {
+  return !saving && picked !== "" && picked !== savedName;
 }
 
 /**
@@ -445,6 +454,7 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
   const pickStatus = pickStatusText(savingFrom, pickFailure);
   const fieldFailure = saveFailureAt(saveFailure, "field");
   const fieldButton = fieldSaveButton(savingFrom);
+  const canSavePick = pickSaveAvailable(picked, savedName, saving);
 
   // Saves a location: picked from Google's list (with its name, saved at once)
   // or typed in the Advanced field (no name). 2026-11-09 first-run check:
@@ -470,7 +480,7 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
       if (!response.ok) {
         const failed = locationFailure(data, locationSaveFallback(response.status), workspaceId);
         setSaveFailure({ from, status: { message: failed.message, signInUrl: failed.signInUrl, reload: failed.reload } });
-        setPicked(pickAfterSave(name, from, false));
+        setPicked(pickAfterSave(name, from));
         setSavingFrom(null);
         if (failed.reconnect) router.refresh();
         return;
@@ -479,14 +489,14 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
       const savedAs = titleAfterSave(data, title);
       setSavedTitle(savedAs);
       setSavedName(name);
-      setPicked(pickAfterSave(name, from, true));
+      setPicked(pickAfterSave(name, from));
       toast.success(savedToastText(savedAs));
       setSavingFrom(null);
       // Settings' "Connected as" label is server-rendered from the saved name.
       router.refresh();
     } catch {
       setSaveFailure({ from, status: { message: LOCATION_MESSAGES.saveLost, signInUrl: null } });
-      setPicked(pickAfterSave(name, from, false));
+      setPicked(pickAfterSave(name, from));
       setSavingFrom(null);
     }
   }
@@ -537,6 +547,9 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
     }
   }
 
+  // R96-K 2: choosing only selects. Arrowing through a closed select fires a
+  // change on each press (Windows Chrome and Edge), which saved every location
+  // passed on the way; Save location saves.
   function handleSelectLocation(event: React.ChangeEvent<HTMLSelectElement>) {
     const value = event.target.value;
     // The dropdown stays focusable while a save runs (R26 pages L1); a change
@@ -545,9 +558,13 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
       return;
     }
     setPicked(value);
-    setLocationName(value);
-    const picked = locations?.find((loc) => loc.resourceName === value);
-    void saveLocation(value, picked?.title ?? null, "pick");
+  }
+
+  function handleSavePick() {
+    if (!canSavePick) return;
+    setLocationName(picked);
+    const chosen = locations?.find((loc) => loc.resourceName === picked);
+    void saveLocation(picked, chosen?.title ?? null, "pick");
   }
 
   return (
@@ -582,30 +599,44 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
         {locations && locations.length > 0 ? (
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="gbp-location-select">Choose a location</Label>
-            <Select
-              id="gbp-location-select"
-              aria-describedby="gbp-pick-status"
-              value={picked}
-              onChange={handleSelectLocation}
-              aria-disabled={saving}
-              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-            >
-              <option value="">Select a location</option>
-              {locations.map((loc) => {
-                const parts: string[] = [];
-                if (loc.title) parts.push(loc.title);
-                if (loc.address) parts.push(loc.address);
-                if (loc.storeCode) parts.push(`Store code: ${loc.storeCode}`);
-                if (loc.accountName) parts.push(`Account: ${loc.accountName}`);
-                const label = parts.join(" · ");
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Select
+                id="gbp-location-select"
+                aria-describedby="gbp-pick-status"
+                value={picked}
+                onChange={handleSelectLocation}
+                aria-disabled={saving}
+                className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              >
+                <option value="">Select a location</option>
+                {locations.map((loc) => {
+                  const parts: string[] = [];
+                  if (loc.title) parts.push(loc.title);
+                  if (loc.address) parts.push(loc.address);
+                  if (loc.storeCode) parts.push(`Store code: ${loc.storeCode}`);
+                  if (loc.accountName) parts.push(`Account: ${loc.accountName}`);
+                  const label = parts.join(" · ");
 
-                return (
-                  <option key={loc.resourceName} value={loc.resourceName}>
-                    {label || loc.resourceName}
-                  </option>
-                );
-              })}
-            </Select>
+                  return (
+                    <option key={loc.resourceName} value={loc.resourceName}>
+                      {label || loc.resourceName}
+                    </option>
+                  );
+                })}
+              </Select>
+              {/* aria-disabled, not disabled: the button keeps focus after its own save. */}
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleSavePick}
+                loading={savingFrom === "pick"}
+                aria-disabled={!canSavePick || undefined}
+                aria-describedby="gbp-pick-status"
+                className="shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:w-auto"
+              >
+                Save location
+              </Button>
+            </div>
           </div>
         ) : null}
         {/* One live region by the dropdown, on the page from the first render; its
@@ -647,8 +678,8 @@ export function GoogleBusinessLocationForm({ workspaceId, initialLocationName, i
           {fieldFailure ? <PickerStatusLine status={fieldFailure} /> : null}
         </div>
         <p className="text-xs text-muted-foreground">
-          Choosing a location above saves it right away. You can also paste a resource name or
-          store code here and save it.
+          Choose a location above, then press Save location beside it. You can also paste a
+          resource name or store code here and save it.
         </p>
       </form>
     </div>

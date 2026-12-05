@@ -230,16 +230,15 @@ describe("Google location form: where its sentences show", () => {
 // Advanced save read as if nothing were saved. Pages L1: the dropdown keeps
 // focus while saving.
 describe("Google location form: the dropdown after a save", () => {
-  it("is controlled, and empties after a failed save so the same location can be picked again", () => {
-    expect(pickAfterSave("accounts/1/locations/2", "pick", false)).toBe("");
-    expect(pickAfterSave("accounts/1/locations/2", "pick", true)).toBe("accounts/1/locations/2");
+  // R96-K 2: Save location saves, so a failed pick stays chosen for another press.
+  it("is controlled, and keeps a pick after its save, failed or not, so Save location can be pressed again", () => {
+    expect(pickAfterSave("accounts/1/locations/2", "pick")).toBe("accounts/1/locations/2");
     // A save from the Advanced field leaves the dropdown on its placeholder.
-    expect(pickAfterSave("STORE-1", "field", true)).toBe("");
-    expect(pickAfterSave("STORE-1", "field", false)).toBe("");
+    expect(pickAfterSave("STORE-1", "field")).toBe("");
     expect(formSource).toMatch(/<Select[^>]*id="gbp-location-select"[^>]*value=\{picked\}/);
     expect(formSource).not.toContain('defaultValue=""');
     const save = formSource.slice(formSource.indexOf("async function saveLocation"), formSource.indexOf("async function handleSubmit"));
-    expect(save.match(/setPicked\(pickAfterSave\(name, from, (true|false)\)\)/g)).toHaveLength(3);
+    expect(save.match(/setPicked\(pickAfterSave\(name, from\)\)/g)).toHaveLength(3);
   });
 
   it("stays focusable while a save runs, and ignores a change until it ends", () => {
