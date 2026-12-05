@@ -54,6 +54,8 @@ vi.mock("@/lib/db", () => {
       create: mediaItemCreateMock,
       findUnique: findUniqueMock,
       update: mediaItemUpdateMock,
+      // R105-A: no file of these tests was registered before.
+      findFirst: async () => null,
     },
     socialConnection: {
       findMany: findManyConnectionsMock,

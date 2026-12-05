@@ -222,6 +222,15 @@ export async function POST(request: Request) {
   const overlongCaption = findOverlongCaption({ baseCaption });
   if (overlongCaption) return captionTooLongResponse(overlongCaption);
 
+  // R105-A: a file this workspace already registered is answered with its item,
+  // never a second row (deleting one of two rows for one file would remove the
+  // other's file). A lookup, not a unique index: older data may hold pairs.
+  const registered = await prisma.mediaItem.findFirst({
+    where: { workspaceId: context.workspace.id, storageLocation: blobUrl, deletedAt: null },
+    orderBy: { createdAt: "asc" },
+  });
+  if (registered) return NextResponse.json({ mediaItem: toMediaItemDto(registered) }, { status: 200 });
+
   // F5: the size counts against the workspace's storage limit, so it and the
   // type come from storage itself; the body's mimeType and sizeBytes are
   // ignored. The image/video rule is shared with POST /api/posts.
