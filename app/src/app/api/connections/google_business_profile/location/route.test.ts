@@ -15,7 +15,12 @@ vi.mock("@/lib/db", () => ({
 }));
 
 // The locations the connected Google account lists (shared with GET .../locations).
-vi.mock("../gbpLocations", () => ({ listGbpLocations: listMock, googleRouteRateLimit: async () => null }));
+const DISCONNECTED = "Google Business Profile was disconnected, maybe in another tab. Reload this page, then connect it again.";
+vi.mock("../gbpLocations", () => ({
+  listGbpLocations: listMock,
+  googleRouteRateLimit: async () => null,
+  GBP_DISCONNECTED_MESSAGE: "Google Business Profile was disconnected, maybe in another tab. Reload this page, then connect it again.",
+}));
 
 import { POST } from "./route";
 
@@ -281,5 +286,33 @@ describe("POST /api/connections/google_business_profile/location", () => {
 
     expect(res.status).toBe(409);
     expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  // R105-P item 3: Disconnect or Switch in another tab removed the row while
+  // Google was listing; the save answers as the next try would, not a 500.
+  it("answers the plain not-connected sentence when the connection was removed during the save", async () => {
+    findUniqueMock.mockResolvedValue({ metadata: { locationName: null } });
+    updateMock.mockRejectedValue(Object.assign(new Error("Record to update not found."), { code: "P2025" }));
+
+    const res = await post({ locationName: "accounts/1/locations/2" });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: DISCONNECTED });
+  });
+
+  it("answers the same when the re-read before the write finds no row, and writes nothing", async () => {
+    findUniqueMock.mockResolvedValue(null);
+
+    const res = await post({ locationName: "accounts/1/locations/2" });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: DISCONNECTED });
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  it("still throws any other failure of the write", async () => {
+    updateMock.mockRejectedValue(new Error("connection lost"));
+
+    await expect(post({ locationName: "accounts/1/locations/2" })).rejects.toThrow("connection lost");
   });
 });

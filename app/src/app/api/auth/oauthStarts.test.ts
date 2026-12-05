@@ -247,3 +247,20 @@ describe("a refused start (stale tab)", () => {
     fetchSpy.mockRestore();
   });
 });
+
+// R105-P item 1b: Facebook's Login dialog asks again for a permission the
+// person declined only with auth_type=rerequest (developers.facebook.com/docs/
+// facebook-login/guides/advanced/manual-flow), so a reconnect can restore it.
+describe("Meta starts ask again for declined permissions", () => {
+  it.each(CASES.filter((c) => c.platform === "facebook_page" || c.platform === "instagram"))(
+    "$platform sends auth_type=rerequest",
+    async ({ platform, GET, env }) => {
+      for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+
+      const res = await GET(startRequest(platform));
+
+      const loc = new URL(res.headers.get("location") as string);
+      expect(loc.searchParams.get("auth_type")).toBe("rerequest");
+    },
+  );
+});

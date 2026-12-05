@@ -1,7 +1,12 @@
 import type { SocialConnection } from "@prisma/client";
 
 import { assertOk } from "@/lib/assertOk";
-import { GBP_ACCESS_REFUSED_TEXT, asStorageReadFailure, googleSetupRefusedMessage } from "@/lib/publishFailureText";
+import {
+  GBP_ACCESS_REFUSED_TEXT,
+  GBP_LOCATION_GONE_TEXT,
+  asStorageReadFailure,
+  googleSetupRefusedMessage,
+} from "@/lib/publishFailureText";
 import { googleFailureKind, googlePublish403, isExpiredTokenRejection, withGoogleTokenRetry } from "@/server/googleFailure";
 import { prisma } from "@/lib/db";
 import { resolveGooglePostMetadata } from "@/lib/googlePostOptions";
@@ -163,15 +168,30 @@ async function sendWithFreshTokenOn(
  * as the media create's, any other 4xx is the video refusal. assertOk logs
  * Google's error body, which is how the 2 Dec cause was found.
  */
-async function assertUploadStepOk(response: Response, failure: { code: string; prefix: string }): Promise<void> {
+async function assertUploadStepOk(
+  response: Response,
+  failure: { code: string; prefix: string },
+  onLocation = false,
+): Promise<void> {
   const limited = await classifyRateLimit("google_business_profile", response);
   if (limited) throw limited;
   const forbidden = await forbiddenText(response);
   await assertOk(response, failure).catch((error: Error & { status?: number }) => {
     if (error.status !== undefined && error.status >= 400 && error.status < 500) error.message = GBP_VIDEO_REFUSED_TEXT;
     if (forbidden) error.message = forbidden;
+    if (onLocation) locationGoneText(error);
     throw error;
   });
+}
+
+/**
+ * R105-P: a 404 on a call made on the chosen location itself (its localPosts,
+ * its media and the upload start under it) means Google can't find the
+ * location any more, as googleFailure.ts reads a 404 on the location's review
+ * calls; only on those calls. Code and status are kept.
+ */
+function locationGoneText(error: Error & { status?: number }): void {
+  if (error.status === 404) error.message = GBP_LOCATION_GONE_TEXT;
 }
 
 function videoTooLargeError(bytes: number): Error & { code: string } {
@@ -222,10 +242,11 @@ async function uploadVideo(
       budgetedTimeout(DEFAULT_FETCH_TIMEOUT_MS, deadline),
     ),
   );
-  await assertUploadStepOk(started.response, {
-    code: "GBP_START_UPLOAD_FAILED",
-    prefix: "Failed to start the video upload to Google Business Profile",
-  });
+  await assertUploadStepOk(
+    started.response,
+    { code: "GBP_START_UPLOAD_FAILED", prefix: "Failed to start the video upload to Google Business Profile" },
+    true,
+  );
   const ref = (await started.response.json().catch(() => null)) as { resourceName?: unknown } | null;
   const resourceName = ref?.resourceName;
   if (typeof resourceName !== "string" || !resourceName) {
@@ -358,6 +379,7 @@ export const googleBusinessProfileClient: PlatformClient = {
     await assertOk(createRes, request.failure).catch((error: Error & { status?: number }) => {
       if (error.status === 400) error.message = request.refused;
       if (forbidden) error.message = forbidden;
+      locationGoneText(error);
       throw error;
     });
 
@@ -449,6 +471,7 @@ export const googleBusinessProfileClient: PlatformClient = {
     }).catch((error: Error & { status?: number }) => {
       if (error.status === 400) error.message = GBP_TEXT_REFUSED_TEXT;
       if (forbidden) error.message = forbidden;
+      locationGoneText(error);
       throw error;
     });
 

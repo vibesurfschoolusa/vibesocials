@@ -34,6 +34,10 @@ export async function GET(request: NextRequest) {
   authUrl.searchParams.set("redirect_uri", redirectUri);
   authUrl.searchParams.set("response_type", "code");
   authUrl.searchParams.set("state", encodedState);
+  // R105-P: Facebook asks again for a permission the person declined only
+  // with this, so a Reconnect after a removed permission can restore it
+  // (developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow).
+  authUrl.searchParams.set("auth_type", "rerequest");
   authUrl.searchParams.set(
     "scope",
     // Only what the app uses (2026-11-09, for Meta App Review: unused

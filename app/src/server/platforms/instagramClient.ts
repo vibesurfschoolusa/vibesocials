@@ -16,7 +16,8 @@ import {
   flagRejectedToken,
   type TokenSnapshot,
 } from "./connectionHealth";
-import { isFacebookAuthErrorBody } from "./facebookPageClient";
+import { metaRefusalOf, throwMetaPermissionRemoved } from "./facebookPageClient";
+import { INSTAGRAM_RESTRICTED_TEXT } from "@/lib/publishFailureText";
 import {
   commitRequest,
   publishUnconfirmedError,
@@ -144,13 +145,18 @@ async function throwInstagramReconnect(connection: TokenSnapshot): Promise<never
 }
 
 /**
- * Did the Graph API reject the page token itself? HTTP 401, or — the common
- * case — an `OAuthException` with code 190 (invalid/expired token), which
- * Facebook usually sends with HTTP 400. Same detection as facebookPageClient.ts
- * (shared, not duplicated): both publish through the same Graph API.
+ * R105-P: a refusal about the account, not the post, by the one Meta rule
+ * shared with facebookPageClient.ts (metaRefusalOf), thrown at every Graph
+ * call below: a dead page token (401 / OAuthException 190) flagged with the
+ * reconnect error, a permission no longer granted (code 10, 200-299) flagged
+ * with its own sentence, a restricted account (25 / 2207050) not flagged,
+ * since only the Instagram app can lift it. Resolves for anything else.
  */
-function isGraphAuthFailure(status: number, body: string): boolean {
-  return status === 401 || isFacebookAuthErrorBody(body);
+async function throwIfAccountRefused(status: number, body: string, connection: TokenSnapshot): Promise<void> {
+  const refusal = metaRefusalOf(status, body);
+  if (refusal === "token") await throwInstagramReconnect(connection);
+  if (refusal === "permission") await throwMetaPermissionRemoved("instagram", connection, INSTAGRAM_RECONNECT_CODE);
+  if (refusal === "restricted") throw instagramCodedError("INSTAGRAM_ACCOUNT_RESTRICTED", INSTAGRAM_RESTRICTED_TEXT);
 }
 
 /**
@@ -257,13 +263,13 @@ async function readContainerStatus(
 
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    // A dead token never recovers by polling: stop and ask for a reconnect.
-    if (isGraphAuthFailure(response.status, body)) {
-      console.error("[Instagram] Status check rejected the access token", {
+    // A refusal about the account never recovers by polling: stop and say why.
+    if (metaRefusalOf(response.status, body) !== null) {
+      console.error("[Instagram] Status check refused for the account", {
         status: response.status,
         error: body,
       });
-      await throwInstagramReconnect(connection);
+      await throwIfAccountRefused(response.status, body, connection);
     }
     return "waiting";
   }
@@ -677,13 +683,10 @@ async function postInstagramContainer(args: {
       status: containerResponse.status,
       error: errorBody,
     });
-    // COR-5: the page token is no longer accepted (401, or an
-    // OAuthException 190 on any status) — map it to the actionable
-    // reconnect error instead of leaking the raw body.
-    if (isGraphAuthFailure(containerResponse.status, errorBody)) {
-      // Roadmap Phase 4: flag before throwing (guarded, see throwInstagramReconnect).
-      await throwInstagramReconnect(connection);
-    }
+    // COR-5, R105-P: a refusal about the account (a dead token, a permission
+    // removed, a restricted account) gets its own error, flagged where a
+    // reconnect fixes it, instead of leaking the raw body.
+    await throwIfAccountRefused(containerResponse.status, errorBody, connection);
     // COR-3: never surface the raw upstream body via PostJobResult.errorMessage.
     // R32 platform-clients L1: the status lets the in-step retry repeat a 5xx;
     // nothing is live before media_publish.
@@ -765,12 +768,8 @@ async function publishInstagramContainer(args: {
       status: publishResponse.status,
       error: errorBody,
     });
-    // COR-5: token no longer valid (401, or OAuthException 190 on any
-    // status) -> ask for reconnect.
-    if (isGraphAuthFailure(publishResponse.status, errorBody)) {
-      // Roadmap Phase 4: flag before throwing (guarded, see throwInstagramReconnect).
-      await throwInstagramReconnect(connection);
-    }
+    // COR-5, R105-P: a refusal about the account, as for the container.
+    await throwIfAccountRefused(publishResponse.status, errorBody, connection);
     // COR-3: never surface the raw upstream body via PostJobResult.errorMessage.
     throw instagramCodedError(
       "INSTAGRAM_PUBLISH_FAILED",

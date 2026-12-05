@@ -107,22 +107,33 @@ export async function POST(request: Request) {
   // Re-read right before the write: the Google listing above took a while, and
   // an owner's "Watch reviews at" save (or another key) may have landed since.
   // Only the two keys this route owns are written onto what is stored now.
+  // R105-P: Disconnect or Switch in another tab may have removed the row
+  // meanwhile; the answer is the one the next try gets, not a 500.
+  const disconnected = () => NextResponse.json({ error: GBP_DISCONNECTED_MESSAGE }, { status: 400 });
   const fresh = await prisma.socialConnection.findUnique({ where: { id: connection.id }, select: { metadata: true } });
+  if (!fresh) return disconnected();
   const existingMetadata =
-    fresh?.metadata && typeof fresh.metadata === "object" && !Array.isArray(fresh.metadata)
+    fresh.metadata && typeof fresh.metadata === "object" && !Array.isArray(fresh.metadata)
       ? (fresh.metadata as Record<string, unknown>)
       : {};
 
-  const updated = await prisma.socialConnection.update({
-    where: { id: connection.id },
-    data: {
-      metadata: {
-        ...existingMetadata,
-        locationName,
-        locationTitle,
-      } as Prisma.InputJsonObject,
-    },
-  });
+  const updated = await prisma.socialConnection
+    .update({
+      where: { id: connection.id },
+      data: {
+        metadata: {
+          ...existingMetadata,
+          locationName,
+          locationTitle,
+        } as Prisma.InputJsonObject,
+      },
+    })
+    .catch((error: unknown) => {
+      // P2025: the row was removed between the re-read and the write.
+      if ((error as { code?: unknown } | null)?.code === "P2025") return null;
+      throw error;
+    });
+  if (!updated) return disconnected();
 
   return NextResponse.json({
     ok: true,

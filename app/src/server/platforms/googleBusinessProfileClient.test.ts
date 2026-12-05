@@ -1669,3 +1669,102 @@ describe("computeGbpPostSummary cuts at a whole word", () => {
     expect(computeGbpPostSummary(`Surf school ${"波".repeat(2000)}`)).toBe(`Surf school ${"波".repeat(1485)}...`);
   });
 });
+
+// R105-P item 2: a 404 on the chosen location's own calls (a post, the video's
+// start and its gallery item) means Google can't find the location any more,
+// not a refusal of the post; choosing the location again is the step.
+describe("googleBusinessProfileClient: a 404 on the location's calls", () => {
+  const LOCATION_GONE =
+    "Google Business Profile can't find the chosen location any more, so nothing was posted. Choose the location again in Settings, then retry.";
+  const notFound = () =>
+    new Response(JSON.stringify({ error: { code: 404, status: "NOT_FOUND" } }), { status: 404 });
+  const video = () => {
+    const base = makeContext();
+    return { ...base, mediaItem: { ...base.mediaItem, mimeType: "video/mp4" } } as PublishContext;
+  };
+
+  it("a photo post (localPosts): the location sentence, code and status kept", async () => {
+    stubMediaCreate(notFound);
+
+    const error = await failure(googleBusinessProfileClient.publishVideo(makeContext()));
+
+    expect(error).toMatchObject({ code: "GBP_CREATE_POST_FAILED", status: 404, message: LOCATION_GONE });
+    expect(publishErrorMessage("google_business_profile", error!)).toBe(LOCATION_GONE);
+    expect(sentenceForRecipient(LOCATION_GONE, "google_business_profile", "member")).toBe(
+      "Google Business Profile can't find the chosen location any more, so nothing was posted. The workspace owner can choose the location again; then retry.",
+    );
+  });
+
+  it("a text post (localPosts)", async () => {
+    stubMediaCreate(notFound);
+    const { mediaItem: _m, mediaItems: _ms, ...rest } = makeContext();
+    void _m;
+    void _ms;
+
+    const error = await failure(googleBusinessProfileClient.publishText!({ ...rest, baseCaption: "hello" }));
+
+    expect(error).toMatchObject({ code: "GBP_CREATE_POST_FAILED", status: 404, message: LOCATION_GONE });
+  });
+
+  it("a video's gallery item (media)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input) => {
+        const url = String(input);
+        if (url.startsWith("https://blob.example.com/")) return Promise.resolve(new Response(new Uint8Array(16)));
+        if (url.endsWith("/media:startUpload")) return Promise.resolve(Response.json({ resourceName: "ref-1" }));
+        if (url.includes("/upload/v1/media/")) return Promise.resolve(Response.json({}));
+        return Promise.resolve(notFound());
+      }),
+    );
+
+    const error = await failure(googleBusinessProfileClient.publishVideo(video()));
+
+    expect(error).toMatchObject({ code: "GBP_CREATE_MEDIA_FAILED", status: 404, message: LOCATION_GONE });
+    expect(publishErrorMessage("google_business_profile", error!)).toBe(LOCATION_GONE);
+  });
+
+  it("a video's upload start on the location (media:startUpload)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input) => {
+        const url = String(input);
+        if (url.startsWith("https://blob.example.com/")) return Promise.resolve(new Response(new Uint8Array(16)));
+        if (url.endsWith("/media:startUpload")) return Promise.resolve(notFound());
+        throw new Error(`Unexpected fetch in test: ${url}`);
+      }),
+    );
+
+    const error = await failure(googleBusinessProfileClient.publishVideo(video()));
+
+    expect(error).toMatchObject({ code: "GBP_START_UPLOAD_FAILED", status: 404, message: LOCATION_GONE });
+  });
+
+  it("a 404 on the byte upload (not the location's own call) keeps the video sentence", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input) => {
+        const url = String(input);
+        if (url.startsWith("https://blob.example.com/")) return Promise.resolve(new Response(new Uint8Array(16)));
+        if (url.endsWith("/media:startUpload")) return Promise.resolve(Response.json({ resourceName: "ref-1" }));
+        if (url.includes("/upload/v1/media/")) return Promise.resolve(notFound());
+        throw new Error(`Unexpected fetch in test: ${url}`);
+      }),
+    );
+
+    const error = await failure(googleBusinessProfileClient.publishVideo(video()));
+
+    expect(error?.code).toBe("GBP_UPLOAD_VIDEO_FAILED");
+    expect(error?.message).not.toBe(LOCATION_GONE);
+  });
+
+  it("400 and 403 are unchanged", async () => {
+    stubMediaCreate(() => new Response(JSON.stringify({ error: { code: 400 } }), { status: 400 }));
+    const refused = await failure(googleBusinessProfileClient.publishVideo(makeContext()));
+    expect(refused?.message).toMatch(/^Google did not accept this post/);
+
+    stubMediaCreate(() => new Response("denied", { status: 403 }));
+    const forbidden = await failure(googleBusinessProfileClient.publishVideo(makeContext()));
+    expect(forbidden?.message).toBe(GBP_ACCESS_REFUSED);
+  });
+});
