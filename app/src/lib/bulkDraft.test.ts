@@ -228,7 +228,8 @@ describe("bulkDraft", () => {
     saveBulkDraft(store, other, bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 })], batch, NOW)!);
     saveBulkDraft(store, key, bulkDraftToKeep([row()], batch, NOW)!);
     sweepBulkDrafts(store, NOW, MAX_AGE);
-    expect(store.map.has(other)).toBe(false);
+    // R106-A fix round 2: its content goes; a marker of counts stays for its own page to say once.
+    expect(JSON.parse(store.map.get(other)!)).toEqual({ tooOld: true, posts: 1, notKept: 0, at: NOW });
     expect(store.map.has(key)).toBe(true);
   });
 

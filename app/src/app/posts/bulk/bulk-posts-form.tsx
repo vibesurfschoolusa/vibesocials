@@ -672,12 +672,12 @@ export function BulkPostsForm({
     const storage = browserDraftStorage();
     // R106-A: this page's batch first, row by row (a row past the limit goes,
     // the rest are offered); a batch with none left is removed and said once.
-    const { draft, expiredRows } = openBulkDraft(storage, draftKey, now, keptUploadMaxAgeMs);
+    const { draft, expiredRows, expiredNotKept } = openBulkDraft(storage, draftKey, now, keptUploadMaxAgeMs);
     // Other workspaces' and accounts' batches past the limit go too.
     sweepBulkDrafts(storage, now, keptUploadMaxAgeMs);
     if (draft) setDraftOffer({ draft, text: bulkDraftOfferText(draft, new Date()) });
     else {
-      if (expiredRows > 0) setRestoredLine(bulkDraftTooOldText(expiredRows));
+      if (expiredRows > 0) setRestoredLine(bulkDraftTooOldText(expiredRows, expiredNotKept));
       settleKeptBatch();
     }
   });

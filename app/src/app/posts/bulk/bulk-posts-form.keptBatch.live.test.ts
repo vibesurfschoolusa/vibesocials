@@ -22,10 +22,12 @@ vi.mock("@/lib/prepareUploadFile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/prepareUploadFile")>()),
   prepareUploadFile: (file: File) => Promise.resolve(file),
 }));
-const uploads = vi.hoisted(() => ({ hang: new Set<string>() }));
+const uploads = vi.hoisted(() => ({ hang: new Set<string>(), failOnce: new Set<string>() }));
 vi.mock("@vercel/blob/client", () => ({
-  upload: (key: string, file: File) =>
-    uploads.hang.has(file.name) ? new Promise(() => {}) : Promise.resolve({ url: `https://blob.example/${key}` }),
+  upload: (key: string, file: File) => {
+    if (uploads.failOnce.delete(file.name)) return Promise.reject(new Error("network"));
+    return uploads.hang.has(file.name) ? new Promise(() => {}) : Promise.resolve({ url: `https://blob.example/${key}` });
+  },
 }));
 
 vi.mock("@/lib/captureVideoFrame", () => ({
@@ -145,6 +147,7 @@ beforeEach(async () => {
   store = new Map();
   storageThrows = false;
   uploads.hang.clear();
+  uploads.failOnce.clear();
   vi.stubGlobal("window", made.doc.defaultView);
   vi.stubGlobal("document", made.doc);
   vi.stubGlobal("fetch", fetchMock);
@@ -379,4 +382,58 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     expect(posts).toBe(1);
     expect(sentBodies[0].cover).toMatchObject({ timeMs: 2500, imageUrl: expect.stringContaining("https://blob.example/") });
   }, 20_000);
+
+  // R106-A fix round 2: a row's age is its file's, so it survives Restore; only a new upload starts it again.
+  it("a restored row keeps its original upload time", async () => {
+    await mount();
+    await aiOff();
+    await addPhotos(["a"]);
+    const firstAt = (JSON.parse(store.get(KEY)!) as { rows: { uploadedAt: number }[] }).rows[0].uploadedAt;
+    const later = vi.spyOn(Date, "now").mockReturnValue(firstAt + 3 * 24 * 60 * 60 * 1000);
+    try {
+      await reload();
+      await run(() => props(button("Restore")).onClick());
+      await run(() => props(findAll(container, (n) => n.nodeName === "TEXTAREA")[0]).onChange({ target: { value: "Edited later" } }));
+      const kept = JSON.parse(store.get(KEY)!) as { rows: { uploadedAt: number; caption: string }[] };
+      expect(kept.rows[0]).toMatchObject({ caption: "Edited later", uploadedAt: firstAt });
+    } finally {
+      later.mockRestore();
+    }
+  }, 20_000);
+
+  it("a file uploaded again (Retry after a failed upload) gets the new upload's time", async () => {
+    uploads.failOnce.add("a.jpg");
+    await mount();
+    await aiOff();
+    await addPhotos(["a"]);
+    expect(store.has(KEY)).toBe(false);
+    const retryAt = Date.now() + 60 * 60 * 1000;
+    const later = vi.spyOn(Date, "now").mockReturnValue(retryAt);
+    try {
+      await run(() => props(button("Retry")).onClick());
+      await run(() => props(findAll(container, (n) => n.nodeName === "TEXTAREA")[0]).onChange({ target: { value: "Retried" } }));
+      const kept = JSON.parse(store.get(KEY)!) as { rows: { uploadedAt: number }[] };
+      expect(kept.rows[0].uploadedAt).toBe(retryAt);
+    } finally {
+      later.mockRestore();
+    }
+  }, 20_000);
+
+  // R106-A fix round 2: another workspace's page sweeps it to a marker; its own page still says so once.
+  it("an all-old batch swept from another workspace's page is still said on its own page, once", async () => {
+    await mount();
+    await aiOff();
+    await addPhotos(["a", "b"]);
+    const raw = JSON.parse(store.get(KEY)!) as { rows: { uploadedAt: number }[] };
+    for (const one of raw.rows) one.uploadedAt = Date.now() - MAX_AGE - 60_000;
+    store.set(KEY, JSON.stringify(raw));
+    await reload("ws-2", "user-1");
+    expect(store.get(KEY)).not.toContain("blob.example");
+    await reload("ws-1", "user-1");
+    expect(text()).toContain("The 2 unsent posts kept from Add many are too old to restore. Add their files again.");
+    expect(store.has(KEY)).toBe(false);
+    await reload("ws-1", "user-1");
+    expect(text()).not.toContain("too old to restore");
+  }, 20_000);
 });
+

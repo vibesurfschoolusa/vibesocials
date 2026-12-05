@@ -79,6 +79,12 @@ export interface BulkDraftRow {
   captionError: string | null;
   /** A Write again was running when the page went: the earlier caption is kept, and the row says so. */
   writeAgainLost: boolean;
+  /**
+   * R106-A: its cover was chosen from a file, which can't be kept (the row
+   * comes back with the default). Per row, so a row dropped for its age is
+   * never counted among the covers to choose again.
+   */
+  coverFromFile: boolean;
   altText: string;
   altTextAsked: boolean;
   durationSec: number | null | undefined;
@@ -161,6 +167,7 @@ function keptRow(
     // has no stored address yet: the row goes back to the default, and
     // bulkDraftToKeep counts it so the person is told.
     cover: row.cover.kind === "frame" ? { kind: "frame", timeMs: row.cover.timeMs } : { kind: "default" },
+    coverFromFile: row.cover.kind === "upload",
     when: row.when,
     whenSetByHand: row.whenSetByHand,
     // Its post may exist already: never sent again on its own.
@@ -282,34 +289,91 @@ export function openBulkDraft(
   key: string,
   now: number,
   maxAgeMs: number,
-): { draft: BulkDraft | null; expiredRows: number } {
-  const none = { draft: null, expiredRows: 0 };
+): OpenedBulkDraft {
+  const opened = inspectBulkDraft(storage, key, now, maxAgeMs);
+  if (opened.kind === "none") return NOTHING_OPENED;
+  if (opened.kind === "draft") return { draft: opened.draft, expiredRows: 0, expiredNotKept: 0 };
+  clearBulkDraft(storage, key);
+  return opened.kind === "expired"
+    ? { draft: null, expiredRows: opened.posts, expiredNotKept: opened.notKept }
+    : NOTHING_OPENED;
+}
+
+export interface OpenedBulkDraft {
+  draft: BulkDraft | null;
+  /** Posts of a batch removed because every row was too old: said once by the page. */
+  expiredRows: number;
+  /** That batch's uploads that never finished, said with it. */
+  expiredNotKept: number;
+}
+
+const NOTHING_OPENED: OpenedBulkDraft = { draft: null, expiredRows: 0, expiredNotKept: 0 };
+
+/**
+ * R106-A fix round 2: what a sweep from another page leaves in place of a
+ * batch whose every row was too old: only the counts and when, no captions,
+ * addresses or other content, so that batch's own page can still say so once.
+ */
+interface TooOldMarker {
+  tooOld: true;
+  posts: number;
+  notKept: number;
+  at: number;
+}
+
+function parseMarker(value: unknown): TooOldMarker | null {
+  if (!isObject(value) || value.tooOld !== true || !isNumber(value.at)) return null;
+  const count = (field: unknown) => (Number.isInteger(field) && (field as number) > 0 ? (field as number) : 0);
+  return { tooOld: true, posts: count(value.posts), notKept: count(value.notKept), at: value.at };
+}
+
+/**
+ * What a key holds, judged row by row (trimmed rows are kept again). Writes
+ * nothing for a batch with no row left or a marker: the caller decides
+ * whether it is said now (its own page) or left as a marker (a sweep).
+ */
+function inspectBulkDraft(
+  storage: DraftStorage | null,
+  key: string,
+  now: number,
+  maxAgeMs: number,
+):
+  | { kind: "none" }
+  | { kind: "draft"; draft: BulkDraft }
+  | { kind: "expired"; posts: number; notKept: number; marker: boolean }
+  | { kind: "stale" } {
   let raw: string | null;
   try {
     raw = storage?.getItem(key) ?? null;
   } catch {
-    return none;
+    return { kind: "none" };
   }
-  if (raw === null) return none;
-  let draft: BulkDraft | null;
+  if (raw === null) return { kind: "none" };
+  let value: unknown;
   try {
-    draft = parseDraft(JSON.parse(raw));
+    value = JSON.parse(raw);
   } catch {
-    draft = null;
+    return { kind: "stale" };
   }
-  if (!draft) {
-    clearBulkDraft(storage, key);
-    return none;
+  const marker = parseMarker(value);
+  if (marker) {
+    return now - marker.at > maxAgeMs || marker.posts === 0
+      ? { kind: "stale" }
+      : { kind: "expired", posts: marker.posts, notKept: marker.notKept, marker: true };
   }
+  const draft = parseDraft(value);
+  if (!draft) return { kind: "stale" };
   const rows = draft.rows.filter((row) => now - row.uploadedAt <= maxAgeMs);
-  if (rows.length === 0) {
-    clearBulkDraft(storage, key);
-    return { draft: null, expiredRows: draft.rows.length };
-  }
-  if (rows.length === draft.rows.length) return { draft, expiredRows: 0 };
-  const trimmed = { ...draft, rows, tooOld: draft.tooOld + (draft.rows.length - rows.length) };
+  if (rows.length === 0) return { kind: "expired", posts: draft.rows.length, notKept: draft.notKept, marker: false };
+  if (rows.length === draft.rows.length) return { kind: "draft", draft };
+  const trimmed = {
+    ...draft,
+    rows,
+    tooOld: draft.tooOld + (draft.rows.length - rows.length),
+    coversLost: rows.filter((one) => one.coverFromFile).length,
+  };
   saveBulkDraft(storage, key, trimmed);
-  return { draft: trimmed, expiredRows: 0 };
+  return { kind: "draft", draft: trimmed };
 }
 
 /** The kept batch, or null (see openBulkDraft). */
@@ -332,7 +396,19 @@ export function sweepBulkDrafts(storage: DraftStorage | null, now: number, maxAg
   } catch {
     return;
   }
-  for (const key of keys) readBulkDraft(storage, key, now, maxAgeMs);
+  for (const key of keys) {
+    const found = inspectBulkDraft(storage, key, now, maxAgeMs);
+    if (found.kind === "stale") clearBulkDraft(storage, key);
+    // Fix round 2: an all-old batch of another page becomes a marker that page says once.
+    else if (found.kind === "expired" && !found.marker) {
+      const marker: TooOldMarker = { tooOld: true, posts: found.posts, notKept: found.notKept, at: now };
+      try {
+        storage?.setItem(key, JSON.stringify(marker));
+      } catch {
+        clearBulkDraft(storage, key);
+      }
+    }
+  }
 }
 
 /**
@@ -397,6 +473,7 @@ function parseRow(value: unknown): BulkDraftRow | null {
     captionStatus,
     captionError: isString(value.captionError) ? value.captionError : null,
     writeAgainLost: value.writeAgainLost === true,
+    coverFromFile: value.coverFromFile === true,
     altText: value.altText as string,
     altTextAsked: value.altTextAsked === true,
     durationSec: isNumber(value.durationSec) ? value.durationSec : value.durationSec === null ? null : undefined,
@@ -450,11 +527,13 @@ function parseDraft(value: unknown): BulkDraft | null {
   const batch = parseBatch(value.batch);
   if (!batch) return null;
   const count = (field: unknown) => (Number.isInteger(field) && (field as number) > 0 ? (field as number) : 0);
+  // R106-A: counted on the rows themselves; a batch kept before rows carried it keeps its stored count.
+  const perRow = value.rows.some((one) => isObject(one) && "coverFromFile" in one);
   return {
     savedAt: value.savedAt,
     rows: rows as BulkDraftRow[],
     notKept: count(value.notKept),
-    coversLost: count(value.coversLost),
+    coversLost: perRow ? (rows as BulkDraftRow[]).filter((one) => one.coverFromFile).length : count(value.coversLost),
     tooOld: count(value.tooOld),
     batch,
   };
@@ -472,10 +551,13 @@ function tooOldToRestore(count: number): string {
 }
 
 /** Said once when every row of the kept batch was too old to restore and it was removed. */
-export function bulkDraftTooOldText(posts: number): string {
-  return posts === 1
-    ? "The unsent post kept from Add many is too old to restore. Add its file again."
-    : `The ${posts} unsent posts kept from Add many are too old to restore. Add their files again.`;
+export function bulkDraftTooOldText(posts: number, notKept = 0): string {
+  const old =
+    posts === 1
+      ? "The unsent post kept from Add many is too old to restore. Add its file again."
+      : `The ${posts} unsent posts kept from Add many are too old to restore. Add their files again.`;
+  // Fix round 2: uploads that never finished are said too, as the offer says them.
+  return notKept > 0 ? `${old} ${filesToAddAgain(notKept)} and must be added again.` : old;
 }
 
 /** The offer's line: how many, when they were kept (the time today, else the date), and what is lost. */

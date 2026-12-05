@@ -10,6 +10,7 @@ import {
   readBulkDraft,
   removeBulkDrafts,
   saveBulkDraft,
+  sweepBulkDrafts,
   type BulkDraftBatch,
   type BulkDraftRowInput,
 } from "./bulkDraft";
@@ -131,9 +132,9 @@ describe("a batch whose every row is too old", () => {
   it("is removed, and the page is told how many posts it held", () => {
     const store = memoryStorage();
     saveBulkDraft(store, KEY, bulkDraftToKeep([row(monday), row(monday), row(monday)], batch, monday)!);
-    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 3 });
+    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 3, expiredNotKept: 0 });
     expect(store.map.has(KEY)).toBe(false);
-    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 0 });
+    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 0, expiredNotKept: 0 });
     expect(bulkDraftTooOldText(3)).toBe("The 3 unsent posts kept from Add many are too old to restore. Add their files again.");
     expect(bulkDraftTooOldText(1)).toBe("The unsent post kept from Add many is too old to restore. Add its file again.");
   });
@@ -176,3 +177,83 @@ describe("removeBulkDrafts", () => {
     expect(() => removeBulkDrafts(null, { workspaceId: "ws-1" })).not.toThrow();
   });
 });
+
+// R106-A fix round 2.
+describe("an all-too-old batch swept from another workspace's page", () => {
+  const OTHER = bulkDraftKey("ws-2", "user-1");
+
+  it("leaves a marker with only the counts and time, which its own page says once and removes", () => {
+    const store = memoryStorage();
+    saveBulkDraft(
+      store,
+      OTHER,
+      bulkDraftToKeep([row(monday), row(monday), row(monday, { upload: "working", blob: null })], batch, monday)!,
+    );
+    sweepBulkDrafts(store, NOW, MAX_AGE);
+    const marker = JSON.parse(store.map.get(OTHER)!) as Record<string, unknown>;
+    expect(marker).toEqual({ tooOld: true, posts: 2, notKept: 1, at: NOW });
+    expect(store.map.get(OTHER)).not.toContain("blob.example");
+    expect(store.map.get(OTHER)).not.toContain("Caption");
+    expect(openBulkDraft(store, OTHER, NOW + HOUR, MAX_AGE)).toEqual({ draft: null, expiredRows: 2, expiredNotKept: 1 });
+    expect(store.map.has(OTHER)).toBe(false);
+  });
+
+  it("a marker past the age limit goes without a word", () => {
+    const store = memoryStorage();
+    store.setItem(OTHER, JSON.stringify({ tooOld: true, posts: 2, notKept: 0, at: NOW - MAX_AGE - 1 }));
+    expect(openBulkDraft(store, OTHER, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 0, expiredNotKept: 0 });
+    expect(store.map.has(OTHER)).toBe(false);
+    store.setItem(OTHER, JSON.stringify({ tooOld: true, posts: 2, notKept: 0, at: NOW - MAX_AGE - 1 }));
+    sweepBulkDrafts(store, NOW, MAX_AGE);
+    expect(store.map.has(OTHER)).toBe(false);
+  });
+
+  it("a marker is kept by the sweep while it is young", () => {
+    const store = memoryStorage();
+    store.setItem(OTHER, JSON.stringify({ tooOld: true, posts: 2, notKept: 0, at: NOW - HOUR }));
+    sweepBulkDrafts(store, NOW, MAX_AGE);
+    expect(store.map.has(OTHER)).toBe(true);
+  });
+});
+
+describe("covers chosen from a file are counted on the rows that come back", () => {
+  it("a dropped row's file cover is not announced", () => {
+    const store = memoryStorage();
+    const file = { name: "c.jpg" } as unknown as File;
+    const video = { mimeType: "video/mp4" };
+    saveBulkDraft(
+      store,
+      KEY,
+      bulkDraftToKeep([row(monday, { ...video, cover: { kind: "upload", file } }), row(friday, video)], batch, friday)!,
+    );
+    const draft = readBulkDraft(store, KEY, NOW, MAX_AGE)!;
+    expect(draft.rows).toHaveLength(1);
+    expect(draft.coversLost).toBe(0);
+    expect(bulkDraftOfferText(draft, new Date(NOW))).not.toContain("cover");
+  });
+
+  it("a kept row's file cover is still counted", () => {
+    const store = memoryStorage();
+    const file = { name: "c.jpg" } as unknown as File;
+    saveBulkDraft(store, KEY, bulkDraftToKeep([row(friday, { mimeType: "video/mp4", cover: { kind: "upload", file } })], batch, friday)!);
+    expect(readBulkDraft(store, KEY, NOW, MAX_AGE)?.coversLost).toBe(1);
+  });
+});
+
+describe("every row too old: both counts are said", () => {
+  it("with uploads that never finished", () => {
+    expect(bulkDraftTooOldText(3, 2)).toBe(
+      "The 3 unsent posts kept from Add many are too old to restore. Add their files again. 2 files hadn't finished uploading and must be added again.",
+    );
+    expect(bulkDraftTooOldText(1, 1)).toBe(
+      "The unsent post kept from Add many is too old to restore. Add its file again. 1 file hadn't finished uploading and must be added again.",
+    );
+  });
+
+  it("the page's own all-old batch passes its unfinished count", () => {
+    const store = memoryStorage();
+    saveBulkDraft(store, KEY, bulkDraftToKeep([row(monday), row(monday, { upload: "failed", blob: null })], batch, monday)!);
+    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 1, expiredNotKept: 1 });
+  });
+});
+
