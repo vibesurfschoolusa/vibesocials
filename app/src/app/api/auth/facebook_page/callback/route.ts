@@ -158,7 +158,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
 
     const [page] = pages;
 
-    const saved = await saveFacebookPageConnection({ userId, workspaceId, page, expiresAt });
+    const saved = await saveFacebookPageConnection({ userId, workspaceId, viaConnectLink: link !== null, page, expiresAt });
     if (!saved.ok) {
       // R6 review low 1: a different account (or, for Business Profile, one
       // that couldn't be checked) than the one connected; nothing changed.

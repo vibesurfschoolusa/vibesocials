@@ -215,6 +215,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     const saved = await saveInstagramConnection({
       userId,
       workspaceId,
+      viaConnectLink: link !== null,
       igAccountId,
       pageId: pageWithInstagram.id,
       pageAccessToken,

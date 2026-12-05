@@ -167,6 +167,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     const saved = await saveSocialConnection({
       userId,
       workspaceId,
+      viaConnectLink: link !== null,
       platform: "youtube",
       signedInName: channel.snippet?.title || channel.id,
       create: {

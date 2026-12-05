@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logger: log }));
 // The live connections the re-check right before each revoke sees, and the daily clear's UPDATE.
-const db = vi.hoisted(() => ({ findFirst: vi.fn(), executeRaw: vi.fn() }));
-vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { findFirst: db.findFirst }, $executeRaw: db.executeRaw } }));
+const db = vi.hoisted(() => ({ findFirst: vi.fn(), findMany: vi.fn(), executeRaw: vi.fn() }));
+vi.mock("@/lib/db", () => ({
+  prisma: { socialConnection: { findFirst: db.findFirst, findMany: db.findMany }, $executeRaw: db.executeRaw },
+}));
 
 import {
   REMOVED_YOUTUBE_LINKS_DAILY_LIMIT,
@@ -55,6 +57,9 @@ function liveTx(rows: Row[]) {
         const hit = rows.find((row) => matches(row, where));
         return hit ? { id: hit.id } : null;
       }),
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
+        rows.filter((row) => matches(row, where)).map((row) => ({ id: row.id, metadata: row.metadata })),
+      ),
     },
   };
 }
@@ -272,7 +277,20 @@ describe("revokesAfterRemoval: decided before the delete", () => {
     // Were it decided with nothing live then, the re-check still finds it under the heir's name.
     const [target] = await revokesAfterRemoval(liveTx([]) as never, [removed()], { sameAccountIds: ["conn-w2-gbp"] });
     const afterHandover = { ...handedOver, userId: "heir-1" };
-    expect(matches(afterHandover, target.sharedWhere as Record<string, unknown>)).toBe(true);
+    db.findFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      matches(afterHandover, where) ? { id: afterHandover.id } : null,
+    );
+    db.findMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      matches(afterHandover, where) ? [{ id: afterHandover.id, metadata: afterHandover.metadata }] : [],
+    );
+    const fetchMock = vi.fn(async () => new Response("", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await revokeAtPlatform([target]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("a handed-over TikTok connection of another TikTok account does not stop a TikTok revoke", async () => {
@@ -280,6 +298,88 @@ describe("revokesAfterRemoval: decided before the delete", () => {
     const [target] = await revokesAfterRemoval(liveTx([]) as never, [tiktok], { sameAccountIds: ["conn-w2-tt"] });
 
     expect(matches(row({ id: "conn-w2-tt", platform: "tiktok", accountIdentifier: "open-2", userId: "heir-1" }), target.sharedWhere as Record<string, unknown>)).toBe(false);
+  });
+});
+
+// R101: a connection made through a client's connect link is saved in the
+// link creator's name, but the Google account signed in to is the client's. The
+// same-person rule holds only between connections no link made; the workspace
+// and same-account rules still hold for every connection.
+describe("revokesAfterRemoval: connections made through a connect link", () => {
+  const ownerYouTube = row({ id: "conn-own-yt", platform: "youtube", userId: "user-1", workspaceId: "ws-own", metadata: { channelId: "UC-own" } });
+  const clientYouTube = (metadata: Record<string, unknown>) =>
+    removed({ id: "conn-client-yt", workspaceId: "ws-client", metadata: { channelId: "UC-client", ...metadata } });
+
+  it("a client's YouTube made through the link, the owner with their own YouTube elsewhere: revoked", async () => {
+    const targets = await revokesAfterRemoval(liveTx([ownerYouTube]) as never, [clientYouTube({ viaConnectLink: true })]);
+
+    expect(targets).toEqual([expect.objectContaining({ connectionId: "conn-client-yt", platform: "youtube", token: OLD_REFRESH })]);
+  });
+
+  it("the same, in the look again right before the call: the owner's own YouTube does not stop it", async () => {
+    const [target] = await revokesAfterRemoval(liveTx([]) as never, [clientYouTube({ viaConnectLink: true })]);
+    db.findFirst.mockReset().mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      matches(ownerYouTube, where) ? { id: ownerYouTube.id } : null,
+    );
+    db.findMany.mockReset().mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      matches(ownerYouTube, where) ? [{ id: ownerYouTube.id, metadata: ownerYouTube.metadata }] : [],
+    );
+    const fetchMock = vi.fn(async () => new Response("", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await revokeAtPlatform([target]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("the owner's own YouTube, with only clients' connections made through links under their name: revoked", async () => {
+    const clientElsewhere = row({ id: "conn-client-gbp", userId: "user-1", workspaceId: "ws-client", metadata: { locationName: "accounts/5/locations/6", viaConnectLink: true } });
+
+    const targets = await revokesAfterRemoval(liveTx([clientElsewhere]) as never, [removed({ workspaceId: "ws-own" })]);
+
+    expect(targets.map((t) => t.connectionId)).toEqual(["conn-yt"]);
+  });
+
+  it("two connections the same person made themselves, in different workspaces: skipped as before", async () => {
+    const targets = await revokesAfterRemoval(liveTx([ownerYouTube]) as never, [removed({ workspaceId: "ws-other" })]);
+
+    expect(targets).toEqual([]);
+  });
+
+  it("a connection saved before the mark existed (no key), the owner with their own YouTube elsewhere: skipped as before", async () => {
+    const targets = await revokesAfterRemoval(liveTx([ownerYouTube]) as never, [clientYouTube({})]);
+
+    expect(targets).toEqual([]);
+  });
+
+  it("made through the link, with another Google connection in the same workspace: skipped", async () => {
+    const sameWorkspace = row({ id: "conn-client-gbp", userId: "user-1", workspaceId: "ws-client", metadata: { locationName: "accounts/5/locations/6", viaConnectLink: true } });
+
+    expect(await revokesAfterRemoval(liveTx([sameWorkspace]) as never, [clientYouTube({ viaConnectLink: true })])).toEqual([]);
+  });
+
+  // R101 fix round: two clients of one agency person, each through a link, in different workspaces.
+  it("two clients' YouTube made through the same person's links in different workspaces: the removed one is revoked", async () => {
+    const otherClient = row({ id: "conn-client2-yt", platform: "youtube", userId: "user-1", workspaceId: "ws-client-2", metadata: { channelId: "UC-client-2", viaConnectLink: true } });
+
+    const targets = await revokesAfterRemoval(liveTx([otherClient]) as never, [clientYouTube({ viaConnectLink: true })]);
+
+    expect(targets.map((t) => t.connectionId)).toEqual(["conn-client-yt"]);
+  });
+
+  it("two clients' YouTube made through the same person's links, of the same channel: skipped", async () => {
+    const sameChannel = row({ id: "conn-client2-yt", platform: "youtube", userId: "user-1", workspaceId: "ws-client-2", metadata: { channelId: "UC-client", viaConnectLink: true } });
+
+    expect(await revokesAfterRemoval(liveTx([sameChannel]) as never, [clientYouTube({ viaConnectLink: true })])).toEqual([]);
+  });
+
+  it("made through the link, with the same channel connected elsewhere: skipped", async () => {
+    const sameChannel = row({ id: "conn-yt-2", platform: "youtube", userId: "user-9", workspaceId: "ws-9", metadata: { channelId: "UC-client" } });
+
+    expect(await revokesAfterRemoval(liveTx([sameChannel]) as never, [clientYouTube({ viaConnectLink: true })])).toEqual([]);
   });
 });
 
@@ -300,6 +400,9 @@ describe("revokeAtPlatform", () => {
       const hit = liveNow.find((row) => matches(row, where));
       return hit ? { id: hit.id } : null;
     });
+    db.findMany.mockReset().mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+      liveNow.filter((row) => matches(row, where)).map((row) => ({ id: row.id, metadata: row.metadata })),
+    );
     fetchMock = vi.fn(async () => new Response("", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     vi.stubEnv("TIKTOK_CLIENT_KEY", "tt-client-key");
@@ -334,8 +437,11 @@ describe("revokeAtPlatform", () => {
   });
 
   it("a refusal or a network failure never throws, and the log carries no token", async () => {
-    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 400 }));
-    fetchMock.mockRejectedValueOnce(new Error("socket hang up"));
+    // By address, not by call order: the two revokes run side by side.
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === GOOGLE_REVOKE_URL) return new Response("{}", { status: 400 });
+      throw new Error("socket hang up");
+    });
 
     await expect(revokeAtPlatform([google, tiktok])).resolves.toBeUndefined();
 

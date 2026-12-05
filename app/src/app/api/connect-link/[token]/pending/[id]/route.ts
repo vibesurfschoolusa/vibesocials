@@ -182,6 +182,7 @@ export async function POST(request: Request, context: RouteContext) {
     const result = await connectPendingCandidate(pending, candidateId, {
       workspaceId: link.workspaceId,
       userId: link.createdById,
+      viaConnectLink: true,
     });
     if (!result.ok && result.reason === "check_failed") {
       return NextResponse.json({ error: accountCheckFailedMessage(result.connectedName) }, { status: 503 });

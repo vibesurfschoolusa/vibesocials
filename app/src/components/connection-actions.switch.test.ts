@@ -38,6 +38,8 @@ vi.mock("react", async (importOriginal) => {
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: h.refresh }) }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: h.success, error: h.error }) }));
 
+import { installLeaveGuard, SETTINGS_LEAVE_MESSAGE } from "@/lib/leaveWarning";
+
 import { ConnectionActions, DISCONNECT_MAYBE_MESSAGE } from "./connection-actions";
 
 type Element = { type: unknown; props: Record<string, unknown> };
@@ -116,5 +118,147 @@ describe("another platform's Switch account", () => {
     expect(location.href).toBe("/api/auth/facebook_page/start?workspaceId=ws-1");
     expect(open).not.toHaveBeenCalled();
     expect(h.success).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * R101: Switch account with unsaved changes in Settings asks first, as the
+ * account menu does: before the disconnect removes (and revokes) the account.
+ * Cancel changes nothing; OK disconnects and goes to the sign-in without a
+ * second question; a failed disconnect puts the guard back.
+ */
+describe("Switch account with unsaved changes in Settings", () => {
+  let ask: ReturnType<typeof vi.fn>;
+  let guardWindow: { addEventListener: ReturnType<typeof vi.fn>; removeEventListener: ReturnType<typeof vi.fn> };
+  let removeGuard: (() => void) | null = null;
+  const pageConfirm = vi.fn();
+
+  /** Settings' guard, as a form with unsaved changes puts it up; `leave` is the person's answer. */
+  function unsavedChanges(leave: boolean) {
+    ask = vi.fn(() => leave);
+    guardWindow = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+    removeGuard = installLeaveGuard(
+      { ...guardWindow, confirm: ask, location: { href: "https://app.example.com/settings" } } as never,
+      { addEventListener: vi.fn(), removeEventListener: vi.fn() } as never,
+      SETTINGS_LEAVE_MESSAGE,
+    );
+  }
+  /** Whether a close or full load would still ask (the guard's beforeunload is up). */
+  function guardUp(): boolean {
+    const count = (fn: ReturnType<typeof vi.fn>) => fn.mock.calls.filter(([type]) => type === "beforeunload").length;
+    return count(guardWindow.addEventListener) > count(guardWindow.removeEventListener);
+  }
+  function disconnectAnswers(status: number) {
+    const fetchMock = vi.fn(async () =>
+      status === 200 ? new Response(JSON.stringify({ ok: true }), { status }) : new Response("down", { status }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  beforeEach(() => {
+    pageConfirm.mockReset();
+    vi.stubGlobal("window", { open, location, confirm: pageConfirm, addEventListener: () => {}, removeEventListener: () => {} });
+  });
+  afterEach(() => {
+    removeGuard?.();
+    removeGuard = null;
+  });
+
+  async function confirmStandardSwitch() {
+    const confirm = render("facebook_page").find((element) => element.props.title === "Switch account?");
+    await (confirm!.props.onConfirm as () => Promise<void>)();
+  }
+
+  describe("a platform's Switch account dialog", () => {
+    it("Cancel: asked once, nothing is disconnected, the page stays and keeps its guard", async () => {
+      unsavedChanges(false);
+      const fetchMock = disconnectAnswers(200);
+
+      await confirmStandardSwitch();
+
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(location.href).toBe("/settings");
+      expect(guardUp()).toBe(true);
+    });
+
+    it("OK: disconnects, then goes to the sign-in with no second question", async () => {
+      unsavedChanges(true);
+      const fetchMock = disconnectAnswers(200);
+
+      await confirmStandardSwitch();
+
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(location.href).toBe("/api/auth/facebook_page/start?workspaceId=ws-1");
+      expect(guardUp()).toBe(false);
+    });
+
+    it("OK, then the disconnect fails: the page stays, and its guard is back", async () => {
+      unsavedChanges(true);
+      disconnectAnswers(503);
+
+      await expect(confirmStandardSwitch()).rejects.toThrow();
+
+      expect(location.href).toBe("/settings");
+      expect(guardUp()).toBe(true);
+    });
+
+    it("no unsaved change: no question", async () => {
+      const fetchMock = disconnectAnswers(200);
+
+      await confirmStandardSwitch();
+
+      expect(pageConfirm).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(location.href).toBe("/api/auth/facebook_page/start?workspaceId=ws-1");
+    });
+  });
+
+  describe("LinkedIn's Switch account dialog", () => {
+    /** Renders the LinkedIn dialog Switch account opens, and presses its Continue. */
+    async function pressContinue() {
+      const dialog = render("linkedin").find((element) => element.props.mode === "switch");
+      expect(dialog).toBeDefined();
+      const inside = elements((dialog!.type as (props: Record<string, unknown>) => unknown)(dialog!.props));
+      const button = inside.find((element) => element.props.children === "Disconnect & continue" && typeof element.props.onClick === "function");
+      expect(button).toBeDefined();
+      await (button!.props.onClick as () => Promise<void>)();
+    }
+
+    it("Cancel: asked once, nothing is disconnected, and the page stays", async () => {
+      unsavedChanges(false);
+      const fetchMock = disconnectAnswers(200);
+
+      await pressContinue();
+
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(location.href).toBe("/settings");
+      expect(guardUp()).toBe(true);
+    });
+
+    it("OK: disconnects, then goes to LinkedIn with no second question", async () => {
+      unsavedChanges(true);
+      const fetchMock = disconnectAnswers(200);
+
+      await pressContinue();
+
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(location.href).toBe("/api/auth/linkedin/start?workspaceId=ws-1");
+      expect(guardUp()).toBe(false);
+    });
+
+    it("no unsaved change: no question", async () => {
+      const fetchMock = disconnectAnswers(200);
+
+      await pressContinue();
+
+      expect(pageConfirm).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(location.href).toBe("/api/auth/linkedin/start?workspaceId=ws-1");
+    });
   });
 });

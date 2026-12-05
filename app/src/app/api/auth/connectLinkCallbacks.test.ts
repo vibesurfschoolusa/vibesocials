@@ -219,6 +219,8 @@ describe.each(ALL)("%s: a visitor's flow through the real callback", (platform) 
     expect(h.create).toHaveBeenCalledTimes(1);
     const args = h.create.mock.calls[0][0] as { data: { userId: string; workspaceId: string; platform: string } };
     expect(args.data).toMatchObject({ userId: CREATOR, workspaceId: WORKSPACE, platform });
+    // R101: marked as made through the link, so a removal can revoke the client's grant.
+    expect((args.data as unknown as { metadata: Record<string, unknown> }).metadata).toMatchObject({ viaConnectLink: true });
     expect(h.linkUpdate).toHaveBeenCalledWith({ where: { id: "link-1" }, data: { lastUsedAt: NOW } });
     expect(res.headers.get("set-cookie")).toMatch(/^vs_connect=;/);
   });

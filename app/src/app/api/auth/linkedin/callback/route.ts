@@ -323,6 +323,7 @@ async function handleCallback(request: Request, link: ConnectLinkFlow | null) {
     const saved = await saveLinkedInConnection({
       userId,
       workspaceId,
+      viaConnectLink: link !== null,
       token: { accessToken: tokenData.access_token, refreshToken, expiresAt, refreshExpiresAt, scope },
       profile,
       organization: organizations[0],

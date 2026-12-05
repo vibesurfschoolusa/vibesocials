@@ -682,3 +682,79 @@ describe("saveLinkedInConnection: the refresh token's end", () => {
     expect(h.updateMany.mock.calls[0][0].data.refreshExpiresAt).toBeNull();
   });
 });
+
+// R101: a connection made through a client's connect link is saved in the
+// link creator's name, so the save marks it (revokeAtPlatform.ts reads it).
+// Each save sets the mark from how this sign-in came.
+describe("the connect-link mark", () => {
+  function saveVia(viaConnectLink: boolean, metadata: Record<string, unknown> = { username: "Surf TT" }) {
+    return saveSocialConnection({
+      ...OWNER,
+      viaConnectLink,
+      platform: "tiktok",
+      signedInName: "Surf TT",
+      create: { accountIdentifier: "open-1", accessToken: "a", metadata: metadata as Prisma.InputJsonValue },
+      update: { accountIdentifier: "open-1", accessToken: "a", metadata: metadata as Prisma.InputJsonValue },
+    });
+  }
+  function saveGbpVia(viaConnectLink: boolean) {
+    return saveSocialConnection({
+      ...OWNER,
+      viaConnectLink,
+      platform: "google_business_profile",
+      signedInName: null,
+      create: { accountIdentifier: "google_business_profile", accessToken: "t", metadata: { locationName: null } },
+      update: { accountIdentifier: "google_business_profile", accessToken: "t" },
+    });
+  }
+
+  it("a new connection made through a link carries the mark beside its own metadata", async () => {
+    h.findUnique.mockResolvedValue(null);
+    await expect(saveVia(true)).resolves.toEqual({ ok: true });
+    expect(h.create.mock.calls[0][0].data.metadata).toEqual({ username: "Surf TT", viaConnectLink: true });
+  });
+
+  it("a new connection an owner makes has no mark, exactly as before", async () => {
+    h.findUnique.mockResolvedValue(null);
+    await saveVia(false);
+    expect(h.create.mock.calls[0][0].data.metadata).toEqual({ username: "Surf TT" });
+  });
+
+  it("a link's Reconnect of the same account: the update carries the mark", async () => {
+    h.findUnique.mockResolvedValue(row({ platform: "tiktok", accountIdentifier: "open-1", metadata: { username: "Surf TT" } }));
+    await saveVia(true);
+    expect(h.updateMany.mock.calls[0][0].data.metadata).toEqual({ username: "Surf TT", viaConnectLink: true });
+  });
+
+  it("an owner's Reconnect of a connection a link made: the mark goes, the rest is the new metadata", async () => {
+    h.findUnique.mockResolvedValue(
+      row({ platform: "tiktok", accountIdentifier: "open-1", metadata: { username: "Surf TT", viaConnectLink: true } }),
+    );
+    await saveVia(false, { username: "Surf TT 2" });
+    expect(h.updateMany.mock.calls[0][0].data.metadata).toEqual({ username: "Surf TT 2" });
+  });
+
+  it("Business Profile, whose Reconnect keeps the stored metadata: an owner's drops the mark and keeps the location", async () => {
+    h.findUnique.mockResolvedValue(
+      row({ platform: "google_business_profile", accountIdentifier: "google_business_profile", metadata: { locationName: null, locationTitle: "Cafe", viaConnectLink: true } }),
+    );
+    await expect(saveGbpVia(false)).resolves.toEqual({ ok: true });
+    expect(h.updateMany.mock.calls[0][0].data.metadata).toEqual({ locationName: null, locationTitle: "Cafe" });
+  });
+
+  it("Business Profile: a link's Reconnect adds the mark to the stored metadata", async () => {
+    h.findUnique.mockResolvedValue(
+      row({ platform: "google_business_profile", accountIdentifier: "google_business_profile", metadata: { locationName: null, locationTitle: "Cafe" } }),
+    );
+    await saveGbpVia(true);
+    expect(h.updateMany.mock.calls[0][0].data.metadata).toEqual({ locationName: null, locationTitle: "Cafe", viaConnectLink: true });
+  });
+
+  it("Business Profile: an owner's Reconnect of an unmarked connection writes no metadata, as before", async () => {
+    h.findUnique.mockResolvedValue(
+      row({ platform: "google_business_profile", accountIdentifier: "google_business_profile", metadata: { locationName: null } }),
+    );
+    await saveGbpVia(false);
+    expect(h.updateMany.mock.calls[0][0].data).not.toHaveProperty("metadata");
+  });
+});

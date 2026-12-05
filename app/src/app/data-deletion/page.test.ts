@@ -35,10 +35,21 @@ describe("Data deletion: disconnecting one platform", () => {
 // R100-V: a disconnect now withdraws the access at Google and TikTok (unless
 // another connection may still use that account) and removes the YouTube links.
 describe("Data deletion: what a disconnect does at the platform", () => {
-  it("says Google and TikTok access is withdrawn, and when it is kept", () => {
-    expect(text()).toContain(
-      "For YouTube, Google Business Profile and TikTok it also withdraws Vibe Socials' access at the platform, unless another connection in Vibe Socials may still use the same Google or TikTok account (for example a YouTube channel and a Business Profile signed in with one Google account). Then the access stays until that one is disconnected too, or until you remove it in the platform's settings (step 5).",
+  // R101: says exactly when the access stays, that an account connected through
+  // a business's link is the client's own, and where Google lists the access.
+  it("says Google and TikTok access is withdrawn, and exactly when it is kept", () => {
+    // A closing tag reads as a space; the page has none before its punctuation.
+    const page = text().replace(/ ([,.])/g, "$1");
+    expect(page).toContain(
+      "For YouTube, Google Business Profile and TikTok it also withdraws Vibe Socials' access at the platform. It does not when another connection in Vibe Socials may still use the same account: for Google, a YouTube or Business Profile connection in the same workspace, one of the same channel or Business Profile account, or one the same person connected in another workspace; for TikTok, the same TikTok account in any workspace.",
     );
+    expect(page).toContain(
+      "An account connected through a link a business sent you counts as yours, not the business owner's, so the owner's own Google connections in other workspaces do not keep its access. One connected that way before Vibe Socials began noting this (December 2026) may still count as the owner's.",
+    );
+    expect(page).toContain(
+      "When the access stays, it stays until that other connection is disconnected too, or until you remove Vibe Socials yourself: for Google, in your Google Account under Security, Your connections to third-party apps and services (myaccount.google.com/permissions); for the other platforms, see step 5.",
+    );
+    expect(page).not.toContain("for example a YouTube channel and a Business Profile signed in with one Google account");
   });
 
   it("says the YouTube links leave the history, and the posts still show as published", () => {

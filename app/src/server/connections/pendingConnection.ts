@@ -280,7 +280,8 @@ export type ConnectPendingResult =
 export async function connectPendingCandidate(
   pending: LoadedPendingConnection,
   candidateId: string,
-  owner: { workspaceId: string; userId: string },
+  /** `viaConnectLink`: the choice ends a client's connect link flow (saveConnection.ts's mark). */
+  owner: { workspaceId: string; userId: string; viaConnectLink?: boolean },
 ): Promise<ConnectPendingResult> {
   const { payload } = pending;
 
