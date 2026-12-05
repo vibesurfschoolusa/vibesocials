@@ -2030,10 +2030,10 @@ export function QueueView({
                 </label>
               </>
             ) : (
-              // R96-O item 3: a cancelled post's files go 30 days after they were last added to a post (mediaRetention.ts).
+              // R97-F 1: cancelling stamps the files' last use (finishPostJob), and the sweep waits 30 days from it.
               <span className="block">
                 It won&apos;t be published. You can recreate it later from the Create page; its files stay in Media
-                until 30 days after they were last added to a post.
+                for at least 30 days.
               </span>
             )}
             {cancelTarget && pairDialogLine(cancelTarget, "cancel") ? (

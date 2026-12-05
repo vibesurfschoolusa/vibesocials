@@ -20,7 +20,7 @@ import { pickerItemName } from "@/app/posts/bulk/media-picker-dialog";
 import { CaptionCounter } from "@/components/caption-counter";
 import { ExternalLink } from "@/components/external-link";
 import { Alert } from "@/components/ui/alert";
-import { AnnouncedText } from "@/components/ui/announcer";
+import { AnnouncedText, useAnnounce } from "@/components/ui/announcer";
 import { Button } from "@/components/ui/button";
 import { LoadError, LoadMoreButton } from "@/components/load-error";
 import {
@@ -807,6 +807,7 @@ export function UploadLinkPanelView({
 
 export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
   const toast = useToast();
+  const announce = useAnnounce();
   const router = useRouter();
 
   const [items, setItems] = useState<MediaItemDto[]>([]);
@@ -1087,6 +1088,8 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
       // R96-O item 2: failed posts use it. The dialog says so and stays open; the next Delete deletes it.
       if (response.status === 409 && data?.code === "MEDIA_USED_BY_FAILED_POSTS" && typeof data.error === "string") {
         setFailedPostsLine(data.error);
+        // R97-F 3: a line added to the description is not read out, so the page's live region says it once.
+        announce(data.error);
         throw new ConfirmFailureShown("DELETE_ASKED");
       }
       // The 409 MEDIA_IN_USE sentence names the posts and the step that frees the file.
@@ -1102,7 +1105,7 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
 
     forgetItem(target.id);
     toast.success("Media deleted.");
-  }, [deleteTarget, failedPostsLine, forgetItem, toast, workspaceId]);
+  }, [announce, deleteTarget, failedPostsLine, forgetItem, toast, workspaceId]);
 
   return (
     <div className="space-y-8">
@@ -1112,10 +1115,10 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
         <CardHeader>
           <CardTitle className="text-base">Upload new media</CardTitle>
           <CardDescription>
-            {/* R96-O item 3: as the sweep does it (mediaRetention.ts retentionStart). */}
-            Add a video or image once, then reuse it across posts. Files used in a post (published,
-            failed or cancelled) are removed 30 days after they were last added to a post. Files never
-            used in a post stay until you delete them.
+            {/* R97-F 1: every end of a post stamps its files' last use (finishPostJob), which retentionStart counts from. */}
+            Add a video or image once, then reuse it across posts. Files are removed 30 days after the last
+            post that used them is published, fails, is cancelled or isn&apos;t approved. Files never used in a
+            post stay until you delete them.
           </CardDescription>
         </CardHeader>
         <CardContent>

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * next Delete sends the delete anyway. Item 3: the Media page says which files
  * are removed after 30 days.
  */
-const h = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const h = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), announce: vi.fn() }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
 vi.mock("next/image", async () => {
@@ -17,6 +17,11 @@ vi.mock("next/image", async () => {
   return { default: (props: { alt?: string }) => el("img", { alt: props.alt }) };
 });
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: h.success, error: h.error }) }));
+// R97-F 3: the page's live region, so a test can see what a screen reader is told.
+vi.mock("@/components/ui/announcer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/ui/announcer")>()),
+  useAnnounce: () => h.announce,
+}));
 // The real dialog renders into a portal; this one shows its text and confirm in place,
 // and stays open when onConfirm throws, as the real one does.
 vi.mock("@/components/ui/dialog", async (importOriginal) => {
@@ -107,7 +112,7 @@ const deleteCalls = () =>
   fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE").map(([url]) => String(url));
 
 const FAILED_TEXT =
-  "2 failed posts use this file. After you delete it they can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.";
+  "2 posts that had a problem use this file. After you delete it, they can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.";
 
 beforeEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -117,6 +122,7 @@ beforeEach(async () => {
   vi.stubGlobal("document", made.doc);
   h.success.mockReset();
   h.error.mockReset();
+  h.announce.mockReset();
   deleteAnswers = [];
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {
@@ -166,7 +172,7 @@ describe("Media: deleting a file failed posts use", () => {
       Response.json({ error: FAILED_TEXT, code: "MEDIA_USED_BY_FAILED_POSTS", failedPostCount: 2 }, { status: 409 }),
     );
     await openDelete();
-    expect(String(dialog()!.textContent)).not.toContain("failed post");
+    expect(String(dialog()!.textContent)).not.toContain("had a problem");
     await click(confirmButton());
     expect(dialog()).not.toBeNull();
     expect(String(dialog()!.textContent)).toContain(FAILED_TEXT);
@@ -187,6 +193,22 @@ describe("Media: deleting a file failed posts use", () => {
     expect(h.success).toHaveBeenCalledWith("Media deleted.");
   });
 
+  it("R97-F 3: the route's sentence is said once when it appears, and the second Delete still deletes", async () => {
+    deleteAnswers.push(
+      () => Response.json({ error: FAILED_TEXT, code: "MEDIA_USED_BY_FAILED_POSTS", failedPostCount: 2 }, { status: 409 }),
+      () => Response.json({ ok: true }),
+    );
+    await openDelete();
+    expect(h.announce).not.toHaveBeenCalled();
+    await click(confirmButton());
+    expect(h.announce.mock.calls).toEqual([[FAILED_TEXT]]);
+    expect(String(dialog()!.textContent)).toContain(FAILED_TEXT);
+    await click(confirmButton());
+    expect(dialog()).toBeNull();
+    expect(deleteCalls()).toHaveLength(2);
+    expect(h.announce.mock.calls).toEqual([[FAILED_TEXT]]);
+  });
+
   it("closed and opened again, the dialog starts over: no line, and the first Delete asks again", async () => {
     const refusal = () =>
       Response.json({ error: FAILED_TEXT, code: "MEDIA_USED_BY_FAILED_POSTS", failedPostCount: 2 }, { status: 409 });
@@ -196,17 +218,18 @@ describe("Media: deleting a file failed posts use", () => {
     await click(find(dialog()!, (n) => n.nodeName === "BUTTON" && n.attributes?.["data-role"] === "cancel")!);
     expect(dialog()).toBeNull();
     await openDelete();
-    expect(String(dialog()!.textContent)).not.toContain("failed post");
+    expect(String(dialog()!.textContent)).not.toContain("had a problem");
     await click(confirmButton());
     expect(deleteCalls()).toEqual(["/api/media/m-1?workspaceId=ws-1", "/api/media/m-1?workspaceId=ws-1"]);
   });
 });
 
 describe("Media: the retention note", () => {
-  it("says files used in a post go 30 days after they were last added to one, and others stay", () => {
+  // R97-F 1: every end of a post (published, failed, cancelled, not approved) stamps its files' last use.
+  it("says files go 30 days after the last post that used them ends, and others stay", () => {
     const text = String(container.textContent).replace(/\s+/g, " ");
     expect(text).toContain(
-      "Files used in a post (published, failed or cancelled) are removed 30 days after they were last added to a post. Files never used in a post stay until you delete them.",
+      "Files are removed 30 days after the last post that used them is published, fails, is cancelled or isn't approved. Files never used in a post stay until you delete them.",
     );
   });
 });

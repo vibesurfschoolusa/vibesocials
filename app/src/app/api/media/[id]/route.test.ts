@@ -603,7 +603,10 @@ describe("DELETE /api/media/[id] - how many posts use the file", () => {
     );
   });
 
-  it("failed posts use it: refused with their count, nothing deleted", async () => {
+  // R97-F 2: a post that went out on some platforms and failed on others reads
+  // "completed", yet Retry takes its failed platforms and Activity lists it under
+  // "Had a problem": counted are posts of this workspace, not cancelled, with a failed platform.
+  it("posts that had a problem use it: refused with their count, nothing deleted", async () => {
     findFirstMock.mockResolvedValue(makeItemRow());
     // Unsent (first file, later photo), then failed (first file, later photo).
     postJobCountMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
@@ -613,24 +616,29 @@ describe("DELETE /api/media/[id] - how many posts use the file", () => {
     await expect(response.json()).resolves.toEqual({
       // R96-O round 2: a page loaded before the release never sends the flag, so the sentence says what to do then.
       error:
-        "2 failed posts use this file. After you delete it they can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
+        "2 posts that had a problem use this file. After you delete it, they can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
       code: "MEDIA_USED_BY_FAILED_POSTS",
       failedPostCount: 2,
     });
-    expect(postJobCountMock).toHaveBeenLastCalledWith({ where: { mediaItemId: "media-1", status: "failed" } });
+    const hadProblem = {
+      workspaceId: "ws-1",
+      status: { not: "cancelled" },
+      results: { some: { status: "failed" } },
+    };
+    expect(postJobCountMock).toHaveBeenLastCalledWith({ where: { mediaItemId: "media-1", ...hadProblem } });
     expect(postJobMediaCountMock).toHaveBeenLastCalledWith({
-      where: { mediaItemId: "media-1", postJob: { status: "failed", mediaItemId: { not: "media-1" } } },
+      where: { mediaItemId: "media-1", postJob: { ...hadProblem, mediaItemId: { not: "media-1" } } },
     });
     expect(mediaItemUpdateMock).not.toHaveBeenCalled();
     expect(delMock).not.toHaveBeenCalled();
   });
 
-  it("one failed post: the singular sentence", async () => {
+  it("one post that had a problem: the singular sentence", async () => {
     findFirstMock.mockResolvedValue(makeItemRow());
     postJobCountMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
     const body = (await (await DELETE(dummyRequest, ctx("media-1"))).json()) as { error?: string };
     expect(body.error).toBe(
-      "1 failed post uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
+      "1 post that had a problem uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
     );
   });
 

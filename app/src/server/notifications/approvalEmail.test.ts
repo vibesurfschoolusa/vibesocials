@@ -194,7 +194,7 @@ describe("buildApprovalDecisionEmail", () => {
       appBaseUrl: null,
     });
     expect(rejected.html).toContain(
-      "<p>Ask them what to change, then submit a new version. Any photos or videos it used stay in Media until 30 days after they were last added to a post.</p>",
+      "<p>Ask them what to change, then submit a new version. Its files stay in Media for at least 30 days, so you can use them in a new version.</p>",
     );
     expect(rejected.html).not.toContain("any time");
   });

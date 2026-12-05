@@ -228,11 +228,11 @@ describe("Queue: Reject asks first", () => {
 });
 
 describe("Queue: the Cancel dialog says how long the files stay", () => {
-  it("names the 30 days after the files were last added to a post", async () => {
+  it("says the files stay in Media for at least 30 days (R97-F 1: each end of a post stamps them)", async () => {
     await mount();
     await pressCardButton('Cancel "Later one');
     expect(String(dialog("Cancel this scheduled post?")!.textContent)).toContain(
-      "It won't be published. You can recreate it later from the Create page; its files stay in Media until 30 days after they were last added to a post.",
+      "It won't be published. You can recreate it later from the Create page; its files stay in Media for at least 30 days.",
     );
   }, 10_000);
 });

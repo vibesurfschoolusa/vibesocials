@@ -29,20 +29,18 @@ export function isMediaDeletable(nonTerminalJobCount: number): boolean {
   return nonTerminalJobCount === 0;
 }
 
-type PostJobStatusFilter = Prisma.PostJobWhereInput["status"];
-
 /**
- * R96-O item 2: how many posts with `status` use the file, each once. A post
+ * R96-O item 2: how many posts matching `which` use the file, each once. A post
  * with several photos has a PostJobMedia row for its first photo too, which is
  * its PostJob.mediaItemId, so those rows are left out of the second count. Two
  * counts, so each stays an index lookup by mediaItemId (an OR across both
  * tables would not).
  */
-async function postsUsingMedia(tx: Prisma.TransactionClient, id: string, status: PostJobStatusFilter): Promise<number> {
-  const asFirstFile = await tx.postJob.count({ where: { mediaItemId: id, status } });
+async function postsUsingMedia(tx: Prisma.TransactionClient, id: string, which: Prisma.PostJobWhereInput): Promise<number> {
+  const asFirstFile = await tx.postJob.count({ where: { mediaItemId: id, ...which } });
   // 07a: a post with several photos uses its later photos through PostJobMedia only.
   const asLaterPhoto = await tx.postJobMedia.count({
-    where: { mediaItemId: id, postJob: { status, mediaItemId: { not: id } } },
+    where: { mediaItemId: id, postJob: { ...which, mediaItemId: { not: id } } },
   });
   return asFirstFile + asLaterPhoto;
 }
@@ -55,6 +53,15 @@ function mediaInUseText(count: number): string {
 }
 
 /**
+ * R97-F 2: the posts Retry still takes: a failed platform (the retry route
+ * needs one), not cancelled, as Activity's "Had a problem" lists them. A post
+ * that went out elsewhere reads "completed", so the job status alone missed it.
+ */
+function postsThatHadAProblem(workspaceId: string): Prisma.PostJobWhereInput {
+  return { workspaceId, status: { not: "cancelled" }, results: { some: { status: "failed" } } };
+}
+
+/**
  * R96-O item 2: Retry refuses a post whose file was deleted (retry route,
  * MEDIA_UNAVAILABLE), so a delete is refused once with this, and the Media
  * page's dialog shows it until the second Delete (`?failedPostsOk=1`). A page
@@ -64,8 +71,8 @@ function mediaInUseText(count: number): string {
 function failedPostsText(count: number): string {
   const again = "If this message comes back, reload the page and delete it again.";
   return count === 1
-    ? `1 failed post uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again. ${again}`
-    : `${count} failed posts use this file. After you delete it they can't be retried. To delete it anyway, press Delete again. ${again}`;
+    ? `1 post that had a problem uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again. ${again}`
+    : `${count} posts that had a problem use this file. After you delete it, they can't be retried. To delete it anyway, press Delete again. ${again}`;
 }
 
 /**
@@ -210,12 +217,12 @@ export async function DELETE(request: NextRequest, context: MediaItemRouteContex
       // blocks then aborts — closing the check-then-act race with a reuse.
       await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${id} FOR UPDATE`;
 
-      const unsentPostCount = await postsUsingMedia(tx, id, { notIn: [...TERMINAL_POST_JOB_STATUSES] });
+      const unsentPostCount = await postsUsingMedia(tx, id, { status: { notIn: [...TERMINAL_POST_JOB_STATUSES] } });
       if (!isMediaDeletable(unsentPostCount)) {
         return { ok: false as const, refusal: "unsent" as const, count: unsentPostCount };
       }
       if (!failedPostsOk) {
-        const failedPostCount = await postsUsingMedia(tx, id, "failed");
+        const failedPostCount = await postsUsingMedia(tx, id, postsThatHadAProblem(workspaceContext.workspace.id));
         if (failedPostCount > 0) return { ok: false as const, refusal: "failed" as const, count: failedPostCount };
       }
 

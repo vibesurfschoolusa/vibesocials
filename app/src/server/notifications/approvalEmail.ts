@@ -225,8 +225,8 @@ export function buildApprovalDecisionEmail(params: {
         `<p>An owner of <strong>${workspace}</strong> reviewed your post and it will not be published.</p>`,
         captionBlock(params.caption),
         storyLine,
-        // R96-O item 3: the rejected post is cancelled, so its files go 30 days after they were last added to a post.
-        `<p>Ask them what to change, then submit a new version. Any photos or videos it used stay in Media until 30 days after they were last added to a post.</p>`,
+        // R97-F 1: the rejection ends the post and stamps its files' last use (finishPostJob); the sweep waits 30 days from it.
+        `<p>Ask them what to change, then submit a new version. Its files stay in Media for at least 30 days, so you can use them in a new version.</p>`,
         cta,
         `<p>— Vibe Socials</p>`,
       ]
