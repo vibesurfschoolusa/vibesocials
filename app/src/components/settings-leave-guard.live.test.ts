@@ -72,7 +72,7 @@ const LISTING = {
 
 let root: Root;
 let container: FakeNode;
-const clipboardWrite = vi.fn(async (_text: string) => {});
+const clipboardWrite = vi.fn<(text: string) => Promise<void>>(async () => {});
 
 function all(node: FakeNode, test: (n: FakeNode) => boolean, hits: FakeNode[] = []): FakeNode[] {
   if (test(node)) hits.push(node);
