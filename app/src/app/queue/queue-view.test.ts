@@ -569,7 +569,8 @@ describe("Queue texts name the Create page", () => {
     expect(queueSource).toContain(
       'description="Schedule a post or save a draft from the Create page and it\'ll show up here."',
     );
-    expect(queueSource).toContain("It won&apos;t be published. You can recreate it later from the Create page.");
+    // R96-O item 3: and how long its files stay (queue-view.rejectDialog.live.test.ts).
+    expect(queueSource).toContain("It won&apos;t be published. You can recreate it later from the Create page;");
     expect(queueSource).not.toMatch(/from the composer/);
   });
 });

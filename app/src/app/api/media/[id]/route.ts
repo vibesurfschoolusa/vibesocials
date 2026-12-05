@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db";
@@ -26,6 +27,42 @@ export const MEDIA_GONE_TEXT = "This file no longer exists.";
 
 export function isMediaDeletable(nonTerminalJobCount: number): boolean {
   return nonTerminalJobCount === 0;
+}
+
+type PostJobStatusFilter = Prisma.PostJobWhereInput["status"];
+
+/**
+ * R96-O item 2: how many posts with `status` use the file, each once. A post
+ * with several photos has a PostJobMedia row for its first photo too, which is
+ * its PostJob.mediaItemId, so those rows are left out of the second count. Two
+ * counts, so each stays an index lookup by mediaItemId (an OR across both
+ * tables would not).
+ */
+async function postsUsingMedia(tx: Prisma.TransactionClient, id: string, status: PostJobStatusFilter): Promise<number> {
+  const asFirstFile = await tx.postJob.count({ where: { mediaItemId: id, status } });
+  // 07a: a post with several photos uses its later photos through PostJobMedia only.
+  const asLaterPhoto = await tx.postJobMedia.count({
+    where: { mediaItemId: id, postJob: { status, mediaItemId: { not: id } } },
+  });
+  return asFirstFile + asLaterPhoto;
+}
+
+/** R96-O item 2: the refusal names how many unsent posts use the file. */
+function mediaInUseText(count: number): string {
+  return count <= 1
+    ? "A post that hasn't gone out yet uses this file. If it's a draft, awaiting approval or scheduled, delete or cancel it in Queue first. If it's pending or in progress, wait until it has finished."
+    : `${count} posts that haven't gone out yet use this file. If one is a draft, awaiting approval or scheduled, delete or cancel it in Queue first. If one is pending or in progress, wait until it has finished.`;
+}
+
+/**
+ * R96-O item 2: Retry refuses a post whose file was deleted (retry route,
+ * MEDIA_UNAVAILABLE), so a delete is refused once with this, and the Media
+ * page's dialog shows it until the second Delete (`?failedPostsOk=1`).
+ */
+function failedPostsText(count: number): string {
+  return count === 1
+    ? "1 failed post uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again."
+    : `${count} failed posts use this file. After you delete it they can't be retried. To delete it anyway, press Delete again.`;
 }
 
 /**
@@ -87,7 +124,9 @@ export async function GET(request: NextRequest, context: MediaItemRouteContext) 
  * item). Team Workspaces (Task 4, design §1 permission matrix): any member
  * may delete their OWN upload; deleting someone ELSE's requires the
  * workspace owner role — 403 otherwise. 409 if it's still referenced by a
- * non-terminal PostJob (`isMediaDeletable`). On success, stamps `deletedAt`
+ * non-terminal PostJob (`isMediaDeletable`), with how many; R96-O item 2: also
+ * 409 MEDIA_USED_BY_FAILED_POSTS, with how many, when failed posts use it and
+ * the request lacks `?failedPostsOk=1` (they can't be retried after). On success, stamps `deletedAt`
  * (the row itself is kept — history/captions depend on it, matching the Phase 1
  * retention sweep's soft-delete semantics) and removes the blob UNLESS another
  * live MediaItem, in any workspace, references the same URL
@@ -119,6 +158,7 @@ export async function DELETE(request: NextRequest, context: MediaItemRouteContex
   if (workspaceRefusal) return workspaceRefusal;
 
   const { id } = await Promise.resolve(context.params);
+  const failedPostsOk = new URL(request.url).searchParams.get("failedPostsOk") === "1";
 
   // `userId` (the uploader) is selected here — not for the workspace scope
   // itself, but so the permission check below can compare it against the
@@ -167,21 +207,13 @@ export async function DELETE(request: NextRequest, context: MediaItemRouteContex
       // blocks then aborts — closing the check-then-act race with a reuse.
       await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${id} FOR UPDATE`;
 
-      const nonTerminalJobCount = await tx.postJob.count({
-        where: { mediaItemId: id, status: { notIn: [...TERMINAL_POST_JOB_STATUSES] } },
-      });
-      // 07a: a post with several photos uses its later photos through
-      // PostJobMedia only. A separate count, so each one stays an index lookup
-      // by mediaItemId (an OR across both tables would not).
-      const nonTerminalPhotoCount = await tx.postJobMedia.count({
-        where: {
-          mediaItemId: id,
-          postJob: { status: { notIn: [...TERMINAL_POST_JOB_STATUSES] } },
-        },
-      });
-
-      if (!isMediaDeletable(nonTerminalJobCount + nonTerminalPhotoCount)) {
-        return { ok: false as const };
+      const unsentPostCount = await postsUsingMedia(tx, id, { notIn: [...TERMINAL_POST_JOB_STATUSES] });
+      if (!isMediaDeletable(unsentPostCount)) {
+        return { ok: false as const, refusal: "unsent" as const, count: unsentPostCount };
+      }
+      if (!failedPostsOk) {
+        const failedPostCount = await postsUsingMedia(tx, id, "failed");
+        if (failedPostCount > 0) return { ok: false as const, refusal: "failed" as const, count: failedPostCount };
       }
 
       // Mark the row first, then remove the blob: if `del` throws, the whole
@@ -200,14 +232,24 @@ export async function DELETE(request: NextRequest, context: MediaItemRouteContex
       return { ok: true as const };
     }, { timeout: 15000 });
 
+    if (!outcome.ok && outcome.refusal === "failed") {
+      return NextResponse.json(
+        {
+          error: failedPostsText(outcome.count),
+          code: "MEDIA_USED_BY_FAILED_POSTS",
+          failedPostCount: outcome.count,
+        },
+        { status: 409 },
+      );
+    }
     if (!outcome.ok) {
       return NextResponse.json(
         {
           // R42 pages-a L4 and review: true for every post refused here (draft, awaiting approval,
           // scheduled, pending, in progress), with the step that frees the file for each.
-          error:
-            "A post that hasn't gone out yet uses this file. If it's a draft, awaiting approval or scheduled, delete or cancel it in Queue first. If it's pending or in progress, wait until it has finished.",
+          error: mediaInUseText(outcome.count),
           code: "MEDIA_IN_USE",
+          unsentPostCount: outcome.count,
         },
         { status: 409 },
       );

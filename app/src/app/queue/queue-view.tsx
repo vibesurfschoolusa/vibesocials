@@ -1415,6 +1415,15 @@ export function QueueEmptyActions({ addManyIncluded = true }: { addManyIncluded?
   );
 }
 
+/**
+ * R96-O item 1: what the Reject dialog says. A rejected post is cancelled and its
+ * member is emailed (api/posts/[postJobId]/approval), so neither can be taken back.
+ */
+export function rejectDialogText(memberName: string | null): string {
+  const who = memberName?.trim() ? memberName.trim() : "the member who sent it";
+  return `It won't be published, and ${who} is told by email. This can't be undone.`;
+}
+
 export function QueueView({
   workspaceId: pageWorkspaceId = null,
   footerSettings,
@@ -1468,6 +1477,9 @@ export function QueueView({
   const [cancelScope, setCancelScope] = useState<CancelScope>("one");
   const [publishTarget, setPublishTarget] = useState<QueueCardPost | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<QueueCardPost | null>(null);
+  // R96-O item 1: Reject cancels the member's post for good and emails them, so it asks first.
+  const [rejectTarget, setRejectTarget] = useState<QueueCardPost | null>(null);
+  const rejectPressedRef = useRef<HTMLElement | null>(null);
   // R3-client-journey M1: the cards, a Feed and Story pair folded into one.
   const cards = useMemo(() => (jobs ? foldQueuePairs(jobs) : null), [jobs]);
   // List stays the default; the calendar is an alternate lens on the SAME
@@ -1945,7 +1957,11 @@ export function QueueView({
                     }}
                     onPublish={setPublishTarget}
                     onDelete={setDeleteTarget}
-                    onDecide={handleDecide}
+                    onDecide={(target, decision, pressed) => {
+                      if (decision === "approve") return handleDecide(target, decision, pressed);
+                      rejectPressedRef.current = pressed;
+                      setRejectTarget(target);
+                    }}
                     deciding={deciding?.id === card.id ? deciding.decision : null}
                     approveRefusal={approveRefusals[card.id] ?? null}
                   />
@@ -2013,7 +2029,11 @@ export function QueueView({
                 </label>
               </>
             ) : (
-              <span className="block">It won&apos;t be published. You can recreate it later from the Create page.</span>
+              // R96-O item 3: a cancelled post's files go 30 days after they were last added to a post (mediaRetention.ts).
+              <span className="block">
+                It won&apos;t be published. You can recreate it later from the Create page; its files stay in Media
+                until 30 days after they were last added to a post.
+              </span>
             )}
             {cancelTarget && pairDialogLine(cancelTarget, "cancel") ? (
               <span className="block">{pairDialogLine(cancelTarget, "cancel")}</span>
@@ -2041,6 +2061,21 @@ export function QueueView({
         description={publishLine ? `${publishCopy.description} ${publishLine}` : publishCopy.description}
         confirmText={publishCopy.confirmText}
         onConfirm={confirmPublish}
+      />
+
+      <ConfirmDialog
+        open={rejectTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRejectTarget(null);
+        }}
+        title="Reject this post?"
+        description={rejectTarget ? rejectDialogText(rejectTarget.createdBy?.name ?? null) : undefined}
+        confirmText="Reject"
+        cancelText="Keep it"
+        destructive
+        onConfirm={async () => {
+          if (rejectTarget) await handleDecide(rejectTarget, "reject", rejectPressedRef.current);
+        }}
       />
 
       <ConfirmDialog

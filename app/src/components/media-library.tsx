@@ -858,6 +858,8 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
   // dialog's open/closed flag (open whenever it's non-null) so there's no
   // separate boolean to keep in sync.
   const [deleteTarget, setDeleteTarget] = useState<MediaItemDto | null>(null);
+  // R96-O item 2: the route's sentence that failed posts use the file, shown in the dialog for this opening.
+  const [failedPostsLine, setFailedPostsLine] = useState<string | null>(null);
   // Ticked for "Schedule with Add many".
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
@@ -1045,6 +1047,7 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
   );
 
   const handleDeleteRequest = useCallback((item: MediaItemDto) => {
+    setFailedPostsLine(null);
     setDeleteTarget(item);
   }, []);
 
@@ -1071,7 +1074,9 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
     let response: Response;
     try {
       // R31 pages L2: with the workspace the library was drawn for (a DELETE has no body).
-      response = await fetchOrNoAnswer(withWorkspaceId(`/api/media/${target.id}`, workspaceId), { method: "DELETE" });
+      // R96-O item 2: once the dialog has said failed posts use it, the delete goes ahead.
+      const path = `/api/media/${target.id}${failedPostsLine ? "?failedPostsOk=1" : ""}`;
+      response = await fetchOrNoAnswer(withWorkspaceId(path, workspaceId), { method: "DELETE" });
     } catch {
       toast.error(MEDIA_MESSAGES.deleteLost);
       throw new ConfirmFailureShown("DELETE_FAILED");
@@ -1079,6 +1084,11 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
 
     if (!response.ok) {
       const data = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
+      // R96-O item 2: failed posts use it. The dialog says so and stays open; the next Delete deletes it.
+      if (response.status === 409 && data?.code === "MEDIA_USED_BY_FAILED_POSTS" && typeof data.error === "string") {
+        setFailedPostsLine(data.error);
+        throw new ConfirmFailureShown("DELETE_ASKED");
+      }
       // The 409 MEDIA_IN_USE sentence names the posts and the step that frees the file.
       toast.error(mediaDeleteFailureText(response.status, data));
       if (response.status === 404) {
@@ -1092,7 +1102,7 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
 
     forgetItem(target.id);
     toast.success("Media deleted.");
-  }, [deleteTarget, forgetItem, toast, workspaceId]);
+  }, [deleteTarget, failedPostsLine, forgetItem, toast, workspaceId]);
 
   return (
     <div className="space-y-8">
@@ -1102,9 +1112,10 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
         <CardHeader>
           <CardTitle className="text-base">Upload new media</CardTitle>
           <CardDescription>
-            Add a video or image once, then reuse it across posts. Items you&apos;ve posted are
-            removed automatically 30 days after their last use; never-posted uploads stay until
-            you delete them.
+            {/* R96-O item 3: as the sweep does it (mediaRetention.ts retentionStart). */}
+            Add a video or image once, then reuse it across posts. Files used in a post (published,
+            failed or cancelled) are removed 30 days after they were last added to a post. Files never
+            used in a post stay until you delete them.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -1241,9 +1252,15 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
         }}
         title="Delete this media?"
         description={
-          deleteTarget
-            ? `"${deleteTarget.originalFilename}" will be removed from your library and can't be used in new posts. This can't be undone.`
-            : undefined
+          deleteTarget ? (
+            <span className="block space-y-2">
+              <span className="block">
+                &quot;{deleteTarget.originalFilename}&quot; will be removed from your library and can&apos;t be used in new
+                posts. This can&apos;t be undone.
+              </span>
+              {failedPostsLine ? <span className="block font-medium text-foreground">{failedPostsLine}</span> : null}
+            </span>
+          ) : undefined
         }
         destructive
         onConfirm={handleConfirmDelete}

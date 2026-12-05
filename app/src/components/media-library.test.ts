@@ -224,7 +224,9 @@ describe("Media: a lost answer may have gone through", () => {
     expect(mediaDeleteFailureText(500, null)).toBe(MEDIA_MESSAGES.deleteLost);
     const remove = source.slice(source.indexOf("const handleConfirmDelete"), source.indexOf("return (", source.indexOf("const handleConfirmDelete")));
     // R31 pages L2: with the workspace the library was drawn for (a DELETE has no body).
-    expect(remove).toMatch(/await fetchOrNoAnswer\(withWorkspaceId\(`\/api\/media\/\$\{target\.id\}`, workspaceId\), \{ method: "DELETE" \}\)/);
+    // R96-O item 2: the second Delete after the failed-posts line adds ?failedPostsOk=1 (media-library.deleteFailed.live.test.ts).
+    expect(remove).toContain('const path = `/api/media/${target.id}${failedPostsLine ? "?failedPostsOk=1" : ""}`;');
+    expect(remove).toMatch(/await fetchOrNoAnswer\(withWorkspaceId\(path, workspaceId\), \{ method: "DELETE" \}\)/);
     expect(remove).toMatch(/toast\.error\(MEDIA_MESSAGES\.deleteLost\)/);
     // R32 pages L2: a file already gone leaves the list and the Add many choice, as a delete does; no reload.
     expect(remove).toMatch(/if \(response\.status === 404\) \{\s+(\/\/[^\n]*\n\s+)*forgetItem\(target\.id\);\s+return;\s+\}/);
