@@ -1,4 +1,6 @@
 import type { Platform } from "@prisma/client";
+import { BULK_ALREADY_CREATED_NOTE } from "@/lib/bulkDraft";
+import { toDateTimeLocalValue } from "@/lib/scheduling";
 
 import { pageWorkspaceRefusalText } from "@/lib/workspaceChanged";
 import { requestPhotoDescription, withPhotoDescriptions } from "@/components/composer/attached-photos";
@@ -370,7 +372,42 @@ function storyField(choice: boolean | "both"): { placement: "story" | "both" } {
  * What a created row says. A Feed and Story row (the answer names its Story
  * job) says so; a held row says "Sent for approval" whatever it holds.
  */
+/** R105-A: POST /api/posts found this row's post already made (its key was used before). */
+export function isAlreadyCreatedAnswer(body: unknown): boolean {
+  return typeof body === "object" && body !== null && (body as { alreadyCreated?: unknown }).alreadyCreated === true;
+}
+
+const EXISTING_STATE: Record<string, string> = {
+  draft: "Saved as a draft",
+  scheduled: "Scheduled",
+  pending: "Publishing",
+  in_progress: "Publishing",
+  completed: "Published",
+  failed: "Had a problem: open Activity to see why",
+  cancelled: "Cancelled",
+};
+
+/**
+ * R105-A fix round 4: a row whose post already existed shows that post as the
+ * Queue does (its stored time, a draft, held for approval, published), never
+ * the time or kind of the press that asked again, with a note why. Null for
+ * any other answer.
+ */
+export function alreadyCreatedRow(body: unknown): { result: string; when: string } | null {
+  if (!isAlreadyCreatedAnswer(body)) return null;
+  const existing = (body as { existing?: { status?: unknown; scheduledFor?: unknown; awaitingApproval?: unknown } }).existing;
+  const status = typeof existing?.status === "string" ? existing.status : "";
+  const state = existing?.awaitingApproval === true ? "Sent for approval" : (EXISTING_STATE[status] ?? "Created");
+  const at = typeof existing?.scheduledFor === "string" ? new Date(existing.scheduledFor) : null;
+  return {
+    result: `${state}. ${BULK_ALREADY_CREATED_NOTE}`,
+    when: at && !Number.isNaN(at.getTime()) ? toDateTimeLocalValue(at) : "",
+  };
+}
+
 export function bulkRowResultText(input: { heldForApproval: boolean; mode: "schedule" | "draft"; body: unknown }): string {
+  const existing = alreadyCreatedRow(input.body);
+  if (existing) return existing.result;
   if (input.heldForApproval) return "Sent for approval";
   const storyPostJobId = (input.body as { storyPostJobId?: unknown } | null)?.storyPostJobId;
   const feedAndStory = typeof storyPostJobId === "string" && storyPostJobId !== "";
@@ -423,6 +460,8 @@ export function bulkExtrasBlock(row: StoryRowInput & { googleError: string | nul
 
 /** What building one row's body needs to know about the row. */
 export interface BulkBodyRow {
+  /** R105-A: the row's own id, sent as the post's key so the server creates it once. */
+  id?: string;
   mimeType: string;
   blob: UploadedBlob;
   mediaItemId: string | null;
@@ -444,6 +483,7 @@ export interface BulkRowBodyInput {
 
 /** One row's body: Create's upload or reuse body plus the fields Create adds beside it. */
 export type BulkRowBody = (CreatePostRequest | CreatePostReuseRequest) & {
+  clientKey?: string;
   altText?: string;
   instagramMetadata?: { placement: "story" | "both" };
   facebookMetadata?: { placement: "story" | "both" };
@@ -473,6 +513,9 @@ export function buildBulkRowBody(input: BulkRowBodyInput): BulkRowBody {
     : buildUploadPostBody({ ...common, blob: row.blob });
   return {
     ...withPhotoDescriptions(body, isPhoto ? [row.altText] : []),
+    // R105-A: asked twice (another tab, a Send again after a lost answer), the
+    // server answers "already created" instead of posting twice.
+    ...(row.id ? { clientKey: row.id } : {}),
     ...(input.stories.instagram && platforms.includes("instagram")
       ? { instagramMetadata: storyField(input.stories.instagram) }
       : {}),

@@ -89,6 +89,7 @@ import { BatchSettingsFieldset } from "./batch-settings";
 import {
   BULK_CAPTION_LOST_TEXT,
   BULK_COVER_FAILED_TEXT,
+  alreadyCreatedRow,
   automaticRequestMayGo,
   autoCaptionRequestBody,
   buildBulkRowBody,
@@ -114,6 +115,24 @@ import {
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
 import { waitSecondsOf } from "@/lib/tooManyTriesText";
 import { withUtcDaySpan } from "@/lib/utcDaySpan";
+import { DraftOffer } from "@/components/composer/draft-offer";
+import { browserDraftStorage } from "@/lib/createDraft";
+import {
+  BULK_WRITE_AGAIN_LOST_TEXT,
+  bulkDraftKey,
+  bulkDraftOfferText,
+  bulkDraftRestoredText,
+  bulkDraftToKeep,
+  clearBulkDraft,
+  clearBulkDraftIfSavedAt,
+  readBulkDraft,
+  removeSentFromBulkDraft,
+  saveBulkDraft,
+  sweepBulkDrafts,
+  type BulkDraft,
+  type BulkDraftBatch,
+  type BulkDraftRow,
+} from "@/lib/bulkDraft";
 
 export interface BulkRow {
   id: string;
@@ -171,6 +190,8 @@ export interface BulkRow {
   sendError: string | null;
   /** An object URL of the prepared photo, or a frame of the video once one was read. */
   thumbnail: string | null;
+  /** R105-A: when the upload finished (or the Media item was added); a kept batch ages from it. */
+  uploadedAt?: number;
 }
 
 function newRow(file: Pick<File, "name" | "type">): BulkRow {
@@ -219,12 +240,43 @@ function newMediaRow(item: MediaItemDto): BulkRow {
       sizeBytes: item.sizeBytes,
     },
     mediaItemId: item.id,
+    uploadedAt: Date.now(),
     // A photo shows as it is stored; a video's thumbnail comes from the frames read for its caption.
     thumbnail: item.mimeType.startsWith("image/") ? item.storageLocation : null,
   };
 }
 
+/** R105-A: a row of a kept batch, as it comes back on Restore (uploaded, never uploaded again). */
+function restoredRow(kept: BulkDraftRow): BulkRow {
+  return {
+    ...newRow({ name: kept.fileName, type: kept.mimeType }),
+    // Its own id: the post's key, so a Send again never makes a second post.
+    id: kept.id,
+    upload: "done",
+    blob: kept.blob,
+    uploadedAt: kept.uploadedAt,
+    mediaItemId: kept.mediaItemId,
+    caption: kept.caption,
+    captionStatus: kept.captionStatus,
+    captionError: kept.captionError,
+    improveError: kept.writeAgainLost ? BULK_WRITE_AGAIN_LOST_TEXT : null,
+    altText: kept.altText,
+    altTextAsked: kept.altTextAsked,
+    durationSec: kept.durationSec,
+    videoWidth: kept.videoWidth,
+    cover: kept.cover,
+    when: kept.when,
+    whenSetByHand: kept.whenSetByHand,
+    uncertain: kept.uncertain,
+    uncertainMode: kept.uncertainMode,
+    // The photo as it is stored; a video's frame is gone with the page.
+    thumbnail: kept.mimeType.startsWith("image/") ? kept.blob.url : null,
+  };
+}
+
 const noSubscription = () => () => {};
+/** Read only in handlers and effects (the kept batch's times). */
+const clockNow = () => Date.now();
 
 /** What a row's own checks read from the batch: its platforms, Feed or Story, and the Google options. */
 export interface BulkBatchCheck {
@@ -380,8 +432,14 @@ export function BulkPostsForm({
   youtubePrivacyDefault = null,
   isMember = false,
   footerSettings,
+  draftUserId,
+  keptUploadMaxAgeMs,
 }: {
   workspaceId: string;
+  /** R105-A: the signed-in person; with the next, the unsent batch is kept in this browser per workspace and person. */
+  draftUserId?: string;
+  /** R105-A: how long a kept upload may wait, from the orphan sweep's window (page.tsx). */
+  keptUploadMaxAgeMs?: number;
   /** R88-P: the workspace footer added at publish time, so a row's shortened line counts it (as Create's preview). */
   footerSettings?: CaptionFooterUser;
   /** R11-client-journey L2: the viewer is a member (page.tsx); for the no-platform line. */
@@ -543,6 +601,7 @@ export function BulkPostsForm({
   const [deselected, setDeselected] = useState<Set<Platform>>(new Set());
   const selectedPlatforms = offeredPlatforms.filter((platform) => !deselected.has(platform));
 
+
   // R41 publishing L1, L2: each row's running AI requests, so typing in a box lets its own go.
   const [rowRequests] = useState(rowAiRequests);
 
@@ -550,7 +609,143 @@ export function BulkPostsForm({
     const next = change(rowsRef.current);
     rowsRef.current = next;
     setRows(next);
+    // At once, not after the render: a row is kept as being sent before its request goes.
+    keepBatch();
   }
+
+  // R105-A: the unsent batch is kept in this browser (lib/bulkDraft.ts), as
+  // Create keeps its draft, so a tab iOS reloads in the background comes back.
+  const draftKey = draftUserId && keptUploadMaxAgeMs ? bulkDraftKey(workspaceId, draftUserId) : null;
+  const [draftOffer, setDraftOffer] = useState<{ draft: BulkDraft; text: string } | null>(null);
+  const [restoredLine, setRestoredLine] = useState<string | null>(null);
+  // `settled` once a kept batch can no longer be lost unseen (there was none, or
+  // it was restored, discarded or set aside): nothing is written before, so a
+  // batch not yet offered is never overwritten. `savedAt`: the batch this page
+  // last wrote or restored. Fix round 3: as Create's draft, the last tab to
+  // change the batch keeps it; never posting twice is the server's rule (each
+  // row's id is its post's key), so no tab guards another.
+  const keepRef = useRef<{ settled: boolean; savedAt: number | null; last: string }>({
+    settled: false,
+    savedAt: null,
+    last: "",
+  });
+  const keptBatchRef = useRef<BulkDraftBatch | null>(null);
+  const sendingModeRef = useRef<BulkFinishMode | null>(null);
+  function keepBatch() {
+    const keep = keepRef.current;
+    if (!draftKey || !keep.settled || !keptBatchRef.current) return;
+    const draft = bulkDraftToKeep(rowsRef.current, keptBatchRef.current, clockNow(), {
+      maxAgeMs: keptUploadMaxAgeMs,
+      sendingMode: sendingModeRef.current,
+    });
+    // An upload's progress changes nothing kept: no write.
+    const same = draft ? JSON.stringify({ ...draft, savedAt: 0 }) : "";
+    if (same === keep.last) return;
+    keep.last = same;
+    const storage = browserDraftStorage();
+    if (draft) {
+      // A failed save removed the key; tried again on the next change.
+      const saved = saveBulkDraft(storage, draftKey, draft);
+      keep.savedAt = saved ? draft.savedAt : null;
+      if (!saved) keep.last = "";
+    } else {
+      // Every row sent or removed: this page's batch goes, never one another tab kept since.
+      clearBulkDraftIfSavedAt(storage, draftKey, keep.savedAt);
+      keep.savedAt = null;
+    }
+  }
+  function settleKeptBatch() {
+    keepRef.current.settled = true;
+    keepBatch();
+  }
+  /** The person's own new work sets an offered batch aside, as on Create. */
+  function setOfferAside() {
+    setRestoredLine(null);
+    if (keepRef.current.settled) return;
+    setDraftOffer(null);
+    keepRef.current.settled = true;
+  }
+  const openKeptBatch = useEffectEvent(() => {
+    if (!draftKey || !keptUploadMaxAgeMs || keepRef.current.settled) return;
+    const now = clockNow();
+    const storage = browserDraftStorage();
+    // Other workspaces' and accounts' batches past the limit go too.
+    sweepBulkDrafts(storage, now, keptUploadMaxAgeMs);
+    const draft = readBulkDraft(storage, draftKey, now, keptUploadMaxAgeMs);
+    if (draft) setDraftOffer({ draft, text: bulkDraftOfferText(draft, new Date()) });
+    else settleKeptBatch();
+  });
+  useEffect(() => {
+    if (!draftKey) return;
+    const frame = requestAnimationFrame(() => openKeptBatch());
+    return () => cancelAnimationFrame(frame);
+  }, [draftKey]);
+  function discardKeptBatch() {
+    setDraftOffer(null);
+    if (draftKey) clearBulkDraft(browserDraftStorage(), draftKey);
+    keepRef.current.savedAt = null;
+    keepRef.current.last = "";
+    settleKeptBatch();
+  }
+  function restoreKeptBatch(draft: BulkDraft) {
+    setDraftOffer(null);
+    keepRef.current.savedAt = draft.savedAt;
+    keepRef.current.settled = true;
+    const { batch } = draft;
+    setDeselected(new Set(batch.deselected));
+    setYoutubePrivacy(batch.youtubePrivacy);
+    setGoogleMetadata(batch.googleMetadata);
+    setInstagramPlacement(batch.instagramPlacement);
+    setFacebookPlacement(batch.facebookPlacement);
+    // A first day the person chose comes back while it is still to come.
+    const firstDay = batch.firstDay !== "" && batch.firstDay >= minFirstDay(new Date()) ? batch.firstDay : null;
+    if (firstDay) firstDaySetByUserRef.current = true;
+    const nextControls = { ...controlsRef.current, timeOfDay: batch.timeOfDay, everyDays: batch.everyDays, ...(firstDay ? { firstDay } : {}) };
+    controlsRef.current = nextControls;
+    setControls(nextControls);
+    setEveryDaysText(String(batch.everyDays));
+    if (batch.useSlots && (slotDataRef.current?.slots.length ?? 0) > 0) {
+      useSlotsRef.current = true;
+      setUseSlots(true);
+    }
+    // Opened with Media items too: those stay, and the batch's own come after them.
+    const present = new Set(rowsRef.current.flatMap((row) => (row.mediaItemId ? [row.mediaItemId] : [])));
+    const ids = new Set(rowsRef.current.map((row) => row.id));
+    const fresh = draft.rows.filter((row) => !ids.has(row.id) && (!row.mediaItemId || !present.has(row.mediaItemId)));
+    const { take, tooMany: over } = filesThatFit(rowsRef.current.length, fresh.length);
+    const added = fresh.slice(0, take).map(restoredRow);
+    setTooMany(over);
+    if (fresh.length < draft.rows.length) setDuplicateNote(draft.rows.length - fresh.length);
+    setRestoredLine(added.length > 0 ? bulkDraftRestoredText(added.length, draft.notKept, draft.coversLost) : null);
+    respread((current) => [...current, ...added]);
+    void runWork();
+  }
+
+  // R105-A: the batch's own choices, kept with its rows.
+  const batchChoicesJson = JSON.stringify({
+    deselected: PLATFORM_ORDER.filter((platform) => deselected.has(platform)),
+    youtubePrivacy,
+    googleMetadata,
+    instagramPlacement,
+    facebookPlacement,
+    controls,
+    useSlots,
+  });
+  const keepBatchChoices = useEffectEvent(() => {
+    keptBatchRef.current = {
+      deselected: PLATFORM_ORDER.filter((platform) => deselected.has(platform)),
+      youtubePrivacy,
+      googleMetadata,
+      instagramPlacement,
+      facebookPlacement,
+      timeOfDay: controls.timeOfDay,
+      everyDays: controls.everyDays,
+      firstDay: firstDaySetByUserRef.current ? controls.firstDay : "",
+      useSlots,
+    };
+    keepBatch();
+  });
+  useEffect(() => keepBatchChoices(), [batchChoicesJson]);
 
   function updateRow(id: string, patch: Partial<BulkRow> | ((row: BulkRow) => Partial<BulkRow>)) {
     updateRows((current) =>
@@ -680,6 +875,7 @@ export function BulkPostsForm({
         upload: "done",
         progress: null,
         blob: { url: blob.url, filename: prepared.name, mimeType: prepared.type, sizeBytes: prepared.size },
+        uploadedAt: Date.now(),
       });
     } catch (error: unknown) {
       // Removed: the row is gone, so there is nothing to say.
@@ -939,6 +1135,7 @@ export function BulkPostsForm({
     const picked = Array.from(list ?? []);
     setFileInputKey((key) => key + 1);
     if (picked.length === 0) return;
+    setOfferAside();
     const { take, tooMany: over } = filesThatFit(rowsRef.current.length, picked.length);
     setTooMany(over);
     const added = picked.slice(0, take).map((file) => {
@@ -1040,6 +1237,7 @@ export function BulkPostsForm({
   async function finish(mode: BulkFinishMode, pressed: HTMLElement | null) {
     if (sendingMode) return;
     setSendingMode(mode);
+    sendingModeRef.current = mode;
     try {
       const platformsOf = (row: BulkRow) => rowTargets(row, batchCheck).platforms;
       // Checked first, against the clock at the press, so no row is sent while
@@ -1117,6 +1315,13 @@ export function BulkPostsForm({
         }
         const result = classifySendResponse(response, mode);
         if (result.outcome === "created") {
+          // Fix round 3: a created row, or one the server says exists already
+          // (its key was used: another tab, an earlier try), leaves the kept
+          // batch whichever tab wrote it.
+          if (draftKey) removeSentFromBulkDraft(browserDraftStorage(), draftKey, id);
+          const answerBody = "body" in response ? response.body : null;
+          // Fix round 4: a post that already existed shows its own stored time and kind.
+          const existing = alreadyCreatedRow(answerBody);
           // R27 MM4: the last row created removes Schedule all; focus goes to Open the Queue.
           if (rowsRef.current.every((r) => r.id === id || r.postId !== null)) focusAfterPress(pressed, () => queueLinkRef.current);
           updateRow(id, {
@@ -1125,11 +1330,8 @@ export function BulkPostsForm({
             // time sent. A draft holds none, so its row takes no place in the spreads.
             postId: result.postId,
             when: createdRowWhen(mode, row.when),
-            result: bulkRowResultText({
-              heldForApproval: result.heldForApproval,
-              mode,
-              body: "body" in response ? response.body : null,
-            }),
+            ...(existing ? { when: existing.when } : {}),
+            result: bulkRowResultText({ heldForApproval: result.heldForApproval, mode, body: answerBody }),
           });
         } else if (result.outcome === "refused") {
           // R48 pages-a L1, R49 pages-a L1: the server's too-soon answer is the
@@ -1157,6 +1359,7 @@ export function BulkPostsForm({
       // rows still to send move up. Hand-set and created rows keep their times.
       respread();
     } finally {
+      sendingModeRef.current = null;
       setSendingMode(null);
       if (altFocusRef.current) setAltFocusAsked((count) => count + 1);
     }
@@ -1204,6 +1407,15 @@ export function BulkPostsForm({
   return (
     <div className="flex flex-col gap-6">
       <Card className="flex flex-col gap-4 p-4 md:p-6">
+        {draftOffer ? (
+          <DraftOffer
+            text={draftOffer.text}
+            onRestore={() => restoreKeptBatch(draftOffer.draft)}
+            onDiscard={discardKeptBatch}
+          />
+        ) : restoredLine ? (
+          <DraftOffer text={restoredLine} />
+        ) : null}
         <div className="flex flex-col gap-2">
           <Label htmlFor="bulk-files">Photos and videos</Label>
           {/* A drop area like Media's: a real file input stays inside its label
@@ -1538,7 +1750,10 @@ export function BulkPostsForm({
         onOpenChange={setPickerOpen}
         addedIds={new Set(rows.flatMap((row) => (row.mediaItemId ? [row.mediaItemId] : [])))}
         room={Math.max(0, BULK_MAX_FILES - rows.length)}
-        onAdd={addMediaItems}
+        onAdd={(picked) => {
+          setOfferAside();
+          addMediaItems(picked);
+        }}
       />
 
       {rows.length > 0 ? (

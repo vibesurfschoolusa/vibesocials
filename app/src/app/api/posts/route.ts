@@ -44,6 +44,7 @@ import {
 } from "@/server/jobs/posting";
 import { DISPATCH_FAILURE, failPendingPostJobResults } from "@/server/jobs/failPendingResults";
 import { notifyOwnersOfApprovalRequest } from "@/server/notifications/approvalRequested";
+import { alreadyCreatedBody, findPostByClientKey, isClientKeyConflict, parseClientKey } from "@/server/jobs/postClientKey";
 import { FreeRunRefusedError, LimitCheckFailedError, withdrawSend, type WrittenSends } from "@/server/usage/usageLog";
 import { checkDailyPostLimit } from "@/server/usage/workspaceUsage";
 import { prisma } from "@/lib/db";
@@ -687,6 +688,9 @@ export async function GET(request: Request) {
 // `mediaItemId` and no `blobUrl` skips upload and re-attaches an existing,
 // already-persisted MediaItem instead.
 interface CreatePostBody {
+  // R105-A: the page's key for this post (Add many: the row's id). A post that
+  // already holds it in this workspace is answered "already created".
+  clientKey?: unknown;
   // 2026-11-10: `true` makes this a post without a photo. The file fields
   // below must then be absent, and only TEXT_ONLY_PLATFORMS may be targeted.
   textOnly?: unknown;
@@ -779,23 +783,6 @@ export async function POST(request: Request) {
   const blocked = accessBlockResponse(context);
   if (blocked) return (await staleTabRefusal(request, context)) ?? blocked;
 
-  // Roadmap Phase 2 (spec §1.2): POST /api/posts triggers live
-  // multi-platform publishing — the heaviest external action in the app —
-  // and was unlimited until now. Shared by both the blobUrl and mediaItemId
-  // (reuse) creation paths below; checked right after auth, before any
-  // parsing/DB work. Team Workspaces (Task 4): keyed by user id, not
-  // workspace — a per-member throttle, same as every other rate-limited route.
-  const rateLimit = await checkRateLimit({
-    userId: context.user.id,
-    route: "posts/publish",
-    limit: 30,
-    windowMs: 5 * 60 * 1000,
-  });
-
-  if (!rateLimit.allowed) {
-    return tooManyTriesResponse(rateLimit);
-  }
-
   const contentType = request.headers.get("content-type") || "";
 
   if (!contentType.includes("application/json")) {
@@ -824,6 +811,39 @@ export async function POST(request: Request) {
   // The 409 keeps Create's own sentence ("before posting").
   const workspaceRefusal = createWorkspaceRefusal(body.workspaceId, context);
   if (workspaceRefusal) return workspaceRefusal;
+
+  // R105-A: never the same post twice. A request whose key a post of this
+  // workspace already holds (another tab, a duplicated tab, a send whose answer
+  // was lost) creates nothing: checked before any storage read, daily limit or
+  // write, so it uses no allowance. Two requests in a race are settled by the
+  // unique index (the catch below).
+  const clientKeyRead = parseClientKey(body.clientKey);
+  if (!clientKeyRead.ok) return NextResponse.json({ error: clientKeyRead.error }, { status: 400 });
+  const clientKey = clientKeyRead.key;
+  if (clientKey) {
+    const existing = await findPostByClientKey(context.workspace.id, clientKey);
+    if (existing) return NextResponse.json(alreadyCreatedBody(existing));
+  }
+  const clientKeyArgs = clientKey ? { clientKey } : {};
+
+  // Roadmap Phase 2 (spec §1.2): POST /api/posts triggers live
+  // multi-platform publishing — the heaviest external action in the app —
+  // and was unlimited until now. Shared by both the blobUrl and mediaItemId
+  // (reuse) creation paths below. R105-A fix round 4: checked after the
+  // workspace check and the key lookup (one indexed read), so a repeat answered
+  // "already created" uses no try; still before any storage read or write.
+  // Team Workspaces (Task 4): keyed by user id, not workspace — a per-member
+  // throttle, same as every other rate-limited route.
+  const rateLimit = await checkRateLimit({
+    userId: context.user.id,
+    route: "posts/publish",
+    limit: 30,
+    windowMs: 5 * 60 * 1000,
+  });
+
+  if (!rateLimit.allowed) {
+    return tooManyTriesResponse(rateLimit);
+  }
 
   // Posts without a photo (2026-11-10). Only `true` turns it on, so every other
   // body takes the file paths below exactly as before.
@@ -1367,6 +1387,7 @@ export async function POST(request: Request) {
         targetPlatforms,
         ...(series ? { series } : {}),
         ...holdArgs,
+        ...clientKeyArgs,
       });
       postJobId = created.postJobId;
       sendsWritten = created.sendsWritten;
@@ -1397,6 +1418,7 @@ export async function POST(request: Request) {
         ...coverArgs,
         ...storyArgs,
         ...holdArgs,
+        ...clientKeyArgs,
       });
       postJobId = created.postJobId;
       sendsWritten = created.sendsWritten;
@@ -1443,6 +1465,7 @@ export async function POST(request: Request) {
         ...coverArgs,
         ...storyArgs,
         ...holdArgs,
+        ...clientKeyArgs,
       });
       postJobId = created.postJobId;
       sendsWritten = created.sendsWritten;
@@ -1703,6 +1726,12 @@ export async function POST(request: Request) {
       ...(upFront.allFailed ? { allFailed: true } : {}),
     });
   } catch (error: unknown) {
+    // R105-A: two requests with one key raced and the unique index refused this
+    // one; its transaction rolled back whole (file, jobs, reserved runs).
+    if (clientKey && isClientKeyConflict(error)) {
+      const existing = await findPostByClientKey(context.workspace.id, clientKey).catch(() => null);
+      if (existing) return NextResponse.json(alreadyCreatedBody(existing));
+    }
     // Review of T1, item 1: a daily limit refused the post as it was reserved,
     // inside the create transaction, so nothing was created.
     if (error instanceof FreeRunRefusedError) {

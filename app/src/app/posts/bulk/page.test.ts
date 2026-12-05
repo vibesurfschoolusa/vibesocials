@@ -9,14 +9,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * apart from them without changing that route, so only the page is gated.
  */
 
-const h = vi.hoisted(() => ({ getWorkspaceContext: vi.fn(), redirect: vi.fn() }));
+const h = vi.hoisted(() => ({ getWorkspaceContext: vi.fn(), redirect: vi.fn(), formProps: vi.fn() }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: h.getWorkspaceContext }));
 vi.mock("next/navigation", () => ({ redirect: h.redirect }));
 vi.mock("./bulk-posts-form", () => ({
-  BulkPostsForm: ({ workspaceId, isMember }: { workspaceId: string; isMember?: boolean }) =>
-    createElement("form", { "data-workspace": workspaceId, ...(isMember ? { "data-member": "yes" } : {}) }),
+  BulkPostsForm: (formProps: { workspaceId: string; isMember?: boolean }) => {
+    h.formProps(formProps);
+    const { workspaceId, isMember } = formProps;
+    return createElement("form", { "data-workspace": workspaceId, ...(isMember ? { "data-member": "yes" } : {}) });
+  },
 }));
 
+import { bulkDraftMaxAgeMs } from "@/lib/bulkDraft";
+import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/server/jobs/orphanBlobSweep";
 import BulkPostsPage from "./page";
 
 const LATER = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
@@ -91,5 +96,21 @@ describe("/posts/bulk subtitle", () => {
       "Add up to 20 photos and videos. Each one becomes its own post, spread over the coming days. With \"Write captions with AI\" on, each gets a caption written for it.",
     );
     expect(text).not.toContain("own post with an AI caption");
+  });
+});
+
+// R105-A: the unsent batch is kept per person, for the orphan sweep's window less a margin.
+describe("/posts/bulk keeps the unsent batch", () => {
+  it("gives the form the signed-in person and the sweep's window less the margin", async () => {
+    h.getWorkspaceContext.mockResolvedValue(context({ ...STARTER, plan: "growth" }));
+    h.formProps.mockClear();
+    await render();
+    expect(h.formProps).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: "ws-1",
+        draftUserId: "user-1",
+        keptUploadMaxAgeMs: bulkDraftMaxAgeMs(SIGNED_IN_UPLOAD_MIN_AGE_MS),
+      }),
+    );
   });
 });

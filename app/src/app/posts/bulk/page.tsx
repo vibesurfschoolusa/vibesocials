@@ -6,6 +6,8 @@ import { googleButtonFromWorkspace } from "@/lib/googlePostOptions";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import { planIncludes } from "@/lib/planFeatures";
 import { getWorkspaceContext } from "@/lib/workspace";
+import { bulkDraftMaxAgeMs } from "@/lib/bulkDraft";
+import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/server/jobs/orphanBlobSweep";
 import { BulkPostsForm } from "./bulk-posts-form";
 import { loadMediaHandoff } from "./mediaHandoff";
 
@@ -55,6 +57,10 @@ export default async function BulkPostsPage({
           footerSettings={footerSettingsOf(context.workspace)}
           // R11-client-journey L2: only the owner can connect a platform.
           isMember={context.role === "member"}
+          // R105-A: the unsent batch is kept in the browser per workspace and person,
+          // never past the window after which the sweep deletes an unregistered upload.
+          draftUserId={context.user.id}
+          keptUploadMaxAgeMs={bulkDraftMaxAgeMs(SIGNED_IN_UPLOAD_MIN_AGE_MS)}
         />
       ) : context.role !== "owner" ? (
         // P1 fix round 2: a member cannot see Settings, Plan.

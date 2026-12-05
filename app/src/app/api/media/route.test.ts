@@ -25,6 +25,8 @@ vi.mock("@/lib/db", () => ({
     mediaItem: {
       findMany: findManyMock,
       create: createMock,
+      // R105-A: no file of these tests was registered before (route.reuse.test.ts covers it).
+      findFirst: async () => null,
       // Only here so a regression that adds a COUNT to the list endpoint is
       // caught (the paged GET must detect "more" via take: limit + 1 alone).
       count: countMock,

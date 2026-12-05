@@ -639,7 +639,8 @@ describe("classifySendResponse", () => {
 
   it("names the sentence an unknown row shows", () => {
     expect(BULK_MAYBE_CREATED_MESSAGE).toBe(
-      "This post may have been created. Check the Queue before sending it again.",
+      // R105-A fix round 4: each row is sent with its key, so a Send again never posts twice.
+      "This post may have been created. Press Send again: if it was, it won't be posted twice.",
     );
   });
 });

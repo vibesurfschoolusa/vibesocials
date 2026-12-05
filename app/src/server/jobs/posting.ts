@@ -59,6 +59,13 @@ export type PostFileInfo = SavedFileInfo & { altText?: string };
  * or retrying never reads or mutates shared reused media.
  */
 export interface PostJobSchedulingParams {
+  /**
+   * R105-A: the page's key for this post (Add many: the row's id). Written on
+   * the feed job only (clientKeyData), so the unique index on (workspaceId,
+   * clientKey) refuses a second request for the post and rolls back the whole
+   * create, its Story half and reserved runs included.
+   */
+  clientKey?: string | null;
   intent?: PostJobIntent;
   /** Target publish time; required (and only used) when `intent === "scheduled"`. */
   scheduledFor?: Date | null;
@@ -531,6 +538,11 @@ async function reserveImmediateRuns(
 /** A create transaction waits for the service-wide lock behind other reservations. */
 const CREATE_TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 20_000 } as const;
 
+/** The page's key, on a post's first job only (index 0 of a series; never a Story half). */
+function clientKeyData(clientKey: string | null | undefined, jobIndex: number): { clientKey?: string } {
+  return clientKey && jobIndex === 0 ? { clientKey } : {};
+}
+
 export async function createPostJobOnly(
   params: CreatePostJobOnlyParams,
 ): Promise<PostJobCreated> {
@@ -588,7 +600,26 @@ export async function createPostJobOnly(
   // PostJob and correctly leave `lastUsedAt = null`.
   const now = new Date();
 
-  const createMediaItem = (tx: Prisma.TransactionClient, file: PostFileInfo) =>
+  // R105-A: a file this workspace already registered (a post sent again, a
+  // second tab) is used again, so one file never has two Media rows, where
+  // deleting one would remove the other's file. A lookup, not a unique index:
+  // older data may hold such pairs. The update only touches a live row, so one
+  // removed meanwhile gets a new row instead.
+  const reuseMediaItem = async (tx: Prisma.TransactionClient, file: PostFileInfo): Promise<{ id: string } | null> => {
+    const existing = await tx.mediaItem.findFirst({
+      where: { workspaceId, storageLocation: file.storageLocation, deletedAt: null },
+      select: { id: true },
+      orderBy: { createdAt: "asc" },
+    });
+    if (!existing) return null;
+    const touched = await tx.mediaItem.updateMany({
+      where: { id: existing.id, deletedAt: null },
+      data: { lastUsedAt: now, ...(file.altText ? { altText: file.altText } : {}) },
+    });
+    return touched.count === 1 ? existing : null;
+  };
+  const createMediaItem = async (tx: Prisma.TransactionClient, file: PostFileInfo) =>
+    (await reuseMediaItem(tx, file)) ??
     tx.mediaItem.create({
       data: {
         userId,
@@ -623,7 +654,7 @@ export async function createPostJobOnly(
       // A series writes the files once and one job per time; every job points
       // at the same media rows.
       const jobs = [];
-      for (const time of params.series?.times ?? [undefined]) {
+      for (const [jobIndex, time] of (params.series?.times ?? [undefined]).entries()) {
         const created = await tx.postJob.create({
           data: {
             ...buildPostJobCreateData({
@@ -643,6 +674,7 @@ export async function createPostJobOnly(
             }),
             ...immediateJobStatus(intent, fanOut.rows),
             workspaceId,
+            ...clientKeyData(params.clientKey, jobIndex),
             ...seriesJobData(params.series, time),
             ...(params.series ? {} : approvalHoldData(params.approvalHold)),
           },
@@ -930,7 +962,7 @@ export async function createPostJobForExistingMedia(
 
     // A series: one job per time, under the one lock taken above.
     const jobs = [];
-    for (const time of params.series?.times ?? [undefined]) {
+    for (const [jobIndex, time] of (params.series?.times ?? [undefined]).entries()) {
       jobs.push(
         await tx.postJob.create({
           data: {
@@ -951,6 +983,7 @@ export async function createPostJobForExistingMedia(
             }),
             ...immediateJobStatus(intent, fanOut.rows),
             workspaceId,
+            ...clientKeyData(params.clientKey, jobIndex),
             ...seriesJobData(params.series, time),
             ...(params.series ? {} : approvalHoldData(params.approvalHold)),
           },
