@@ -27,7 +27,8 @@ vi.mock("@/server/notifications/onceADay", () => ({
 // R100-I item 2: the day's count per kind is a fixed window in the same store.
 vi.mock("@/lib/rateLimit", () => ({
   consumeFixedWindow: async ({ key, limit }: { key: string; limit: number }) => {
-    if (store.mode === "down") return { allowed: false, retryAfterSeconds: 60, unavailable: true };
+    // Not fail-closed: a store error allows, as consumeFixedWindow does.
+    if (store.mode === "down") return { allowed: true };
     if (store.mode === "slow") return new Promise(() => {});
     const count = (store.days.get(key) ?? 0) + 1;
     store.days.set(key, count);

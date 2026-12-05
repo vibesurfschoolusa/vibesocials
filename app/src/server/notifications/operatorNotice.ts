@@ -198,20 +198,23 @@ export async function notifyOperator(
       );
 
     // R100-I: the service's count for the day, in the store that just claimed
-    // the hour. When it fails or is slow, this process's own count (checked
-    // above) decides.
+    // the hour. When it fails (consumeFixedWindow then allows) or is slow,
+    // this process's own count (checked above) decides.
     const withinServiceDay = async (bound: number): Promise<boolean> => {
       const day = dayWindow(now);
       const counted = await Promise.race([
-        consumeFixedWindow({
-          key: `operator-notices:${kind}:${day.key}`,
-          limit: OPERATOR_NOTICES_PER_KIND_PER_DAY,
-          resetAt: day.resetAt,
-          failClosed: true,
-        }).catch(() => null),
+        Promise.resolve()
+          .then(() =>
+            consumeFixedWindow({
+              key: `operator-notices:${kind}:${day.key}`,
+              limit: OPERATOR_NOTICES_PER_KIND_PER_DAY,
+              resetAt: day.resetAt,
+            }),
+          )
+          .catch(() => null),
         wait(bound, null),
       ]);
-      return counted === null || counted.allowed || counted.unavailable === true;
+      return counted === null || counted.allowed;
     };
 
     // The database's claim, bounded: `claimed` settles when the hour is
