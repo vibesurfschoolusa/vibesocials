@@ -33,7 +33,7 @@ describe("billing emails", () => {
   it("trial ended says posting stopped and what happens to scheduled posts", () => {
     const email = buildTrialEndedEmail({ workspaceId: "ws_1", workspaceName: "Surf Co" });
     expect(email.html).toContain(
-      "Your free trial has ended, so posting has stopped. A scheduled post that comes due without a plan is marked failed. Once you choose a plan you can retry it from Activity, as long as its photos and videos are still kept: those of finished posts are removed 30 days after they were last added to a post.",
+      "Your free trial has ended, so posting has stopped. A scheduled post that comes due without a plan is marked failed. Once you choose a plan you can retry it from Activity, as long as its photos and videos are still kept: they are removed 30 days after the last post that used them is published, fails, is cancelled or isn't approved.",
     );
     expect(email.html).not.toContain("on hold");
     expect(email.html).not.toMatch(/nothing/i);

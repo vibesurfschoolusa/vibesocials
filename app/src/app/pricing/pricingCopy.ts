@@ -23,7 +23,7 @@ export const PRICING_INCLUDES = [
  * Under the cards. The trial answer follows workspaceStatus.ts: an ended trial
  * refuses new work, and the publish job fails a due post with PLAN_ENDED,
  * which Activity can retry once a plan is active. A failed post is finished,
- * so its files go 30 days after they were last added to a post
+ * so its files go 30 days after it ends (R97-F: every end stamps their last use)
  * (server/jobs/mediaRetention.ts, posting.ts) and a later retry is refused:
  * the answer says so rather than promise the retry.
  */
@@ -38,7 +38,7 @@ export const PRICING_FAQ: readonly { question: string; answer: FaqAnswer }[] = [
   {
     question: "What happens when the trial ends?",
     answer:
-      "Posting stops until you choose a plan. A scheduled post that comes due while there is no plan is marked failed, and you can retry it from Activity once you have chosen a plan, as long as its photos and videos are still kept. Photos and videos of finished posts (published, failed or cancelled) are removed 30 days after they were last added to a post.",
+      "Posting stops until you choose a plan. A scheduled post that comes due while there is no plan is marked failed, and you can retry it from Activity once you have chosen a plan, as long as its photos and videos are still kept. Photos and videos are removed 30 days after the last post that used them is published, fails, is cancelled or isn't approved.",
   },
   {
     question: "How do I cancel?",

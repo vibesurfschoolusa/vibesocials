@@ -314,7 +314,7 @@ describe("runBillingReminders", () => {
       throwOnRetryable: true,
     });
     expect(m.sendEmail.mock.calls[0][0].html).toContain(
-      "Your free trial has ended, so posting has stopped. A scheduled post that comes due without a plan is marked failed. Once you choose a plan you can retry it from Activity, as long as its photos and videos are still kept: those of finished posts are removed 30 days after they were last added to a post.",
+      "Your free trial has ended, so posting has stopped. A scheduled post that comes due without a plan is marked failed. Once you choose a plan you can retry it from Activity, as long as its photos and videos are still kept: they are removed 30 days after the last post that used them is published, fails, is cancelled or isn't approved.",
     );
     expect(m.rows[0].trialEndedEmailSentAt).toEqual(NOW);
     m.sendEmail.mockClear();
