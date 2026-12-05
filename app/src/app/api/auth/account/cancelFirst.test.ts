@@ -21,6 +21,8 @@ vi.mock("@/lib/db", () => {
     oAuthHandshake: { deleteMany: async () => ({ count: 0 }) },
     workspaceInvite: { updateMany: async () => ({ count: 0 }) },
     user: { delete: async () => ({}) },
+    // R100-V: the connections handed to an heir, read for the revoke decision.
+    socialConnection: { findMany: async () => [] },
   };
   return {
     prisma: {
@@ -48,6 +50,16 @@ vi.mock("@/app/api/workspaces/members/formerOwnerNotice", () => ({
 vi.mock("@/server/billing/payerRefusal", () => ({ payerRefusal: vi.fn(async () => null) }));
 vi.mock("@/server/usage/usageLog", () => ({ copyUsageBeforeDeletion: vi.fn(async () => undefined) }));
 vi.mock("@/server/auth/undoWindow", () => ({ accountUndoWindowUntil: vi.fn(async () => null) }));
+// R100-V: the platform revoke; tested in server/connections/revokeAtPlatform.test.ts.
+vi.mock("@/server/connections/revokeAtPlatform", () => ({
+  connectionsBeingRemoved: async () => [],
+  revokesAfterRemoval: async () => [],
+  revokeAtPlatform: async () => undefined,
+}));
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: () => undefined,
+}));
 vi.mock("@/server/billing/cancelOnDelete", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/billing/cancelOnDelete")>()),
   cancelSubscriptionsBeforeDelete: m.cancel,

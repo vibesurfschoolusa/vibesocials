@@ -38,6 +38,16 @@ vi.mock("@vercel/blob", () => ({ del: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 // R5-security M1: copied before the rows go; tested in server/usage/usageLog.test.ts.
 vi.mock("@/server/usage/usageLog", () => ({ copyUsageBeforeDeletion: vi.fn(async () => undefined) }));
+// R100-V: the platform revoke; tested in server/connections/revokeAtPlatform.test.ts.
+vi.mock("@/server/connections/revokeAtPlatform", () => ({
+  connectionsBeingRemoved: async () => [],
+  revokesAfterRemoval: async () => [],
+  revokeAtPlatform: async () => undefined,
+}));
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: () => undefined,
+}));
 vi.mock("@/server/billing/cancelOnDelete", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/billing/cancelOnDelete")>()),
   cancelSubscriptionsBeforeDelete: m.cancel,

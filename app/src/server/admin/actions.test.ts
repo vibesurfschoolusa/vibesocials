@@ -8,6 +8,8 @@ const db = vi.hoisted(() => ({
   transaction: vi.fn(),
   connectionDeleteMany: vi.fn(),
   connectionFindFirst: vi.fn(),
+  connectionFindMany: vi.fn(),
+  connectionFindUnique: vi.fn(),
   metricDeleteMany: vi.fn(),
   pendingDeleteMany: vi.fn(),
   listingDeleteMany: vi.fn(),
@@ -18,7 +20,12 @@ vi.mock("@/lib/db", () => {
     $executeRaw: db.executeRaw,
     workspace: { findUnique: db.workspaceFindUnique, update: db.workspaceUpdate },
     adminAction: { create: db.actionCreate },
-    socialConnection: { deleteMany: db.connectionDeleteMany, findFirst: db.connectionFindFirst },
+    socialConnection: {
+      deleteMany: db.connectionDeleteMany,
+      findFirst: db.connectionFindFirst,
+      findMany: db.connectionFindMany,
+      findUnique: db.connectionFindUnique,
+    },
     postMetric: { deleteMany: db.metricDeleteMany },
     pendingConnection: { deleteMany: db.pendingDeleteMany },
     locationMetricDaily: { deleteMany: db.listingDeleteMany },
@@ -32,6 +39,13 @@ vi.mock("@/lib/db", () => {
     },
   };
 });
+
+// R100-V: the platform revoke's own rules are in server/connections/revokeAtPlatform.test.ts.
+const rv = vi.hoisted(() => ({ connectionsBeingRemoved: vi.fn(), revokesAfterRemoval: vi.fn(), steps: [] as string[] }));
+vi.mock("@/server/connections/revokeAtPlatform", () => ({
+  connectionsBeingRemoved: rv.connectionsBeingRemoved,
+  revokesAfterRemoval: rv.revokesAfterRemoval,
+}));
 
 import {
   disconnectWorkspacePlatform,
@@ -329,6 +343,55 @@ describe("disconnectWorkspacePlatform", () => {
     db.pendingDeleteMany.mockResolvedValue({ count: 0 });
     db.listingDeleteMany.mockResolvedValue({ count: 30 });
     db.connectionFindFirst.mockResolvedValue(null);
+    rv.steps = [];
+    rv.connectionsBeingRemoved.mockReset().mockImplementation(async () => {
+      rv.steps.push("read tokens");
+      return [REMOVED];
+    });
+    db.connectionDeleteMany.mockImplementation(async () => {
+      rv.steps.push("delete");
+      return { count: 1 };
+    });
+    rv.revokesAfterRemoval.mockReset().mockImplementation(async () => {
+      rv.steps.push("check shared grant");
+      return [TARGET];
+    });
+  });
+
+  const REMOVED = { id: "conn-1", platform: "youtube", workspaceId: "ws-1", refreshToken: "old-refresh" };
+  const TARGET = { connectionId: "conn-1", workspaceId: "ws-1", platform: "youtube", token: "old-refresh" };
+
+  it("R100-V: reads the tokens and checks for a shared grant in its transaction, and hands back the revokes to send", async () => {
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "youtube", connectionId: "conn-1" });
+    expect(result).toEqual({ status: "changed", actionId: "act-1", workspaceName: "Surf Co", revokes: [TARGET] });
+    const tx = rv.connectionsBeingRemoved.mock.calls[0][0];
+    expect(rv.connectionsBeingRemoved).toHaveBeenCalledWith(tx, { id: "conn-1", workspaceId: "ws-1", platform: "youtube" });
+    expect(rv.revokesAfterRemoval).toHaveBeenCalledWith(tx, [REMOVED]);
+    expect(rv.steps).toEqual(["read tokens", "delete", "check shared grant"]);
+  });
+
+  it("R100-V: a token that cannot be opened: the disconnect is done and recorded, with no revoke for it", async () => {
+    const actual = await vi.importActual<typeof import("@/server/connections/revokeAtPlatform")>(
+      "@/server/connections/revokeAtPlatform",
+    );
+    rv.connectionsBeingRemoved.mockImplementation(actual.connectionsBeingRemoved);
+    rv.revokesAfterRemoval.mockImplementation(actual.revokesAfterRemoval);
+    db.connectionFindMany.mockResolvedValue([
+      { id: "conn-1", platform: "tiktok", userId: "user-1", workspaceId: "ws-1", accountIdentifier: "open-1", metadata: null },
+    ]);
+    db.connectionFindUnique.mockRejectedValue(new Error("Sealed secret is truncated or corrupt"));
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "tiktok", connectionId: "conn-1" });
+    expect(result).toEqual({ status: "changed", actionId: "act-1", workspaceName: "Surf Co", revokes: [] });
+    expect(db.actionCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("R100-V: an account connected since is not revoked", async () => {
+    db.connectionDeleteMany.mockResolvedValue({ count: 0 });
+    rv.connectionsBeingRemoved.mockResolvedValue([]);
+    db.connectionFindFirst.mockImplementation(async (args: { where: { id?: string } }) => (args.where.id ? null : { id: "conn-2" }));
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "youtube", connectionId: "conn-1" });
+    expect(result).toEqual({ status: "replaced" });
+    expect(rv.revokesAfterRemoval).not.toHaveBeenCalled();
   });
 
   it("refuses an account connected since the page loaded, deleting and recording nothing", async () => {
@@ -356,7 +419,7 @@ describe("disconnectWorkspacePlatform", () => {
 
   it("deletes the connection (its tokens), its numbers and any unfinished choice, under the workspace lock, and records it", async () => {
     const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "instagram", connectionId: "conn-1" });
-    expect(result).toEqual({ status: "changed", actionId: "act-1", workspaceName: "Surf Co" });
+    expect(result).toEqual({ status: "changed", actionId: "act-1", workspaceName: "Surf Co", revokes: [TARGET] });
     expect(db.transaction).toHaveBeenCalledTimes(1);
     expect(db.executeRaw).toHaveBeenCalledTimes(1);
     expect(db.connectionDeleteMany).toHaveBeenCalledWith({

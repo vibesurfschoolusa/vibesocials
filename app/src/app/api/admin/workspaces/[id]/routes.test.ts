@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   disconnectWorkspacePlatform: vi.fn(),
   notify: vi.fn(),
   notifyDisconnect: vi.fn(),
+  revokeAtPlatform: vi.fn(),
 }));
 
 vi.mock("@/lib/operator", async (importOriginal) => ({
@@ -29,6 +30,7 @@ vi.mock("@/server/admin/actions", async (importOriginal) => ({
 }));
 vi.mock("@/server/admin/pauseEmail", () => ({ notifyOwnersOfPauseChange: h.notify }));
 vi.mock("@/server/admin/disconnectEmail", () => ({ notifyOwnersOfOperatorDisconnect: h.notifyDisconnect }));
+vi.mock("@/server/connections/revokeAtPlatform", () => ({ revokeAtPlatform: h.revokeAtPlatform }));
 
 import { POST as limits } from "./limits/route";
 import { POST as pause } from "./pause/route";
@@ -198,6 +200,18 @@ describe("POST disconnect", () => {
       workspaceName: "Surf Co",
       platform: "instagram",
     });
+  });
+
+  // R100-V: the operator's Disconnect revokes at the platform too, after the response.
+  it("revokes the removed account at the platform after the response", async () => {
+    const revokes = [{ connectionId: "conn-1", workspaceId: "ws-1", platform: "youtube", token: "old-refresh" }];
+    h.disconnectWorkspacePlatform.mockResolvedValue({ status: "changed", actionId: "act-9", workspaceName: "Surf Co", revokes });
+    const response = await disconnect(req({ platform: "youtube", connectionId: "conn-1" }), ctx);
+    expect(response.status).toBe(200);
+    expect(h.revokeAtPlatform).not.toHaveBeenCalled();
+    for (const [callback] of h.after.mock.calls) await callback();
+    expect(h.revokeAtPlatform).toHaveBeenCalledTimes(1);
+    expect(h.revokeAtPlatform).toHaveBeenCalledWith(revokes);
   });
 
   it("with nothing connected now, says so and tells nobody", async () => {

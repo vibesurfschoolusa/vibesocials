@@ -32,6 +32,30 @@ describe("Data deletion: disconnecting one platform", () => {
   });
 });
 
+// R100-V: a disconnect now withdraws the access at Google and TikTok (unless
+// another connection may still use that account) and removes the YouTube links.
+describe("Data deletion: what a disconnect does at the platform", () => {
+  it("says Google and TikTok access is withdrawn, and when it is kept", () => {
+    expect(text()).toContain(
+      "For YouTube, Google Business Profile and TikTok it also withdraws Vibe Socials' access at the platform, unless another connection in Vibe Socials may still use the same Google or TikTok account (for example a YouTube channel and a Business Profile signed in with one Google account). Then the access stays until that one is disconnected too, or until you remove it in the platform's settings (step 5).",
+    );
+  });
+
+  it("says the YouTube links leave the history, and the posts still show as published", () => {
+    expect(text()).toContain(
+      "Disconnecting YouTube also removes the YouTube video links from your post history; those posts still show as published to YouTube on their dates.",
+    );
+  });
+
+  it("step 5 no longer says the platform always keeps listing Vibe Socials", () => {
+    const page = text();
+    expect(page).not.toContain("Deleting in Vibe Socials removes the tokens we stored, but a platform can still list");
+    expect(page).toContain(
+      "Disconnecting or deleting in Vibe Socials removes the tokens we stored, and withdraws our access at Google and TikTok as step 1 says. The other platforms, and Google or TikTok when another connection still uses that account, can still list Vibe Socials as allowed until you remove it there",
+    );
+  });
+});
+
 describe("Data deletion: deleting a workspace or account", () => {
   it("lists the post numbers, the Google listing's numbers and what clients sent through links", () => {
     const page = text();

@@ -46,6 +46,13 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/server/platforms", () => ({ getPlatformClient: getPlatformClientMock }));
+// R100-V: after the statistics, the sweep clears the YouTube links of results
+// whose connection is gone (server/connections/revokeAtPlatform.ts, its own suite).
+const clearRemovedYouTubeLinksMock = vi.hoisted(() => vi.fn(async () => 0));
+vi.mock("@/server/connections/revokeAtPlatform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/connections/revokeAtPlatform")>()),
+  clearRemovedYouTubeLinks: clearRemovedYouTubeLinksMock,
+}));
 // 2026-11-09: the sweep's last step refreshes or expires stored LinkedIn page
 // names (server/connections/linkedinData.ts, its own suite); none here.
 vi.mock("@/server/connections/linkedinData", () => ({
@@ -270,7 +277,7 @@ describe("connectionHealthSweep (cron) — pages ids, fans out events", () => {
     expect(step.sendEvent).toHaveBeenCalledTimes(2);
     expect(eventsOf(step, 0)).toHaveLength(1000);
     expect(eventsOf(step, 1)).toHaveLength(3);
-    expect(summary).toEqual({ pages: 2, connections: 1003, purgedYouTubeMetrics: 0, linkedinOrganizations: { refreshed: 0, cleared: 0 }, gbpLocationTitles: { named: 0, failed: 0, flagged: 0, reconnectEmails: 0 }, freeRefresh: NO_FREE_REFRESH, connectionNotices: NO_NOTICES });
+    expect(summary).toEqual({ pages: 2, connections: 1003, purgedYouTubeMetrics: 0, clearedYouTubeLinks: 0, linkedinOrganizations: { refreshed: 0, cleared: 0 }, gbpLocationTitles: { named: 0, failed: 0, flagged: 0, reconnectEmails: 0 }, freeRefresh: NO_FREE_REFRESH, connectionNotices: NO_NOTICES });
   });
 
   it("sends one event per connection with the id refresh-<id>-<UTC date> (a same-day re-run dedupes)", async () => {
@@ -363,6 +370,20 @@ describe("connectionHealthSweep (cron) — pages ids, fans out events", () => {
     });
   });
 
+  // R100-V fix round: one bounded step a day, after the statistics purge.
+  it("clears the YouTube links of results whose connection is gone, once, and counts them", async () => {
+    findManyMock.mockResolvedValueOnce(ids(0, 1));
+    clearRemovedYouTubeLinksMock.mockClear().mockResolvedValueOnce(2_000);
+    const step = fakeStep();
+
+    const summary = await runCron(step);
+
+    expect(clearRemovedYouTubeLinksMock).toHaveBeenCalledTimes(1);
+    expect(clearRemovedYouTubeLinksMock).toHaveBeenCalledWith();
+    expect(step.order.filter((id) => id === "run:clear-removed-youtube-links")).toHaveLength(1);
+    expect(summary).toMatchObject({ clearedYouTubeLinks: 2_000 });
+  });
+
   it("uses deterministic step ids: start, page-<i>, fan-out-<i>, then the YouTube and LinkedIn data steps", async () => {
     findManyMock
       .mockResolvedValueOnce(ids(0, HEALTH_SWEEP_PAGE_SIZE))
@@ -378,6 +399,7 @@ describe("connectionHealthSweep (cron) — pages ids, fans out events", () => {
       "run:page-1",
       "sendEvent:fan-out-1",
       "run:purge-stale-youtube-metrics",
+      "run:clear-removed-youtube-links",
       "run:refresh-linkedin-organization-profiles",
       "run:backfill-gbp-location-titles",
       "run:connection-notices",
@@ -451,7 +473,7 @@ describe("connectionHealthSweep (cron) — pages ids, fans out events", () => {
       expect(sent).toHaveLength(2500);
       expect(sent[0]).toBe(`refresh-${pad(0)}-2026-11-01`);
       expect(sent[sent.length - 1]).toBe(`refresh-${pad(2499)}-2026-11-01`);
-      expect(summary).toEqual({ pages: 3, connections: 2500, purgedYouTubeMetrics: 0, linkedinOrganizations: { refreshed: 0, cleared: 0 }, gbpLocationTitles: { named: 0, failed: 0, flagged: 0, reconnectEmails: 0 }, freeRefresh: NO_FREE_REFRESH, connectionNotices: NO_NOTICES });
+      expect(summary).toEqual({ pages: 3, connections: 2500, purgedYouTubeMetrics: 0, clearedYouTubeLinks: 0, linkedinOrganizations: { refreshed: 0, cleared: 0 }, gbpLocationTitles: { named: 0, failed: 0, flagged: 0, reconnectEmails: 0 }, freeRefresh: NO_FREE_REFRESH, connectionNotices: NO_NOTICES });
     });
 
     it("rows added while the sweep runs are picked up when they sort after the current page", async () => {
@@ -475,7 +497,7 @@ describe("connectionHealthSweep (cron) — pages ids, fans out events", () => {
     const summary = await runCron(step);
 
     expect(step.sendEvent).toHaveBeenCalledTimes(1);
-    expect(summary).toEqual({ pages: 2, connections: 1000, purgedYouTubeMetrics: 0, linkedinOrganizations: { refreshed: 0, cleared: 0 }, gbpLocationTitles: { named: 0, failed: 0, flagged: 0, reconnectEmails: 0 }, freeRefresh: NO_FREE_REFRESH, connectionNotices: NO_NOTICES });
+    expect(summary).toEqual({ pages: 2, connections: 1000, purgedYouTubeMetrics: 0, clearedYouTubeLinks: 0, linkedinOrganizations: { refreshed: 0, cleared: 0 }, gbpLocationTitles: { named: 0, failed: 0, flagged: 0, reconnectEmails: 0 }, freeRefresh: NO_FREE_REFRESH, connectionNotices: NO_NOTICES });
   });
 
   it("no eligible connection: one page query, no event", async () => {
@@ -486,7 +508,7 @@ describe("connectionHealthSweep (cron) — pages ids, fans out events", () => {
 
     expect(findManyMock).toHaveBeenCalledTimes(1);
     expect(step.sendEvent).not.toHaveBeenCalled();
-    expect(summary).toEqual({ pages: 1, connections: 0, purgedYouTubeMetrics: 0, linkedinOrganizations: { refreshed: 0, cleared: 0 }, gbpLocationTitles: { named: 0, failed: 0, flagged: 0, reconnectEmails: 0 }, freeRefresh: NO_FREE_REFRESH, connectionNotices: NO_NOTICES });
+    expect(summary).toEqual({ pages: 1, connections: 0, purgedYouTubeMetrics: 0, clearedYouTubeLinks: 0, linkedinOrganizations: { refreshed: 0, cleared: 0 }, gbpLocationTitles: { named: 0, failed: 0, flagged: 0, reconnectEmails: 0 }, freeRefresh: NO_FREE_REFRESH, connectionNotices: NO_NOTICES });
   });
 
   it("never loads token columns, and its step outputs hold no token or address", async () => {
@@ -623,6 +645,7 @@ describe("connectionHealthSweep — free workspaces' connections are refreshed i
       "run:page-0",
       "run:refresh-free-connections",
       "run:purge-stale-youtube-metrics",
+      "run:clear-removed-youtube-links",
       "run:refresh-linkedin-organization-profiles",
       "run:backfill-gbp-location-titles",
       "run:connection-notices",

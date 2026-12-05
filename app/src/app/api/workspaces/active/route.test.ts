@@ -30,6 +30,9 @@ const m = vi.hoisted(() => ({
   queueCreate: vi.fn(),
   queueDeleteMany: vi.fn(),
   copyUsage: vi.fn(),
+  connectionFindMany: vi.fn(),
+  connectionFindUnique: vi.fn(),
+  connectionFindFirst: vi.fn(),
   callLog: [] as string[],
 }));
 const updateMock = m.update;
@@ -48,6 +51,8 @@ vi.mock("@/lib/db", () => {
     postJob: { findFirst: m.postJobFindFirst, findMany: async () => [] },
     mediaItem: { findMany: m.mediaFindMany },
     pendingBlobDeletion: { createManyAndReturn: m.queueCreate, deleteMany: m.queueDeleteMany },
+    // R100-V: read only when a test runs the real revoke rules.
+    socialConnection: { findMany: m.connectionFindMany, findUnique: m.connectionFindUnique, findFirst: m.connectionFindFirst },
     $transaction: async (cb: (tx: unknown) => unknown) => {
       m.callLog.push("transaction");
       try {
@@ -77,6 +82,28 @@ vi.mock("@/lib/logger", () => ({
 }));
 // R5-security M1: the copy itself is tested in server/usage/usageLog.test.ts.
 vi.mock("@/server/usage/usageLog", () => ({ copyUsageBeforeDeletion: m.copyUsage }));
+
+// R100-V: the platform revoke's own rules are in server/connections/revokeAtPlatform.test.ts.
+// Each mock notes the last step of the call log when it ran.
+const rv = vi.hoisted(() => ({
+  steps: [] as string[],
+  afterCallbacks: [] as (() => unknown)[],
+  connectionsBeingRemoved: vi.fn(),
+  revokesAfterRemoval: vi.fn(),
+  revokeAtPlatform: vi.fn(),
+}));
+vi.mock("@/server/connections/revokeAtPlatform", () => ({
+  connectionsBeingRemoved: rv.connectionsBeingRemoved,
+  revokesAfterRemoval: rv.revokesAfterRemoval,
+  revokeAtPlatform: rv.revokeAtPlatform,
+}));
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (callback: () => unknown) => {
+    rv.steps.push(`after registered, after ${m.callLog.at(-1)}`);
+    rv.afterCallbacks.push(callback);
+  },
+}));
 
 import { DELETE, PATCH } from "./route";
 
@@ -346,6 +373,72 @@ describe("DELETE /api/workspaces/active", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  const REMOVED = [{ id: "conn-yt", platform: "youtube", workspaceId: "ws-1" }];
+  const TARGETS = [{ connectionId: "conn-yt", workspaceId: "ws-1", platform: "youtube", token: "old-refresh" }];
+  beforeEach(() => {
+    rv.steps = [];
+    rv.afterCallbacks = [];
+    rv.connectionsBeingRemoved.mockReset().mockImplementation(async () => {
+      rv.steps.push(`read tokens, after ${m.callLog.at(-1)}`);
+      return REMOVED;
+    });
+    rv.revokesAfterRemoval.mockReset().mockImplementation(async () => {
+      rv.steps.push(`check shared grant, after ${m.callLog.at(-1)}`);
+      return TARGETS;
+    });
+    rv.revokeAtPlatform.mockReset().mockResolvedValue(undefined);
+  });
+
+  // R100-V: deleting a workspace removes its connections, so their tokens are revoked at the platform.
+  it("reads the workspace's connections before the rows go and checks for a shared grant after, in the transaction; revokes after the commit", async () => {
+    const response = await DELETE(deleteRequest({ confirmName: "Old name" }));
+
+    expect(response.status).toBe(200);
+    const tx = rv.connectionsBeingRemoved.mock.calls[0]?.[0];
+    expect(rv.connectionsBeingRemoved).toHaveBeenCalledWith(tx, { workspaceId: { in: ["ws-1"] } });
+    expect(rv.revokesAfterRemoval).toHaveBeenCalledWith(tx, REMOVED);
+    expect(rv.steps).toEqual([
+      "read tokens, after copy usage ws-1 for user-1",
+      "check shared grant, after delete-workspace",
+      expect.stringMatching(/^after registered, after (commit|del |unqueue )/),
+    ]);
+    expect(rv.revokeAtPlatform).not.toHaveBeenCalled();
+    for (const callback of rv.afterCallbacks) await callback();
+    expect(rv.revokeAtPlatform).toHaveBeenCalledTimes(1);
+    expect(rv.revokeAtPlatform).toHaveBeenCalledWith(TARGETS);
+  });
+
+  it("a token that cannot be opened: the workspace is still deleted, with no revoke for it", async () => {
+    const actual = await vi.importActual<typeof import("@/server/connections/revokeAtPlatform")>(
+      "@/server/connections/revokeAtPlatform",
+    );
+    rv.connectionsBeingRemoved.mockImplementation(actual.connectionsBeingRemoved);
+    rv.revokesAfterRemoval.mockImplementation(actual.revokesAfterRemoval);
+    m.connectionFindMany.mockResolvedValue([
+      { id: "conn-tt", platform: "tiktok", userId: "user-1", workspaceId: "ws-1", accountIdentifier: "open-1", metadata: null },
+    ]);
+    m.connectionFindUnique.mockRejectedValue(new Error("Sealed secret is truncated or corrupt"));
+    m.connectionFindFirst.mockResolvedValue(null);
+
+    const response = await DELETE(deleteRequest({ confirmName: "Old name" }));
+
+    expect(response.status).toBe(200);
+    expect(m.callLog).toContain("delete-workspace");
+    expect(m.callLog).toContain("commit");
+    for (const callback of rv.afterCallbacks) await callback();
+    expect(rv.revokeAtPlatform).toHaveBeenCalledWith([]);
+  });
+
+  it("a refused deletion revokes nothing", async () => {
+    refusalCounts({ otherOwners: 1 });
+
+    const response = await DELETE(deleteRequest({ confirmName: "Old name" }));
+
+    expect(response.status).toBe(409);
+    expect(rv.afterCallbacks).toHaveLength(0);
+    expect(rv.revokeAtPlatform).not.toHaveBeenCalled();
   });
 
   it("returns the gate's 403 as-is when a member calls it, and changes nothing", async () => {

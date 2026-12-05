@@ -154,6 +154,7 @@ import { X_UPLOAD_STATE_KIND } from "@/server/platforms/xClient";
 import { backfillGbpLocationTitles } from "@/server/connections/gbpLocationTitle";
 import { refreshLinkedInOrganizationProfiles } from "@/server/connections/linkedinData";
 import { purgeStaleYouTubeMetrics } from "@/server/connections/youtubeData";
+import { clearRemovedYouTubeLinks } from "@/server/connections/revokeAtPlatform";
 
 // Step-memoized refs only — NEVER put accessToken/refreshToken in step output
 // (Inngest persists step results). Publish steps re-load secrets from the DB.
@@ -2582,6 +2583,12 @@ export const connectionHealthSweep = inngest.createFunction(
     const purgedYouTubeMetrics: number = await step.run("purge-stale-youtube-metrics", () =>
       purgeStaleYouTubeMetrics(),
     );
+    // R100-V: a YouTube result whose connection is gone keeps no video id or
+    // link (policy III.D.2.c). A removal clears its own; this clears any left
+    // (those removed before R100-V), up to REMOVED_YOUTUBE_LINKS_DAILY_LIMIT a day.
+    const clearedYouTubeLinks: number = await step.run("clear-removed-youtube-links", () =>
+      clearRemovedYouTubeLinks(),
+    );
 
     // LinkedIn data storage requirements (2026-11-09): a connected page's name
     // and vanity name may be kept eight weeks. Daily: re-read while the token
@@ -2620,6 +2627,7 @@ export const connectionHealthSweep = inngest.createFunction(
       pages,
       connections,
       purgedYouTubeMetrics,
+      clearedYouTubeLinks,
       linkedinOrganizations,
       gbpLocationTitles: {
         named: gbpBackfill.named,

@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
@@ -27,6 +27,12 @@ import {
   CANCELLED_WORKSPACE_KEPT_PREFIX,
   cancelSubscriptionsBeforeDelete,
 } from "@/server/billing/cancelOnDelete";
+import {
+  connectionsBeingRemoved,
+  revokeAtPlatform,
+  revokesAfterRemoval,
+  type RevokeTarget,
+} from "@/server/connections/revokeAtPlatform";
 import { copyUsageBeforeDeletion } from "@/server/usage/usageLog";
 
 // The transaction is capped at 15 s and the file deletion after it at 20 s
@@ -150,8 +156,9 @@ export async function DELETE(request: Request) {
   const cancelled = cancel.cancelled > 0;
 
   let queued: QueuedFile[];
+  let revokes: RevokeTarget[];
   try {
-    queued = await deleteInTransaction(workspaceId, context.user.id);
+    ({ queued, revokes } = await deleteInTransaction(workspaceId, context.user.id));
   } catch (error) {
     if (error instanceof DeletionRefusedError) {
       const message = cancelled ? `${CANCELLED_WORKSPACE_KEPT_PREFIX} ${error.message}` : error.message;
@@ -166,6 +173,8 @@ export async function DELETE(request: Request) {
 
   // Never throws; what it cannot finish stays queued.
   await deleteQueuedFiles(queued);
+  // R100-V: the workspace's connections went with it; best effort, after the answer.
+  after(() => revokeAtPlatform(revokes));
 
   const cookieStore = await cookies();
   cookieStore.set(ACTIVE_WORKSPACE_COOKIE, "", {
@@ -179,7 +188,10 @@ export async function DELETE(request: Request) {
   return NextResponse.json({ deleted: true }, { status: 200 });
 }
 
-async function deleteInTransaction(workspaceId: string, userId: string): Promise<QueuedFile[]> {
+async function deleteInTransaction(
+  workspaceId: string,
+  userId: string,
+): Promise<{ queued: QueuedFile[]; revokes: RevokeTarget[] }> {
   return prisma.$transaction(
     async (tx) => {
       await lockWorkspaceOwners(tx, workspaceId);
@@ -196,7 +208,9 @@ async function deleteInTransaction(workspaceId: string, userId: string): Promise
       const queued = await queueWorkspaceFiles(tx, [workspaceId]);
       // R5-security M1: what still counts toward the limits outlives the rows.
       await copyUsageBeforeDeletion(tx, { workspaceIds: [workspaceId], userId, now: new Date() });
+      const removing = await connectionsBeingRemoved(tx, { workspaceId: { in: [workspaceId] } });
       await deleteWorkspaceRows(tx, [workspaceId]);
+      const revokes = await revokesAfterRemoval(tx, removing);
 
       // getWorkspaceContext would also self-heal a member with no workspace
       // on their next request; doing it here means they never hit that path.
@@ -211,7 +225,7 @@ async function deleteInTransaction(workspaceId: string, userId: string): Promise
           await provisionPersonalWorkspace(tx, user);
         }
       }
-      return queued;
+      return { queued, revokes };
     },
     { timeout: 15_000 },
   );

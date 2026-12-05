@@ -46,11 +46,18 @@ export default function DataDeletionPage() {
             <p>
               Sign in, open <strong>Settings</strong>, and choose <strong>Disconnect</strong> next
               to the platform you want to remove. This immediately deletes the stored access and
-              refresh tokens for that platform. It also deletes the post numbers read from that
+              refresh tokens for that platform. For YouTube, Google Business Profile and TikTok it
+              also withdraws Vibe Socials&apos; access at the platform, unless another connection in
+              Vibe Socials may still use the same Google or TikTok account (for example a YouTube
+              channel and a Business Profile signed in with one Google account). Then the access
+              stays until that one is disconnected too, or until you remove it in the
+              platform&apos;s settings (step 5). It also deletes the post numbers read from that
               platform; disconnecting Google Business Profile also deletes the listing&apos;s numbers.
               They cannot be brought back. Your past posts and their per-platform results
               stay in your Activity history, no longer linked to the removed connection; they are
-              deleted when you delete the workspace or your account (step 2). Posts already
+              deleted when you delete the workspace or your account (step 2). Disconnecting YouTube
+              also removes the YouTube video links from your post history; those posts still show as
+              published to YouTube on their dates. Posts already
               published on the platform itself are not affected — remove those from the platform
               directly.
             </p>
@@ -157,8 +164,10 @@ export default function DataDeletionPage() {
               5. Revoke access from the platform&apos;s side
             </h2>
             <p>
-              Deleting in Vibe Socials removes the tokens we stored, but a platform can still list
-              Vibe Socials as allowed until you remove it there — for example in Google Account
+              Disconnecting or deleting in Vibe Socials removes the tokens we stored, and withdraws
+              our access at Google and TikTok as step 1 says. The other platforms, and Google or
+              TikTok when another connection still uses that account, can still list Vibe Socials as
+              allowed until you remove it there — for example in Google Account
               permissions, Facebook Business Integrations, TikTok security settings, LinkedIn
               permitted services, Pinterest security settings, or X&apos;s connected apps. Doing so
               stops Vibe Socials from publishing on your behalf immediately.
