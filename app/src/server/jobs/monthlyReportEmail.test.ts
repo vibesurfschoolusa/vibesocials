@@ -75,6 +75,13 @@ vi.mock("@/server/reports/monthlyReport", () => ({ buildMonthlyReport: m.buildMo
 vi.mock("@/server/notifications/email", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications/email")>()),
   sendEmail: m.sendEmail,
+  // Fix round 2: the job reads the outcome. A mock answering true or false
+  // stands for sent or held (try_later); an object is the outcome itself.
+  sendEmailOutcome: async (...args: unknown[]) => {
+    const answer: unknown = await m.sendEmail(...args);
+    if (typeof answer === "object" && answer !== null) return answer;
+    return answer ? { sent: true } : { sent: false, reason: "try_later" };
+  },
 }));
 vi.mock("@/lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -459,6 +466,45 @@ describe("runMonthlyReportEmails and a held report", () => {
     expect(m.sendEmail).not.toHaveBeenCalled();
     expect(m.workspaces[0].monthlyReportSentFor).toBeNull();
     expect(result).toMatchObject({ handled: 0, errors: 1, emailed: 0 });
+  });
+
+  // Fix round 2: Resend refused a report for good (an address it will not
+  // deliver to): failed, not held, and never tried again that month.
+  const refuseFor = (address: string, holdAddress?: string) =>
+    m.sendEmail.mockImplementation(async ({ to }: { to: string }) => {
+      m.log.push(`send ${to}`);
+      if (to === address) return { sent: false, reason: "refused" };
+      return to !== holdAddress;
+    });
+
+  it("counts a report Resend refused for good as failed, not held, and marks the workspace done", async () => {
+    addWorkspace("ws-1", 1);
+    addOwners("ws-1", 2);
+    refuseFor("owner1@ws-1.example.com");
+
+    const result = await run();
+
+    expect(result).toMatchObject({ handled: 1, emailed: 1, held: 0, failed: 1 });
+    expect(m.workspaces[0].monthlyReportSentFor).toBe("2026-10");
+  });
+
+  it("never tries a refused report again, even when another owner's was held", async () => {
+    addWorkspace("ws-1", 1);
+    addOwners("ws-1", 2);
+    refuseFor("owner0@ws-1.example.com", "owner1@ws-1.example.com");
+
+    const first = await run();
+    expect(first).toMatchObject({ handled: 0, emailed: 0, held: 1, failed: 1 });
+    m.sendEmail.mockClear();
+    m.sendEmail.mockImplementation(async ({ to }: { to: string }) => {
+      m.log.push(`send ${to}`);
+      return true;
+    });
+
+    const second = await run(new Date("2026-11-02T15:00:00Z"));
+
+    expect(m.sendEmail.mock.calls.map((call) => call[0].to)).toEqual(["owner1@ws-1.example.com"]);
+    expect(second).toMatchObject({ handled: 1, emailed: 1, held: 0, failed: 0 });
   });
 
   it("logs the run's emailed, held and failed counts", async () => {

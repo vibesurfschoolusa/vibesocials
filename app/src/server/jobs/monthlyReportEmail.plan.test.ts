@@ -42,6 +42,13 @@ vi.mock("@/server/reports/monthlyReport", () => ({ buildMonthlyReport: m.buildMo
 vi.mock("@/server/notifications/email", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications/email")>()),
   sendEmail: m.sendEmail,
+  // Fix round 2: the job reads the outcome. A mock answering true or false
+  // stands for sent or held (try_later); an object is the outcome itself.
+  sendEmailOutcome: async (...args: unknown[]) => {
+    const answer: unknown = await m.sendEmail(...args);
+    if (typeof answer === "object" && answer !== null) return answer;
+    return answer ? { sent: true } : { sent: false, reason: "try_later" };
+  },
 }));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 

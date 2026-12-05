@@ -131,11 +131,6 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
     return NextResponse.json({ error: "File is too large (max 512 MB)." }, { status: 400 });
   }
 
-  // R105-B: the service's Blob store, shared by every workspace; before the
-  // link's day counts this file, so a refusal leaves nothing to give back.
-  const ceiling = await serviceStorageRefusal(link.workspaceId, size, "link");
-  if (ceiling) return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
-
   const dayLimit = await checkRateLimit({
     userId: `upload-link:${link.id}`,
     route: "upload-link/upload-day",
@@ -164,6 +159,16 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
       { error: UPLOAD_LINK_STORAGE_FULL_MESSAGE, code: storageFull.code },
       { status: 403 },
     );
+  }
+
+  // R105-B: the service's Blob store, shared by every workspace. Checked
+  // after the file is in the link's day counter, with the total read
+  // including it, so requests sent at once see each other; a refusal gives
+  // the file and its bytes back.
+  const ceiling = await serviceStorageRefusal(link.workspaceId, "link");
+  if (ceiling) {
+    await releaseUploadLinkReservation(link.id, { file: true, bytes: size });
+    return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
   }
 
   const prefix = uploadLinkStoragePrefix(link.id);

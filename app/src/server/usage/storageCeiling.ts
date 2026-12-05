@@ -136,13 +136,17 @@ async function mediaRowsBytes(now: Date): Promise<number> {
 
 /**
  * The stored total and the ceiling, or null when the total can't be read
- * within SERVICE_STORAGE_READ_BOUND_MS: then nothing is refused (as the email
- * allowance's store, a database blip never stops uploads). One log line.
+ * within `boundMs` (an upload's SERVICE_STORAGE_READ_BOUND_MS unless a job
+ * gives its own): then nothing is refused (as the email allowance's store, a
+ * database blip never stops uploads). One log line.
  */
-export async function readServiceStorage(now: Date = new Date()): Promise<ServiceStorage | null> {
+export async function readServiceStorage(
+  now: Date = new Date(),
+  boundMs: number = SERVICE_STORAGE_READ_BOUND_MS,
+): Promise<ServiceStorage | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((resolve) => {
-    timer = setTimeout(() => resolve("late"), SERVICE_STORAGE_READ_BOUND_MS);
+    timer = setTimeout(() => resolve("late"), boundMs);
   });
   try {
     const read = Promise.resolve()
@@ -187,8 +191,8 @@ export function serviceStorageLine(storage: ServiceStorage | null): string {
   return `File storage, all workspaces: ${formatStoredBytes(storage.storedBytes)} of the ${formatStoredBytes(storage.limitBytes)} ceiling (${percentOf(storage)}%). From 70%, uploads to self-serve workspaces are refused.`;
 }
 
-/** The total when a file of `declaredBytes` for `workspaceId` would pass 70%, else null (see serviceStorageRefusal). */
-async function ceilingRefuses(workspaceId: string, declaredBytes: number, now: Date): Promise<ServiceStorage | null> {
+/** The total when it is past 70% for a counted `workspaceId`, else null (see serviceStorageRefusal). */
+async function ceilingRefuses(workspaceId: string, now: Date): Promise<ServiceStorage | null> {
   try {
     if (!(await unconfirmedRuleFor(workspaceId, now)).counted) return null;
   } catch (error) {
@@ -199,25 +203,27 @@ async function ceilingRefuses(workspaceId: string, declaredBytes: number, now: D
     return null;
   }
   const storage = await readServiceStorage(now);
-  if (!storage || storage.storedBytes + declaredBytes <= highBytes(storage.limitBytes)) return null;
+  if (!storage || storage.storedBytes <= highBytes(storage.limitBytes)) return null;
   return storage;
 }
 
 /**
- * The one rule both upload token routes apply: refuse a file of
- * `declaredBytes` for `workspaceId` when the stored total plus it would pass
- * 70% of the ceiling, only where serviceCapApplies (unconfirmedRuleFor's
- * `counted`). A workspace or a total that can't be read lets it through.
+ * The one rule both upload token routes apply: refuse the file when the
+ * stored total, WITH this file already in its day counter, is past 70% of the
+ * ceiling, only where serviceCapApplies (unconfirmedRuleFor's `counted`).
+ * The caller adds the file to its counter first (the atomic add) and gives
+ * the bytes back on a refusal: two requests sent at once then each see the
+ * other's file, so together they cannot pass the line (fix round 2). A
+ * workspace or a total that can't be read lets it through.
  * A refusal is logged with reason "service-storage-full" and tells the
  * operator (storage-high, after the response; its hour and day cap apply).
  */
 export async function serviceStorageRefusal(
   workspaceId: string,
-  declaredBytes: number,
   audience: "signed-in" | "link",
   now: Date = new Date(),
 ): Promise<{ error: string; code: string } | null> {
-  const storage = await ceilingRefuses(workspaceId, declaredBytes, now);
+  const storage = await ceilingRefuses(workspaceId, now);
   if (!storage) return null;
   logger.warn("[upload] Refused: the service's file storage is at its ceiling for self-serve workspaces", {
     reason: "service-storage-full",

@@ -205,14 +205,6 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (refusal) {
       return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: 403 });
     }
-    // R105-B: the service's Blob store, shared by every workspace, before the day counts anything.
-    const ceiling = await serviceStorageRefusal(context.workspace.id, declared.size, "signed-in");
-    if (ceiling) {
-      // Remembered: the total may be under 70% while this file alone would
-      // cross it, so GET's own sums could not tell the page why.
-      await recordUploadRefusal(user.id, "service-storage-full");
-      return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
-    }
     // R85-A: an unconfirmed account's day is smaller (R105-B: 250 MB), not 20 GB.
     const allowance = await uploadDayAllowance(user, context.workspace.id);
     const day = await consumeUploadDayBytes(user.id, declared.size, Date.now(), allowance.limitBytes);
@@ -233,6 +225,17 @@ export async function POST(request: Request): Promise<NextResponse> {
         { error, retryAfterSeconds: day.retryAfterSeconds },
         { status: 429, headers: { "Retry-After": String(day.retryAfterSeconds ?? 60) } },
       );
+    }
+    // R105-B: the service's Blob store, shared by every workspace. Checked
+    // after the file is in the day counter (the atomic add above), with the
+    // total read including it, so requests sent at once see each other.
+    const ceiling = await serviceStorageRefusal(context.workspace.id, "signed-in");
+    if (ceiling) {
+      await releaseUploadDayBytes(user.id, declared.size);
+      // Remembered: the total may have been under 70% before this file, so
+      // GET's own sums could not tell the page why.
+      await recordUploadRefusal(user.id, "service-storage-full");
+      return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
     }
     countedBytes = declared.size;
   }

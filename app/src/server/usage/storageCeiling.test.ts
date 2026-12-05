@@ -213,14 +213,15 @@ describe("storageIsHigh", () => {
 });
 
 describe("serviceStorageRefusal", () => {
-  it("lets a file through while the total stays under 70%", async () => {
-    totals(600 * MB);
-    await expect(serviceStorageRefusal("ws-1", 100 * MB, "signed-in", NOW)).resolves.toBeNull();
+  // Fix round 2: the routes add the file to its day counter first, so the total holds it.
+  it("lets a file through while the total, this file in it, stays at or under 70%", async () => {
+    totals(700 * MB);
+    await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.toBeNull();
   });
 
   it("refuses a file that would take the total past 70% in a self-serve workspace, and tells the operator", async () => {
-    totals(650 * MB);
-    const refusal = await serviceStorageRefusal("ws-1", 60 * MB, "signed-in", NOW);
+    totals(710 * MB);
+    const refusal = await serviceStorageRefusal("ws-1", "signed-in", NOW);
     expect(refusal).toEqual({ error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
     expect(SERVICE_STORAGE_FULL_MESSAGE).toMatch(/We've been told/);
     expect(SERVICE_STORAGE_FULL_MESSAGE).toMatch(/already in Media/);
@@ -235,8 +236,8 @@ describe("serviceStorageRefusal", () => {
   });
 
   it("refuses a client link's file with the link's own sentence", async () => {
-    totals(650 * MB);
-    await expect(serviceStorageRefusal("ws-1", 60 * MB, "link", NOW)).resolves.toEqual({
+    totals(710 * MB);
+    await expect(serviceStorageRefusal("ws-1", "link", NOW)).resolves.toEqual({
       error: SERVICE_STORAGE_FULL_LINK_MESSAGE,
       code: SERVICE_STORAGE_FULL_CODE,
     });
@@ -246,26 +247,26 @@ describe("serviceStorageRefusal", () => {
   it("never refuses a workspace the operator owns", async () => {
     totals(990 * MB);
     m.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: OLD } }]);
-    await expect(serviceStorageRefusal("ws-ops", 60 * MB, "signed-in", NOW)).resolves.toBeNull();
+    await expect(serviceStorageRefusal("ws-ops", "signed-in", NOW)).resolves.toBeNull();
     expect(m.queryRaw).not.toHaveBeenCalled();
   });
 
   it("never refuses an Exempt workspace", async () => {
     totals(990 * MB);
     m.workspaceFindUnique.mockResolvedValue({ billingExempt: true });
-    await expect(serviceStorageRefusal("ws-exempt", 60 * MB, "link", NOW)).resolves.toBeNull();
+    await expect(serviceStorageRefusal("ws-exempt", "link", NOW)).resolves.toBeNull();
     expect(m.queryRaw).not.toHaveBeenCalled();
   });
 
   it("lets the file through when the total can't be read", async () => {
     m.queryRaw.mockRejectedValue(new Error("db down"));
-    await expect(serviceStorageRefusal("ws-1", 60 * MB, "signed-in", NOW)).resolves.toBeNull();
+    await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.toBeNull();
   });
 
   it("lets the file through when the workspace can't be read", async () => {
     totals(990 * MB);
     m.memberFindMany.mockRejectedValue(new Error("db down"));
-    await expect(serviceStorageRefusal("ws-1", 60 * MB, "signed-in", NOW)).resolves.toBeNull();
+    await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.toBeNull();
   });
 
   it(
@@ -273,7 +274,7 @@ describe("serviceStorageRefusal", () => {
     async () => {
       m.queryRaw.mockReturnValue(new Promise(() => {}));
       const started = Date.now();
-      await expect(serviceStorageRefusal("ws-1", 60 * MB, "signed-in", NOW)).resolves.toBeNull();
+      await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.toBeNull();
       expect(Date.now() - started).toBeLessThan(SERVICE_STORAGE_READ_BOUND_MS + 500);
     },
     5_000,
@@ -282,7 +283,7 @@ describe("serviceStorageRefusal", () => {
   it("tells the operator once for many refusals (the notice's hour and its cap)", async () => {
     totals(800 * MB);
     for (let i = 0; i < 5; i += 1) {
-      await expect(serviceStorageRefusal("ws-1", MB, "signed-in", NOW)).resolves.not.toBeNull();
+      await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.not.toBeNull();
     }
     expect(m.sendEmail).toHaveBeenCalledTimes(1);
   });

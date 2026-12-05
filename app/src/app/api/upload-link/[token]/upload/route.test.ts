@@ -278,10 +278,12 @@ describe("issuing a token", () => {
 describe("the service's storage ceiling", () => {
   it("asks the ceiling about the link's workspace and this file's size", async () => {
     expect((await call(tokenRequest())).status).toBe(200);
-    expect(ceilingRefusalMock).toHaveBeenCalledWith("ws-1", 4_000_000, "link");
+    expect(ceilingRefusalMock).toHaveBeenCalledWith("ws-1", "link");
+    // Fix round 2: asked after the file is in the link's day counter.
+    expect(consumeBytesMock.mock.invocationCallOrder[0]).toBeLessThan(ceilingRefusalMock.mock.invocationCallOrder[0]);
   });
 
-  it("refuses with the link's storage sentence, counting nothing and issuing no token", async () => {
+  it("refuses with the link's storage sentence, giving the file and its bytes back and issuing no token", async () => {
     ceilingRefusalMock.mockResolvedValue({ error: SERVICE_STORAGE_FULL_LINK_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
 
     const response = await call(tokenRequest());
@@ -292,8 +294,7 @@ describe("the service's storage ceiling", () => {
       code: SERVICE_STORAGE_FULL_CODE,
     });
     expect(handleUploadMock).not.toHaveBeenCalled();
-    expect(consumeBytesMock).not.toHaveBeenCalled();
-    expect(checkRateLimitMock).not.toHaveBeenCalledWith(expect.objectContaining({ route: "upload-link/upload-day" }));
+    expect(releaseMock).toHaveBeenCalledWith("link-1", { file: true, bytes: 4_000_000 });
   });
 
   it("the /u page shows the client the link's storage sentence", async () => {

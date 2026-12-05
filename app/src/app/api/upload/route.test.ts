@@ -136,10 +136,12 @@ describe("POST /api/upload — the service's storage ceiling", () => {
   it("asks the ceiling about this workspace and this file's size", async () => {
     const res = await POST(tokenRequest());
     expect(res.status).toBe(200);
-    expect(ceilingRefusalMock).toHaveBeenCalledWith("ws-1", 2 * MB, "signed-in");
+    expect(ceilingRefusalMock).toHaveBeenCalledWith("ws-1", "signed-in");
+    // Fix round 2: asked after the file is in the day counter.
+    expect(consumeDayBytesMock.mock.invocationCallOrder[0]).toBeLessThan(ceilingRefusalMock.mock.invocationCallOrder[0]);
   });
 
-  it("refuses with the storage sentence before any token or day byte is used", async () => {
+  it("refuses with the storage sentence before any token, and gives the day's bytes back", async () => {
     ceilingRefusalMock.mockResolvedValue({ error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
 
     const res = await POST(tokenRequest());
@@ -147,7 +149,7 @@ describe("POST /api/upload — the service's storage ceiling", () => {
     expect(res.status).toBe(403);
     await expect(res.json()).resolves.toEqual({ error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
     expect(handleUploadMock).not.toHaveBeenCalled();
-    expect(consumeDayBytesMock).not.toHaveBeenCalled();
+    expect(releaseDayBytesMock).toHaveBeenCalledWith("user-1", 2 * MB);
   });
 
   // The ceiling refuses a file that alone would cross 70% while the total is

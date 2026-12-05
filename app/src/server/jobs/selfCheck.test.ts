@@ -37,6 +37,7 @@ import {
   PLATFORM_FAILURE_SHARE,
   PLATFORM_FAILURES_MIN,
   RECONNECT_FLAGS_MIN,
+  SELF_CHECK_STORAGE_READ_BOUND_MS,
   SELF_CHECK_WINDOW_MS,
   runSelfCheck,
 } from "./selfCheck";
@@ -353,6 +354,27 @@ describe("runSelfCheck and the service's file storage", () => {
     // The other lines are their own email; storage is not one of them.
     expect(summary).toEqual({ lines: 0, sent: false });
   });
+
+  // Fix round 2: a job, not an upload: it waits several seconds for the total,
+  // and reads it after its other lines.
+  it(
+    "still sends storage-high when the total takes longer than an upload's 1 s to read, read after the other lines",
+    async () => {
+      storedTotal(700_000_000);
+      const answer = queryRawMock.getMockImplementation()!;
+      queryRawMock.mockImplementation(async (...args: unknown[]) => {
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        return answer(...args);
+      });
+
+      await runSelfCheck(NOW);
+
+      expect(notifyOperatorMock.mock.calls.map((call) => call[0])).toEqual(["storage-high"]);
+      expect(SELF_CHECK_STORAGE_READ_BOUND_MS).toBeGreaterThanOrEqual(5_000);
+      expect(aggregateMock.mock.invocationCallOrder[0]).toBeLessThan(queryRawMock.mock.invocationCallOrder[0]);
+    },
+    10_000,
+  );
 
   it("measures against BLOB_STORAGE_LIMIT_BYTES when it is set", async () => {
     vi.stubEnv("BLOB_STORAGE_LIMIT_BYTES", "10000000000");

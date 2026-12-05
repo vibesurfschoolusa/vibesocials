@@ -6,7 +6,7 @@ import { logger } from "@/lib/logger";
 import { defaultReportMonth } from "@/lib/monthlyReport";
 import { planIncludes } from "@/lib/planFeatures";
 import { withOperatorOwnership, workspaceBlock } from "@/lib/workspaceStatus";
-import { isRetryableEmailError, sendEmail } from "@/server/notifications/email";
+import { isRetryableEmailError, sendEmailOutcome, type SendEmailOutcome } from "@/server/notifications/email";
 import { buildMonthlyReportEmail } from "@/server/notifications/monthlyReportEmail";
 import { buildMonthlyReport } from "@/server/reports/monthlyReport";
 
@@ -59,9 +59,9 @@ export interface MonthlyReportRunResult {
   /** Of those, the ones with nothing published in the month: no email. */
   nothingToReport: number;
   emailed: number;
-  /** R105-B: sends that did not go (sendEmail answered false: the day's email allowance held them); the workspace is left for the next run. */
+  /** R105-B: sends that did not go but can later (the day's email allowance held them, a quota, the set-up); the workspace is left for the next run. */
   held: number;
-  /** Sends that failed twice: counted, and the workspace marked anyway. */
+  /** Sends that failed twice, or that Resend refused for good (never retried): counted, and the workspace marked anyway. */
   failed: number;
   /** Workspaces whose report could not be built: left unmarked for the next run. */
   errors: number;
@@ -110,7 +110,7 @@ async function ownersAlreadySent(workspaceId: string, month: string, userIds: st
 }
 
 /**
- * Mark one owner's report as sent. A failed write is logged, not thrown: the
+ * Mark one owner's report as handled for the month: sent, or refused for good. A failed write is logged, not thrown: the
  * report went. That owner can then get a second copy only if another owner's
  * report was held and the workspace runs again after Resend forgot the key.
  */
@@ -230,25 +230,36 @@ export async function runMonthlyReportEmails(
           if (alreadySent.has(owner.userId)) continue;
           if (sentAny) await sleep(MONTHLY_REPORT_SEND_INTERVAL_MS);
           sentAny = true;
+          // Fix round 2: the outcome, so a report Resend refused for good is
+          // told from one the day's allowance held.
           const send = () =>
-            sendEmail(
+            sendEmailOutcome(
               { to: owner.user.email, ...email },
               { idempotencyKey: `monthly-report/${workspaceId}/${month}/${owner.userId}`, throwOnRetryable: true },
             );
           try {
-            let went: boolean;
+            let outcome: SendEmailOutcome;
             try {
-              went = await send();
+              outcome = await send();
             } catch (error) {
               if (!isRetryableEmailError(error)) throw error;
               await sleep(retryDelayMs(error));
-              went = await send();
+              outcome = await send();
             }
-            if (went) {
+            if (outcome.sent) {
               result.emailed++;
               await rememberSent(workspaceId, month, owner.userId, now);
+            } else if (outcome.reason === "refused") {
+              // Refused for good (an address or a message Resend will not take):
+              // failed, and marked so no later run day tries it again.
+              result.failed++;
+              logger.error("[monthly-report] Resend refused one report email for good; not retried", {
+                workspaceId,
+                userId: owner.userId,
+              });
+              await rememberSent(workspaceId, month, owner.userId, now);
             } else {
-              // Held for the day's email allowance (or not taken): the next run day tries again.
+              // Held for the day's email allowance, a quota, or the email set-up: the next run day tries again.
               result.held++;
               heldHere++;
             }
