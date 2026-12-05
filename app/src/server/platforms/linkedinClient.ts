@@ -7,7 +7,7 @@ import { mediaKindOf, photoSetFormatsReason, PLATFORM_CAPTION_LIMITS, unsupporte
 import { extensionOf } from "@/lib/fileExtension";
 import { blobLogRef } from "@/lib/blobKey";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit, fetchWithTimeout } from "@/lib/fetchWithTimeout";
-import { asStorageReadFailure } from "@/lib/publishFailureText";
+import { asStorageReadFailure, LINKEDIN_NO_ORGANIZATION_TEXT, LINKEDIN_NOT_SUPER_ADMIN } from "@/lib/publishFailureText";
 import { LINKEDIN_REST_BASE_URL, linkedinRestHeaders, toLinkedInLittleText } from "@/lib/linkedinApi";
 import { truncateGraphemesWithinCodePoints, truncateKeepingLinksAtWord } from "@/lib/truncate";
 import type { PostCover } from "@/lib/videoCover";
@@ -144,11 +144,10 @@ export const LINKEDIN_URL_EXPIRY_SAFETY_MS = 300_000;
  */
 export const LINKEDIN_MAX_UPLOAD_RESTARTS = 2;
 
-// R11-pages L1: Super admin only. Reconnecting lists only the pages the account
-// is a Super admin (ADMINISTRATOR) of (linkedinOrganizations.ts), so a Content
-// admin could not pick the page again.
-export const LINKEDIN_NOT_PAGE_ADMIN_MESSAGE =
-  "LinkedIn refused the post because the LinkedIn account you connected is not a Super admin of this company page. Ask a Super admin of the page to add that account as a Super admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.";
+// R11-pages L1: Super admin only. Connecting lists only the pages the account
+// is a Super admin (ADMINISTRATOR) of (linkedinOrganizations.ts). R96-O item 4:
+// one sentence, worded in lib/publishFailureText.ts (the role, then Retry).
+export const LINKEDIN_NOT_PAGE_ADMIN_MESSAGE = LINKEDIN_NOT_SUPER_ADMIN;
 
 /**
  * LinkedIn's answer when the member may not post as the organization: 403 with
@@ -1919,15 +1918,8 @@ async function publishMultiImage(args: {
 
 /** The connection has no company page to post as; this app never posts to a personal profile. */
 function linkedinNoOrganizationError(): Error & { code: string } {
-  const error = new Error(
-    "No LinkedIn company pages configured. This app only posts to company pages, not personal profiles.\n\n" +
-    "To fix this:\n" +
-    "1. Ensure you are an ADMINISTRATOR of a LinkedIn Company Page\n" +
-    "2. Go to Settings → Connections\n" +
-    "3. Disconnect and reconnect your LinkedIn account\n" +
-    "4. The app will automatically detect your company pages\n\n" +
-    "If this still fails, contact support with error code: LINKEDIN_NO_ORGANIZATION"
-  ) as Error & { code: string };
+  // R96-O item 5: one plain sentence with the step and the support address.
+  const error = new Error(LINKEDIN_NO_ORGANIZATION_TEXT) as Error & { code: string };
   error.code = "LINKEDIN_NO_ORGANIZATION";
   return error;
 }

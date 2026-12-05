@@ -761,13 +761,14 @@ describe("linkedinClient.publishVideo — rate limits (RATE_LIMITED)", () => {
     expect(error?.message).toBe(LINKEDIN_NOT_PAGE_ADMIN_MESSAGE);
   });
 
-  // R11-pages L1: reconnecting lists only the pages the account is a Super
-  // admin of, so a Content admin can't fix it; the advice names Super admin only.
-  it("the not-a-page-admin advice names the role reconnecting needs: Super admin only", () => {
+  // R11-pages L1: the advice names Super admin only. R96-O item 4: the step is
+  // the role in LinkedIn, then Retry; Settings shows no Reconnect for a working connection.
+  it("the not-a-page-admin advice names the role and Retry, never a reconnect", () => {
     expect(LINKEDIN_NOT_PAGE_ADMIN_MESSAGE).toBe(
-      "LinkedIn refused the post because the LinkedIn account you connected is not a Super admin of this company page. Ask a Super admin of the page to add that account as a Super admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.",
+      "LinkedIn refused the post because the connected LinkedIn account isn't a Super admin of this company page. Ask a Super admin of the page to give that account the Super admin role in LinkedIn (Page admin tools > Manage admins), then press Retry.",
     );
     expect(LINKEDIN_NOT_PAGE_ADMIN_MESSAGE).not.toContain("Content admin");
+    expect(LINKEDIN_NOT_PAGE_ADMIN_MESSAGE).not.toMatch(/\b(?:re)?connect\b|Settings/i);
   });
 
   it("any other 403 keeps LINKEDIN_POST_CREATION_FAILED", async () => {
@@ -4702,6 +4703,10 @@ describe("linkedinClient.publishText - a post without a photo", () => {
     const fetchMock = stubPosts();
     const error = await failure(linkedinClient.publishText!(textCtx({ metadata: { organizations: [] } })));
     expect(error?.code).toBe("LINKEDIN_NO_ORGANIZATION");
+    // R96-O item 5: one plain sentence with the step and the support address.
+    expect(error?.message).toBe(
+      "The connected LinkedIn account isn't a Super admin of any company page, and Vibe Socials posts only to company pages. In Settings, use Switch account on LinkedIn to connect an account that is a Super admin of the page, then press Retry. If that doesn't help, write to hello@vibesocials.wtf.",
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

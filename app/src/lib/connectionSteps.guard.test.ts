@@ -72,22 +72,24 @@ const PUBLISH_PATH: Record<string, Record<string, string>> = {
       "pinterestClient's sentence, matched by its words",
     "No Pinterest board is chosen for this connection. Reconnect Pinterest in Settings and choose a board.":
       "pinterestClient's sentence, matched by its words",
-    "LinkedIn refused the post because the connected LinkedIn account is not a Super admin of this company page. A Super admin of the page can add that account as a Super admin (Page admin tools > Manage admins); then the workspace owner can reconnect LinkedIn.":
-      "linkedinClient's sentence's member form: the connection exists",
     "LinkedIn refused the post because the LinkedIn account you connected is not a Super admin of this company page. Ask a Super admin of the page to add that account as a Super admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.":
-      "linkedinClient's sentence, matched by its words",
+      "R96-O: a superseded linkedinClient sentence old rows keep",
     "LinkedIn refused the post because the LinkedIn account you connected is not an admin of this company page. Ask a page admin to add that account as a Super admin or Content admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.":
       "a superseded linkedinClient sentence old rows keep",
     "YouTube refused the upload, so nothing was posted: the upload permission wasn't granted when YouTube was connected. The workspace owner can reconnect YouTube and allow uploads; then retry.":
       "the missing-scope 403's member form: the connection exists",
     "YouTube refused the upload, so nothing was posted: the upload permission wasn't granted when YouTube was connected. Reconnect YouTube in Settings and allow uploads, then retry.":
       "the missing-scope 403: the connection exists",
-    "${} didn't renew the connection. Try again later; if it keeps happening, the workspace owner can reconnect ${}.":
-      "a refused renewal's member form: the connection exists",
+    "${} didn't renew the connection. Try again later. If it keeps happening, the workspace owner can disconnect ${} and connect it again.":
+      "R96-O: a refused renewal's member form: the row is not flagged, so Settings offers Disconnect, not Reconnect",
+    "${} didn't renew the connection. Try again later. If it keeps happening, disconnect ${} in Settings and connect it again.":
+      "R96-O: a refused renewal: the row is not flagged, so Settings offers Disconnect, not Reconnect",
     "${} didn't renew the connection. Try again later; if it keeps happening, reconnect ${} in Settings.":
-      "a refused renewal: the connection exists",
-    "The connected LinkedIn account is not a Super admin of any company page. The workspace owner can reconnect with an account that is a Super admin of one; then retry.":
-      "linkedinClient's no-page help, member form: the connection exists",
+      "R96-O: the superseded refused-renewal sentence old rows keep",
+    "The connected LinkedIn account isn't a Super admin of any company page, and Vibe Socials posts only to company pages. In Settings, use Switch account on LinkedIn to connect an account that is a Super admin of the page, then press Retry. If that doesn't help, write to ${}.":
+      "R96-O: linkedinClient's no-page sentence: the connection works, so Settings offers Switch account",
+    "3. Disconnect and reconnect your LinkedIn account\n":
+      "R96-O: a line of the superseded linkedinClient no-page help old rows keep",
     "The ${} connection ${}. The workspace owner can reconnect ${}; then retry.": "an expired connection's member form: it exists",
     "Pinterest did not renew this connection. If this keeps happening, the workspace owner can reconnect Pinterest.":
       "a refused Pinterest renewal's member form: the connection exists",

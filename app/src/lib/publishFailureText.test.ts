@@ -25,6 +25,8 @@ import {
   platformRefusedMessage,
   publishErrorMessage,
   reconnectRequiredMessage,
+  LINKEDIN_NO_ORGANIZATION_TEXT,
+  LINKEDIN_NOT_SUPER_ADMIN,
   sentenceForRecipient,
   STORAGE_READ_CODES,
   storageReadFailedMessage,
@@ -300,9 +302,20 @@ describe("publishErrorMessage: FETCH_TIMEOUT", () => {
 });
 
 describe("renewalRefusedMessage", () => {
-  it("says to try later and to reconnect if it keeps happening", () => {
+  // R96-O item 4: the refresher did not flag the row, so Settings shows no
+  // Reconnect for it, and the sweep never flags repeated refusals either
+  // (connectionHealth.ts isTerminalRefreshFailure). Disconnect is the step there is.
+  it("says to try later, then to disconnect and connect it again if it keeps happening", () => {
     expect(renewalRefusedMessage("tiktok")).toBe(
-      "TikTok didn't renew the connection. Try again later; if it keeps happening, reconnect TikTok in Settings.",
+      "TikTok didn't renew the connection. Try again later. If it keeps happening, disconnect TikTok in Settings and connect it again.",
+    );
+  });
+
+  it("the sentence old rows carry reads as the current one, for an owner and a member", () => {
+    const old = "TikTok didn't renew the connection. Try again later; if it keeps happening, reconnect TikTok in Settings.";
+    expect(sentenceForRecipient(old, "tiktok", "owner")).toBe(renewalRefusedMessage("tiktok"));
+    expect(sentenceForRecipient(old, "tiktok", "member")).toBe(
+      "TikTok didn't renew the connection. Try again later. If it keeps happening, the workspace owner can disconnect TikTok and connect it again.",
     );
   });
 });
@@ -428,6 +441,9 @@ describe("YouTube's upload-refused sentence", () => {
   });
 });
 
+const LINKEDIN_NO_ORGANIZATION_MEMBER =
+  "The connected LinkedIn account isn't a Super admin of any company page, and Vibe Socials posts only to company pages. The workspace owner can switch LinkedIn to an account that is a Super admin of the page; then retry.";
+
 describe("sentenceForRecipient", () => {
   const PLATFORMS = Object.keys(PLATFORM_LABELS) as Platform[];
   // What a sentence says went wrong, beside the step it asks for.
@@ -453,7 +469,7 @@ describe("sentenceForRecipient", () => {
       "The workspace owner can connect Pinterest; then retry.",
     );
     expect(sentenceForRecipient(renewalRefusedMessage("tiktok"), "tiktok", "member")).toBe(
-      "TikTok didn't renew the connection. Try again later; if it keeps happening, the workspace owner can reconnect TikTok.",
+      "TikTok didn't renew the connection. Try again later. If it keeps happening, the workspace owner can disconnect TikTok and connect it again.",
     );
   });
 
@@ -520,9 +536,8 @@ describe("sentenceForRecipient", () => {
     );
     const noOrganization =
       "No LinkedIn company pages configured. This app only posts to company pages, not personal profiles.\n\nTo fix this:\n2. Go to Settings → Connections\n";
-    expect(sentenceForRecipient(noOrganization, "linkedin", "member")).toBe(
-      "The connected LinkedIn account is not a Super admin of any company page. The workspace owner can reconnect with an account that is a Super admin of one; then retry.",
-    );
+    // R96-O item 5: the old help's lines, kept by posts that failed before, read as the plain sentence.
+    expect(sentenceForRecipient(noOrganization, "linkedin", "member")).toBe(LINKEDIN_NO_ORGANIZATION_MEMBER);
   });
 
   it("keeps what the client sentences say beside the step", () => {
@@ -551,29 +566,41 @@ describe("sentenceForRecipient", () => {
     ).toBe("The workspace owner can check the store code for Google Business Profile; then retry.");
   });
 
-  // R11-pages L1: a Content admin can't be picked on reconnect, so the member
-  // sentence names Super admin only, for the sentence written now and the one
-  // stored on posts that failed before.
-  it("LinkedIn's not-a-page-admin sentence names Super admin only for a member, new and stored", () => {
-    const member =
-      "LinkedIn refused the post because the connected LinkedIn account is not a Super admin of this company page. A Super admin of the page can add that account as a Super admin (Page admin tools > Manage admins); then the workspace owner can reconnect LinkedIn.";
+  // R96-O item 4: the step is the role, given in LinkedIn; the connection keeps
+  // working, so Settings shows no Reconnect, and Retry is what follows. A member
+  // can ask and retry too, so everyone reads the same sentence, and posts that
+  // failed before read it in place of the old ones.
+  it("LinkedIn's not-a-page-admin sentence names the role and Retry, for everyone, new and stored", () => {
+    expect(LINKEDIN_NOT_SUPER_ADMIN).toBe(
+      "LinkedIn refused the post because the connected LinkedIn account isn't a Super admin of this company page. Ask a Super admin of the page to give that account the Super admin role in LinkedIn (Page admin tools > Manage admins), then press Retry.",
+    );
     for (const stored of [
+      LINKEDIN_NOT_SUPER_ADMIN,
       "LinkedIn refused the post because the LinkedIn account you connected is not a Super admin of this company page. Ask a Super admin of the page to add that account as a Super admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.",
       "LinkedIn refused the post because the LinkedIn account you connected is not an admin of this company page. Ask a page admin to add that account as a Super admin or Content admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.",
     ]) {
-      expect(sentenceForRecipient(stored, "linkedin", "member")).toBe(member);
+      expect(sentenceForRecipient(stored, "linkedin", "owner")).toBe(LINKEDIN_NOT_SUPER_ADMIN);
+      expect(sentenceForRecipient(stored, "linkedin", "member")).toBe(LINKEDIN_NOT_SUPER_ADMIN);
     }
+    expect(LINKEDIN_NOT_SUPER_ADMIN).not.toMatch(/\b(?:re)?connect\b|Settings/i);
   });
 
-  // R12-pages L5: an owner reading a post that failed before #158 reads the
-  // current owner sentence, not the old "Super admin or Content admin" one.
-  it("LinkedIn's old not-a-page-admin sentence reads as the current owner sentence for an owner", () => {
+  // R96-O item 5: a plain sentence with the step and the support address, not the old numbered lines.
+  it("LinkedIn with no company page: one plain sentence, its member form, and the old lines read as it", () => {
+    expect(LINKEDIN_NO_ORGANIZATION_TEXT).toBe(
+      "The connected LinkedIn account isn't a Super admin of any company page, and Vibe Socials posts only to company pages. In Settings, use Switch account on LinkedIn to connect an account that is a Super admin of the page, then press Retry. If that doesn't help, write to hello@vibesocials.wtf.",
+    );
+    expect(sentenceForRecipient(LINKEDIN_NO_ORGANIZATION_TEXT, "linkedin", "member")).toBe(LINKEDIN_NO_ORGANIZATION_MEMBER);
     const old =
-      "LinkedIn refused the post because the LinkedIn account you connected is not an admin of this company page. Ask a page admin to add that account as a Super admin or Content admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.";
-    const current =
-      "LinkedIn refused the post because the LinkedIn account you connected is not a Super admin of this company page. Ask a Super admin of the page to add that account as a Super admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.";
-    expect(sentenceForRecipient(old, "linkedin", "owner")).toBe(current);
-    expect(sentenceForRecipient(current, "linkedin", "owner")).toBe(current);
+      "No LinkedIn company pages configured. This app only posts to company pages, not personal profiles.\n\n" +
+      "To fix this:\n" +
+      "1. Ensure you are an ADMINISTRATOR of a LinkedIn Company Page\n" +
+      "2. Go to Settings → Connections\n" +
+      "3. Disconnect and reconnect your LinkedIn account\n" +
+      "4. The app will automatically detect your company pages\n\n" +
+      "If this still fails, contact support with error code: LINKEDIN_NO_ORGANIZATION";
+    expect(sentenceForRecipient(old, "linkedin", "owner")).toBe(LINKEDIN_NO_ORGANIZATION_TEXT);
+    expect(sentenceForRecipient(old, "linkedin", "member")).toBe(LINKEDIN_NO_ORGANIZATION_MEMBER);
   });
 
   it("an expired or invalid connection keeps saying so for a member", () => {
