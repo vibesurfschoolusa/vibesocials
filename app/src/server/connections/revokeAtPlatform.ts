@@ -1,5 +1,6 @@
 import { Platform, type Prisma } from "@prisma/client";
 
+import { prisma } from "@/lib/db";
 import { FETCH_TIMEOUT_CODE, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
 
@@ -27,8 +28,10 @@ import { logger } from "@/lib/logger";
  * Each removal path: connectionsBeingRemoved before its delete and
  * revokesAfterRemoval after it, both in the deleting transaction (so the
  * tokens are the deleted row's, and a connection made since is seen), then
- * revokeAtPlatform once it has committed. Best effort: it never throws, and
- * never blocks or undoes the removal.
+ * revokeAtPlatform once it has committed. Right before each call it looks
+ * again (a Switch account to the same account may have saved since), so only
+ * a sub-second race is left. Best effort: it never throws, and never blocks or
+ * undoes the removal.
  */
 
 export const REVOKE_TIMEOUT_MS = 5_000;
@@ -55,6 +58,8 @@ export interface RevokeTarget {
   workspaceId: string;
   platform: Platform;
   token: string;
+  /** The live connections that may share the grant, looked for again right before the call. */
+  sharedWhere: Prisma.SocialConnectionWhereInput;
 }
 
 type ReadClient = {
@@ -131,6 +136,12 @@ function sharedGrantWhere(row: RemovedConnection): Prisma.SocialConnectionWhereI
   };
 }
 
+type RevokeIds = { platform: Platform; connectionId: string; workspaceId: string };
+
+function logSkipped(ids: RevokeIds): void {
+  logger.info("[revokeAtPlatform] revoke skipped: grant may be shared", ids);
+}
+
 /**
  * Inside the deleting transaction, after every delete: the revokes to send
  * once it commits. One whose grant another live connection may share is
@@ -141,16 +152,13 @@ export async function revokesAfterRemoval(tx: CheckClient, removed: RemovedConne
   for (const row of removed) {
     const token = revokeToken(row);
     if (!token) continue;
-    const shared = await tx.socialConnection.findFirst({ where: sharedGrantWhere(row), select: { id: true } });
+    const sharedWhere = sharedGrantWhere(row);
+    const shared = await tx.socialConnection.findFirst({ where: sharedWhere, select: { id: true } });
     if (shared) {
-      logger.info("[revokeAtPlatform] revoke skipped: grant may be shared", {
-        platform: row.platform,
-        connectionId: row.id,
-        workspaceId: row.workspaceId,
-      });
+      logSkipped({ platform: row.platform, connectionId: row.id, workspaceId: row.workspaceId });
       continue;
     }
-    targets.push({ connectionId: row.id, workspaceId: row.workspaceId, platform: row.platform, token });
+    targets.push({ connectionId: row.id, workspaceId: row.workspaceId, platform: row.platform, token, sharedWhere });
   }
   return targets;
 }
@@ -172,10 +180,21 @@ function revokeRequest(target: RevokeTarget): { url: string; body: URLSearchPara
 }
 
 async function revokeOne(target: RevokeTarget): Promise<void> {
-  const ids = { platform: target.platform, connectionId: target.connectionId, workspaceId: target.workspaceId };
+  const ids: RevokeIds = { platform: target.platform, connectionId: target.connectionId, workspaceId: target.workspaceId };
   const request = revokeRequest(target);
   if (!request) {
     logger.warn("[revokeAtPlatform] revoke not sent: the app's platform keys are not set", ids);
+    return;
+  }
+  // A connection saved since the commit (Switch account to the same account)
+  // may hold the grant now; one that cannot be checked is left alone too.
+  try {
+    if (await prisma.socialConnection.findFirst({ where: target.sharedWhere, select: { id: true } })) {
+      logSkipped(ids);
+      return;
+    }
+  } catch {
+    logger.warn("[revokeAtPlatform] revoke not sent: could not check for a connection sharing the grant", ids);
     return;
   }
   try {
@@ -199,4 +218,18 @@ async function revokeOne(target: RevokeTarget): Promise<void> {
 /** After the commit: each revoke, side by side, within REVOKE_TIMEOUT_MS each. Never throws. */
 export async function revokeAtPlatform(targets: readonly RevokeTarget[]): Promise<void> {
   await Promise.all(targets.map((target) => revokeOne(target).catch(() => undefined)));
+}
+
+/** How many removed connections' YouTube results one daily run clears. */
+export const REMOVED_YOUTUBE_LINKS_DAILY_LIMIT = 2_000;
+
+/**
+ * The rule at the source: a YouTube result whose connection is gone keeps no
+ * video id or link (policy III.D.2.c). A removal clears its own results in its
+ * transaction (connectionsBeingRemoved); the connection health sweep runs this
+ * once a day for any left, such as those removed before R100-V. Bounded; a raw
+ * UPDATE, so status and @updatedAt stay. Returns how many were cleared.
+ */
+export async function clearRemovedYouTubeLinks(limit: number = REMOVED_YOUTUBE_LINKS_DAILY_LIMIT): Promise<number> {
+  return prisma.$executeRaw`UPDATE "PostJobResult" SET "externalPostId" = NULL, "externalPostUrl" = NULL WHERE "id" IN (SELECT "id" FROM "PostJobResult" WHERE "platform" = 'youtube' AND "socialConnectionId" IS NULL AND ("externalPostId" IS NOT NULL OR "externalPostUrl" IS NOT NULL) LIMIT ${limit})`;
 }

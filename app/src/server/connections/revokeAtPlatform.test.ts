@@ -2,8 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("@/lib/logger", () => ({ logger: log }));
+// The live connections the re-check right before each revoke sees, and the daily clear's UPDATE.
+const db = vi.hoisted(() => ({ findFirst: vi.fn(), executeRaw: vi.fn() }));
+vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { findFirst: db.findFirst }, $executeRaw: db.executeRaw } }));
 
 import {
+  REMOVED_YOUTUBE_LINKS_DAILY_LIMIT,
+  clearRemovedYouTubeLinks,
   GOOGLE_REVOKE_URL,
   REVOKE_TIMEOUT_MS,
   TIKTOK_REVOKE_URL,
@@ -90,7 +95,9 @@ describe("revokesAfterRemoval: when the grant may be shared", () => {
 
     const targets = await revokesAfterRemoval(tx as never, [removed()]);
 
-    expect(targets).toEqual([{ connectionId: "conn-yt", workspaceId: "ws-1", platform: "youtube", token: OLD_REFRESH }]);
+    expect(targets).toEqual([
+      expect.objectContaining({ connectionId: "conn-yt", workspaceId: "ws-1", platform: "youtube", token: OLD_REFRESH }),
+    ]);
   });
 
   it("Google with no refresh token stored: the access token is revoked", async () => {
@@ -150,7 +157,7 @@ describe("revokesAfterRemoval: when the grant may be shared", () => {
 
     expect(await revokesAfterRemoval(liveTx([row({ platform: "tiktok", accountIdentifier: "open-1" })]) as never, [tiktok])).toEqual([]);
     expect(await revokesAfterRemoval(liveTx([row({ platform: "tiktok", accountIdentifier: "open-2", userId: "user-1", workspaceId: "ws-1" })]) as never, [tiktok])).toEqual([
-      { connectionId: "conn-tt", workspaceId: "ws-1", platform: "tiktok", token: OLD_ACCESS },
+      expect.objectContaining({ connectionId: "conn-tt", workspaceId: "ws-1", platform: "tiktok", token: OLD_ACCESS }),
     ]);
   });
 
@@ -211,11 +218,22 @@ describe("connectionsBeingRemoved", () => {
 });
 
 describe("revokeAtPlatform", () => {
-  const google: RevokeTarget = { connectionId: "conn-yt", workspaceId: "ws-1", platform: "youtube", token: OLD_REFRESH };
-  const tiktok: RevokeTarget = { connectionId: "conn-tt", workspaceId: "ws-1", platform: "tiktok", token: OLD_ACCESS };
+  let google: RevokeTarget;
+  let tiktok: RevokeTarget;
   let fetchMock: ReturnType<typeof vi.fn>;
+  /** The connections live when the revoke runs (after the commit). */
+  let liveNow: Row[];
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    [google, tiktok] = await revokesAfterRemoval(liveTx([]) as never, [
+      removed(),
+      removed({ id: "conn-tt", platform: "tiktok", accountIdentifier: "open-1", metadata: { username: "surf" } }),
+    ]);
+    liveNow = [];
+    db.findFirst.mockReset().mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
+      const hit = liveNow.find((row) => matches(row, where));
+      return hit ? { id: hit.id } : null;
+    });
     fetchMock = vi.fn(async () => new Response("", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     vi.stubEnv("TIKTOK_CLIENT_KEY", "tt-client-key");
@@ -295,9 +313,75 @@ describe("revokeAtPlatform", () => {
     expect(log.warn).toHaveBeenCalledTimes(1);
   });
 
+  // The lead's fix round: Switch account to the same account, saved before the revoke runs.
+  it("a same-account switch saved before the revoke runs: no revoke, logged with ids only", async () => {
+    liveNow = [row({ id: "conn-new", platform: "youtube", workspaceId: "ws-1", userId: "user-1", metadata: { channelId: "UC-channel-1" } })];
+
+    await revokeAtPlatform([google]);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining("revoke skipped: grant may be shared"), {
+      platform: "youtube",
+      connectionId: "conn-yt",
+      workspaceId: "ws-1",
+    });
+  });
+
+  it("the same TikTok account connected again anywhere before the revoke runs: no revoke", async () => {
+    liveNow = [row({ id: "conn-tt-2", platform: "tiktok", accountIdentifier: "open-1" })];
+
+    await revokeAtPlatform([tiktok]);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("another account connected since, sharing nothing: the revoke still goes", async () => {
+    liveNow = [row({ id: "conn-tt-2", platform: "tiktok", accountIdentifier: "open-2" })];
+
+    await revokeAtPlatform([tiktok]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("the re-check cannot be read: no revoke (it might be shared), logged", async () => {
+    db.findFirst.mockRejectedValue(new Error("db down"));
+
+    await expect(revokeAtPlatform([google])).resolves.toBeUndefined();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledTimes(1);
+  });
+
   it("nothing to revoke: no call", async () => {
     await revokeAtPlatform([]);
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// The lead's fix round: a YouTube result whose connection is gone keeps no video
+// id or link. The connection health sweep runs this once a day, bounded.
+describe("clearRemovedYouTubeLinks", () => {
+  beforeEach(() => {
+    db.executeRaw.mockReset().mockResolvedValue(7);
+  });
+
+  it("clears the id and link of YouTube results with no connection, at most the daily limit, and says how many", async () => {
+    await expect(clearRemovedYouTubeLinks()).resolves.toBe(7);
+
+    expect(db.executeRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = db.executeRaw.mock.calls[0] as unknown as [TemplateStringsArray, ...unknown[]];
+    const sql = strings.join("?");
+    expect(sql).toMatch(/^UPDATE "PostJobResult" SET "externalPostId" = NULL, "externalPostUrl" = NULL WHERE "id" IN \(SELECT "id" FROM "PostJobResult" WHERE/);
+    // Only YouTube, only rows whose connection is gone (a live connection's rows are untouched).
+    expect(sql).toContain(`"platform" = 'youtube'`);
+    expect(sql).toContain(`"socialConnectionId" IS NULL`);
+    expect(sql).toContain(`("externalPostId" IS NOT NULL OR "externalPostUrl" IS NOT NULL)`);
+    // Bounded, and nothing else on the row changes (status, updatedAt).
+    expect(sql).toContain("LIMIT ?");
+    expect(values).toEqual([REMOVED_YOUTUBE_LINKS_DAILY_LIMIT]);
+    expect(REMOVED_YOUTUBE_LINKS_DAILY_LIMIT).toBe(2_000);
+    expect(sql).not.toMatch(/"status"\s*=/);
+    expect(sql).not.toContain("updatedAt");
   });
 });
