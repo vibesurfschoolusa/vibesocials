@@ -441,7 +441,9 @@ describe("Add many: the unsent batch is kept in this browser", () => {
   }, 20_000);
 
   // R107-A: a row whose cover came from a file says so on that row; no batch line counts covers.
+  // Fix round 1: the note is kept through a save and reload, and goes once a cover is chosen on that row.
   it("a restored row whose cover came from a file shows its own note, until a cover is chosen", async () => {
+    const NOTE = "This post's cover was chosen from a file and isn't back. Choose it again.";
     store.set(
       KEY,
       JSON.stringify({
@@ -455,9 +457,24 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     await mount();
     expect(text()).not.toContain("cover");
     await run(() => props(button("Restore")).onClick());
-    expect(text()).toContain("This post's cover was chosen from a file and isn't back. Choose it again.");
+    expect(text()).toContain(NOTE);
     expect(text()).toContain("Your unsent post is back.");
     expect(text()).not.toContain(LEGACY_COVERS);
-  }, 20_000);
+
+    // A save (an edit), then another reload: the note is still there.
+    await run(() => props(findAll(container, (n) => n.nodeName === "TEXTAREA")[0]).onChange({ target: { value: "Edited" } }));
+    await reload();
+    await run(() => props(button("Restore")).onClick());
+    expect(text()).toContain(NOTE);
+
+    // A cover chosen on that row: the note goes, and stays gone after a save and a reload.
+    await run(() => props(button("Change cover")).onClick());
+    const frame = findAll(container, (n) => n.nodeName === "INPUT" && props(n)?.value === ("frame" as unknown))[0];
+    await run(() => props(frame).onChange());
+    expect(text()).not.toContain(NOTE);
+    await reload();
+    await run(() => props(button("Restore")).onClick());
+    expect(text()).not.toContain(NOTE);
+  }, 30_000);
 });
 

@@ -57,6 +57,12 @@ export interface BulkDraftRowInput {
   durationSec: number | null | undefined;
   videoWidth?: number | null;
   cover: CoverChoice;
+  /**
+   * R107-A fix round 1: a restored row's note that its file cover isn't back.
+   * Its cover is then the default, so the note is what keeps the fact on the
+   * next save; choosing a cover on the row clears it.
+   */
+  coverNote?: string | null;
   when: string;
   whenSetByHand: boolean;
   postId: string | null;
@@ -168,7 +174,7 @@ function keptRow(
     // A cover chosen from a file is uploaded only when its post is sent, so it
     // has no stored address yet: the row goes back to the default and says so.
     cover: row.cover.kind === "frame" ? { kind: "frame", timeMs: row.cover.timeMs } : { kind: "default" },
-    coverFromFile: row.cover.kind === "upload",
+    coverFromFile: row.cover.kind === "upload" || Boolean(row.coverNote),
     when: row.when,
     whenSetByHand: row.whenSetByHand,
     // Its post may exist already: never sent again on its own.

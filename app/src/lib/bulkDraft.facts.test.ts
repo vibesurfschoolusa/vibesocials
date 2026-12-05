@@ -208,6 +208,21 @@ describe("a row's own file cover", () => {
   });
 });
 
+// R107-A fix round 1: a restored row comes back with the default cover; its note is what says the file cover is gone.
+describe("a restored row's cover note", () => {
+  it("is kept on the next save, so a second reload still shows it", () => {
+    const store = memoryStorage();
+    const restored = row(NOW, { mimeType: "video/mp4", cover: { kind: "default" }, coverNote: "This post's cover was chosen from a file and isn't back. Choose it again." });
+    saveBulkDraft(store, KEY, bulkDraftToKeep([restored], batch, NOW)!);
+    expect(readBulkDraft(store, KEY, NOW, MAX_AGE)?.rows[0].coverFromFile).toBe(true);
+  });
+
+  it("cleared (a cover chosen on that row): not kept", () => {
+    const chosen = row(NOW, { mimeType: "video/mp4", cover: { kind: "frame", timeMs: 1000 }, coverNote: null });
+    expect(bulkDraftToKeep([chosen], batch, NOW)?.rows[0].coverFromFile).toBe(false);
+  });
+});
+
 describe("the marker a sweep leaves", () => {
   it("holds only the fact and its time: no content, no numbers", () => {
     const store = memoryStorage();
