@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // R105-B item 1: one customer could fill Vercel Blob for every customer. The
@@ -249,6 +252,23 @@ describe("the storage-high notice", () => {
     expect(text).toContain("BLOB_STORAGE_LIMIT_BYTES");
     expect(text).toContain("docs/OPERATING.md");
     expect(text).toMatch(/30 days/);
+  });
+});
+
+describe("docs/OPERATING.md, where the notice sends the operator", () => {
+  const doc = readFileSync(fileURLToPath(new URL("../../../../docs/OPERATING.md", import.meta.url)), "utf8");
+
+  it("has the section the notice names, with the variable and Vercel's walls", () => {
+    const start = doc.indexOf("## File storage is filling");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const section = doc.slice(start, doc.indexOf("\n## ", start + 1));
+    expect(section).toContain("BLOB_STORAGE_LIMIT_BYTES");
+    expect(section).toContain("30 days");
+    expect(section).toContain("service-storage-full");
+  });
+
+  it("lists storage-high among the notices, with what to do", () => {
+    expect(doc).toMatch(/^\| `storage-high` \|.*\| See "File storage is filling" below\./m);
   });
 });
 
