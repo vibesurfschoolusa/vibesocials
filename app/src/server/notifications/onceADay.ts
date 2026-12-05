@@ -19,6 +19,21 @@ export async function releaseOnceADayKey(key: string): Promise<void> {
 }
 
 /**
+ * R101-N: gives back one use of a counted window (consumeFixedWindow) whose
+ * email did not go, so a failed send never takes one of the window's places
+ * (four failed operator notices in a Resend outage silenced that kind until
+ * 00:00 UTC). Never below zero; never throws: a store error leaves the place
+ * used, as before.
+ */
+export async function giveBackOneUse(key: string): Promise<void> {
+  try {
+    await prisma.rateLimitEntry.updateMany({ where: { key, count: { gt: 0 } }, data: { count: { decrement: 1 } } });
+  } catch (error) {
+    logger.error("[notifications] Couldn't give back a counted email's place (it opens again when its window ends)", { error });
+  }
+}
+
+/**
  * R44 platform L1: a claim is held from before its send until the send answers,
  * and a second path that finds it held can't tell from the claim alone whether
  * the email went or is still going (and may yet fail and be let go). So a send

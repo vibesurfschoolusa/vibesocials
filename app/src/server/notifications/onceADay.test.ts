@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { consumeMock, releaseMock, markMock, readMarkMock } = vi.hoisted(() => ({
+const { consumeMock, releaseMock, markMock, readMarkMock, giveBackMock } = vi.hoisted(() => ({
+  giveBackMock: vi.fn(),
   consumeMock: vi.fn(),
   releaseMock: vi.fn(),
   markMock: vi.fn(),
@@ -8,11 +9,11 @@ const { consumeMock, releaseMock, markMock, readMarkMock } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/rateLimit", () => ({ consumeFixedWindow: consumeMock }));
 vi.mock("@/lib/db", () => ({
-  prisma: { rateLimitEntry: { deleteMany: releaseMock, upsert: markMock, findUnique: readMarkMock } },
+  prisma: { rateLimitEntry: { deleteMany: releaseMock, upsert: markMock, findUnique: readMarkMock, updateMany: giveBackMock } },
 }));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
-import { sendOnceADay, sendOncePer, sendToEach } from "./onceADay";
+import { giveBackOneUse, sendOnceADay, sendOncePer, sendToEach } from "./onceADay";
 
 const KEY = "some-email:2026-11-17";
 const RESET_AT = new Date("2026-11-18T00:00:00Z");
@@ -533,5 +534,24 @@ describe("sendToEach", () => {
     await expect(sendToEach(["a", "b"], async (to) => to === "b")).resolves.toBe(true);
     await expect(sendToEach(["a", "b"], async () => false)).resolves.toBe(false);
     await expect(sendToEach([], async () => true)).resolves.toBe(false);
+  });
+});
+
+// R101-N item 1: a counted use whose email did not go is given back, so a
+// failed send never uses up one of a window's places.
+describe("giveBackOneUse", () => {
+  beforeEach(() => {
+    giveBackMock.mockReset();
+    giveBackMock.mockResolvedValue({ count: 1 });
+  });
+
+  it("takes one from the key's count, never below zero", async () => {
+    await giveBackOneUse(KEY);
+    expect(giveBackMock).toHaveBeenCalledWith({ where: { key: KEY, count: { gt: 0 } }, data: { count: { decrement: 1 } } });
+  });
+
+  it("never throws when the store fails", async () => {
+    giveBackMock.mockRejectedValue(new Error("store down"));
+    await expect(giveBackOneUse(KEY)).resolves.toBeUndefined();
   });
 });

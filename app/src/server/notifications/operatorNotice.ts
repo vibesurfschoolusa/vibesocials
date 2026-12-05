@@ -8,7 +8,7 @@ import { redactLinkTokens } from "@/lib/sentryRedaction";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import { truncateGraphemesAtWord } from "@/lib/truncate";
 import { sendEmail } from "@/server/notifications/email";
-import { sendOncePer } from "@/server/notifications/onceADay";
+import { giveBackOneUse, sendOncePer } from "@/server/notifications/onceADay";
 
 /**
  * R82-OP: the one way the operator hears that something is wrong, from where it
@@ -26,6 +26,8 @@ import { sendOncePer } from "@/server/notifications/onceADay";
  * counted the same way (the database, else each process's memory; a quick
  * notice by its process's memory only), since the
  * notices share the day's email allowance with resets and failure emails.
+ * R101-N: a place is used only by a notice that went: a send that fails gives
+ * its database place back, as it gives back the hour, and each process counts only the notices it sent.
  * Never throws and never waits longer than OPERATOR_NOTICE_SEND_BOUND_MS.
  * Callers pass workspace ids, platform names, codes, counts and route paths
  * only; every line is still scrubbed here, so a token, a customer's address or
@@ -79,18 +81,22 @@ export const OPERATOR_LINE_MAX = 300;
 export const OPERATOR_LINES_MAX = 40;
 
 const sentAt = new Map<OperatorNoticeKind, number>();
-/** This process's notices of each kind on one UTC day (its start, ms): the day's count when the database can't keep it. */
-const triedToday = new Map<OperatorNoticeKind, { day: number; count: number }>();
+/**
+ * The notices of each kind this process sent on one UTC day (its start, ms):
+ * the day's count when the database can't keep it. R101-N: only notices that
+ * went, never an hour another instance held or a day the database called full.
+ */
+const sentToday = new Map<OperatorNoticeKind, { day: number; count: number }>();
 
 /** For tests: forget every notice sent in this process. */
 export function resetOperatorNoticesForTest(): void {
   sentAt.clear();
-  triedToday.clear();
+  sentToday.clear();
 }
 
-/** How many notices of `kind` this process sent (or tried) on the UTC day of `now`. */
+/** How many notices of `kind` this process sent on the UTC day of `now`. */
 function processCountToday(kind: OperatorNoticeKind, now: number): number {
-  const entry = triedToday.get(kind);
+  const entry = sentToday.get(kind);
   return entry && entry.day === Math.floor(now / DAY_MS) * DAY_MS ? entry.count : 0;
 }
 
@@ -186,31 +192,38 @@ export async function notifyOperator(
   try {
     const now = Date.now();
     if (operatorNoticeRecentlySent(kind, now)) return false;
-    const countToday = processCountToday(kind, now);
-    if (countToday >= OPERATOR_NOTICES_PER_KIND_PER_DAY) return false;
+    if (processCountToday(kind, now) >= OPERATOR_NOTICES_PER_KIND_PER_DAY) return false;
     sentAt.set(kind, now);
-    triedToday.set(kind, { day: Math.floor(now / DAY_MS) * DAY_MS, count: countToday + 1 });
+    const today = Math.floor(now / DAY_MS) * DAY_MS;
     const email = buildEmail(kind, subject, lines);
     const sendAll = (): Promise<string> =>
-      Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" }))).then(
-        (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
-        // Settled here, so a send that fails after the bound is never an
-        // unhandled rejection; the error is not logged (it could hold an address).
-        () => "threw",
-      );
+      Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" })))
+        .then(
+          (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
+          // Settled here, so a send that fails after the bound is never an
+          // unhandled rejection; the error is not logged (it could hold an address).
+          () => "threw",
+        )
+        .then((result) => {
+          // By the send's own answer, not the bound: one that answers late still went.
+          if (result === "sent") sentToday.set(kind, { day: today, count: processCountToday(kind, today) + 1 });
+          return result;
+        });
 
     // R100-I: the service's count for the day, in the store that just claimed
     // the hour. When it fails (consumeFixedWindow then allows) or is slow,
     // this process's own count (checked above) decides. A quick notice makes
     // no second database call inside its one second: its process's count decides.
-    const withinServiceDay = async (bound: number): Promise<boolean> => {
-      if (options.quick) return true;
-      const day = dayWindow(now);
+    const day = dayWindow(now);
+    const dayKey = `operator-notices:${kind}:${day.key}`;
+    /** "counted": the database took one of the day's places, to give back if the send fails. */
+    const withinServiceDay = async (bound: number): Promise<"counted" | "uncounted" | "day-full"> => {
+      if (options.quick) return "uncounted";
       const counted = await Promise.race([
         Promise.resolve()
           .then(() =>
             consumeFixedWindow({
-              key: `operator-notices:${kind}:${day.key}`,
+              key: dayKey,
               limit: OPERATOR_NOTICES_PER_KIND_PER_DAY,
               resetAt: day.resetAt,
             }),
@@ -218,7 +231,8 @@ export async function notifyOperator(
           .catch(() => null),
         wait(bound, null),
       ]);
-      return counted === null || counted.allowed;
+      if (counted === null) return "uncounted";
+      return counted.allowed ? "counted" : "day-full";
     };
 
     // The database's claim, bounded: `claimed` settles when the hour is
@@ -236,7 +250,12 @@ export async function notifyOperator(
         // Too late: this process already fell back to its own hour.
         if (abandoned) return false;
         settleClaim("claimed");
-        sending = withinServiceDay(claimBound).then((allowed) => (allowed ? sendAll() : "day-full"));
+        sending = withinServiceDay(claimBound).then(async (place) => {
+          if (place === "day-full") return "day-full";
+          const result = await sendAll();
+          if (result !== "sent" && place === "counted") await giveBackOneUse(dayKey).catch(() => {});
+          return result;
+        });
         return (await sending) === "sent";
       },
       () => {},
