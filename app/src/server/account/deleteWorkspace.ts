@@ -288,10 +288,23 @@ export async function deleteQueuedFiles(
 /**
  * Deletes the Workspace rows. Members, invites, connections, pending
  * connections, media, posts (with their results) and metrics cascade.
+ *
+ * R109-C: admin action records only lose their link (onDelete: SetNull) and
+ * hold the workspace's name, a pause reason and old Stripe ids, so they are
+ * deleted first. Every record is written with its workspace (record() in
+ * server/admin/actions.ts, on a locked existing row), so one with none is left
+ * from a deletion before this rule; those go here too (an indexed lookup that
+ * finds none after the first deletion), with no scheduled job of their own.
  */
 export async function deleteWorkspaceRows(
-  tx: { workspace: Pick<Prisma.TransactionClient["workspace"], "deleteMany"> },
+  tx: {
+    workspace: Pick<Prisma.TransactionClient["workspace"], "deleteMany">;
+    adminAction: Pick<Prisma.TransactionClient["adminAction"], "deleteMany">;
+  },
   workspaceIds: string[],
 ): Promise<void> {
+  await tx.adminAction.deleteMany({
+    where: { OR: [{ workspaceId: { in: workspaceIds } }, { workspaceId: null }] },
+  });
   await tx.workspace.deleteMany({ where: { id: { in: workspaceIds } } });
 }
