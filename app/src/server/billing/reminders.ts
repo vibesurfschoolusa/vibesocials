@@ -2,6 +2,7 @@ import { RetryAfterError } from "inngest";
 
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { parseAdminEmails } from "@/lib/operator";
 import { isRetryableEmailError, sendEmailOutcome, type SendEmailOutcome } from "@/server/notifications/email";
 import { sendOncePer } from "@/server/notifications/onceADay";
 
@@ -12,7 +13,9 @@ import { buildTrialEndedEmail, buildTrialEndingEmail } from "./billingEmails";
  * one step. Owners of a workspace whose trial ends within 3 days get one
  * reminder (marked by trialReminderSentAt); owners of one whose trial ended
  * get one notice (trialEndedEmailSentAt). Only workspaces with no plan, not
- * exempt by their flag, and used (a connection or a post). Each owner's send
+ * billed by hand (exemptFromBilling: the Exempt flag, or, R93-F, a confirmed
+ * operator among the owners, as isOperatorUser reads one), and used (a
+ * connection or a post). Each owner's send
  * goes through sendOncePer, claimed until the trial date (R40 security L3), so
  * an owner already reached is skipped when a co-owner's failed send is tried
  * again the next day. An owner counts as reached only when Resend took the
@@ -97,6 +100,26 @@ const SELECT = {
   members: { where: { role: "owner" as const }, select: { userId: true, user: { select: { email: true, timeZone: true } } } },
 };
 
+/**
+ * R93-F: leaves out a workspace with a confirmed operator among its owners;
+ * nothing when no operator is listed. ADMIN_EMAILS is lower-cased
+ * (parseAdminEmails), so the address is matched ignoring case.
+ */
+function operatorOwnedExcluded() {
+  const operators = [...parseAdminEmails(process.env.ADMIN_EMAILS)];
+  if (operators.length === 0) return {};
+  return {
+    NOT: {
+      members: {
+        some: {
+          role: "owner" as const,
+          user: { email: { in: operators, mode: "insensitive" as const }, emailVerifiedAt: { not: null } },
+        },
+      },
+    },
+  };
+}
+
 export async function runBillingReminders(
   now: Date,
   deps: { sleep?: (ms: number) => Promise<void> } = {},
@@ -111,6 +134,8 @@ export async function runBillingReminders(
     billingExempt: false,
     plan: null,
     OR: [{ connections: { some: {} } }, { postJobs: { some: {} } }],
+    // R93-F: in the query, so the run's cap is spent only on workspaces that get an email.
+    ...operatorOwnedExcluded(),
   };
 
   const [ending, ended] = await Promise.all([

@@ -816,6 +816,25 @@ describe("the client line follows the workspace's client links", () => {
       for (const [args] of workspaceFindUniqueMock.mock.calls) expect(args.select).toMatchObject({ name: true, pausedAt: true, pausedReason: true });
     });
   }
+  it("R93-F: an ended trial with an operator among the owners: both emails offer the connect link", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    workspaceFindUniqueMock.mockResolvedValue({ name: "Acme", plan: null, trialEndsAt: PAST });
+    membersFindManyMock.mockImplementation(async (args: { select: { user: { select: Record<string, boolean> } } }) =>
+      args.select.user.select.emailVerifiedAt ? [{ user: { email: "ops@example.com", emailVerifiedAt: PAST } }] : OWNERS,
+    );
+
+    row("flagged", { needsReconnect: true, refreshFailedAt: new Date(NOW.getTime() - DAY_MS) });
+    await notifyOwnersToReconnect("flagged", DAY);
+    row("soon", { expiresAt: new Date("2026-11-20T15:30:00.000Z") });
+    table.delete("flagged");
+    await sendConnectionNotices(NOW.toISOString(), DAY);
+
+    expect(sendEmailMock).toHaveBeenCalledTimes(4);
+    for (const [email] of sendEmailMock.mock.calls) {
+      expect(htmlToPlainText(email.html)).toContain("send them a connect link that offers LinkedIn");
+    }
+  });
 });
 
 // R73: a Pinterest connection made in the other API mode is flagged by the

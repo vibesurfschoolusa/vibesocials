@@ -18,7 +18,13 @@ import { finishPostJob, recomputeAndStorePostJobStatus } from "@/server/jobs/fai
 import { recomputePostJobStatus } from "@/server/jobs/postStatus";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
 import { BILLING_FIELDS_SELECT } from "@/lib/billing";
-import { blockedResultFailure, PLAN_ENDED_CODE, WORKSPACE_PAUSED_CODE, workspaceBlock } from "@/lib/workspaceStatus";
+import {
+  blockedResultFailure,
+  PLAN_ENDED_CODE,
+  WORKSPACE_PAUSED_CODE,
+  withOperatorOwnership,
+  workspaceBlock,
+} from "@/lib/workspaceStatus";
 import {
   FreeRunRefusedError,
   LimitCheckFailedError,
@@ -1447,7 +1453,10 @@ export async function prepareDeferredPostJobDispatch(
   // R7-publishing L1: a paused workspace, or one whose plan ended, sends
   // nothing, so its due post is failed here with that sentence, before any
   // cap check: no run is recorded, no cap notice goes out, no publish run.
-  const block = job.workspace ? workspaceBlock(job.workspace, sendDay) : null;
+  // R93-F: billed by hand (an operator among the owners) is never ended.
+  const block = job.workspace
+    ? workspaceBlock(await withOperatorOwnership(job.workspaceId, job.workspace, sendDay), sendDay)
+    : null;
   if (block && existingResults === 0) {
     const failure = blockedResultFailure(block.code);
     await prisma.postJobResult.createMany({

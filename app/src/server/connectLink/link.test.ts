@@ -5,10 +5,12 @@ const h = vi.hoisted(() => ({
   connectionFind: vi.fn(),
   connectionFindMany: vi.fn(),
   isOwner: vi.fn(),
+  memberFindMany: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({
   prisma: {
     workspaceConnectLink: { findUnique: h.linkFind },
+    workspaceMember: { findMany: h.memberFindMany },
     socialConnection: { findUnique: h.connectionFind, findMany: h.connectionFindMany },
   },
 }));
@@ -95,6 +97,18 @@ describe("findActiveConnectLink (rule 2)", () => {
     );
     expect(await findActiveConnectLink(generateInviteToken().raw)).toBeNull();
     expect(h.linkFind.mock.calls[0][0].select.workspace.select).toMatchObject({ trialEndsAt: true });
+  });
+
+  it("R93-F: is active for an ended trial with an operator among the owners (billed by hand)", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    h.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: NOW } }]);
+    h.isOwner.mockResolvedValue(true);
+    h.linkFind.mockResolvedValue(
+      row({}, { billingExempt: false, plan: null, planStatus: null, trialEndsAt: new Date(NOW.getTime() - DAY), currentPeriodEnd: null }),
+    );
+    expect(await findActiveConnectLink(generateInviteToken().raw)).toMatchObject({ id: "link-1" });
+    expect(h.memberFindMany.mock.calls[0][0].where).toEqual({ workspaceId: "ws-1", role: "owner" });
   });
 });
 

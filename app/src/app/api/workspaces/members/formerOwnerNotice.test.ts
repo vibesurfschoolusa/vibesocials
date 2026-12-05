@@ -461,6 +461,20 @@ describe("noticeOwnersOfFormerOwner: an ended trial or plan", () => {
     expect(sent.text).not.toContain("plan doesn't include client links");
   });
 
+  it("R93-F: an ended trial with an operator among the owners: no block in the email", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    m.workspaceFindUnique.mockResolvedValue({ id: "ws-1", billingExempt: false, plan: null, trialEndsAt: PAST() });
+    m.memberFindMany.mockImplementation(async (args: { select: { user: { select: Record<string, boolean> } } }) =>
+      args.select.user.select.emailVerifiedAt
+        ? [{ user: { email: "ops@example.com", emailVerifiedAt: PAST() } }]
+        : [{ user: { id: "user-1", email: "owner@example.com" } }],
+    );
+    await notice();
+    const sent = m.sendEmail.mock.calls[0][0];
+    expect(sent.text).not.toContain("has ended");
+    expect(sent.text).not.toContain("Growth or Pro");
+  });
+
   it("an ended Growth plan: the block's email, never that the plan lacks client links", async () => {
     m.workspaceFindUnique.mockResolvedValue({
       id: "ws-1",

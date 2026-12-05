@@ -84,6 +84,7 @@ import { runBillingReminders } from "@/server/billing/reminders";
 import {
   blockedResultFailure,
   splitWorkspaceStatus,
+  withOperatorOwnership,
   workspaceBlock,
   type WorkspaceStatusFields,
 } from "@/lib/workspaceStatus";
@@ -1162,7 +1163,8 @@ export const publishToAllPlatforms = inngest.createFunction(
       // so a workspace that is not paused returns exactly the output it did
       // before. A paused one returns only that, and the run ends below.
       const { status, rest: workspace } = splitWorkspaceStatus(workspaceRow);
-      const block = workspaceBlock(status);
+      // R93-F: billed by hand (an operator among the owners) is never ended.
+      const block = workspaceBlock(await withOperatorOwnership(postJob.workspaceId, status));
       if (block) {
         // 21a: an ended plan says so, so the results get its own sentence.
         return block.code === "PLAN_ENDED" ? { paused: true as const, planEnded: true as const } : { paused: true as const };
@@ -1667,7 +1669,8 @@ export const retryPlatforms = inngest.createFunction(
       let workspace: Omit<NonNullable<typeof workspaceRow>, keyof WorkspaceStatusFields> | null = null;
       if (workspaceRow) {
         const { status, rest: footerFields } = splitWorkspaceStatus(workspaceRow);
-        const block = workspaceBlock(status);
+        // R93-F: billed by hand (an operator among the owners) is never ended.
+        const block = workspaceBlock(await withOperatorOwnership(postJob.workspaceId, status));
         if (block) {
           return block.code === "PLAN_ENDED" ? { paused: true as const, planEnded: true as const } : { paused: true as const };
         }

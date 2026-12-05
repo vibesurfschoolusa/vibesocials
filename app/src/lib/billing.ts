@@ -30,6 +30,12 @@ export type BillingFields = {
   currentPeriodEnd?: Date | string | null;
   /** R10-security M1: when Stripe last recorded a paid invoice for the current subscription. */
   planPaidAt?: Date | string | null;
+  /**
+   * R93-F: an operator is among the owners (lib/workspaceStatus.ts
+   * withOperatorOwnership sets it, reading the owners only when the workspace
+   * would otherwise be "ended"). Not a column.
+   */
+  operatorOwned?: boolean;
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -61,8 +67,17 @@ export function toBillingDate(value: Date | string | null | undefined): Date | n
  * exempt with no plan and no (parseable) trial date; active on a plan that is
  * active or trialing, or past_due less than 7 days after its period end; in
  * trial with no plan and a trial date in the future; ended otherwise.
+ * R93-F: a workspace billed by hand (exemptFromBilling) never ends: one with an
+ * operator among its owners reads "exempt" where it would read "ended", so the
+ * posting block, the client links and the plan's features agree with Settings
+ * and checkout.
  */
 export function planState(workspace: BillingFields, now: Date): PlanState {
+  const state = planStateByColumns(workspace, now);
+  return state === "ended" && workspace.operatorOwned ? "exempt" : state;
+}
+
+function planStateByColumns(workspace: BillingFields, now: Date): PlanState {
   if (workspace.billingExempt) return "exempt";
 
   const trialEndsAt = toBillingDate(workspace.trialEndsAt);

@@ -18,6 +18,7 @@ import type { PublishContext } from "@/server/platforms/types";
 // that touches `@/lib/db` receives this mock, and no platform API is called —
 // getPlatformClient returns a stub client whose publishVideo records its ctx.
 const db = vi.hoisted(() => ({
+  memberFindMany: vi.fn(),
   postJobFindUnique: vi.fn(),
   postJobFindMany: vi.fn(),
   postJobUpdate: vi.fn(),
@@ -86,6 +87,7 @@ vi.mock("@/lib/db", () => ({
     },
     user: { findUnique: db.userFindUnique },
     workspace: { findUnique: db.workspaceFindUnique },
+    workspaceMember: { findMany: db.memberFindMany },
     mediaItem: { findUnique: db.mediaItemFindUnique },
     socialConnection: { findMany: db.connectionFindMany, findUnique: db.connectionFindUnique },
     postJobResult: {
@@ -5625,6 +5627,33 @@ describe("publishToAllPlatforms and retryPlatforms — plan ended (billing on)",
     expect(step.sendEvent).not.toHaveBeenCalled();
     expect(out).toEqual({ error: "Workspace has no active plan" });
     expect(step.outputs["fetch-data"]).toEqual({ paused: true, planEnded: true });
+  });
+
+  it("R93-F publish: an ended trial with an operator among the owners runs today's steps", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    db.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: NOW } }]);
+    setUp({ ...WORKSPACE, ...BILLING_ROW });
+    const step = fakeStep();
+
+    await publish(step);
+
+    expect(db.memberFindMany.mock.calls[0][0].where).toEqual({ workspaceId: "ws-1", role: "owner" });
+    expect(step.order).toContain("run:publish-to-x");
+    expect(failPendingMock).not.toHaveBeenCalled();
+    expect((step.outputs["fetch-data"] as Record<string, unknown>).workspace).toEqual(WORKSPACE);
+  });
+
+  it("R93-F retry: an ended plan with an operator among the owners retries as today", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    db.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: NOW } }]);
+    setUp({ ...WORKSPACE, ...BILLING_ROW, plan: "growth", planStatus: "canceled" });
+    const step = fakeStep();
+
+    await retry(step);
+
+    expect(step.order).toContain("run:fetch-retry-data");
+    expect(step.order).not.toContain("run:mark-failed-workspace-paused");
+    expect(failPendingMock).not.toHaveBeenCalled();
   });
 
   it("publish: the pause wins over an ended plan", async () => {

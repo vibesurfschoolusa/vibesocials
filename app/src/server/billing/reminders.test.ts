@@ -11,7 +11,7 @@ type Ws = {
   /** How many connected platforms and posts (any status) the workspace has. */
   connections: number;
   posts: number;
-  owners: Array<{ userId: string; email: string; timeZone?: string | null }>;
+  owners: Array<{ userId: string; email: string; timeZone?: string | null; emailVerifiedAt?: Date | null }>;
 };
 
 const m = vi.hoisted(() => ({
@@ -62,6 +62,21 @@ vi.mock("@/lib/db", () => {
     trialReminderSentAt?: null;
     trialEndedEmailSentAt?: null;
     OR?: Array<{ connections?: { some: object }; postJobs?: { some: object } }>;
+    NOT?: {
+      members: {
+        some: { role: "owner"; user: { email: { in: string[]; mode: "insensitive" }; emailVerifiedAt: { not: null } } };
+      };
+    };
+  };
+  // R93-F: "no confirmed operator among the owners". Any other shape fails the test.
+  const noOperator = (w: Ws, not: Where["NOT"]) => {
+    if (not === undefined) return true;
+    const some = not.members.some;
+    if (some.role !== "owner" || some.user.email.mode !== "insensitive" || some.user.emailVerifiedAt.not !== null) {
+      throw new Error(`unexpected NOT clause ${JSON.stringify(not)}`);
+    }
+    const listed = some.user.email.in.map((email) => email.toLowerCase());
+    return !w.owners.some((o) => o.emailVerifiedAt && listed.includes(o.email.toLowerCase()));
   };
   // A relation filter: "has at least one connection or post". Any other shape fails the test.
   const used = (w: Ws, or: Where["OR"]) => {
@@ -80,7 +95,8 @@ vi.mock("@/lib/db", () => {
     w.trialEndsAt <= where.trialEndsAt.lte &&
     (!("trialReminderSentAt" in where) || w.trialReminderSentAt === null) &&
     (!("trialEndedEmailSentAt" in where) || w.trialEndedEmailSentAt === null) &&
-    used(w, where.OR);
+    used(w, where.OR) &&
+    noOperator(w, where.NOT);
   return {
     prisma: {
       rateLimitEntry: {
@@ -178,6 +194,57 @@ beforeEach(() => {
   m.sendEmail.mockResolvedValue(true);
   sleep.mockClear();
   for (const fn of Object.values(m.logger)) fn.mockReset();
+});
+
+describe("runBillingReminders: R93-F, billed by hand", () => {
+  const VERIFIED = new Date("2026-11-01T00:00:00Z");
+  const ENDED = { trialEndsAt: new Date(NOW.getTime() - DAY), trialReminderSentAt: new Date(NOW.getTime() - 3 * DAY) };
+  const opsOwners = [
+    { userId: "owner-x", email: "x@example.com" },
+    { userId: "owner-ops", email: "Ops@Example.com", emailVerifiedAt: VERIFIED },
+  ];
+
+  it("a workspace with a confirmed operator among its owners gets neither trial email; an ordinary one does", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    try {
+      m.rows = [
+        ws("ops-ending", { owners: opsOwners }),
+        ws("ops-ended", { ...ENDED, owners: opsOwners }),
+        ws("plain-ending"),
+        ws("plain-ended", ENDED),
+      ];
+      const summary = await run();
+      expect(m.sendEmail.mock.calls.map((call) => call[0].to).sort()).toEqual(
+        ["plain-ended@example.com", "plain-ending@example.com"],
+      );
+      expect(summary).toMatchObject({ trialEnding: 1, trialEnded: 1, sent: 2 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("an operator address that is not confirmed does not count", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    try {
+      m.rows = [ws("a", { owners: [{ userId: "owner-ops", email: "ops@example.com", emailVerifiedAt: null }] })];
+      await run();
+      expect(m.sendEmail).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("no operator listed: the query is today's", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "");
+    try {
+      m.rows = [ws("a")];
+      await run();
+      for (const args of m.findManyArgs) expect((args as { where: object }).where).not.toHaveProperty("NOT");
+      expect(m.sendEmail).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("runBillingReminders", () => {

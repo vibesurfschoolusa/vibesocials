@@ -6,9 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * same query, only with billing on; with it off the existing tests pin today's.
  */
 
-const h = vi.hoisted(() => ({ uploadFind: vi.fn(), reviewFind: vi.fn() }));
+const h = vi.hoisted(() => ({ uploadFind: vi.fn(), reviewFind: vi.fn(), memberFindMany: vi.fn() }));
 vi.mock("@/lib/db", () => ({
   prisma: {
+    workspaceMember: { findMany: h.memberFindMany },
     workspaceUploadLink: { findUnique: h.uploadFind },
     workspaceReviewLink: { findUnique: h.reviewFind },
   },
@@ -61,6 +62,7 @@ const LINKS = [
 beforeEach(() => {
   h.uploadFind.mockReset();
   h.reviewFind.mockReset();
+  h.memberFindMany.mockReset();
   vi.stubEnv("BILLING_ENABLED", "true");
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
@@ -75,6 +77,14 @@ describe.each(LINKS)("the %s link with billing on", (_name, find, resolve) => {
     find.mockResolvedValue(row(workspace()));
     expect(await resolve(generateInviteToken().raw)).toBeNull();
     expect(find.mock.calls[0][0].select.workspace).toEqual({ select: WORKSPACE_SELECT_ON });
+  });
+
+  it("R93-F: is active for an ended trial with an operator among the owners (billed by hand)", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    h.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: NOW } }]);
+    find.mockResolvedValue(row(workspace()));
+    expect(await resolve(generateInviteToken().raw)).toMatchObject({ id: "link-1", workspaceName: "Surf Co" });
+    expect(h.memberFindMany.mock.calls[0][0].where).toEqual({ workspaceId: "ws-1", role: "owner" });
   });
 
   it("is not active for a workspace whose plan ended", async () => {

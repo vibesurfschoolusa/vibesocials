@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { defaultReportMonth } from "@/lib/monthlyReport";
 import { planIncludes } from "@/lib/planFeatures";
-import { workspaceBlock } from "@/lib/workspaceStatus";
+import { withOperatorOwnership, workspaceBlock } from "@/lib/workspaceStatus";
 import { isRetryableEmailError, sendEmail } from "@/server/notifications/email";
 import { buildMonthlyReportEmail } from "@/server/notifications/monthlyReportEmail";
 import { buildMonthlyReport } from "@/server/reports/monthlyReport";
@@ -122,13 +122,15 @@ export async function runMonthlyReportEmails(
       select: { id: true, createdAt: true, pausedAt: true, ...billingFieldsSelect() },
     });
 
-    for (const workspace of page) {
+    for (const pageRow of page) {
       if (clock() >= deadline) {
         outOfTime = true;
         break;
       }
-      after = { createdAt: workspace.createdAt, id: workspace.id };
-      const workspaceId = workspace.id;
+      after = { createdAt: pageRow.createdAt, id: pageRow.id };
+      const workspaceId = pageRow.id;
+      // R93-F: billed by hand (an operator among the owners) is never ended.
+      const workspace = await withOperatorOwnership(workspaceId, pageRow, now);
 
       if (!planIncludes(workspace, "monthlyReportEmail", process.env, now)) {
         await prisma.workspace.updateMany({ where: { id: workspaceId }, data: { monthlyReportSentFor: month } });

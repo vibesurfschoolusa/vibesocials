@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { billingEnabled, planState, type BillingFields } from "./billing";
+import { prisma } from "./db";
+import { isOperatorUser, parseAdminEmails } from "./operator";
 import { SUPPORT_EMAIL } from "./siteInfo";
 import { usableTimeZone } from "@/server/notifications/emailTime";
 
@@ -37,6 +39,7 @@ const STATUS_KEYS = [
   "planStatus",
   "trialEndsAt",
   "currentPeriodEnd",
+  "operatorOwned",
 ] as const satisfies readonly (keyof WorkspaceStatusFields)[];
 
 type StatusKey = (typeof STATUS_KEYS)[number];
@@ -80,6 +83,36 @@ export function workspaceBlock(
       ? MEMBER_TRIAL_ENDED_MESSAGE
       : TRIAL_ENDED_MESSAGE;
   return { code: PLAN_ENDED_CODE, message };
+}
+
+/** Owners read at most, for withOperatorOwnership: far more than any workspace has. */
+export const OPERATOR_OWNERS_READ_MAX = 50;
+
+/**
+ * R93-F: the workspace with `operatorOwned` set when an operator is among its
+ * owners, so planState, workspaceBlock and planIncludes treat it as billed by
+ * hand (exemptFromBilling), as Settings and checkout do. The owners are read
+ * (one bounded query) only when it matters: billing on, an operator listed,
+ * and the workspace otherwise "ended". Every other workspace comes back as
+ * passed, with no query, so billing off reads nothing new. Every place that
+ * reads a workspace's billing columns itself and then blocks on them, or gates
+ * a plan feature on them, passes them through this first; getWorkspaceContext
+ * does it for the routes.
+ */
+export async function withOperatorOwnership<T extends BillingFields>(
+  workspaceId: string,
+  workspace: T,
+  now: Date = new Date(),
+): Promise<T> {
+  if (workspace.operatorOwned !== undefined) return workspace;
+  if (!billingEnabled() || planState(workspace, now) !== "ended") return workspace;
+  if (parseAdminEmails(process.env.ADMIN_EMAILS).size === 0) return workspace;
+  const owners = await prisma.workspaceMember.findMany({
+    where: { workspaceId, role: "owner" },
+    select: { user: { select: { email: true, emailVerifiedAt: true } } },
+    take: OPERATOR_OWNERS_READ_MAX,
+  });
+  return owners.some((owner) => isOperatorUser(owner.user)) ? { ...workspace, operatorOwned: true } : workspace;
 }
 
 /**

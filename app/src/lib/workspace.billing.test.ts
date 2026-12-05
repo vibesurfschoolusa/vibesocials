@@ -31,6 +31,7 @@ import { PlanSection } from "@/components/plan-section";
 import { planPersonalPostNote } from "@/components/planSectionView";
 
 import { getWorkspaceContext, provisionPersonalWorkspace } from "./workspace";
+import { accessBlock, workspaceBlock } from "./workspaceStatus";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -112,6 +113,46 @@ describe("getWorkspaceContext", () => {
     expect(context?.workspace).toMatchObject(BILLING);
     expect(context?.workspace).not.toHaveProperty("createdAt");
     expect(h.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  // R93-F item 1: the routes' block follows exemptFromBilling, as Settings does.
+  describe("an ended trial, with an operator listed", () => {
+    const ENDED = { ...BILLING, plan: null, planStatus: null, trialEndsAt: new Date(NOW.getTime() - DAY) };
+    const VERIFIED = new Date("2026-11-01T00:00:00Z");
+    function owners(emails: string[]) {
+      h.findMany.mockImplementation(async (args: { where: { userId?: string } }) =>
+        args.where.userId
+          ? [membership(ENDED)]
+          : emails.map((email) => ({ user: { email, emailVerifiedAt: VERIFIED } })),
+      );
+    }
+
+    it("an operator among the owners: no block, from one owners read", async () => {
+      billingOn();
+      vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+      owners(["a@example.com", "ops@example.com"]);
+      const context = await getWorkspaceContext();
+      expect(context?.workspace.operatorOwned).toBe(true);
+      expect(accessBlock({ user: { email: "a@example.com", emailVerifiedAt: VERIFIED, googleLinkedAt: null }, workspace: context!.workspace, role: "owner" }, NOW)).toBeNull();
+      expect(h.findMany).toHaveBeenCalledTimes(2);
+      expect(h.findMany.mock.calls[1][0].where).toEqual({ workspaceId: "ws-1", role: "owner" });
+    });
+
+    it("no operator among the owners: blocked as today", async () => {
+      billingOn();
+      vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+      owners(["a@example.com"]);
+      const context = await getWorkspaceContext();
+      expect(context?.workspace).not.toHaveProperty("operatorOwned");
+      expect(workspaceBlock(context!.workspace, NOW)?.code).toBe("PLAN_ENDED");
+    });
+
+    it("billing off: no owners read", async () => {
+      vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+      owners(["ops@example.com"]);
+      await getWorkspaceContext();
+      expect(h.findMany).toHaveBeenCalledTimes(1);
+    });
   });
 
   // R10-security M1 follow-up: Settings, Plan reads paysForPlan from this

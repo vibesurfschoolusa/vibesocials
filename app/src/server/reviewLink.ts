@@ -18,7 +18,7 @@ import {
 import { STORY_NO_CAPTION, storyListing, storyPlatformsOf } from "@/lib/storyPlacement";
 import { billingFieldsSelect } from "@/lib/billing";
 import { planIncludes } from "@/lib/planFeatures";
-import { workspaceBlock } from "@/lib/workspaceStatus";
+import { withOperatorOwnership, workspaceBlock } from "@/lib/workspaceStatus";
 import { resolvePlatformCaptions } from "@/server/jobs/posting";
 import { buildClientChangeRequestEmail } from "@/server/notifications/clientChangeRequestEmail";
 import { sendEmail } from "@/server/notifications/email";
@@ -53,9 +53,12 @@ export async function findActiveReviewLink(token: string): Promise<ActiveReviewL
       workspace: { select: { name: true, pausedAt: true, pausedReason: true, ...billingFieldsSelect() } },
     },
   });
-  if (!row || row.revokedAt || workspaceBlock(row.workspace)) return null;
+  if (!row || row.revokedAt) return null;
+  // R93-F: billed by hand (an operator among the owners) is never ended.
+  const workspace = await withOperatorOwnership(row.workspaceId, row.workspace);
+  if (workspaceBlock(workspace)) return null;
   // P1: without the plan feature the link is paused, answered as inactive; never revoked.
-  if (!planIncludes(row.workspace, "clientLinks")) return null;
+  if (!planIncludes(workspace, "clientLinks")) return null;
   return { id: row.id, workspaceId: row.workspaceId, workspaceName: row.workspace.name };
 }
 

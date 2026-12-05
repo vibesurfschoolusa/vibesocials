@@ -27,7 +27,10 @@ vi.mock("@/lib/db", () => ({
     },
     workspaceMember: {
       findMany: async ({ where }: { where: { workspaceId: string } }) => [
-        { userId: `owner-${where.workspaceId}`, user: { email: `owner@${where.workspaceId}.example.com` } },
+        {
+          userId: `owner-${where.workspaceId}`,
+          user: { email: `owner@${where.workspaceId}.example.com`, emailVerifiedAt: new Date("2026-01-01T00:00:00Z") },
+        },
       ],
     },
     workspaceReviewLink: { findFirst: async () => null },
@@ -97,6 +100,18 @@ describe("the monthly report email by plan", () => {
     expect(m.findMany.mock.calls[0][0]).toMatchObject({
       select: { id: true, createdAt: true, billingExempt: true, plan: true, planStatus: true },
     });
+  });
+
+  it("R93-F: with billing on, an ended trial with an operator among the owners still gets it; an ordinary one does not", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    vi.stubEnv("ADMIN_EMAILS", "owner@ws-ops.example.com");
+    const ENDED = { trialEndsAt: new Date("2026-11-01T00:00:00Z") };
+    m.rows = [row("ws-ops", ENDED), row("ws-ended", ENDED)];
+    const result = await runMonthlyReportEmails({ now: NOW, sleep: async () => {} });
+
+    expect(m.buildMonthlyReport.mock.calls.map((call) => call[0])).toEqual(["ws-ops"]);
+    expect(sentTo()).toEqual(["owner@ws-ops.example.com"]);
+    expect(result).toMatchObject({ handled: 2, emailed: 1, notIncluded: 1 });
   });
 
   it("with billing off, sends to every workspace and reads only today's columns", async () => {

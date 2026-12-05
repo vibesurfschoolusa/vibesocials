@@ -10,6 +10,7 @@ import { prisma } from "./db";
 import { signedOutResponse } from "./signedOutResponse";
 import { truncateUtf16AtWord } from "./truncate";
 import { ROLE_CHANGED_MESSAGE } from "./workspaceChanged";
+import { withOperatorOwnership } from "./workspaceStatus";
 
 /**
  * httpOnly cookie holding the active workspace id (design doc §1). Written by
@@ -38,7 +39,10 @@ export interface WorkspaceContext {
     // 21a: present only with billing on, for workspaceBlock and the Plan section.
     Partial<
       Pick<Workspace, "billingExempt" | "plan" | "planStatus" | "trialEndsAt" | "currentPeriodEnd" | "planPaidAt">
-    >;
+    > & {
+      /** R93-F: set only when an operator is among the owners of a workspace that would otherwise be ended. */
+      operatorOwned?: boolean;
+    };
   role: WorkspaceRole;
   /**
    * R88-N: the active-workspace cookie's workspace, when it is no longer one of
@@ -317,6 +321,22 @@ export async function getWorkspaceContext(
   // it, so it is not among this person's memberships (no new query).
   const noLongerMemberOf = cookieValue && cookieValue !== active.workspaceId ? cookieValue : undefined;
 
+  // 21a: the plan columns, from the row already read, only with billing on.
+  // R93-F: with operatorOwned when an operator is among the owners of a
+  // workspace that would otherwise be ended (the owners are read only then),
+  // so every route's block follows exemptFromBilling, as Settings does.
+  const billing = billingEnabled()
+    ? await withOperatorOwnership(active.workspace.id, {
+        billingExempt: active.workspace.billingExempt,
+        plan: active.workspace.plan,
+        planStatus: active.workspace.planStatus,
+        trialEndsAt: active.workspace.trialEndsAt,
+        currentPeriodEnd: active.workspace.currentPeriodEnd,
+        // R10-security M1: paysForPlan needs it (Settings, Plan's per-person note).
+        planPaidAt: active.workspace.planPaidAt,
+      })
+    : {};
+
   return {
     user,
     workspace: {
@@ -344,18 +364,7 @@ export async function getWorkspaceContext(
       // request, so a pause or resume takes effect on the next one.
       pausedAt: active.workspace.pausedAt,
       pausedReason: active.workspace.pausedReason,
-      // 21a: the plan columns, from the row already read, only with billing on.
-      ...(billingEnabled()
-        ? {
-            billingExempt: active.workspace.billingExempt,
-            plan: active.workspace.plan,
-            planStatus: active.workspace.planStatus,
-            trialEndsAt: active.workspace.trialEndsAt,
-            currentPeriodEnd: active.workspace.currentPeriodEnd,
-            // R10-security M1: paysForPlan needs it (Settings, Plan's per-person note).
-            planPaidAt: active.workspace.planPaidAt,
-          }
-        : {}),
+      ...billing,
     },
     role: active.role,
     ...(noLongerMemberOf ? { noLongerMemberOf } : {}),

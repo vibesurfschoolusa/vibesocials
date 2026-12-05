@@ -2,6 +2,7 @@ import { billingFieldsSelect } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { platformLabel } from "@/lib/platforms";
+import { withOperatorOwnership } from "@/lib/workspaceStatus";
 import { clientLinkPanelStatus } from "@/server/clientLinkPanelStatus";
 import { isRetryableEmailError, sendEmailOutcome, type SendEmailOutcome } from "@/server/notifications/email";
 import { sendOncePer } from "@/server/notifications/onceADay";
@@ -161,7 +162,8 @@ export async function notifyOwnersToReconnect(
     workspaceName: workspace?.name ?? "your workspace",
     appBaseUrl: process.env.NEXTAUTH_URL || null,
     reason: connection.lastRefreshErrorCode === CONNECTION_EXPIRED_CODE ? "expired" : "rejected",
-    clientLinks: workspace ? clientLinkPanelStatus(workspace) : {},
+    // R93-F: billed by hand (an operator among the owners) is never ended.
+    clientLinks: workspace ? clientLinkPanelStatus(await withOperatorOwnership(connection.workspaceId, workspace)) : {},
   });
   // One reconnect email per owner per flag: the claim is keyed on the flag's
   // time, so a new flag is a new email. Within a day a retry of the step (or a
@@ -206,7 +208,8 @@ async function warnOwnersOfExpiry(connection: {
     }),
   ]);
   const expiry = connection.expiresAt.toISOString();
-  const clientLinks = workspace ? clientLinkPanelStatus(workspace) : {};
+  // R93-F: billed by hand (an operator among the owners) is never ended.
+  const clientLinks = workspace ? clientLinkPanelStatus(await withOperatorOwnership(connection.workspaceId, workspace)) : {};
   // One warning per owner per expiry, claimed until the sign-in ends.
   const claim = { keyPrefix: `connection-expiry-owner:${connection.id}:${expiry}`, resetAt: connection.expiresAt };
   const { sent, done } = await tellEachOwnerOnce(owners, claim, (owner) => {

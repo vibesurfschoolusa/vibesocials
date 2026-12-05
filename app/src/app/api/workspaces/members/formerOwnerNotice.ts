@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { planOffers } from "@/lib/planFeatures";
 import { personLabel } from "@/lib/usageLimits";
+import { withOperatorOwnership } from "@/lib/workspaceStatus";
 import { clientLinkBlockKind, clientLinkCreateRefusal } from "@/server/clientLinkPanelStatus";
 import { sendEmail } from "@/server/notifications/email";
 import { workspaceLink } from "@/server/notifications/links";
@@ -216,7 +217,7 @@ export async function noticeOwnersOfFormerOwner(input: {
   let workspaceBlocked: string | null;
   let workspaceBlockedBy: ClientLinkBlockKind | null;
   try {
-    const [upload, review, connect, workspace] = await Promise.all([
+    const [upload, review, connect, workspaceRow] = await Promise.all([
       prisma.workspaceUploadLink.findFirst({ where: { workspaceId, revokedAt: null }, select: { id: true } }),
       prisma.workspaceReviewLink.findFirst({ where: { workspaceId, revokedAt: null }, select: { id: true } }),
       prisma.workspaceConnectLink.findFirst({
@@ -230,6 +231,8 @@ export async function noticeOwnersOfFormerOwner(input: {
     ]);
     // R23 security L1: the plan itself, its ended state aside, so an ended
     // trial or Growth plan gets the block's email, not "the plan doesn't include them".
+    // R93-F: billed by hand (an operator among the owners) is never ended.
+    const workspace = workspaceRow ? await withOperatorOwnership(workspaceId, workspaceRow) : null;
     clientLinksIncluded = planOffers(workspace ?? {}, "clientLinks");
     workspaceBlocked = clientLinkCreateRefusal(workspace ?? {});
     workspaceBlockedBy = clientLinkBlockKind(workspace ?? {});

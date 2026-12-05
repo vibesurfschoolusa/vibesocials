@@ -17,7 +17,9 @@ const {
   resultFindManyMock,
   withdrawSendMock,
   sendRecordedMock,
+  memberFindManyMock,
 } = vi.hoisted(() => ({
+  memberFindManyMock: vi.fn(),
   postJobFindUniqueMock: vi.fn(),
   postJobUpdateMock: vi.fn(),
   connectionFindManyMock: vi.fn(),
@@ -37,6 +39,7 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     postJob: { findUnique: postJobFindUniqueMock, findFirst: postJobFindFirstMock, update: postJobUpdateMock },
     socialConnection: { findMany: connectionFindManyMock },
+    workspaceMember: { findMany: memberFindManyMock },
     postJobResult: {
       count: resultCountMock,
       createMany: resultCreateManyMock,
@@ -1016,6 +1019,23 @@ describe("prepareDeferredPostJobDispatch for a blocked workspace", () => {
       errorMessage: "Not published: this workspace has no active plan.",
     });
     expect(reserveMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it("R93-F: trial ended (billing on) with an operator among the owners: sends as billed by hand", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+    memberFindManyMock.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: NOW } }]);
+    postJobFindUniqueMock.mockResolvedValue(
+      makeJob({ ...target, workspace: { billingExempt: false, trialEndsAt: new Date("2026-11-01T00:00:00Z") } }),
+    );
+    connectionFindManyMock.mockResolvedValue(connections);
+
+    const result = await prepareDeferredPostJobDispatch("job-1", { serviceCapAt: NOW });
+
+    expect(result).not.toEqual({ ok: false, reason: "BLOCKED" });
+    expect(memberFindManyMock.mock.calls[0][0].where).toEqual({ workspaceId: "workspace-1", role: "owner" });
+    expect(reserveMock).toHaveBeenCalled();
     vi.unstubAllEnvs();
   });
 
