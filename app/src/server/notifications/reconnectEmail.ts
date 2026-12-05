@@ -58,6 +58,31 @@ function clientLine(platform: string, workspaceId: string, base: string | null, 
   return `<p>If your client connected it, send them a connect link that offers ${platform}: press Create link, or Replace link if you already have one, and tick ${platform}. Both are in ${place}.</p>`;
 }
 
+/**
+ * R96-O item 4: the codes pinterestClient.ts flags a connection with when its
+ * board is gone (a 404 on POST /pins) or none is chosen. Reconnecting offers
+ * the board choice (api/auth/pinterest/callback), so the email asks for that.
+ * The codes are the publish errors' own (PINTEREST_BOARD_NOT_FOUND, PINTEREST_NO_BOARD).
+ */
+export const PINTEREST_BOARD_GONE_CODE = "PINTEREST_BOARD_NOT_FOUND";
+export const PINTEREST_NO_BOARD_CODE = "PINTEREST_NO_BOARD";
+
+export type BoardReason = "board_gone" | "no_board";
+
+/** The board reason a stored flag code (`lastRefreshErrorCode`) stands for, or null. */
+export function boardReasonOf(code: string | null | undefined): BoardReason | null {
+  if (code === PINTEREST_BOARD_GONE_CODE) return "board_gone";
+  if (code === PINTEREST_NO_BOARD_CODE) return "no_board";
+  return null;
+}
+
+/** The board's name a Pinterest connection's metadata keeps (saveConnection.ts), or null. */
+export function boardNameOf(metadata: unknown): string | null {
+  if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) return null;
+  const name = (metadata as Record<string, unknown>).boardName;
+  return typeof name === "string" && name.trim() !== "" ? name.trim() : null;
+}
+
 export function buildReconnectEmail(params: {
   platformLabel: string;
   /** The link opens this workspace's connections through /go (F4). */
@@ -67,15 +92,38 @@ export function buildReconnectEmail(params: {
   appBaseUrl: string | null;
   /**
    * "rejected" (default): the platform refused the sign-in. "expired": a sign-in
-   * that cannot be renewed reached its end date.
+   * that cannot be renewed reached its end date. R96-O: "board_gone" and
+   * "no_board": a Pinterest connection's board is gone, or none is chosen
+   * ({@link boardReasonOf}).
    */
-  reason?: "rejected" | "expired";
+  reason?: "rejected" | "expired" | BoardReason;
+  /** With "board_gone": the board's name when known ({@link boardNameOf}). */
+  boardName?: string | null;
   /** What Settings' connect-link group shows for the workspace (clientLinkPanelStatus). */
   clientLinks: ClientLinkPanelStatus;
 }): { subject: string; html: string } {
   const platform = escapeHtml(params.platformLabel);
   const workspace = escapeHtml(params.workspaceName);
   const base = params.appBaseUrl || null;
+  if (params.reason === "board_gone" || params.reason === "no_board") {
+    const place = base
+      ? `<a href="${escapeHtml(workspaceLink(params.workspaceId, "/settings#connections", base))}">Settings, Connections</a>`
+      : "Settings, Connections";
+    const step = `Reconnect ${platform} in ${place} and choose a board.`;
+    const what =
+      params.reason === "board_gone"
+        ? `Your ${platform} board${params.boardName ? ` \u201c${escapeHtml(params.boardName)}\u201d` : ""} in <strong>${workspace}</strong> no longer exists, so posts can't go to it.`
+        : `No ${platform} board is chosen for the ${platform} connection in <strong>${workspace}</strong>, so posts can't go to ${platform}.`;
+    return {
+      subject: `Action needed: reconnect ${params.platformLabel} in ${subjectText(params.workspaceName)}`,
+      html: [
+        `<p>${what} ${step}</p>`,
+        `<p>Until it is reconnected, new and scheduled posts to ${platform} will fail.</p>`,
+        clientLine(platform, params.workspaceId, base, params.clientLinks),
+        `<p>\u2014 Vibe Socials</p>`,
+      ].join("\n"),
+    };
+  }
   const why =
     params.reason === "expired"
       ? `its sign-in expired, and ${platform} does not let us renew it automatically.`

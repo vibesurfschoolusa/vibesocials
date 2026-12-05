@@ -25,6 +25,7 @@ import { mediaKindOf } from "@/lib/platformLimits";
 import { trackedWebsiteLink } from "@/lib/trackingTags";
 import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
 import type { UploadStateStore } from "@/server/jobs/uploadState";
+import { PINTEREST_BOARD_GONE_CODE, PINTEREST_NO_BOARD_CODE } from "@/server/notifications/reconnectEmail";
 
 import { commitRequest, readCommitBody, requireCommitId } from "./commitCall";
 import {
@@ -126,6 +127,21 @@ function pinterestReconnectRequiredError(): CodedError {
  * tokens changed meanwhile (a refresh, a reconnect), flag nothing and throw the
  * plain, retryable CONNECTION_TOKEN_CHANGED.
  */
+/**
+ * R96-O item 4: a board that is gone, or none chosen. The connection is flagged
+ * with the board's code, guarded by its tokens as a rejected token is, so
+ * Settings shows Reconnect (which offers the board choice) and the owners'
+ * email names the board (reconnectEmail.ts boardReasonOf). When the tokens
+ * changed meanwhile (a reconnect, maybe to another board), nothing is flagged
+ * and the plain, retryable CONNECTION_TOKEN_CHANGED is thrown.
+ */
+async function throwPinterestBoardMissing(connection: TokenSnapshot, code: string, message: string): Promise<never> {
+  if ((await flagRejectedToken(connection, code)) === "superseded") {
+    throw connectionTokenChangedError();
+  }
+  throw codedError(message, code);
+}
+
 async function throwPinterestReconnect(connection: TokenSnapshot): Promise<never> {
   if ((await flagRejectedToken(connection, PINTEREST_RECONNECT_CODE)) === "superseded") {
     throw connectionTokenChangedError();
@@ -463,9 +479,10 @@ async function createPin(args: {
     });
     if (response.status === 401) await throwPinterestReconnect(connection);
     if (response.status === 404) {
-      throw codedError(
+      return throwPinterestBoardMissing(
+        connection,
+        PINTEREST_BOARD_GONE_CODE,
         "The Pinterest board this connection posts to no longer exists. Reconnect Pinterest in Settings and choose a board.",
-        "PINTEREST_BOARD_NOT_FOUND",
       );
     }
     throw codedError(
@@ -814,9 +831,10 @@ export const pinterestClient: PlatformClient = {
 
     const boardId = boardIdOf(socialConnection);
     if (!boardId) {
-      throw codedError(
+      return throwPinterestBoardMissing(
+        socialConnection,
+        PINTEREST_NO_BOARD_CODE,
         "No Pinterest board is chosen for this connection. Reconnect Pinterest in Settings and choose a board.",
-        "PINTEREST_NO_BOARD",
       );
     }
 

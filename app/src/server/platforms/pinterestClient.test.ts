@@ -336,12 +336,32 @@ describe("pinterestClient.publishVideo: a photo", () => {
     expect(updateMock).not.toHaveBeenCalled();
   });
 
-  it("a board that no longer exists (404) says so, without flagging the connection", async () => {
+  // R96-O item 4: the connection is flagged with the board's code, so Settings
+  // shows Reconnect (which offers the board choice) and the owners' email names the board.
+  it("a board that no longer exists (404) says so and flags the connection with the board's code", async () => {
+    findUniqueMock.mockResolvedValue({ accessToken: "pin-access", refreshToken: "pin-refresh" });
     fetchMock.mockResolvedValueOnce(json(404, { code: 40, message: "Board not found." }));
 
     await expect(pinterestClient.publishVideo(makeContext())).rejects.toMatchObject({
       code: "PINTEREST_BOARD_NOT_FOUND",
+      message:
+        "The Pinterest board this connection posts to no longer exists. Reconnect Pinterest in Settings and choose a board.",
     });
+    expect(updateMock).toHaveBeenCalledWith({
+      where: { id: "conn-1" },
+      data: {
+        needsReconnect: true,
+        lastRefreshErrorCode: "PINTEREST_BOARD_NOT_FOUND",
+        refreshFailedAt: expect.any(Date),
+      },
+    });
+  });
+
+  it("a 404 for tokens that were replaced meanwhile (a reconnect) flags nothing and is a plain retryable failure", async () => {
+    findUniqueMock.mockResolvedValue({ accessToken: "newer-access", refreshToken: "newer-refresh" });
+    fetchMock.mockResolvedValueOnce(json(404, { code: 40, message: "Board not found." }));
+
+    expect(await codeOf(pinterestClient.publishVideo(makeContext()))).toBe("CONNECTION_TOKEN_CHANGED");
     expect(updateMock).not.toHaveBeenCalled();
   });
 
@@ -382,11 +402,16 @@ describe("pinterestClient.publishVideo: a photo", () => {
     expect(await codeOf(pinterestClient.publishVideo(makeContext()))).toBe(PUBLISH_UNCONFIRMED_CODE);
   });
 
-  it("refuses, before any request, a connection with no board chosen", async () => {
+  it("refuses, before any request, a connection with no board chosen, and flags it with that code", async () => {
+    findUniqueMock.mockResolvedValue({ accessToken: "pin-access", refreshToken: "pin-refresh" });
     const ctx = makeContext({}, {}, { metadata: { username: "vibesurfschool" } });
 
     expect(await codeOf(pinterestClient.publishVideo(ctx))).toBe("PINTEREST_NO_BOARD");
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(updateMock).toHaveBeenCalledWith({
+      where: { id: "conn-1" },
+      data: { needsReconnect: true, lastRefreshErrorCode: "PINTEREST_NO_BOARD", refreshFailedAt: expect.any(Date) },
+    });
   });
 
   it("refuses, before any request, media that is neither a photo nor a video", async () => {

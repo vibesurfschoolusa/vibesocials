@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { htmlToPlainText } from "./plainText";
-import { buildExpiryWarningEmail, buildReconnectEmail } from "./reconnectEmail";
+import { boardNameOf, boardReasonOf, buildExpiryWarningEmail, buildReconnectEmail } from "./reconnectEmail";
 
 describe("buildReconnectEmail", () => {
   const email = buildReconnectEmail({
@@ -227,4 +227,65 @@ describe("the client line, by what Settings offers", () => {
       }
     });
   }
+});
+
+// R96-O item 4: a Pinterest connection whose board is gone (or was never chosen)
+// is flagged so Settings shows Reconnect; its email says that, not a refused sign-in.
+describe("buildReconnectEmail: a Pinterest board", () => {
+  const board = (reason: "board_gone" | "no_board", boardName: string | null, appBaseUrl: string | null = null) =>
+    buildReconnectEmail({
+      platformLabel: "Pinterest",
+      workspaceId: "ws_1",
+      workspaceName: "Acme",
+      appBaseUrl,
+      clientLinks: {},
+      reason,
+      boardName,
+    });
+
+  it("a board that no longer exists, by name: the board, the step, and no word of a sign-in", () => {
+    const email = board("board_gone", "Surf lessons");
+    expect(email.html).toContain(
+      "<p>Your Pinterest board \u201cSurf lessons\u201d in <strong>Acme</strong> no longer exists, so posts can't go to it. Reconnect Pinterest in Settings, Connections and choose a board.</p>",
+    );
+    expect(email.html).toContain("<p>Until it is reconnected, new and scheduled posts to Pinterest will fail.</p>");
+    expect(email.html).not.toMatch(/sign-in|stopped working/);
+    expect(email.subject).toBe("Action needed: reconnect Pinterest in Acme");
+  });
+
+  it("without the board's name, it says your Pinterest board", () => {
+    expect(board("board_gone", null).html).toContain(
+      "<p>Your Pinterest board in <strong>Acme</strong> no longer exists, so posts can't go to it.",
+    );
+  });
+
+  it("links Settings, Connections through /go, once", () => {
+    const html = board("board_gone", "Surf lessons", "https://vibesocials.wtf").html;
+    expect(html).toContain(
+      'Reconnect Pinterest in <a href="https://vibesocials.wtf/go?w=ws_1&amp;to=%2Fsettings%23connections">Settings, Connections</a> and choose a board.',
+    );
+    expect(html).not.toContain("it takes about a minute");
+  });
+
+  it("escapes the board's name", () => {
+    const html = board("board_gone", "<b>Boards</b>").html;
+    expect(html).toContain("\u201c&lt;b&gt;Boards&lt;/b&gt;\u201d");
+    expect(html).not.toContain("<b>Boards</b>");
+  });
+
+  it("no board chosen: says so, with the same step", () => {
+    expect(board("no_board", null).html).toContain(
+      "<p>No Pinterest board is chosen for the Pinterest connection in <strong>Acme</strong>, so posts can't go to Pinterest. Reconnect Pinterest in Settings, Connections and choose a board.</p>",
+    );
+  });
+
+  it("the stored flag codes pick these reasons, and the board name comes from the connection's metadata", () => {
+    expect(boardReasonOf("PINTEREST_BOARD_NOT_FOUND")).toBe("board_gone");
+    expect(boardReasonOf("PINTEREST_NO_BOARD")).toBe("no_board");
+    expect(boardReasonOf("PINTEREST_RECONNECT_REQUIRED")).toBeNull();
+    expect(boardReasonOf(null)).toBeNull();
+    expect(boardNameOf({ boardId: "555", boardName: " Surf lessons " })).toBe("Surf lessons");
+    expect(boardNameOf({ boardId: "555" })).toBeNull();
+    expect(boardNameOf(null)).toBeNull();
+  });
 });
