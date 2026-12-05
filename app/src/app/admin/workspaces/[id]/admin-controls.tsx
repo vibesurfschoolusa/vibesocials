@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 import { CharacterCount, refuseOverLimit } from "@/components/ui/character-count";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
@@ -234,6 +235,8 @@ export function AdminBillingControls({
   const [date, setDate] = useState(trialEndDate ?? "");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // R96-O item 5: ending the trial also ends any exemption, so it asks first.
+  const [endTrialOpen, setEndTrialOpen] = useState(false);
 
   async function send(kind: "exempt" | "trial" | "end-trial", body: unknown, done: string) {
     setBusy(true);
@@ -260,7 +263,7 @@ export function AdminBillingControls({
         >
           Exempt this workspace
         </Button>
-        <Button type="button" variant="outline" onClick={() => send("end-trial", {}, "Trial ended.")} loading={busy}>
+        <Button type="button" variant="outline" onClick={() => setEndTrialOpen(true)} loading={busy}>
           End the trial now
         </Button>
       </div>
@@ -288,6 +291,16 @@ export function AdminBillingControls({
         </p>
       </div>
       <p role="status" className="text-sm text-muted-foreground empty:sr-only">{message}</p>
+      <ConfirmDialog
+        open={endTrialOpen}
+        onOpenChange={setEndTrialOpen}
+        title="End the trial now?"
+        description="This also clears Exempt and puts the workspace under the free limits at once."
+        confirmText="End the trial"
+        cancelText="Keep it"
+        destructive
+        onConfirm={() => send("end-trial", {}, "Trial ended.")}
+      />
     </div>
   );
 }
