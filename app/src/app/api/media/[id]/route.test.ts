@@ -616,14 +616,15 @@ describe("DELETE /api/media/[id] - how many posts use the file", () => {
     await expect(response.json()).resolves.toEqual({
       // R96-O round 2: a page loaded before the release never sends the flag, so the sentence says what to do then.
       error:
-        "2 posts that had a problem use this file. After you delete it, they can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
+        "2 posts that had a problem use this file. After you delete it, they can't be sent again or retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
       code: "MEDIA_USED_BY_FAILED_POSTS",
       failedPostCount: 2,
     });
+    // R98: a failed post with no platform results (no connection when due, the stale sweep) still has Send again.
     const hadProblem = {
       workspaceId: "ws-1",
       status: { not: "cancelled" },
-      results: { some: { status: "failed" } },
+      OR: [{ status: "failed" }, { results: { some: { status: "failed" } } }],
     };
     expect(postJobCountMock).toHaveBeenLastCalledWith({ where: { mediaItemId: "media-1", ...hadProblem } });
     expect(postJobMediaCountMock).toHaveBeenLastCalledWith({
@@ -638,7 +639,7 @@ describe("DELETE /api/media/[id] - how many posts use the file", () => {
     postJobCountMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
     const body = (await (await DELETE(dummyRequest, ctx("media-1"))).json()) as { error?: string };
     expect(body.error).toBe(
-      "1 post that had a problem uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
+      "1 post that had a problem uses this file. After you delete it, it can't be sent again or retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
     );
   });
 

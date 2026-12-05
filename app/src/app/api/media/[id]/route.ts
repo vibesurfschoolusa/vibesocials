@@ -53,12 +53,18 @@ function mediaInUseText(count: number): string {
 }
 
 /**
- * R97-F 2: the posts Retry still takes: a failed platform (the retry route
- * needs one), not cancelled, as Activity's "Had a problem" lists them. A post
- * that went out elsewhere reads "completed", so the job status alone missed it.
+ * R97-F 2 and R98: the posts that still need their file, as Activity's "Had a
+ * problem" lists them, cancelled left out: a failed post (Send again takes it,
+ * even with no platform results: no connection when it came due, the stale
+ * sweep) or a post with a failed platform (Retry takes it; one that went out
+ * elsewhere reads "completed", so the job status alone missed it).
  */
 function postsThatHadAProblem(workspaceId: string): Prisma.PostJobWhereInput {
-  return { workspaceId, status: { not: "cancelled" }, results: { some: { status: "failed" } } };
+  return {
+    workspaceId,
+    status: { not: "cancelled" },
+    OR: [{ status: "failed" }, { results: { some: { status: "failed" } } }],
+  };
 }
 
 /**
@@ -71,8 +77,8 @@ function postsThatHadAProblem(workspaceId: string): Prisma.PostJobWhereInput {
 function failedPostsText(count: number): string {
   const again = "If this message comes back, reload the page and delete it again.";
   return count === 1
-    ? `1 post that had a problem uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again. ${again}`
-    : `${count} posts that had a problem use this file. After you delete it, they can't be retried. To delete it anyway, press Delete again. ${again}`;
+    ? `1 post that had a problem uses this file. After you delete it, it can't be sent again or retried. To delete it anyway, press Delete again. ${again}`
+    : `${count} posts that had a problem use this file. After you delete it, they can't be sent again or retried. To delete it anyway, press Delete again. ${again}`;
 }
 
 /**

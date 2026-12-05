@@ -112,7 +112,7 @@ const deleteCalls = () =>
   fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE").map(([url]) => String(url));
 
 const FAILED_TEXT =
-  "2 posts that had a problem use this file. After you delete it, they can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.";
+  "2 posts that had a problem use this file. After you delete it, they can't be sent again or retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.";
 
 beforeEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
