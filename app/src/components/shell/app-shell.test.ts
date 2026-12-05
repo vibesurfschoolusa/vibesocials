@@ -28,15 +28,25 @@ const SIGNED_IN = { status: "authenticated", data: { user: OWNER, expires: "2099
 /** The page bare, as the server rendered it (the toast region follows it). */
 const BARE = /^<p>PAGE<\/p><div aria-live/;
 
+/**
+ * R96-K: everything but the toast region sits in the app's content root, which
+ * an open Dialog makes inert. It is always there; the checks below read inside it.
+ */
+const APP_ROOT = '<div data-app-root="" class="contents">';
+
 function render(pathname: string, session: unknown): string {
   path.value = pathname;
-  return renderToStaticMarkup(
+  const html = renderToStaticMarkup(
     createElement(
       SessionContext.Provider as never,
       { value: session } as never,
       createElement(AppShell, null, createElement("p", null, "PAGE")),
     ),
   );
+  expect(html.startsWith(APP_ROOT)).toBe(true);
+  const end = html.lastIndexOf("</div><div aria-live");
+  expect(end).toBeGreaterThan(0);
+  return html.slice(APP_ROOT.length, end) + html.slice(end + "</div>".length);
 }
 
 // R19 new-customer L1 (= pages L1): a session the server ended answers

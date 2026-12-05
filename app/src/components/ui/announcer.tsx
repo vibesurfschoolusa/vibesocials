@@ -17,7 +17,8 @@ const AnnouncerContext = createContext<Announcer | null>(null);
  * R30 PP2 (lead): one polite live region on every page (the root layout), on
  * the page from the first render. Alerts of a status variant and labelled
  * Spinners announce their text through it, so one that is added already
- * filled is still read out.
+ * filled is still read out. R96-K 1: it is outside the app's content root
+ * (AppShell), so an open Dialog leaves it usable and it is heard then.
  */
 export function AnnouncerProvider({ children }: { children: ReactNode }) {
   const [text, setText] = useState("");
@@ -72,6 +73,23 @@ export function useAnnounceOnShow(read: () => string, enabled: boolean, onMount 
     last.current = text;
     if (shouldAnnounce({ pageReady: onMount && announcer.pageReady(), last: previous, text })) announcer.announce(text);
   });
+}
+
+/**
+ * R96-K 4: says `text` once when it is in the page's first render, which
+ * useAnnounceOnShow leaves unread (Settings opened with a connect result).
+ * One added later is said by its own Alert (or role="alert"), so this stays
+ * quiet then. Renders nothing; the text shows where the page puts it.
+ */
+export function AnnounceOnPageLoad({ text }: { text: string }) {
+  const announcer = useContext(AnnouncerContext);
+  const checked = useRef(false);
+  useEffect(() => {
+    if (!announcer || checked.current) return;
+    checked.current = true;
+    if (!announcer.pageReady()) announcer.announce(text);
+  }, [announcer, text]);
+  return null;
 }
 
 /**

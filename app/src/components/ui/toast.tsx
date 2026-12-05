@@ -152,6 +152,8 @@ function Toaster({
   onResume: (id: number, variant: ToastVariant) => void;
 }) {
   return (
+    // R96-K 1: outside the app's content root (AppShell), so an open Dialog
+    // leaves it usable: a toast is heard, and said once by its own element.
     <div
       aria-live="polite"
       aria-atomic="false"

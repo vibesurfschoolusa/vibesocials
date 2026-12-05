@@ -50,6 +50,15 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => {}, refresh: () => {} }),
 }));
 vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ success: () => {}, error: () => {} }) }));
+// R96-K 4: records what the page asks to be said once when it opens.
+const { saidOnLoad } = vi.hoisted(() => ({ saidOnLoad: [] as string[] }));
+vi.mock("@/components/ui/announcer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/ui/announcer")>()),
+  AnnounceOnPageLoad: ({ text }: { text: string }) => {
+    saidOnLoad.push(text);
+    return null;
+  },
+}));
 vi.mock("@/lib/workspace", () => ({
   getWorkspaceContext: getWorkspaceContextMock,
   getWorkspaceMemberCount: async () => 1,
@@ -681,6 +690,40 @@ describe("SettingsPage — a reconnect with a different account", () => {
     expect(html).toContain(
       "You signed in to a different YouTube account than Surf Co channel. Sign in to Surf Co channel to reconnect it, or use Switch account to change accounts.",
     );
+  });
+});
+
+// R96-K 4: the connect result sat above the page's heading, and one present
+// when the page opened was never spoken.
+describe("SettingsPage — the connect result", () => {
+  afterEach(() => {
+    findConnectionsMock.mockReset();
+    findConnectionsMock.mockResolvedValue([]);
+  });
+
+  it("shows under the heading and its intro, and is said once when the page opens", async () => {
+    findConnectionsMock.mockResolvedValue([
+      { platform: "youtube", accountIdentifier: "chan-1", metadata: { username: "Surf Co channel" }, needsReconnect: true, expiresAt: null, refreshToken: "sealed" },
+    ]);
+    getWorkspaceContextMock.mockResolvedValue(context("owner"));
+    saidOnLoad.length = 0;
+
+    const html = renderToStaticMarkup(
+      (await SettingsPage({ searchParams: Promise.resolve({ error: "youtube_different_account" }) })) as ReactElement,
+    );
+
+    const message =
+      "You signed in to a different YouTube account than Surf Co channel. Sign in to Surf Co channel to reconnect it, or use Switch account to change accounts.";
+    expect(html.indexOf(message)).toBeGreaterThan(html.indexOf("</header>"));
+    expect(html.indexOf("</header>")).toBeGreaterThan(html.indexOf(">Settings</h1>"));
+    expect(saidOnLoad).toEqual([message]);
+  });
+
+  it("with no result, nothing is said", async () => {
+    getWorkspaceContextMock.mockResolvedValue(context("owner"));
+    saidOnLoad.length = 0;
+    renderToStaticMarkup((await SettingsPage({ searchParams: Promise.resolve({}) })) as ReactElement);
+    expect(saidOnLoad).toEqual([]);
   });
 });
 

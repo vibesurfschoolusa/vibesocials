@@ -46,6 +46,55 @@ function unlockBodyScroll() {
   }
 }
 
+/**
+ * R96-K 1: what open Dialogs make inert. The dialog has no aria-modal:
+ * VoiceOver hides all outside an aria-modal dialog, the toast stack and the
+ * announcer region too, so a message raised while a dialog was open was never
+ * spoken. Instead, while any dialog is open, the app's own content root
+ * (data-app-root, components/shell/app-shell.tsx) and every open dialog's
+ * layer below the topmost are inert. Nothing else under <body> is touched:
+ * the toasts, the announcer, a browser extension's nodes (a password manager,
+ * Grammarly), Next's route announcer. One stack of open layers in mount order,
+ * so two dialogs opened in one commit cannot lock each other out: the later is
+ * on top (its focus call ran last). An element made inert by someone else is
+ * left alone, before and after.
+ */
+const openLayers: Element[] = [];
+/** The elements this module made inert. */
+const madeInert = new Set<Element>();
+
+function applyInert(): void {
+  const wanted = new Set<Element>();
+  if (openLayers.length > 0) {
+    for (const node of Array.from(document.body.childNodes)) {
+      if (node.nodeType === 1 && (node as Element).hasAttribute("data-app-root")) wanted.add(node as Element);
+    }
+    for (const layer of openLayers.slice(0, -1)) wanted.add(layer);
+  }
+  for (const element of Array.from(madeInert)) {
+    if (wanted.has(element)) continue;
+    element.removeAttribute("inert");
+    madeInert.delete(element);
+  }
+  for (const element of wanted) {
+    if (madeInert.has(element) || element.hasAttribute("inert")) continue;
+    element.setAttribute("inert", "");
+    madeInert.add(element);
+  }
+}
+
+/** Puts `layer` on top of the open dialogs; the returned function takes it off, on every close path. */
+function openLayer(layer: Element | null): () => void {
+  if (!layer) return () => {};
+  openLayers.push(layer);
+  applyInert();
+  return () => {
+    const at = openLayers.lastIndexOf(layer);
+    if (at >= 0) openLayers.splice(at, 1);
+    applyInert();
+  };
+}
+
 interface DialogContextValue {
   titleId: string;
   descriptionId: string;
@@ -75,7 +124,8 @@ export interface DialogProps {
 }
 
 /**
- * Accessible modal dialog: `role="dialog"` + `aria-modal`, focus trap, Esc to
+ * Accessible modal dialog: `role="dialog"`, the page behind it inert (not
+ * aria-modal: openLayers says why), focus trap, Esc to
  * close, backdrop-click to close, body scroll lock, and focus restored to the
  * trigger on close (or, when the trigger is gone or disabled, to its neighbour
  * or the nearest heading above it: lib/focusAfter). Controlled via `open` / `onOpenChange`.
@@ -95,6 +145,7 @@ export function keepAtLeftEdge(event: { currentTarget: { scrollLeft: number } })
 export function Dialog({ open, onOpenChange, children, label, className }: DialogProps) {
   const titleId = useId();
   const descriptionId = useId();
+  const layerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
   const fallbacks = useRef<HTMLElement[]>([]);
@@ -125,9 +176,12 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
     const panel = panelRef.current;
     const first = panel?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
     (first ?? panel)?.focus();
+    const releaseInert = openLayer(layerRef.current);
 
     return () => {
       unlockBodyScroll();
+      // Before focus goes back: an inert page takes no focus.
+      releaseInert();
       restoreFocus(previouslyFocused.current, fallbacks.current);
       watchFocusAfterClose(previouslyFocused.current, fallbacks.current);
     };
@@ -157,6 +211,9 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
     if (!open) return;
 
     function onKeyDown(event: KeyboardEvent) {
+      // R96-K: every open dialog listens here; only the topmost acts, so Escape
+      // in a confirm over the Edit dialog closes the confirm alone.
+      if (openLayers[openLayers.length - 1] !== layerRef.current) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onOpenChange(false);
@@ -181,7 +238,12 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
       if (!(active instanceof Node) || !panel.contains(active)) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
-      } else if (event.shiftKey && (active === first || active === panel)) {
+      } else if (
+        event.shiftKey &&
+        // R96-K fix round 1: the title (tabIndex -1, where the focus keeper may
+        // put focus) is before the first control, like the panel itself.
+        (active === first || active === panel || (active as Element).getAttribute?.("id") === titleId)
+      ) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && active === last) {
@@ -192,7 +254,7 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
 
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onOpenChange]);
+  }, [open, onOpenChange, titleId]);
 
   // Render nothing on the server (no document) or when closed. `open` only
   // becomes true via client interaction, so the portal is client-only.
@@ -208,7 +270,7 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
 
   return createPortal(
     <DialogContext.Provider value={contextValue}>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div ref={layerRef} className="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div
           className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
           onClick={() => onOpenChange(false)}
@@ -217,7 +279,7 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
         <div
           ref={panelRef}
           role="dialog"
-          aria-modal="true"
+          data-modal-dialog=""
           aria-label={label}
           aria-labelledby={hasTitle ? titleId : undefined}
           aria-describedby={hasDescription ? descriptionId : undefined}
@@ -253,9 +315,11 @@ export const DialogTitle = forwardRef<HTMLHeadingElement, ComponentPropsWithoutR
     const { titleId, registerTitle } = useDialogContext("DialogTitle");
     useEffect(() => registerTitle(), [registerTitle]);
     return (
+      // R96-K 3: the focus keeper's landing when a dialog's focused control goes.
       <h2
         ref={ref}
         id={titleId}
+        tabIndex={-1}
         className={cn("text-lg font-semibold leading-none tracking-tight", className)}
         {...props}
       />

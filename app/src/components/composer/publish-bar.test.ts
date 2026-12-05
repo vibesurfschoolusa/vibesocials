@@ -249,12 +249,13 @@ describe("the room left under the form", () => {
 describe("PublishBar: hidden while any dialog is open", () => {
   it("hides itself whenever the page holds an open modal dialog", () => {
     const bar = render(submitControl({ ...base, buttonLabel: "Publish post" })).match(/^<div[^>]*class="([^"]*)"/)?.[1] ?? "";
-    expect(bar.replaceAll("&amp;", "&").split(" ")).toContain("[body:has([role=dialog][aria-modal=true])_&]:hidden");
+    // R96-K: the shared Dialog's own marker (it has no aria-modal: dialog.tsx openLayers).
+    expect(bar.replaceAll("&amp;", "&").split(" ")).toContain("[body:has([data-modal-dialog])_&]:hidden");
   });
 
   it("every dialog on the page is one: the shared Dialog (publish confirm, Remove all photos) is a modal dialog", () => {
     const dialog = readFileSync(path.join(__dirname, "..", "ui/dialog.tsx"), "utf8");
-    expect(dialog).toMatch(/role="dialog"\s+aria-modal="true"/);
+    expect(dialog).toMatch(/role="dialog"\s+data-modal-dialog=""/);
     const photos = readFileSync(path.join(__dirname, "attached-photos.tsx"), "utf8");
     expect(photos).toContain("<ConfirmDialog");
     expect(dialog).toMatch(/export function ConfirmDialog[\s\S]*?<Dialog open=/);
