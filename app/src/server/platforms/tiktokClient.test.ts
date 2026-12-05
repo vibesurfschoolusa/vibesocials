@@ -1604,9 +1604,12 @@ describe("tiktokClient.publishVideo", () => {
   // the account (posting limit, banned from posting). It reads the creator
   // check's own sentence for that case, not the rules sentence.
   it.each([
-    ["spam_risk_too_many_posts", "TikTok says this account has reached its posting limit for now. Try again later."],
-    ["spam_risk_user_banned_from_posting", "TikTok says this account can't post right now."],
-  ])("a 403 %s at video/init reads the creator check's sentence", async (code, sentence) => {
+    [
+      "spam_risk_too_many_posts",
+      "TikTok says this account has reached its posting limit for now. Try again later. Nothing was posted; you can post it in the TikTok app.",
+    ],
+    ["spam_risk_user_banned_from_posting", "TikTok says this account can't post right now. Nothing was posted."],
+  ])("a 403 %s at video/init says so and that nothing was posted", async (code, sentence) => {
     stubFetch({
       "creator_info/query": creatorInfoOk,
       "blob.example.com": videoBlob,

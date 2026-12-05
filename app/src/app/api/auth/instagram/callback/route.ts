@@ -11,7 +11,6 @@ import { fetchInstagramAccountDetails, saveInstagramConnection } from "@/server/
 import { Platform } from "@prisma/client";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
-import { INSTAGRAM_SCOPES } from "@/lib/oauthScopes";
 import { metaPermissionsRefusal } from "../../metaPermissions";
 import { CONNECT_CALL_TIMEOUT_MS, connectReadsBudget, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 
@@ -136,7 +135,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     // R105-P: a permission the connect needs, switched off on Facebook's
     // screen, would fail every post; nothing is saved and Settings (or the
     // link page) names it.
-    const permissionsRefusal = await metaPermissionsRefusal(accessToken, INSTAGRAM_SCOPES, "[Instagram OAuth]");
+    const permissionsRefusal = await metaPermissionsRefusal(accessToken, "instagram", "[Instagram OAuth]");
     if (permissionsRefusal) {
       return oauthErrorRedirect("instagram", permissionsRefusal, request.url);
     }

@@ -872,18 +872,18 @@ describe("describeOAuthResult — a Meta permission switched off", () => {
   });
 
   it("names the button the row shows", () => {
-    expect(message("instagram_declined_business_management", "reconnect")).toBe(
-      "Instagram wasn't reconnected: the permission to reach the Pages your business owns (business_management) was switched off on Facebook's screen. Click Reconnect and leave every permission switched on.",
+    expect(message("instagram_declined_pages_read_engagement", "reconnect")).toBe(
+      "Instagram wasn't reconnected: the permission to read your Page's posts (pages_read_engagement) was switched off on Facebook's screen. Click Reconnect and leave every permission switched on.",
     );
     expect(message("facebook_page_declined_pages_show_list", "connected")).toBe(
       "Nothing changed: the permission to see the Pages you manage (pages_show_list) was switched off on Facebook's screen, and Facebook Page stays connected as before.",
     );
   });
 
-  it("has a sentence for every permission either Meta connect asks for", async () => {
-    const { FACEBOOK_PAGE_SCOPES, INSTAGRAM_SCOPES } = await import("./oauthScopes");
-    for (const [platform, scopes] of [["facebook_page", FACEBOOK_PAGE_SCOPES], ["instagram", INSTAGRAM_SCOPES]] as const) {
-      for (const scope of scopes) {
+  it("has a sentence for every permission a Meta connect refuses without", async () => {
+    const { META_NEEDED_PERMISSIONS } = await import("@/app/api/auth/metaPermissions");
+    for (const platform of ["facebook_page", "instagram"] as const) {
+      for (const scope of META_NEEDED_PERMISSIONS[platform]) {
         expect(message(`${platform}_declined_${scope}`), scope).toContain(`(${scope}) was switched off`);
       }
     }

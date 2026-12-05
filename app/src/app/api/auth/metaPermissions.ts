@@ -3,15 +3,33 @@ import { META_GRAPH_BASE_URL } from "@/lib/metaGraph";
 import { metaDeclinedSuffix } from "@/lib/oauthResult";
 
 /**
+ * Fix round 2: the permissions a connect is refused without: only those a
+ * publish path uses, as the clients and Meta's references they cite say.
+ *  - facebook_page: POST /{page}/photos, /videos, /feed, /photo_stories and
+ *    /video_stories "need pages_manage_posts, pages_read_engagement and
+ *    pages_show_list" (facebookPageClient.ts, Page photos/videos and Page
+ *    Stories references).
+ *  - instagram: /{ig-user}/media and /media_publish need instagram_basic and
+ *    instagram_content_publish, with pages_show_list and pages_read_engagement
+ *    as Meta's dependencies of instagram_content_publish (lib/oauthScopes.ts).
+ * business_management is asked for but optional: it only lists a Page that a
+ * business portfolio owns, and a Page outside one posts without it.
+ */
+export const META_NEEDED_PERMISSIONS = {
+  facebook_page: ["pages_show_list", "pages_manage_posts", "pages_read_engagement"],
+  instagram: ["instagram_basic", "instagram_content_publish", "pages_show_list", "pages_read_engagement"],
+} as const satisfies Record<"facebook_page" | "instagram", readonly string[]>;
+
+/**
  * R105-P: the one read of the permissions a Meta sign-in granted, shared by the
  * Facebook Page and Instagram callbacks. GET /me/permissions answers a `data`
  * list of `{ permission, status }`, where status is "granted" or "declined"
  * (developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow).
  *
  * Returns the error code suffix for the callback's oauthErrorRedirect, or null
- * when every permission in `needed` was left on:
+ * when every permission in META_NEEDED_PERMISSIONS[platform] was left on:
  *  - `declined_<permission>` (lib/oauthResult.ts) for the first needed one
- *    switched off. One the app doesn't ask for (email, say) never refuses.
+ *    switched off. Any other (business_management, or email) never refuses.
  *  - `permissions_unread` when the answer isn't such a list (a refused or
  *    failed call, or an unexpected body): the callback refuses, as it does
  *    when another Graph read fails, and Settings shows the failed-connect
@@ -21,9 +39,10 @@ import { metaDeclinedSuffix } from "@/lib/oauthResult";
  */
 export async function metaPermissionsRefusal(
   accessToken: string,
-  needed: readonly string[],
+  platform: keyof typeof META_NEEDED_PERMISSIONS,
   logTag: string,
 ): Promise<string | null> {
+  const needed: readonly string[] = META_NEEDED_PERMISSIONS[platform];
   const url = new URL(`${META_GRAPH_BASE_URL}/me/permissions`);
   url.searchParams.set("access_token", accessToken);
   const response = await fetchWithinLimit(url.toString(), undefined, CONNECT_CALL_TIMEOUT_MS);

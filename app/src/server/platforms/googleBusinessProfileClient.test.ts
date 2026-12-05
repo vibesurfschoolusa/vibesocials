@@ -1706,7 +1706,9 @@ describe("googleBusinessProfileClient: a 404 on the location's calls", () => {
     expect(error).toMatchObject({ code: "GBP_CREATE_POST_FAILED", status: 404, message: LOCATION_GONE });
   });
 
-  it("a video's gallery item (media)", async () => {
+  // Fix round 2: after startUpload worked on the same location, a 404 on the
+  // media create is more likely the uploaded file than the location.
+  it("a video's gallery item (media): not the location sentence", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn<typeof fetch>((input) => {
@@ -1720,8 +1722,18 @@ describe("googleBusinessProfileClient: a 404 on the location's calls", () => {
 
     const error = await failure(googleBusinessProfileClient.publishVideo(video()));
 
-    expect(error).toMatchObject({ code: "GBP_CREATE_MEDIA_FAILED", status: 404, message: LOCATION_GONE });
-    expect(publishErrorMessage("google_business_profile", error!)).toBe(LOCATION_GONE);
+    expect(error).toMatchObject({ code: "GBP_CREATE_MEDIA_FAILED", status: 404 });
+    expect(error?.message).not.toBe(LOCATION_GONE);
+    expect(publishErrorMessage("google_business_profile", error!)).not.toBe(LOCATION_GONE);
+  });
+
+  it("an HTML 404 page (not Google's JSON error) on localPosts: not the location sentence", async () => {
+    stubMediaCreate(() => new Response("<html><body>404 Not Found</body></html>", { status: 404 }));
+
+    const error = await failure(googleBusinessProfileClient.publishVideo(makeContext()));
+
+    expect(error).toMatchObject({ code: "GBP_CREATE_POST_FAILED", status: 404 });
+    expect(error?.message).not.toBe(LOCATION_GONE);
   });
 
   it("a video's upload start on the location (media:startUpload)", async () => {

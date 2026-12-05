@@ -1110,11 +1110,15 @@ async function requestUploadInit(args: {
     const refusal = (await initRes.clone().json().catch(() => null)) as TikTokInitResponse | null;
     if (refusal?.error?.code === TIKTOK_UNAUDITED_PRIVATE_ONLY) throw unauditedPublicAccountError();
     // R105-P: the account can't post now (its posting limit, a posting ban),
-    // though creator_info allowed it moments ago: the creator check's own
-    // sentence and code, never retried automatically.
+    // though creator_info allowed it moments ago: the creator check's code,
+    // never retried automatically, and (fix round 2) the sentence a FAILED
+    // publish gives the same reason, which says nothing was posted.
     const cannotPost = refusal?.error?.code;
     if (typeof cannotPost === "string" && Object.hasOwn(TIKTOK_CANNOT_POST_MESSAGES, cannotPost)) {
-      throw Object.assign(new Error(TIKTOK_CANNOT_POST_MESSAGES[cannotPost]), {
+      const text = Object.hasOwn(TIKTOK_FAIL_REASON_TEXT, cannotPost)
+        ? TIKTOK_FAIL_REASON_TEXT[cannotPost]
+        : TIKTOK_CANNOT_POST_MESSAGES[cannotPost];
+      throw Object.assign(new Error(text), {
         code: TIKTOK_CREATOR_CANNOT_POST,
         tiktokErrorCode: cannotPost,
       });

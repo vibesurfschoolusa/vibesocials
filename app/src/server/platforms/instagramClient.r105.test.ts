@@ -75,7 +75,7 @@ async function caught(promise: Promise<unknown>): Promise<(Error & { code?: stri
 }
 
 const PERMISSION_SENTENCE =
-  "Instagram says Vibe Socials no longer has permission to post to this account, so nothing was posted. Reconnect Instagram in Settings, then retry. On Facebook's screen, leave every permission switched on.";
+  "Instagram says Vibe Socials no longer has permission to post to this account, so nothing was posted. Check on Facebook that you still manage this Instagram account and its Page, and leave every permission switched on when Facebook asks. Reconnect Instagram in Settings, then retry.";
 
 beforeEach(() => {
   vi.stubEnv("NEXTAUTH_URL", "");
@@ -109,6 +109,18 @@ describe("Instagram: a permission refusal flags the connection and says so", () 
         where: { id: "conn-ig" },
         data: { needsReconnect: true, lastRefreshErrorCode: "INSTAGRAM_RECONNECT_REQUIRED" },
       });
+    });
+  }
+
+  for (const [path, makeCtx] of Object.entries(PATHS)) {
+    it.each([10, 200])(`${path}, code %s with a subcode: not flagged, the sentence from before`, async (code) => {
+      refuseContainers(() => json({ error: { type: "OAuthException", code, error_subcode: 9053, message: "not available" } }, 403));
+
+      const error = await caught(instagramClient.publishVideo(makeCtx()));
+
+      expect(error?.code).not.toBe("INSTAGRAM_PERMISSION_REMOVED");
+      expect(error?.message).not.toBe(PERMISSION_SENTENCE);
+      expect(updateMock).not.toHaveBeenCalled();
     });
   }
 

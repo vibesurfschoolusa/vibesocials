@@ -49,8 +49,8 @@ function facebookPageReconnectRequiredError(): Error & { code: string } {
  * (instagramClient.ts too). Meta's error pages, read 2026-12-05:
  *  - token: HTTP 401, or an `OAuthException` with code 190, "Access token has
  *    expired" (often sent with HTTP 400, so the status alone is not enough).
- *  - permission: code 10 or 200-299, "Permission is either not granted or has
- *    been removed" (developers.facebook.com/docs/graph-api/guides/error-handling).
+ *  - permission: code 10 or 200-299 with no subcode, "Permission is either not
+ *    granted or has been removed" (developers.facebook.com/docs/graph-api/guides/error-handling).
  *  - restricted: Instagram code 25 / subcode 2207050, "The Instagram account is
  *    restricted": the person finishes what the Instagram app asks
  *    (developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/error-codes).
@@ -70,7 +70,10 @@ export function metaRefusalOf(status: number, body: string): MetaRefusal | null 
   if (!error || typeof error !== "object" || typeof error.code !== "number") return null;
   const { type, code, error_subcode: subcode } = error;
   if (type === "OAuthException" && code === 190) return "token";
-  if (code === 10 || (code >= 200 && code <= 299)) return "permission";
+  // Fix round 2: only without a subcode. A subcode names something narrower
+  // than the grant (Instagram's 10/9053, a feature not released; a #200 for a
+  // lost Page role), which a reconnect doesn't fix, so flagging would loop.
+  if ((code === 10 || (code >= 200 && code <= 299)) && (subcode === undefined || subcode === null)) return "permission";
   if (code === 25 && subcode === 2207050) return "restricted";
   return null;
 }
@@ -135,7 +138,15 @@ async function throwRejected(
   // token refresh): if the stored tokens changed since this publish read the
   // row (the user reconnected), nothing is flagged and the plain, retryable
   // CONNECTION_TOKEN_CHANGED is thrown.
-  const refusal = metaRefusalOf(response.status, errorBody);
+  await throwIfAccountRefused(metaRefusalOf(response.status, errorBody), socialConnection);
+  throw publishFailedError(message, status);
+}
+
+/**
+ * A dead token or a permission no longer granted (metaRefusalOf): flagged and
+ * thrown with its own error. Resolves for anything else, which is the post's.
+ */
+async function throwIfAccountRefused(refusal: MetaRefusal | null, socialConnection: SocialConnection): Promise<void> {
   if (refusal === "token") {
     const flagged = await flagRejectedToken(
       socialConnection,
@@ -145,7 +156,6 @@ async function throwRejected(
     throw facebookPageReconnectRequiredError();
   }
   if (refusal === "permission") await throwMetaPermissionRemoved("facebook_page", socialConnection, FACEBOOK_PAGE_RECONNECT_CODE);
-  throw publishFailedError(message, status);
 }
 
 /**
@@ -467,6 +477,9 @@ async function publishStory(
         code: typeof graphError.code === "number" ? graphError.code : undefined,
         type: typeof graphError.type === "string" ? graphError.type : undefined,
       });
+      // Fix round 2: classified as every other Graph refusal (a dead token, a
+      // permission no longer granted); anything else fails the transfer as before.
+      await throwIfAccountRefused(metaRefusalOf(transfer.status, JSON.stringify({ error: transferred.error })), socialConnection);
       throw publishFailedError(
         "Facebook Page could not fetch the video for the Story. No Story was made. Try again; if it fails again, upload the video again.",
       );

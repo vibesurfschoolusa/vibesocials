@@ -1979,6 +1979,25 @@ describe("Meta callbacks: the granted permissions", () => {
     expect(createMock).toHaveBeenCalledTimes(1);
   });
 
+  // Fix round 2: a Page outside a business portfolio posts without business_management.
+  it.each(META)("$platform: business_management declined -> saved as before", async ({ platform, GET, base, needed }) => {
+    useProvider(answering(base, listing({ [needed]: "granted", business_management: "declined" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    expect(location(res).searchParams.get("success")).toBe(`${platform}_connected`);
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(META)("$platform: pages_read_engagement declined -> refused (posting needs it)", async ({ platform, GET, base }) => {
+    useProvider(answering(base, listing({ pages_read_engagement: "declined" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    expect(location(res).searchParams.get("error")).toBe(`${platform}_declined_pages_read_engagement`);
+    expectNoConnectionWrites();
+  });
+
   it.each(META)("$platform: the read failing -> nothing saved, the failed-connect sentence", async ({ platform, GET, base }) => {
     useProvider(answering(base, () => json({ error: { message: "An unexpected error has occurred.", code: 2 } }, 500)));
 

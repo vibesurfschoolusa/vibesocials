@@ -158,7 +158,10 @@ export function metaPermissionRemovedMessage(platform: "facebook_page" | "instag
   const what = platform === "facebook_page" ? "Page" : "account";
   const reason = `${name} says Vibe Socials no longer has permission to post to this ${what}, so nothing was posted.`;
   const step = connectionStepSentence({ form: "row", platform, step: "reconnect" }, role);
-  return role === "member" ? `${reason} ${step}` : `${reason} ${step} On Facebook's screen, leave every permission switched on.`;
+  if (role === "member") return `${reason} ${step}`;
+  // Fix round 2: true for both causes Meta gives it: a role lost on the Page, a permission switched off.
+  const manage = platform === "facebook_page" ? "this Page" : "this Instagram account and its Page";
+  return `${reason} Check on Facebook that you still manage ${manage}, and leave every permission switched on when Facebook asks. ${step}`;
 }
 
 /**

@@ -243,16 +243,15 @@ export function googlePermissionMessage(code: GooglePermissionCode, shown: Shown
 }
 
 /**
- * R105-P: what each permission a Meta connect asks for (lib/oauthScopes.ts) is
- * for, in the words of the sentence after Facebook's screen came back with it
- * switched off. Facebook shows such a permission as a switch the person can
+ * R105-P: what each permission a Meta connect is refused without
+ * (app/api/auth/metaPermissions.ts META_NEEDED_PERMISSIONS) is for, in the
+ * words of the sentence after Facebook's screen came back with it switched off. Facebook shows such a permission as a switch the person can
  * turn off, and the callback reads which (GET /me/permissions).
  */
 const META_PERMISSION_USES: Record<string, string> = {
   pages_show_list: "to see the Pages you manage",
   pages_manage_posts: "to post to your Page",
   pages_read_engagement: "to read your Page's posts",
-  business_management: "to reach the Pages your business owns",
   instagram_basic: "to see your Instagram account",
   instagram_content_publish: "to post to your Instagram account",
 };
