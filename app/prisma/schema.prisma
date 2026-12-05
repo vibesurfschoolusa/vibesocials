@@ -198,6 +198,10 @@ model Workspace {
   name            String
   companyWebsite  String? // caption footer moves here (brand-level)
   defaultHashtags String?
+  // R96-L (2026-12-05): the text placed before the website in the footer
+  // (src/lib/captionFooter.ts). Owner-only, at most 60 characters. Null = "For
+  // more info visit"; empty = the website alone on its line.
+  websiteLine     String?
   // Approval workflow (2026-07-26). When true, a MEMBER's post that would
   // publish or schedule is held as a `draft` + `submittedForApprovalAt` until
   // an owner approves it. Owners' own posts are never held (they approve).

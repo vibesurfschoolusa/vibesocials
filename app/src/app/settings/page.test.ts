@@ -1233,3 +1233,17 @@ describe("SettingsPage — YouTube visibility for new posts", () => {
     });
   });
 });
+
+// R96-L: the saved Website line reaches the form; never saved stays null (the default wording).
+describe("SettingsPage — Website line", () => {
+  it("passes the stored text into the form", async () => {
+    const owner = context("owner");
+    for (const websiteLine of ["Más información en", "", null]) {
+      getWorkspaceContextMock.mockResolvedValue({ ...owner, workspace: { ...owner.workspace, websiteLine } });
+      renderToStaticMarkup((await SettingsPage({ searchParams: Promise.resolve({}) })) as ReactElement);
+      expect((sectionProps.SettingsForm as { settings: Record<string, unknown> }).settings).toMatchObject({
+        websiteLine,
+      });
+    }
+  });
+});

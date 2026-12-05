@@ -341,7 +341,7 @@ describe("listReviewPosts - the text that will be published", () => {
     await cards();
     expect(workspaceFindUniqueMock).toHaveBeenCalledWith({
       where: { id: "ws-1" },
-      select: { companyWebsite: true, defaultHashtags: true, trackWebsiteLinks: true },
+      select: { companyWebsite: true, defaultHashtags: true, trackWebsiteLinks: true, websiteLine: true },
     });
   });
 
@@ -415,6 +415,31 @@ describe("listReviewPosts - the text that will be published", () => {
         { label: "LinkedIn", text: `LinkedIn text${tagged("linkedin")}` },
       ]),
     );
+  });
+
+  // R96-L: the client sees the workspace's own Website line, as the post will carry it.
+  it("shows the workspace's Website line, and the website alone when it is empty", async () => {
+    workspaceFindUniqueMock.mockResolvedValue({
+      companyWebsite: "surfco.example",
+      defaultHashtags: "#surf #florida",
+      websiteLine: "Más información en",
+    });
+    postFindManyMock
+      .mockResolvedValueOnce([postRow({ perPlatformOverrides: { instagram: "IG text" } })])
+      .mockResolvedValueOnce([]);
+    const [post] = await cards();
+    const spanish = "\n\nMás información en surfco.example\n\n#surf #florida";
+    expect(post.caption).toBe(`Dawn patrol tomorrow${spanish}`);
+    expect(post.platformCaptions).toEqual([{ label: "Instagram", text: `IG text${spanish}` }]);
+
+    workspaceFindUniqueMock.mockResolvedValue({
+      companyWebsite: "surfco.example",
+      defaultHashtags: "#surf #florida",
+      websiteLine: "",
+    });
+    postFindManyMock.mockResolvedValueOnce([postRow()]).mockResolvedValueOnce([]);
+    const [alone] = await cards();
+    expect(alone.caption).toBe("Dawn patrol tomorrow\n\nsurfco.example\n\n#surf #florida");
   });
 
   it("shows the caption as is when the workspace has no footer", async () => {

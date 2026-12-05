@@ -20,7 +20,12 @@ import {
   mergeExampleCaptions,
   type MergeExamplesResult,
 } from "@/lib/brandVoice";
-import { buildCaptionWithFooter } from "@/lib/captionFooter";
+import {
+  buildCaptionWithFooter,
+  DEFAULT_WEBSITE_LINE,
+  WEBSITE_LINE_MAX_LENGTH,
+  websiteFooterLine,
+} from "@/lib/captionFooter";
 import {
   GOOGLE_BUTTON_LABELS,
   GOOGLE_BUTTON_TYPES,
@@ -159,7 +164,7 @@ interface SettingsFormProps {
    * 2026-11-30: youtubePrivacyDefault rides along with the stored settings; it
    * is the workspace's YouTube visibility for new posts, null meaning Public.
    */
-  settings: UserSettings & { youtubePrivacyDefault?: string | null };
+  settings: UserSettings & { youtubePrivacyDefault?: string | null; websiteLine?: string | null };
   /**
    * Team Workspaces (Task 7, design §7): the caption footer
    * (companyWebsite/defaultHashtags) is workspace-level and owner-only to
@@ -179,6 +184,9 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
   const isOwner = role === "owner";
   const [companyWebsite, setCompanyWebsite] = useState(settings.companyWebsite || "");
   const companyWebsiteRef = useRef<HTMLInputElement>(null);
+  // R96-L: the words before the website; a workspace that never saved one starts on the default.
+  const [websiteLine, setWebsiteLine] = useState(settings.websiteLine ?? DEFAULT_WEBSITE_LINE);
+  const websiteLineRef = useRef<HTMLInputElement>(null);
   const defaultHashtagsRef = useRef<HTMLTextAreaElement>(null);
   const [defaultHashtags, setDefaultHashtags] = useState(settings.defaultHashtags || "");
   const [notifyOnPostComplete, setNotifyOnPostComplete] = useState(
@@ -224,6 +232,7 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
     ? {
         companyWebsite: companyWebsite.trim(),
         defaultHashtags: defaultHashtags.trim(),
+        websiteLine: websiteLine.trim(),
         trackWebsiteLinks,
         requireApproval,
         googleButtonType: googleButtonType || null,
@@ -285,6 +294,12 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
             max: COMPANY_WEBSITE_MAX_LENGTH,
             sentence: footerTooLongText("Company website", COMPANY_WEBSITE_MAX_LENGTH),
             field: companyWebsiteRef.current,
+          },
+          {
+            text: websiteLine,
+            max: WEBSITE_LINE_MAX_LENGTH,
+            sentence: footerTooLongText("Website line", WEBSITE_LINE_MAX_LENGTH),
+            field: websiteLineRef.current,
           },
           {
             text: defaultHashtags,
@@ -352,6 +367,7 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
     buildCaptionWithFooter("Check out this amazing content!", {
       companyWebsite,
       defaultHashtags,
+      websiteLine,
     });
 
   return (
@@ -371,7 +387,26 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
               />
               <CharacterCount id="companyWebsiteCount" label="Company website" text={companyWebsite} max={COMPANY_WEBSITE_MAX_LENGTH} action="save" />
               <p className="text-sm text-muted-foreground">
-                Appended to every caption as: &quot;For more info visit [your website]&quot;.
+                Added at the end of every caption, after the Website line below.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="websiteLine">Website line</Label>
+              <Input
+                ref={websiteLineRef}
+                id="websiteLine"
+                value={websiteLine}
+                onChange={(e) => setWebsiteLine(e.target.value)}
+                aria-describedby="websiteLineCount websiteLineHelp"
+              />
+              <CharacterCount id="websiteLineCount" label="Website line" text={websiteLine} max={WEBSITE_LINE_MAX_LENGTH} action="save" />
+              <p id="websiteLineHelp" className="text-sm text-muted-foreground">
+                The words placed before your website. Write them in your customers&apos; language, or leave
+                this empty to show the website alone. The line will read:{" "}
+                <span id="websiteLineShown" className="text-foreground">
+                  {websiteFooterLine(companyWebsite.trim() || "[your website]", websiteLine)}
+                </span>
               </p>
             </div>
 

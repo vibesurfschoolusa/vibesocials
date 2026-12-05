@@ -249,14 +249,15 @@ export async function listReviewPosts(
     connected = PLATFORM_ORDER.filter((p) => present.has(p));
   }
 
-  // The footer the publisher adds to every caption (inngest-functions.ts). These
-  // two fields go out with every post, so they may appear in the text; the
+  // The footer the publisher adds to every caption (inngest-functions.ts). The
+  // website, its Website line and the hashtags go out with every post, so they
+  // may appear in the text; the
   // tracking-tags flag only decides whether each platform's link is tagged, as
   // it is at publish time. Nothing else of the workspace is read.
   const footer: CaptionFooterUser =
     (await prisma.workspace.findUnique({
       where: { id: workspaceId },
-      select: { companyWebsite: true, defaultHashtags: true, trackWebsiteLinks: true },
+      select: { companyWebsite: true, defaultHashtags: true, trackWebsiteLinks: true, websiteLine: true },
     })) ?? {};
 
   const posts = rows.map((row): ReviewCardDTO => {

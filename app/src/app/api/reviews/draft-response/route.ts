@@ -10,6 +10,7 @@ import {
   isAiTimeoutError,
 } from "@/lib/aiGuards";
 import { BRAND_VOICE_REVIEW_LINE, workspaceBrandVoicePrompt } from "@/lib/brandVoice";
+import { cleanOtherReplies, reviewReplyLanguageRule } from "@/lib/aiLanguage";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { accessBlockResponse } from "@/lib/workspaceStatus";
@@ -71,11 +72,16 @@ export async function POST(request: Request) {
     const reviewerName = typeof body.reviewerName === "string" ? body.reviewerName : undefined;
     const comment = typeof body.comment === "string" ? body.comment : undefined;
     const businessName = typeof body.businessName === "string" ? body.businessName : undefined;
+    // R96-L: the browser's language tag, and the business's replies to other
+    // reviews (cut and capped here), for a review with no text.
+    const language = typeof body.language === "string" ? body.language : undefined;
+    const otherReplies = cleanOtherReplies(body.otherReplies);
     const overlong = findOverlongAiField([
       { field: "reviewerName", value: reviewerName, max: AI_LIMITS.name },
       { field: "businessName", value: businessName, max: AI_LIMITS.name },
       { field: "comment", value: comment, max: AI_LIMITS.reviewComment },
       { field: "starRating", value: starRating, max: AI_LIMITS.shortField },
+      { field: "language", value: language, max: AI_LIMITS.shortField },
     ]);
     if (overlong) {
       return aiInputTooLongResponse(overlong);
@@ -164,7 +170,8 @@ Just write the actual reply message that will be posted publicly.${voiceSection}
 Rating: ${ratingNumber}/5 stars
 ${comment ? `Comment: "${comment}"` : "No written comment"}
 
-Generate a professional, warm response to this review.`;
+Generate a professional, warm response to this review.
+${reviewReplyLanguageRule(Boolean(comment?.trim()), otherReplies, language)}`;
 
     // bare-fetch-ok: AI provider call, headers and body bounded by its own AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS).
     const llmResponse = await fetch(`${llm.baseUrl}/chat/completions`, {

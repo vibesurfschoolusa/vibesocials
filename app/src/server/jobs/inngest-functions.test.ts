@@ -5312,6 +5312,7 @@ describe("publish functions - tracking tags on the website link (20)", () => {
             companyWebsite: true,
             defaultHashtags: true,
             trackWebsiteLinks: true,
+            websiteLine: true,
             pausedAt: true,
             pausedReason: true,
           },
@@ -5375,6 +5376,20 @@ describe("publish functions - tracking tags on the website link (20)", () => {
           }
         }
       });
+
+      // R96-L: the workspace's own Website line, as Settings and the preview show it.
+      it("sends the workspace's Website line before the website, and the website alone when it is empty", async () => {
+        db.workspaceFindUnique.mockResolvedValue({ ...UNTRACKED, websiteLine: "Más información en" });
+        await run({ linkedin: "Own LinkedIn text" });
+        expect(ctxFor("x").caption).toBe("Waves\n\nMás información en vibesurfschool.com\n\n#surf");
+        expect(ctxFor("linkedin").caption).toBe("Own LinkedIn text\n\nMás información en vibesurfschool.com\n\n#surf");
+
+        publishCtxs.length = 0;
+        db.workspaceFindUnique.mockResolvedValue({ ...TRACKED, websiteLine: "" });
+        await run(null);
+        expect(ctxFor("x").caption).toBe(`Waves\n\n${tagged("x").replace("For more info visit ", "")}\n\n#surf`);
+        expect(ctxFor("instagram").caption).toBe("Waves\n\nvibesurfschool.com\n\n#surf");
+      });
     });
   }
 });
@@ -5436,6 +5451,7 @@ describe("publishToAllPlatforms and retryPlatforms — paused workspace", () => 
         companyWebsite: true,
         defaultHashtags: true,
         trackWebsiteLinks: true,
+        websiteLine: true,
         pausedAt: true,
         pausedReason: true,
       },
@@ -5551,6 +5567,7 @@ describe("publishToAllPlatforms and retryPlatforms — plan ended (billing on)",
     companyWebsite: true,
     defaultHashtags: true,
     trackWebsiteLinks: true,
+    websiteLine: true,
     pausedAt: true,
     pausedReason: true,
     billingExempt: true,

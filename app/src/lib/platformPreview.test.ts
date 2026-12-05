@@ -797,3 +797,25 @@ describe("buildPlatformPreview cuts every platform at a whole word", () => {
     expect(rendered).toBe(client(caption));
   });
 });
+
+// R96-L: the preview shows the workspace's own Website line, as the publish job sends it.
+describe("buildPlatformPreview: the Website line", () => {
+  const user = { companyWebsite: "surfco.example", defaultHashtags: "#surf", websiteLine: "Más información en" };
+
+  it("a custom text", () => {
+    for (const platform of ["facebook_page", "linkedin", "x"] as const) {
+      const { rendered } = buildPlatformPreview({ platform, caption: "Olas", user });
+      expect(rendered).toBe("Olas\n\nMás información en surfco.example\n\n#surf");
+    }
+  });
+
+  it("an empty text: the website alone", () => {
+    const { rendered } = buildPlatformPreview({ platform: "facebook_page", caption: "Olas", user: { ...user, websiteLine: "" } });
+    expect(rendered).toBe("Olas\n\nsurfco.example\n\n#surf");
+  });
+
+  it("the default when none is saved", () => {
+    const { rendered } = buildPlatformPreview({ platform: "facebook_page", caption: "Olas", user: { ...user, websiteLine: null } });
+    expect(rendered).toBe("Olas\n\nFor more info visit surfco.example\n\n#surf");
+  });
+});

@@ -11,6 +11,7 @@ import { ALT_TEXT_MAX, cleanAltText } from "@/lib/altText";
 import { cn } from "@/lib/cn";
 import { focusAfterPress } from "@/lib/focusAfter";
 import { answerLostText } from "@/lib/answerLost";
+import { browserLanguage } from "@/lib/aiLanguage";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import type { UploadedBlob } from "@/lib/createPostRequest";
 import { prepareUploadFile, type PrepareUploadDeps } from "@/lib/prepareUploadFile";
@@ -118,6 +119,8 @@ export async function requestPhotoDescription(
           mimeType: blob.mimeType,
           purpose: "altText",
           ...(workspaceId ? { workspaceId } : {}),
+          // R96-L: the description's language when the business has no captions yet.
+          language: browserLanguage(),
         }),
       },
       fetchImpl,

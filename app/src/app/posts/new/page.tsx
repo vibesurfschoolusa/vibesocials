@@ -6,7 +6,7 @@ import { buttonVariants } from "@/components/ui/buttonVariants";
 import { logger } from "@/lib/logger";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { CreatePostForm } from "@/components/create-post-form";
-import type { CaptionFooterUser } from "@/lib/captionFooter";
+import { footerSettingsOf, type CaptionFooterUser } from "@/lib/captionFooter";
 import { googleButtonFromWorkspace } from "@/lib/googlePostOptions";
 import { textPostsEnabled } from "@/lib/platformLimits";
 import { lastTikTokPostRefusedForPublicAccount } from "@/server/lastPublicAccountRefusal";
@@ -20,7 +20,7 @@ export default async function NewPostPage() {
     redirect(`/login?callbackUrl=${encodeURIComponent("/posts/new")}`);
   }
 
-  // SEC-1: project only the two caption-footer fields the Preview section
+  // SEC-1: project only the caption-footer fields the Preview section
   // needs (Roadmap Phase 7) so passwordHash/email never reach the client
   // component payload — same pattern as `settings/page.tsx`'s `UserSettings`
   // projection. Team Workspaces (Task 7): sourced from the active WORKSPACE,
@@ -28,11 +28,7 @@ export default async function NewPostPage() {
   // is what actually gets published (Task 6 moved the publish-time footer
   // read to `postJob.workspaceId`'s Workspace row), so the preview now
   // matches what every member — owner or not — will actually publish.
-  const footerSettings: CaptionFooterUser = {
-    companyWebsite: context.workspace.companyWebsite,
-    defaultHashtags: context.workspace.defaultHashtags,
-    trackWebsiteLinks: context.workspace.trackWebsiteLinks,
-  };
+  const footerSettings: CaptionFooterUser = footerSettingsOf(context.workspace);
 
   // 2026-11-01 audit: a member's publish is held for an owner's approval on the
   // server, so the composer's confirmation must not claim it "publishes

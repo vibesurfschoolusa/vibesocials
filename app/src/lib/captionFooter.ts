@@ -17,11 +17,53 @@ export interface CaptionFooterUser {
   defaultHashtags?: string | null;
   /** The workspace's tracking-tags setting; only read when a platform is passed. */
   trackWebsiteLinks?: boolean | null;
+  /**
+   * R96-L: the text before the website, set in Settings. Null or missing is
+   * {@link DEFAULT_WEBSITE_LINE}, so posts from before the setting read as
+   * they did; empty puts the website alone on its line.
+   */
+  websiteLine?: string | null;
 }
 
-function composeCaption(base: string, website: string | undefined, hashtags: string | undefined): string {
+/** R96-L: the Website line of a workspace that never saved one. */
+export const DEFAULT_WEBSITE_LINE = "For more info visit";
+
+/** R96-L: the longest Website line Settings saves, trimmed. */
+export const WEBSITE_LINE_MAX_LENGTH = 60;
+
+/**
+ * R96-L: the footer fields of a workspace, and no other field, for a page that
+ * hands them to the browser (Create, Add many, Queue) so its preview and
+ * counters match what the publish job sends.
+ */
+export function footerSettingsOf(workspace: {
+  companyWebsite: string | null;
+  defaultHashtags: string | null;
+  trackWebsiteLinks: boolean;
+  websiteLine: string | null;
+}): CaptionFooterUser {
+  return {
+    companyWebsite: workspace.companyWebsite,
+    defaultHashtags: workspace.defaultHashtags,
+    trackWebsiteLinks: workspace.trackWebsiteLinks,
+    websiteLine: workspace.websiteLine,
+  };
+}
+
+/** R96-L: the website's own footer line: the Website line, then the link. */
+export function websiteFooterLine(website: string, websiteLine: string | null | undefined): string {
+  const lead = websiteLine == null ? DEFAULT_WEBSITE_LINE : websiteLine.trim();
+  return lead ? `${lead} ${website}` : website;
+}
+
+function composeCaption(
+  base: string,
+  website: string | undefined,
+  hashtags: string | undefined,
+  websiteLine: string | null | undefined,
+): string {
   const parts = [base];
-  if (website) parts.push(`For more info visit ${website}`);
+  if (website) parts.push(websiteFooterLine(website, websiteLine));
   if (hashtags) parts.push(hashtags);
   return parts.join("\n\n");
 }
@@ -50,7 +92,8 @@ function fitsPlatformLimit(text: string, platform: Platform): boolean {
 
 /**
  * Compose the published caption from a base caption plus the user's optional
- * footer: a "For more info visit <website>" line, then the default hashtags.
+ * footer: the website after its Website line (websiteFooterLine), then the
+ * default hashtags.
  *
  * The segment order and the `\n\n` (blank-line) separators are load-bearing and
  * asserted by captionFooter.test.ts. Each footer segment is omitted when its
@@ -77,7 +120,7 @@ export function buildCaptionWithFooter(
   const base = baseCaption.trim();
   const website = user.companyWebsite?.trim() || undefined;
   const hashtags = user.defaultHashtags?.trim() || undefined;
-  const plain = composeCaption(base, website, hashtags);
+  const plain = composeCaption(base, website, hashtags, user.websiteLine);
   if (!platform) return plain;
 
   const tagged = user.trackWebsiteLinks && website ? trackedWebsiteLink(website, platform) : undefined;
@@ -90,10 +133,10 @@ export function buildCaptionWithFooter(
   ];
   for (const [site, tags] of footers) {
     if (site && tagged) {
-      const withTags = composeCaption(base, tagged, tags);
+      const withTags = composeCaption(base, tagged, tags, user.websiteLine);
       if (fitsPlatformLimit(withTags, platform)) return withTags;
     }
-    const untagged = composeCaption(base, site, tags);
+    const untagged = composeCaption(base, site, tags, user.websiteLine);
     if (fitsPlatformLimit(untagged, platform)) return untagged;
   }
   // Still over: the client cuts the caption, sent without its footer.

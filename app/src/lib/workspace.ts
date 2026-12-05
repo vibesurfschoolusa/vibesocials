@@ -33,6 +33,7 @@ export interface WorkspaceContext {
     | "brandVoice"
     | "brandVoiceExamples"
     | "trackWebsiteLinks"
+    | "websiteLine"
     | "pausedAt"
     | "pausedReason"
   > &
@@ -359,6 +360,8 @@ export async function getWorkspaceContext(
       // Tracking tags: the Create and Queue footers carry it with the website,
       // so their previews and counters show the tagged link.
       trackWebsiteLinks: active.workspace.trackWebsiteLinks,
+      // R96-L: the text before the website in the footer, for Settings and the previews.
+      websiteLine: active.workspace.websiteLine,
       // Pause (2026-11-10): the routes pass these to workspaceBlock
       // (lib/workspaceStatus.ts) and the banner shows its message. Read on every
       // request, so a pause or resume takes effect on the next one.
