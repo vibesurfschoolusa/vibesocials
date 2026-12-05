@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { getProviders } from "next-auth/react";
 
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,20 @@ import { googleSignInChecked } from "@/lib/signInChecked";
  * asks NextAuth's /api/auth/providers once, so no client env plumbing and
  * zero footprint on deployments without SSO (the default today).
  */
-export function GoogleSignInButton({ callbackUrl }: { callbackUrl: string }) {
+/**
+ * R100-P: under the button on /login, where it can make a new account for a
+ * new Google address. Worded as register's REGISTER_AGREEMENT; /register has
+ * that line already, so it does not ask for this one.
+ */
+export const GOOGLE_AGREEMENT = {
+  before: "By continuing with Google you agree to the ",
+  terms: "Terms",
+  between: " and the ",
+  privacy: "Privacy Policy",
+  after: ".",
+} as const;
+
+export function GoogleSignInButton({ callbackUrl, agreement = false }: { callbackUrl: string; agreement?: boolean }) {
   const [available, setAvailable] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +87,19 @@ export function GoogleSignInButton({ callbackUrl }: { callbackUrl: string }) {
       {error ? (
         <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
+        </p>
+      ) : null}
+      {agreement ? (
+        <p className="mt-2 text-center text-xs text-muted-foreground">
+          {GOOGLE_AGREEMENT.before}
+          <Link href="/terms" className="underline underline-offset-2 hover:text-foreground">
+            {GOOGLE_AGREEMENT.terms}
+          </Link>
+          {GOOGLE_AGREEMENT.between}
+          <Link href="/privacy" className="underline underline-offset-2 hover:text-foreground">
+            {GOOGLE_AGREEMENT.privacy}
+          </Link>
+          {GOOGLE_AGREEMENT.after}
         </p>
       ) : null}
     </div>

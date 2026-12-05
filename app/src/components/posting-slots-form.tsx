@@ -13,6 +13,8 @@ import { MAX_POSTING_SLOTS, normalizePostingSlots, readPostingSlots, type Postin
 import { localTimeZoneLabel } from "@/lib/scheduling";
 import { answerLostText } from "@/lib/answerLost";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
+import { useLeaveWarning } from "@/hooks/useLeaveWarning";
+import { SETTINGS_LEAVE_MESSAGE } from "@/lib/leaveWarning";
 
 /** R28 NN2: the times may have been saved before the answer was lost. */
 export const POSTING_TIMES_MAYBE_SAVED_MESSAGE = answerLostText("the posting times may have been saved", "Reload this page to see them.");
@@ -66,6 +68,11 @@ export function PostingSlotsForm({
   const [loaded, setLoaded] = useState<PostingSlot[]>(slots);
   const [saving, setSaving] = useState(false);
   const zone = useSyncExternalStore(noSubscription, localTimeZoneLabel, () => null);
+  // R100-P: unsaved times ask before a leave or a full load (Settings' other saves refresh the page).
+  // A row Save would refuse (no time) is unsaved too.
+  const pending = postingSlotsSave(rows, loaded, workspaceId);
+  const unsaved = isOwner && (!pending.ok || pending.body !== null);
+  useLeaveWarning(unsaved ? "all" : "none", SETTINGS_LEAVE_MESSAGE);
 
   const zoneLine = `Times are in your own time zone (${zone ?? "your browser's"}).`;
 

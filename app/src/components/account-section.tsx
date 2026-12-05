@@ -19,6 +19,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { afterWorkspaceChange } from "@/lib/afterWorkspaceChange";
+import { dropLeaveGuards } from "@/lib/leaveWarning";
 import { answerLostText } from "@/lib/answerLost";
 import { browserDraftStorage, removeCreateDrafts } from "@/lib/createDraft";
 import { accountDeleteLockedSentence, emailChangeLockedSentence, formatDisplayDate } from "@/lib/displayDate";
@@ -392,8 +393,11 @@ function ChangePasswordForm() {
       window.setTimeout(() => {
         void signOutChecked().then((signedOut) => {
           // A full load, so nothing of the signed-in page stays in memory.
-          if (signedOut.ok) afterWorkspaceChange("/login");
-          else setSignOutError(passwordChangeSignOutText(signedOut));
+          if (signedOut.ok) {
+            // R100-P: the password is changed; unsaved Settings typing no longer asks.
+            dropLeaveGuards();
+            afterWorkspaceChange("/login");
+          } else setSignOutError(passwordChangeSignOutText(signedOut));
         });
       }, 2000);
     } catch (error) {
@@ -504,6 +508,7 @@ function DeleteAccount({
     if (userId) removeCreateDrafts(browserDraftStorage(), { userId });
     await signOutChecked();
     // A full load, as after deleting a workspace: the account and its workspaces are gone.
+    dropLeaveGuards();
     afterWorkspaceChange("/");
   }
 

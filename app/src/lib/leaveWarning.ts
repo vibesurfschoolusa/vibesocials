@@ -7,6 +7,17 @@
 export const CREATE_LEAVE_MESSAGE = "Leave this page? Your post isn't sent yet, and what you've added will be lost.";
 export const BULK_LEAVE_MESSAGE = "Leave this page? Your posts aren't sent yet, and what you've added will be lost.";
 
+/**
+ * R100-P: Settings, while a form there has unsaved changes. A save's refresh
+ * can become a full page load after a release, and that load would take them.
+ * Each guard says what it holds: only the invite link's names the link.
+ */
+export const SETTINGS_LEAVE_MESSAGE = "Leave this page? You have changes in Settings that aren't saved.";
+
+/** R100-P: Settings, while a new invite link is shown and not yet copied. */
+export const SETTINGS_INVITE_LEAVE_MESSAGE =
+  "Leave this page? The new invite link shown here hasn't been copied, and it can't be shown again.";
+
 /** R72 client-journey L4: /u while the client's files are still being sent. */
 export const UPLOAD_LINK_LEAVE_MESSAGE = "Your files are still being sent. If you leave now, the rest won't arrive.";
 
@@ -140,6 +151,17 @@ export function rearmLeaveGuards(): void {
 }
 
 /**
+ * R100-P: for a full load the app starts after a change that is already made
+ * (Settings: leave or delete the workspace, delete the account, the sign-out
+ * after a password change). Asking then is too late, and Cancel would keep a
+ * page whose workspace or session is gone: every guard comes down unasked.
+ */
+export function dropLeaveGuards(): void {
+  disarmedGuards.clear();
+  for (const guard of [...installedGuards]) guard.disarm();
+}
+
+/**
  * Puts up the guard: beforeunload for close, reload and typed addresses, and,
  * at the "all" level, a capture-phase click listener on document for links
  * inside the app, which runs before React's handlers (Next's Link) see the
@@ -161,7 +183,9 @@ export function installLeaveGuard(
   const onClick = (event: Event) => {
     if (leavingLinkHref(event as unknown as LeaveClick, win.location.href) === null) return;
     if (win.confirm(message)) {
-      // The person chose to leave: a plain link's full page load must not ask again.
+      // The person chose to leave: a plain link's full page load must not ask
+      // again, and nor must another guard on the page (Settings has one per form).
+      for (const other of [...installedGuards]) if (other !== handle) other.disarm();
       remove();
       return;
     }

@@ -41,6 +41,8 @@ import { WAITING_LOCATIONS_MAX } from "@/lib/needsYou";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
 import { changedSettings, type SettingsValues } from "@/components/settings-form-changes";
 import { readWorkspaceRefusalText, withWorkspaceId } from "@/lib/workspaceChanged";
+import { useLeaveWarning } from "@/hooks/useLeaveWarning";
+import { SETTINGS_LEAVE_MESSAGE } from "@/lib/leaveWarning";
 
 /** R28 NN2: the settings may have been saved before the answer was lost. */
 export const SETTINGS_MAYBE_SAVED_MESSAGE = answerLostText(
@@ -250,6 +252,8 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
   // R77-G: what this page last loaded or saved. Save sends only what differs
   // from it, so it never puts back a value someone else has changed since.
   const [baseline, setBaseline] = useState<SettingsValues>(values);
+  // R100-P: a save's refresh can become a full page load after a release; ask before it drops unsaved changes.
+  useLeaveWarning(Object.keys(changedSettings(values, baseline)).length > 0 ? "all" : "none", SETTINGS_LEAVE_MESSAGE);
 
   const examplesStatus = exampleBoxStatus(brandVoiceExamples);
 
