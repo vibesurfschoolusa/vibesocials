@@ -174,8 +174,8 @@ function hourWindow(now: number): { key: string; resetAt: Date } {
 
 /**
  * Emails the operator about `kind`, unless one went within the hour (this
- * process, or any process by the database's claim). True when every
- * recipient's send went. A send that fails, throws or outlasts the bound is one
+ * process, or any process by the database's claim). True when any
+ * recipient's send went (R102). A send that fails, throws or outlasts the bound is one
  * logger.error (the kind and why, never the error's text) and nothing else.
  */
 export async function notifyOperator(

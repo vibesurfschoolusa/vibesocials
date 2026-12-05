@@ -57,8 +57,9 @@ export default function DataDeletionPage() {
               connected that way before Vibe Socials began noting this (December 2026) may still
               count as the owner&apos;s. Because Vibe Socials can&apos;t see which Google
               account sits behind two connections made through links, if you connected the same
-              Google account through two links (for example for two locations), disconnecting
-              one can stop the other working until it is connected again. When the access stays, it stays until that other
+              Google account through two links into different workspaces (for example YouTube in
+              one and Google Business Profile in another), disconnecting one can stop the other
+              working until it is connected again. When the access stays, it stays until that other
               connection is disconnected too, or until you remove Vibe Socials yourself: for Google, in your
               Google Account under <strong>Security</strong>,{" "}
               <strong>Your connections to third-party apps and services</strong>{" "}
