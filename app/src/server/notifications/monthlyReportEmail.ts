@@ -1,5 +1,5 @@
 import { formatNumber } from "@/lib/formatNumber";
-import { monthLabel, numberLine, type MonthlyReport } from "@/lib/monthlyReport";
+import { REPORT_UTC_NOTE, monthLabel, numberLine, type MonthlyReport } from "@/lib/monthlyReport";
 import { countWord } from "@/lib/plural";
 import { emailSettingsLine, workspaceLink } from "@/server/notifications/links";
 
@@ -46,6 +46,8 @@ export function buildMonthlyReportEmail(params: {
     lines.push(`<img src="${escapeHtml(report.logoUrl)}" alt="${name}" style="max-height:48px;width:auto">`);
   }
   lines.push(`<p>Here is the report for <strong>${name}</strong> for ${escapeHtml(month)}.</p>`);
+  // R105-B: as the report page says it.
+  lines.push(`<p>${REPORT_UTC_NOTE}</p>`);
 
   lines.push(`<p>Posts published: ${formatNumber(report.postCount)}</p>`);
   if (report.totals.resultsByPlatform.length > 0) {

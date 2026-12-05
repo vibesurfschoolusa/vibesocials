@@ -14,6 +14,7 @@ import { checkAdminRateLimit, getOperator } from "@/lib/operator";
 import { platformLabel } from "@/lib/platforms";
 import { formatStorageGb } from "@/lib/usageLimits";
 import { ADMIN_SEARCH_MAX_LENGTH, listAdminWorkspaces, type AdminWorkspaceRow } from "@/server/admin/queries";
+import { readServiceStorage, serviceStorageLine } from "@/server/usage/storageCeiling";
 
 import { reconnectNote } from "./reconnectNote";
 import { BILLING_OFF_NOTE } from "./workspaces/[id]/billingSentence";
@@ -115,7 +116,12 @@ export default async function AdminPage({
   const rawPage = Number(Array.isArray(params.page) ? params.page[0] : params.page);
   const page = Number.isSafeInteger(rawPage) && rawPage > 1 ? rawPage - 1 : 0;
 
-  const { rows, hasNextPage } = await listAdminWorkspaces({ search, page, now: new Date() });
+  const now = new Date();
+  // R105-B: the shared Blob store's total, read within a short bound (null: unread).
+  const [{ rows, hasNextPage }, serviceStorage] = await Promise.all([
+    listAdminWorkspaces({ search, page, now }),
+    readServiceStorage(now),
+  ]);
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-4 px-4 py-8 md:px-6">
@@ -126,6 +132,7 @@ export default async function AdminPage({
         </p>
         {/* R85-S item 5: so a plan state left from a billing test does not read as real. */}
         {billingEnabled() ? null : <p className="text-sm text-muted-foreground">Plan: {BILLING_OFF_NOTE}</p>}
+        <p className="text-sm text-muted-foreground">{serviceStorageLine(serviceStorage)}</p>
       </div>
 
       <form method="get" action="/admin" className="flex gap-2">

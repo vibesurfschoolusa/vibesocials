@@ -53,9 +53,19 @@ function pastDayLimitMessage(leftMb: number): string {
   return `${PAST_DAY_LIMIT} A file under ${leftMb} MB can still go today; the limit resets at midnight UTC.`;
 }
 
-/** R85-A: the refusal at an unconfirmed account's 1 GB day (uploadBudget.ts uploadDayAllowance). */
+/** R85-A: the refusal at an unconfirmed account's day (uploadBudget.ts uploadDayAllowance; R105-B: 250 MB). */
 export const UNCONFIRMED_DAY_LIMIT_MESSAGE =
-  "An account whose email address is not confirmed can upload 1 GB a day, and this file would take you past it. Confirm your email address to upload more today.";
+  "An account whose email address is not confirmed can upload 250 MB a day, and this file would take you past it. Confirm your email address to upload more today.";
+
+/**
+ * R105-B: the service's storage ceiling refused the file
+ * (server/usage/storageCeiling.ts serviceStorageRefusal), on Create, Add many
+ * and Media. Kept here with the other remembered sentences: the page reads it
+ * through GET /api/upload, as upload() drops the refusal's body.
+ */
+export const SERVICE_STORAGE_FULL_MESSAGE =
+  "Vibe Socials' file storage is full for now, so this file wasn't uploaded. We've been told and are making room. Meanwhile, use photos and videos already in Media, or try again later.";
+export const SERVICE_STORAGE_FULL_CODE = "SERVICE_STORAGE_FULL";
 
 export type UploadRefusalReason =
   | "out-of-date"
@@ -69,7 +79,8 @@ export type UploadRefusalReason =
   | "workspace-missing"
   | "limit-unchecked"
   | "rate-limited"
-  | "unconfirmed-day-limit";
+  | "unconfirmed-day-limit"
+  | "service-storage-full";
 
 const REASONS: Record<UploadRefusalReason, { number: number; error: string; code: string }> = {
   "out-of-date": { number: 1, error: UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, code: "UPLOAD_PAGE_OUT_OF_DATE" },
@@ -90,8 +101,10 @@ const REASONS: Record<UploadRefusalReason, { number: number; error: string; code
   // R44 new-customer L5: the upload token limit. Kept only until the limit's
   // window ends (`until`), and its sentence is built from the wait left then.
   "rate-limited": { number: 9, error: tooManyTriesSentence(undefined), code: "UPLOAD_RATE_LIMITED" },
-  // R85-A: an unconfirmed account's 1 GB day.
+  // R85-A: an unconfirmed account's smaller day (R105-B: 250 MB).
   "unconfirmed-day-limit": { number: 11, error: UNCONFIRMED_DAY_LIMIT_MESSAGE, code: "UPLOAD_DAY_LIMIT" },
+  // R105-B: the service's storage ceiling, including a file that alone would cross it.
+  "service-storage-full": { number: 13, error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE },
 };
 
 function refusalKey(userId: string): string {

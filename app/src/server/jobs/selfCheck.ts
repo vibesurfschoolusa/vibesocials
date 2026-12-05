@@ -5,6 +5,7 @@ import { platformLabel } from "@/lib/platforms";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
 import { emailAllowanceSelfCheckLine } from "@/server/notifications/emailAllowance";
 import { OPERATOR_LINE_MAX, notifyOperator } from "@/server/notifications/operatorNotice";
+import { readServiceStorage, storageHighNotice, storageIsHigh } from "@/server/usage/storageCeiling";
 
 /** Failures that are the workspace's own state, not the platform refusing us (R83). */
 const WORKSPACE_OWN_CODES: ReadonlySet<string> = new Set([
@@ -39,6 +40,14 @@ export const PLATFORM_FAILURE_SHARE = 0.5;
 
 /** (c) Connections of one platform flagged for reconnect in the window. */
 export const RECONNECT_FLAGS_MIN = 3;
+
+/**
+ * R105-B fix round 2: how long the self-check waits for the service's stored
+ * total. A daily job, not an upload a person waits on, so several seconds
+ * rather than an upload's 1 s: a slow first query that morning must not cost
+ * the storage-high notice.
+ */
+export const SELF_CHECK_STORAGE_READ_BOUND_MS = 10_000;
 
 /** The shortest UTC time a line names: "2026-12-04 05:00 UTC". */
 function utcMinute(at: Date): string {
@@ -153,10 +162,17 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
   return lines;
 }
 
-/** One pass: the lines, and the email when there are any. Never throws on the send. */
+/**
+ * One pass: the lines, and the email when there are any. Never throws on the send.
+ * R105-B: and the storage-high notice, its own kind, when the service's file
+ * storage is at 70% of its ceiling (a total that can't be read sends nothing).
+ */
 export async function runSelfCheck(now: Date): Promise<{ lines: number; sent: boolean }> {
   const lines = await selfCheckLines(now);
-  if (lines.length === 0) return { lines: 0, sent: false };
-  const sent = await notifyOperator("self-check", `Daily self-check: ${lines.length} things to look at`, lines);
+  const sent =
+    lines.length > 0 && (await notifyOperator("self-check", `Daily self-check: ${lines.length} things to look at`, lines));
+  // After the other lines, so a slow storage read delays nothing else.
+  const storage = await readServiceStorage(now, SELF_CHECK_STORAGE_READ_BOUND_MS);
+  if (storage && storageIsHigh(storage)) await notifyOperator("storage-high", ...storageHighNotice(storage));
   return { lines: lines.length, sent };
 }

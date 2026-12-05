@@ -14,6 +14,7 @@ import { getWorkspaceContext } from "@/lib/workspace";
 import { logoAddressRefusal } from "@/lib/workspaceLogo";
 import { accessBlock, accessBlockResponse } from "@/lib/workspaceStatus";
 import { MISSING_WORKSPACE_ID_CODE, WORKSPACE_LEFT_CODE, renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
+import { serviceStorageRefusal } from "@/server/usage/storageCeiling";
 import { checkStorageLimit } from "@/server/usage/workspaceUsage";
 
 import {
@@ -159,6 +160,9 @@ export async function POST(request: Request): Promise<NextResponse> {
   // R2 M1: the bytes this token request counted against the person's day, given
   // back when signing then fails. The same size is the token's maximum.
   let countedBytes = 0;
+  // R105-B fix round 3: when they were counted. Every give-back names this
+  // time, so bytes counted just before midnight UTC go back to that day.
+  let countedAt = 0;
   // R3-security M1: a cover token is signed for the cover image types and size only.
   let coverToken = false;
 
@@ -204,9 +208,10 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (refusal) {
       return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: 403 });
     }
-    // R85-A: an unconfirmed account's day is 1 GB, not 20 GB.
+    // R85-A: an unconfirmed account's day is smaller (R105-B: 250 MB), not 20 GB.
     const allowance = await uploadDayAllowance(user, context.workspace.id);
-    const day = await consumeUploadDayBytes(user.id, declared.size, Date.now(), allowance.limitBytes);
+    countedAt = Date.now();
+    const day = await consumeUploadDayBytes(user.id, declared.size, countedAt, allowance.limitBytes);
     if (!day.allowed && day.unavailable) {
       // The counter blinked; nothing is used up, and the page's "wait a few
       // minutes" fallback is right, so nothing is remembered.
@@ -224,6 +229,17 @@ export async function POST(request: Request): Promise<NextResponse> {
         { error, retryAfterSeconds: day.retryAfterSeconds },
         { status: 429, headers: { "Retry-After": String(day.retryAfterSeconds ?? 60) } },
       );
+    }
+    // R105-B: the service's Blob store, shared by every workspace. Checked
+    // after the file is in the day counter (the atomic add above), with the
+    // total read including it, so requests sent at once see each other.
+    const ceiling = await serviceStorageRefusal(context.workspace.id, "signed-in");
+    if (ceiling) {
+      await releaseUploadDayBytes(user.id, declared.size, countedAt);
+      // Remembered: the total may have been under 70% before this file, so
+      // GET's own sums could not tell the page why.
+      await recordUploadRefusal(user.id, "service-storage-full");
+      return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
     }
     countedBytes = declared.size;
   }
@@ -264,7 +280,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json(jsonResponse);
   } catch (error) {
     logger.error("[Upload] Error", { error });
-    if (countedBytes > 0) await releaseUploadDayBytes(user.id, countedBytes);
+    if (countedBytes > 0) await releaseUploadDayBytes(user.id, countedBytes, countedAt);
     return NextResponse.json(
       { error: (error as Error).message },
       { status: 400 },

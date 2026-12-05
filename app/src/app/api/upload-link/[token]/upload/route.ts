@@ -23,6 +23,7 @@ import {
   uploadLinkStoragePrefix,
 } from "@/lib/uploadLink";
 import { findActiveUploadLink } from "@/server/uploadLink";
+import { serviceStorageRefusal } from "@/server/usage/storageCeiling";
 import { checkStorageLimit } from "@/server/usage/workspaceUsage";
 
 import { UPLOAD_EMPTY_MESSAGE, linkTakesFiles } from "@/app/api/upload/uploadBudget";
@@ -130,6 +131,11 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
     return NextResponse.json({ error: "File is too large (max 512 MB)." }, { status: 400 });
   }
 
+  // R105-B fix round 3: when this file is counted. Every give-back names
+  // this time, so a file counted just before midnight UTC goes back to that
+  // day. (The file counter below picks its own day inside checkRateLimit, a
+  // few milliseconds apart.)
+  const countedAt = Date.now();
   const dayLimit = await checkRateLimit({
     userId: `upload-link:${link.id}`,
     route: "upload-link/upload-day",
@@ -140,24 +146,34 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
   if (dayLimit.unavailable) return limitUncheckedResponse();
   if (!dayLimit.allowed) return tooMany(UPLOAD_LINK_DAILY_LIMIT_MESSAGE, dayLimit.retryAfterSeconds);
 
-  const bytesLimit = await consumeUploadLinkDayBytes(link.id, size);
+  const bytesLimit = await consumeUploadLinkDayBytes(link.id, size, countedAt);
   if (bytesLimit.unavailable) {
     // Nothing was counted in bytes; the file the day counter took is given back.
-    await releaseUploadLinkReservation(link.id, { file: true, bytes: 0 });
+    await releaseUploadLinkReservation(link.id, { file: true, bytes: 0 }, countedAt);
     return limitUncheckedResponse();
   }
   if (!bytesLimit.allowed) {
-    await releaseUploadLinkReservation(link.id, { file: true, bytes: 0 });
+    await releaseUploadLinkReservation(link.id, { file: true, bytes: 0 }, countedAt);
     return tooMany(uploadLinkBytesLimitMessage(bytesLimit.leftBytes), bytesLimit.retryAfterSeconds);
   }
 
   const storageFull = await checkStorageLimit(link.workspaceId);
   if (storageFull) {
-    await releaseUploadLinkReservation(link.id, { file: true, bytes: size });
+    await releaseUploadLinkReservation(link.id, { file: true, bytes: size }, countedAt);
     return NextResponse.json(
       { error: UPLOAD_LINK_STORAGE_FULL_MESSAGE, code: storageFull.code },
       { status: 403 },
     );
+  }
+
+  // R105-B: the service's Blob store, shared by every workspace. Checked
+  // after the file is in the link's day counter, with the total read
+  // including it, so requests sent at once see each other; a refusal gives
+  // the file and its bytes back.
+  const ceiling = await serviceStorageRefusal(link.workspaceId, "link");
+  if (ceiling) {
+    await releaseUploadLinkReservation(link.id, { file: true, bytes: size }, countedAt);
+    return NextResponse.json({ error: ceiling.error, code: ceiling.code }, { status: 403 });
   }
 
   const prefix = uploadLinkStoragePrefix(link.id);
@@ -193,7 +209,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
     return NextResponse.json({ ...jsonResponse, pathname });
   } catch (error) {
     logger.error("[upload-link] Token error", { error, linkId: link.id });
-    await releaseUploadLinkReservation(link.id, { file: true, bytes: size });
+    await releaseUploadLinkReservation(link.id, { file: true, bytes: size }, countedAt);
     return NextResponse.json({ error: "Couldn't start the upload. Try again." }, { status: 400 });
   }
 }

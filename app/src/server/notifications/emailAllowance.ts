@@ -14,8 +14,8 @@ import { emailDailyLimit, routineEmailCeiling, utcDayKey, utcDayRange } from "@/
  * sender, asks emailAllowed before each send and calls countAcceptedEmail
  * after Resend accepts one: only an accepted email counts, a keyed one once.
  *
- * A routine email is held (not sent, never retried: the customer sees the post
- * in Activity) once the day's count reaches 60% of emailDailyLimit(); every
+ * A routine email is held (not sent; never retried, except a monthly report,
+ * which the next run day tries again; the customer sees the post in Activity) once the day's count reaches 60% of emailDailyLimit(); every
  * other email goes while the count is under the limit. A store that fails lets
  * the email go, as the account-email caps do.
  *
@@ -35,10 +35,12 @@ export const POST_SUCCESS_EMAIL_LABEL = "post-success";
 /**
  * The email kinds (sendEmail's label, else its idempotency key's first
  * segment) that are routine: a post that only succeeded, a new Google review
- * alert (server/jobs/reviewAlerts.ts), a client-upload notice (server/uploadLink.ts).
- * Every other kind is essential.
+ * alert (server/jobs/reviewAlerts.ts), a client-upload notice (server/uploadLink.ts),
+ * a monthly report (server/jobs/monthlyReportEmail.ts; R105-B: on the 1st about
+ * 40 workspaces' reports would use the whole day; a held one is sent on the
+ * next run day). Every other kind is essential.
  */
-const ROUTINE_KINDS: ReadonlySet<string> = new Set([POST_SUCCESS_EMAIL_LABEL, "reviews", "client-upload"]);
+const ROUTINE_KINDS: ReadonlySet<string> = new Set([POST_SUCCESS_EMAIL_LABEL, "reviews", "client-upload", "monthly-report"]);
 
 export function emailPriority(kind: string): EmailPriority {
   return ROUTINE_KINDS.has(kind) ? "routine" : "essential";
@@ -225,7 +227,7 @@ export async function emailAllowanceSelfCheckLine(now: Date): Promise<string | n
   const was = (n: number) => countWord(n, "was", "were");
   const parts = [
     held > 0
-      ? `${held} routine ${countWord(held, "email", "emails")} (post successes, review alerts, upload notices) ${was(held)} held to keep room for important ones`
+      ? `${held} routine ${countWord(held, "email", "emails")} (post successes, review alerts, upload notices, monthly reports) ${was(held)} held to keep room for important ones`
       : null,
     heldEssential > 0
       ? `${heldEssential} important ${countWord(heldEssential, "email", "emails")} ${was(heldEssential)} held because the day's limit was reached`

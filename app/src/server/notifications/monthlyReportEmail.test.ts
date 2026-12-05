@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { summarizeListingMonth, summarizePostNumbers, type MonthlyReport, type ReportPost } from "@/lib/monthlyReport";
+import {
+  REPORT_UTC_NOTE,
+  summarizeListingMonth,
+  summarizePostNumbers,
+  type MonthlyReport,
+  type ReportPost,
+} from "@/lib/monthlyReport";
 
 import { buildMonthlyReportEmail } from "./monthlyReportEmail";
 
@@ -113,6 +119,11 @@ describe("buildMonthlyReportEmail", () => {
     const { html } = build(report({ logoUrl: logo }));
     expect(html.indexOf(`<img src="${logo}"`)).toBe(0);
     expect(build(report()).html).not.toContain("<img");
+  });
+
+  // R105-B: as the report page, so a post on the last evening of a month in the US is not a surprise.
+  it("says months are counted in UTC, as the report page does", () => {
+    expect(build(report()).html).toContain(`<p>${REPORT_UTC_NOTE}</p>`);
   });
 
   it("says how to switch it off", () => {
@@ -242,6 +253,8 @@ describe("buildMonthlyReportEmail — counted words and thousands separators", (
       subject: "Surf Co: your report for October 2026",
       html: [
         "<p>Here is the report for <strong>Surf Co</strong> for October 2026.</p>",
+        // R105-B: the one line added since.
+        "<p>Months are counted in UTC.</p>",
         "<p>Posts published: 0</p>",
         '<p><a href="https://app.example.com/go?w=ws_1&amp;to=%2Freports%3Fmonth%3D2026-10" style="display:inline-block;padding:10px 16px;background:#111827;color:#ffffff;text-decoration:none;border-radius:6px">Open the report</a></p>',
         '<p>To stop these emails, turn off &quot;Email me the monthly report&quot; in <a href="https://app.example.com/go?w=ws_1&amp;to=%2Fsettings%23post-defaults">Settings, Posts and emails</a>.</p>',

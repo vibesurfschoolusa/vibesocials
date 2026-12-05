@@ -35,6 +35,11 @@ export type WorkspaceLimitOverrides = {
 
 export type UsageLimitKind = "postsPerDay" | "xPostsPerMonth" | "youtubeUploadsPerDay" | "storage";
 
+/**
+ * R105-B: a workspace's 5 GB is more than the whole shared Blob store holds on
+ * Vercel's Hobby plan (1 GB); the service-wide ceiling
+ * (server/usage/storageCeiling.ts, BLOB_STORAGE_LIMIT_BYTES) is what bounds the store.
+ */
 export const DEFAULT_WORKSPACE_LIMITS: WorkspaceLimits = {
   postsPerDay: 20,
   xPostsPerMonth: 30,
@@ -55,9 +60,9 @@ function envLimit(env: Record<string, string | undefined>, name: string): number
 /**
  * R85-A: the capped account emails (sign-up verifications, password resets and
  * email-change confirmations; never the holder's security notices) the whole
- * service sends in a UTC day. Resend's free plan allows 100 emails a day for
- * ALL email together (these, post results, approvals, digests, operator
- * notices), so this brake must engage before Resend's own limit does: 80 leaves
+ * service sends in a UTC day. Resend's free plan allows 100 emails a day and
+ * 3,000 a month for ALL email together (these, post results, approvals,
+ * digests, operator notices), so this brake must engage before Resend's own limit does: 80 leaves
  * 20 for the rest. On a paid Resend plan, raise LIMIT_ACCOUNT_EMAILS_PER_DAY.
  * These also count in the service's whole day, emailDailyLimit (R92-E).
  */
@@ -71,7 +76,10 @@ export function accountEmailsPerDay(env: Record<string, string | undefined> = pr
 /**
  * R92-E: every email the service sends in a UTC day, all kinds together
  * (server/notifications/emailAllowance.ts counts them). Resend's free plan
- * sends 100 a day; on a paid plan set EMAIL_DAILY_LIMIT to its daily allowance.
+ * sends 100 a day AND 3,000 a month; on a paid plan set EMAIL_DAILY_LIMIT to
+ * its daily allowance. R105-B: nothing here counts the month: 100 every day
+ * of a 31-day month would pass 3,000, and then Resend refuses every email,
+ * resets included, until the month turns (the self-check counts its refusals).
  */
 export const DEFAULT_EMAIL_DAILY_LIMIT = 100;
 
@@ -82,7 +90,7 @@ export function emailDailyLimit(env: Record<string, string | undefined> = proces
 }
 
 /**
- * R92-E: routine emails (post successes, review alerts, upload notices) stop
+ * R92-E: routine emails (post successes, review alerts, upload notices and, R105-B, monthly reports) stop
  * at 60% of the day, so a busy morning of successes leaves the rest for
  * resets, failures and the operator's notices.
  */
@@ -421,43 +429,25 @@ export function usageResetText(kind: UsageLimitKind, resetsAt: Date | null): str
  * The row records the pool it drew from and the workspace's owners at that
  * time (R7-security M1).
  *
- * Sizing (R7-security M1 and its review, 14 Nov 2026), against the Inngest
- * Hobby plan's 50,000 executions a month, counting each run and each step:
- * - Used by 14 Nov: 33,687 (33,594 earlier that day; most of it testing),
- *   so 16,313 are left for 15 to 30 November: about 1,019 a day.
- * - Idle work, each scheduled run with nothing to do (1 for the run, 1 per
- *   step): the scanner every 10 minutes (144 x 2 = 288), media retention
- *   hourly (24 x 3 = 72), YouTube numbers hourly (24 x 2 = 48; R77-Y: a
- *   run costs 2 + floor(N / 200) executions, at most 11. N is the successful
- *   YouTube videos finished in the last 60 days for the 23 hourly runs, and
- *   all of them for the one daily run at 08:00 UTC that keeps older numbers
- *   inside YouTube's 30 days: a day is 23 x (2 + floor(recent / 200)) +
- *   (2 + min(9, floor(all / 200))), so 48 up to 199 videos and 195 for 1,200
- *   recent out of 7,300), the
- *   stale-post sweep hourly (24 x 3 = 72), the connection sweep (8), the
- *   token refreshes it fans out (about 1 a day, 1 x 2 = 2: free workspaces'
- *   refreshes run inline in the sweep's own step, one after another, and
- *   only paid, operator-owned and grandfathered ones are fanned out; V3,
- *   round 10), and the other daily jobs (15): 505 a day. 525 is used below,
- *   which leaves room for a day with more fanned-out refreshes.
- *   R9-publishing L2: the least the idle work costs (each run finding
- *   nothing to do); a day with work costs more.
+ * Sizing, against Inngest Free's 50,000 executions a month (each run and
+ * each step counts; at the quota Inngest pauses every function, the scanner
+ * included). R105-B: the month's real use is read on Inngest's usage page,
+ * not here; the dated usage figures this comment used to carry went stale.
+ * - Idle work: every scheduled run costs 1 for the run and 1 per step even
+ *   with nothing to do. Most of it is the scanner every 10 minutes and the
+ *   hourly jobs (media retention, YouTube numbers, the stale-post sweep);
+ *   the daily jobs add little. A day with work costs more.
  * - A typical run, a photo or a small video to 6 platforms: the publish run,
  *   its fetch step, a step per platform, finalize and the outcome event (10),
  *   and the outcome email's run and step (2): 12. Not the most a run costs: a
  *   step per result row (skipped failed ones too), a Feed and Story half's
  *   wait and second email, and a large video (over 50 MiB) to X, LinkedIn or
  *   YouTube continuing in extra steps make a large chunked video to several
- *   platforms about 25. A day of about 20 such runs would use up the ~1,019
- *   left before the ceiling is reached, so the operator's email (sent at the
- *   first ceiling refusal, FREE_RUNS_DAILY_CEILING) can come after that day's
- *   overrun, or not at all; check Inngest's usage page weekly until the plan
- *   is upgraded.
- * - A full day of free runs at both pools: (20 + 5) x 12 = 300. With idle
- *   work, 825 a day, which leaves about 194 a day for paying workspaces, the
- *   operator's own posts and the guaranteed runs below that go past a full
- *   pool (3 x 12 = 36 each). From December (31 days): (525 + 300) x 31 =
- *   25,575, about half the plan.
+ *   platforms about 25.
+ * - A full day of free runs at both pools: (20 + 5) x 12 = 300 executions.
+ *   The operator's email comes at the first ceiling refusal
+ *   (FREE_RUNS_DAILY_CEILING), which can be after the month's quota is
+ *   already short, so docs/OPERATING.md says to check the usage page weekly.
  * - The guaranteed runs are bounded by FREE_RUNS_DAILY_CEILING below.
  */
 export const SERVICE_DAILY_POST_LIMIT = 20;

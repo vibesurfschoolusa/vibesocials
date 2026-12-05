@@ -34,12 +34,21 @@ vi.mock("@/lib/db", () => ({
       ],
     },
     workspaceReviewLink: { findFirst: async () => null },
+    // R105-B: no owner has had this month's report yet.
+    rateLimitEntry: { findMany: async () => [], upsert: async () => ({}) },
   },
 }));
 vi.mock("@/server/reports/monthlyReport", () => ({ buildMonthlyReport: m.buildMonthlyReport }));
 vi.mock("@/server/notifications/email", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications/email")>()),
   sendEmail: m.sendEmail,
+  // Fix round 2: the job reads the outcome. A mock answering true or false
+  // stands for sent or held (try_later); an object is the outcome itself.
+  sendEmailOutcome: async (...args: unknown[]) => {
+    const answer: unknown = await m.sendEmail(...args);
+    if (typeof answer === "object" && answer !== null) return answer;
+    return answer ? { sent: true } : { sent: false, reason: "try_later" };
+  },
 }));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
@@ -69,7 +78,7 @@ function report(workspaceId: string) {
 beforeEach(() => {
   for (const fn of [m.findMany, m.buildMonthlyReport, m.sendEmail, m.updateMany]) fn.mockReset();
   m.buildMonthlyReport.mockImplementation(async (workspaceId: string) => report(workspaceId));
-  m.sendEmail.mockResolvedValue(undefined);
+  m.sendEmail.mockResolvedValue(true);
   m.updateMany.mockResolvedValue({ count: 1 });
   m.rows = [
     row("ws-starter", STARTER),
