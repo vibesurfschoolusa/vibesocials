@@ -94,6 +94,7 @@ import {
   type DeferredPostFields,
 } from "@/lib/createPostRequest";
 import type { MediaItemDto } from "@/lib/mediaDto";
+import { browserLanguage } from "@/lib/aiLanguage";
 import { cleanPlatformOverrides, type PlatformOverrides } from "@/lib/platformOverrides";
 import { googlePhoneNote, youtubeHashtagNote, youtubeTitleLine } from "@/lib/platformPreview";
 import {
@@ -2298,6 +2299,8 @@ function CreatePostFormInner({
           blobUrl: blob.url,
           mimeType: blob.mimeType,
           ...(frames.length > 0 ? { frames } : {}),
+          // R96-L: the caption's language when the business has no captions yet.
+          language: browserLanguage(),
         },
         "caption",
         undefined,

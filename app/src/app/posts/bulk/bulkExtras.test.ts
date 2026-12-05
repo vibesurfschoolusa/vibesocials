@@ -186,12 +186,21 @@ describe("Add many: alt text auto-fill", () => {
 
   it("asks the AI the way Create's Write it for me does and fills an empty field", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ altText: "A surfer" }), { status: 200 }));
-    const text = await describePhotoOnce(BLOB, "ws-1", fetchImpl as unknown as typeof fetch);
+    vi.stubGlobal("navigator", { language: "es-US" });
+    const text = await describePhotoOnce(BLOB, "ws-1", fetchImpl as unknown as typeof fetch).finally(() =>
+      vi.unstubAllGlobals(),
+    );
     expect(text).toBe("A surfer");
     expect(fetchImpl).toHaveBeenCalledWith("/api/posts/auto-caption", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ blobUrl: BLOB.url, mimeType: BLOB.mimeType, purpose: "altText", workspaceId: "ws-1" }),
+      body: JSON.stringify({
+        blobUrl: BLOB.url,
+        mimeType: BLOB.mimeType,
+        purpose: "altText",
+        workspaceId: "ws-1",
+        language: "es-US",
+      }),
     });
   });
 
@@ -281,7 +290,9 @@ describe("Add many: avoidCaptions in the caption request", () => {
       { id: "r1", caption: "Fresh caption for row one" },
       { id: "r2", caption: "" },
     ];
+    vi.stubGlobal("navigator", { language: "es-US" });
     const body = autoCaptionRequestBody(rows, "r2", { url: VIDEO_BLOB.url, mimeType: VIDEO_BLOB.mimeType }, ["data:image/jpeg;base64,AA"], "ws-1");
+    vi.unstubAllGlobals();
     expect(body).toEqual({
       blobUrl: VIDEO_BLOB.url,
       mimeType: VIDEO_BLOB.mimeType,
@@ -289,12 +300,23 @@ describe("Add many: avoidCaptions in the caption request", () => {
       frames: ["data:image/jpeg;base64,AA"],
       avoidCaptions: ["Fresh caption for row one"],
       workspaceId: "ws-1",
+      language: "es-US",
     });
   });
 
-  it("the first row, with nothing written yet, sends today's body", () => {
+  it("the first row, with nothing written yet, sends today's body and the browser's language", () => {
+    vi.stubGlobal("navigator", { language: "es-US" });
     const body = autoCaptionRequestBody([{ id: "r1", caption: "" }, { id: "r2", caption: "" }], "r1", BLOB, [], "ws-1");
-    expect(body).toEqual({ blobUrl: BLOB.url, mimeType: BLOB.mimeType, bulk: true, workspaceId: "ws-1" });
+    vi.unstubAllGlobals();
+    expect(body).toEqual({ blobUrl: BLOB.url, mimeType: BLOB.mimeType, bulk: true, workspaceId: "ws-1", language: "es-US" });
+  });
+
+  // R96-L: outside a browser there is no language to send; the route then writes English.
+  it("sends no language when there is no browser", () => {
+    vi.stubGlobal("navigator", undefined);
+    const body = autoCaptionRequestBody([{ id: "r1", caption: "" }], "r1", BLOB, [], "ws-1");
+    vi.unstubAllGlobals();
+    expect(body).not.toHaveProperty("language");
   });
 });
 

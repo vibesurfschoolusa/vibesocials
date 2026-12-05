@@ -25,6 +25,7 @@ import type { CaptionFooterUser } from "@/lib/captionFooter";
 import { instagramVideoWidthNote, platformSizeReason } from "@/lib/platformLimits";
 import { shortenedLine, shortenedPlatforms } from "@/lib/platformPreview";
 import { platformLabel } from "@/lib/platforms";
+import { browserLanguage } from "@/lib/aiLanguage";
 
 /**
  * Add many's share of what makes Create pleasant (P1 parity): Improve, the
@@ -323,8 +324,18 @@ export function autoCaptionRequestBody(
   frames: readonly string[],
   /** R31: the workspace the page was drawn for (null: none yet, left out). */
   workspaceId: string | null,
-): { blobUrl: string; mimeType: string; bulk: true; frames?: string[]; avoidCaptions?: string[]; workspaceId?: string } {
+): {
+  blobUrl: string;
+  mimeType: string;
+  bulk: true;
+  frames?: string[];
+  avoidCaptions?: string[];
+  workspaceId?: string;
+  language?: string;
+} {
   const avoidCaptions = siblingCaptions(rows, id);
+  // R96-L: the caption's language when the business has no captions yet.
+  const language = browserLanguage();
   return {
     blobUrl: blob.url,
     mimeType: blob.mimeType,
@@ -332,6 +343,7 @@ export function autoCaptionRequestBody(
     ...(frames.length > 0 ? { frames: [...frames] } : {}),
     ...(avoidCaptions.length > 0 ? { avoidCaptions } : {}),
     ...(workspaceId ? { workspaceId } : {}),
+    ...(language ? { language } : {}),
   };
 }
 

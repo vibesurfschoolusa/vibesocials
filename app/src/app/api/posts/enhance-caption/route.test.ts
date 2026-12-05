@@ -640,7 +640,8 @@ describe("POST /api/posts/enhance-caption - variety", () => {
 
 "surf lesson today"
 
-Create an enhanced version that's perfect for social media.`);
+Create an enhanced version that's perfect for social media.
+Write it in the same language as this caption. Never translate it.`);
   });
 
   it("still improves the caption when the recent captions can't be read", async () => {
@@ -756,5 +757,27 @@ describe("POST /api/posts/enhance-caption - the provider refuses us", () => {
     const response = await post(body);
     expect((await response.json()).error).not.toBe(OURS);
     expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+});
+
+// R96-L: Improve and Adapt keep the caption's own language; a Spanish caption
+// is never rewritten in English.
+describe("POST /api/posts/enhance-caption - keeps the caption's language (R96-L)", () => {
+  const KEEP = "Write it in the same language as this caption. Never translate it.";
+
+  function userMessage(): string {
+    const body = sentBody() as { messages: Array<{ role: string; content: string }> };
+    return body.messages.find((m) => m.role === "user")!.content;
+  }
+
+  it("Improve", async () => {
+    postJobFindManyMock.mockResolvedValue([]);
+    await post({ caption: "clases de surf hoy" });
+    expect(userMessage()).toContain(`"clases de surf hoy"\n\nCreate an enhanced version that's perfect for social media.\n${KEEP}`);
+  });
+
+  it("Adapt", async () => {
+    await post({ caption: "clases de surf hoy", platform: "x", maxLength: 254 });
+    expect(userMessage()).toBe(`Rewrite this caption for X:\n\n"clases de surf hoy"\n\n${KEEP}`);
   });
 });

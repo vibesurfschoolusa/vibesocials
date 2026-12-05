@@ -557,13 +557,25 @@ describe("requestPhotoDescription", () => {
 
   it("asks the AI caption route for the photo's description and gives it back", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ altText: "A dog on a beach." }), { status: 200 }));
+    vi.stubGlobal("navigator", { language: "es-US" });
 
-    await expect(requestPhotoDescription(blob, "ws-1", fetchImpl)).resolves.toBe("A dog on a beach.");
-    // R31: with the workspace the page was drawn for.
+    try {
+      await expect(requestPhotoDescription(blob, "ws-1", fetchImpl)).resolves.toBe("A dog on a beach.");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // R31: with the workspace the page was drawn for. R96-L: and the browser's
+    // language, which the description is written in when the business has no captions.
     expect(fetchImpl).toHaveBeenCalledWith("/api/posts/auto-caption", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ blobUrl: blob.url, mimeType: "image/jpeg", purpose: "altText", workspaceId: "ws-1" }),
+      body: JSON.stringify({
+        blobUrl: blob.url,
+        mimeType: "image/jpeg",
+        purpose: "altText",
+        workspaceId: "ws-1",
+        language: "es-US",
+      }),
     });
   });
 

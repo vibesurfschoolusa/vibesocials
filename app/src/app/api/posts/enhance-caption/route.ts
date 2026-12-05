@@ -10,6 +10,7 @@ import {
 } from "@/lib/aiGuards";
 import { MAX_CAPTION_CHARS, captionCounter } from "@/lib/captionLimits";
 import { workspaceBrandVoicePrompt } from "@/lib/brandVoice";
+import { KEEP_CAPTION_LANGUAGE_RULE } from "@/lib/aiLanguage";
 import { withoutHashtagSigns } from "@/lib/hashtags";
 import {
   RECENT_CAPTIONS_LIMIT,
@@ -193,15 +194,19 @@ ${PROMPT_OUTPUT_RULES}`;
     // caption's meaning for one platform, so it lists nothing.
     const varietyBlock = adaptPlatform ? "" : await recentCaptionsBlock(context.workspace.id, caption);
 
+    // R96-L: a rewrite keeps the caption's own language (lib/aiLanguage.ts).
     const userPrompt = adaptPlatform
       ? `Rewrite this caption for ${platformLabel(adaptPlatform)}:
 
-"${caption.trim()}"`
+"${caption.trim()}"
+
+${KEEP_CAPTION_LANGUAGE_RULE}`
       : `Enhance this basic caption into a short, engaging, SEO-optimized social media post:
 
 "${caption.trim()}"
 
-Create an enhanced version that's perfect for social media.${varietyBlock}`;
+Create an enhanced version that's perfect for social media.
+${KEEP_CAPTION_LANGUAGE_RULE}${varietyBlock}`;
 
     // bare-fetch-ok: AI provider call, headers and body bounded by its own AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS).
     const llmResponse = await fetch(`${llm.baseUrl}/chat/completions`, {

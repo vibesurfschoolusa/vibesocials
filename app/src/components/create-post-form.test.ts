@@ -2303,3 +2303,18 @@ describe("Create's upload progress and a big file", () => {
     );
   });
 });
+
+// R96-L: the caption request carries the browser's language, so a Spanish
+// business with no captions yet gets Spanish, not English.
+describe("Create's AI caption request sends the browser's language", () => {
+  const raw = readFileSync(new URL("./create-post-form.tsx", import.meta.url), "utf8");
+  const source = raw.replace(/\s+/g, " ");
+
+  it("adds language: browserLanguage() to the auto-caption body", () => {
+    const start = source.indexOf('"/api/posts/auto-caption", { workspaceId, blobUrl: blob.url,');
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf(' "caption",', start));
+    expect(body).toContain("language: browserLanguage(), },");
+    expect(raw).toContain('import { browserLanguage } from "@/lib/aiLanguage";');
+  });
+});
