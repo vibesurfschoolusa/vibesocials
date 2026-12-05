@@ -47,19 +47,18 @@ export default function DataDeletionPage() {
               Sign in, open <strong>Settings</strong>, and choose <strong>Disconnect</strong> next
               to the platform you want to remove. This immediately deletes the stored access and
               refresh tokens for that platform. For YouTube, Google Business Profile and TikTok it
-              also withdraws Vibe Socials&apos; access at the platform. It does not when another
-              connection in Vibe Socials may still use the same account: for Google, a YouTube or
-              Business Profile connection in the same workspace, one of the same channel or
-              Business Profile account, or one the same person connected in another workspace; for
-              TikTok, the same TikTok account in any workspace. An account connected through a link
-              a business sent you counts as yours, not the business owner&apos;s, so the
-              owner&apos;s own Google connections in other workspaces do not keep its access. One
-              connected that way before Vibe Socials began noting this (December 2026) may still
-              count as the owner&apos;s. Because Vibe Socials can&apos;t see which Google
-              account sits behind two connections made through links, if you connected the same
-              Google account through two links into different workspaces (for example YouTube in
-              one and Google Business Profile in another), disconnecting one can stop the other
-              working until it is connected again. When the access stays, it stays until that other
+              also withdraws Vibe Socials&apos; access at the platform, unless another connection in
+              Vibe Socials may still need it. For TikTok, that is the same TikTok account connected in
+              any workspace. For Google (YouTube and Google Business Profile share one Google access),
+              it is: another YouTube or Business Profile connection in the same workspace; one of the
+              same YouTube channel or Business Profile account; or, between connections a person made
+              in their own workspaces (not through a link a business sent them), one the same person
+              connected in another workspace. Vibe Socials can&apos;t see which Google account sits
+              behind a connection, so when the same Google account is connected in two places that
+              none of these rules links (for example once through a business&apos;s link and once in
+              your own workspace, or through links into two different workspaces), disconnecting one
+              can stop the other working until it is connected again. A connection made through a
+              link before December 2026 is treated as the business owner&apos;s own. When the access stays, it stays until that other
               connection is disconnected too, or until you remove Vibe Socials yourself: for Google, in your
               Google Account under <strong>Security</strong>,{" "}
               <strong>Your connections to third-party apps and services</strong>{" "}

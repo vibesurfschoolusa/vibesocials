@@ -40,12 +40,14 @@ describe("Data deletion: what a disconnect does at the platform", () => {
   it("says Google and TikTok access is withdrawn, and exactly when it is kept", () => {
     // A closing tag reads as a space; the page has none before its punctuation.
     const page = text().replace(/ ([,.])/g, "$1");
+    // R103: the rules as revokeAtPlatform applies them, and the honest limit.
     expect(page).toContain(
-      "For YouTube, Google Business Profile and TikTok it also withdraws Vibe Socials' access at the platform. It does not when another connection in Vibe Socials may still use the same account: for Google, a YouTube or Business Profile connection in the same workspace, one of the same channel or Business Profile account, or one the same person connected in another workspace; for TikTok, the same TikTok account in any workspace.",
+      "For YouTube, Google Business Profile and TikTok it also withdraws Vibe Socials' access at the platform, unless another connection in Vibe Socials may still need it. For TikTok, that is the same TikTok account connected in any workspace. For Google (YouTube and Google Business Profile share one Google access), it is: another YouTube or Business Profile connection in the same workspace; one of the same YouTube channel or Business Profile account; or, between connections a person made in their own workspaces (not through a link a business sent them), one the same person connected in another workspace.",
     );
     expect(page).toContain(
-      "An account connected through a link a business sent you counts as yours, not the business owner's, so the owner's own Google connections in other workspaces do not keep its access. One connected that way before Vibe Socials began noting this (December 2026) may still count as the owner's.",
+      "Vibe Socials can't see which Google account sits behind a connection, so when the same Google account is connected in two places that none of these rules links (for example once through a business's link and once in your own workspace, or through links into two different workspaces), disconnecting one can stop the other working until it is connected again. A connection made through a link before December 2026 is treated as the business owner's own.",
     );
+    expect(page).not.toContain("counts as yours, not the business owner's");
     expect(page).toContain(
       "When the access stays, it stays until that other connection is disconnected too, or until you remove Vibe Socials yourself: for Google, in your Google Account under Security, Your connections to third-party apps and services (myaccount.google.com/permissions); for the other platforms, see step 5.",
     );
