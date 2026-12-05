@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { saveSocialConnection } from "@/server/connections/saveConnection";
 import { refusedSaveSettingsUrl } from "@/lib/differentAccount";
 import { fetchWithinLimit } from "@/lib/fetchWithTimeout";
+import { refreshExpiresAtFrom } from "@/lib/refreshExpiry";
 import type { ConnectLinkFlow } from "@/lib/connectLink";
 import { guardOAuthCallbackSession, oauthCallbackFailed } from "@/lib/oauthCallbackGuard";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
@@ -132,6 +133,8 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     const expiresAt = tokenJson.expires_in
       ? new Date(now + tokenJson.expires_in * 1000)
       : null;
+    // R96: the refresh token lasts 180 days; its end is warned about a week ahead.
+    const refreshExpiresAt = tokenJson.refresh_token ? refreshExpiresAtFrom(tokenJson.refresh_expires_in, now) : null;
 
     const accountIdentifier = tokenJson.open_id;
 
@@ -157,6 +160,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
         accessToken: tokenJson.access_token,
         refreshToken: tokenJson.refresh_token ?? null,
         expiresAt,
+        refreshExpiresAt,
         accountIdentifier,
         scopes,
         metadata,
@@ -169,6 +173,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
         accessToken: tokenJson.access_token,
         refreshToken: tokenJson.refresh_token ?? null,
         expiresAt,
+        refreshExpiresAt,
         accountIdentifier,
         scopes,
         // R59 new-customer-2 L1: a reconnect whose name read failed keeps the stored name.

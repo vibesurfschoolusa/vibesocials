@@ -10,7 +10,7 @@ vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: 
 import { CONNECT_CALL_TIMEOUT_MS } from "@/lib/fetchWithTimeout";
 import { abortSignalTimeoutOnFakeClock, bodyBreaksOff, bodyNeverEnds } from "@/lib/stallingFetch.testkit";
 
-import { connectionAccountKey, saveSocialConnection } from "./saveConnection";
+import { connectionAccountKey, saveLinkedInConnection, saveSocialConnection } from "./saveConnection";
 
 /**
  * R6 review low 1: one place decides whether a sign-in may replace the
@@ -74,7 +74,7 @@ describe("saveSocialConnection", () => {
     await expect(save("open-1")).resolves.toEqual({ ok: true });
     expect(h.findUnique).toHaveBeenCalledWith({
       where: WHERE,
-      select: { id: true, updatedAt: true, platform: true, accountIdentifier: true, metadata: true, needsReconnect: true },
+      select: { id: true, updatedAt: true, platform: true, accountIdentifier: true, metadata: true, needsReconnect: true, refreshExpiresAt: true },
     });
     expect(h.create).toHaveBeenCalledWith({
       data: { userId: "user-1", workspaceId: "ws-1", platform: "tiktok", accountIdentifier: "open-1", accessToken: "a", metadata: {} },
@@ -640,5 +640,45 @@ describe("connectionAccountKey: what a connection posts as", () => {
       expect(connectionAccountKey({ platform, accountIdentifier: "id-1", metadata: {} })).toBe("id-1");
     }
     expect(connectionAccountKey({ platform: "x", accountIdentifier: "", metadata: {} })).toBeNull();
+  });
+});
+
+// R96: LinkedIn's refresh token ends after a fixed 365 days; its end is stored
+// with the sign-in, and a sign-in without one clears an old one.
+describe("saveLinkedInConnection: the refresh token's end", () => {
+  const token = { accessToken: "li-a", refreshToken: "li-r", expiresAt: new Date("2027-02-01T00:00:00.000Z"), scope: null };
+  const profile = { sub: "member-1", name: "Jane", email: null, picture: null };
+  const linkedin = (refreshExpiresAt?: Date | null) =>
+    saveLinkedInConnection({ ...OWNER, token: { ...token, refreshExpiresAt }, profile, organization: { id: "101", name: "Acme" } });
+
+  it("a first connect stores it", async () => {
+    h.findUnique.mockResolvedValue(null);
+    const end = new Date("2027-12-04T12:00:00.000Z");
+    await linkedin(end);
+    expect(h.create.mock.calls[0][0].data.refreshExpiresAt).toEqual(end);
+  });
+
+  // R96 review: a reconnect that LinkedIn answers with the same end, seconds
+  // apart, keeps the stored date, so the warning already sent is not sent again.
+  it("a reconnect whose end is within an hour of the stored one keeps the stored date", async () => {
+    const stored = new Date("2027-12-04T12:00:00.000Z");
+    h.findUnique.mockResolvedValue(
+      row({
+        platform: "linkedin",
+        accountIdentifier: "member-1",
+        metadata: { organizations: [{ id: "101" }], username: "Acme" },
+        refreshExpiresAt: stored,
+      }),
+    );
+    await linkedin(new Date(stored.getTime() + 30_000));
+    expect(h.updateMany.mock.calls[0][0].data.refreshExpiresAt).toEqual(stored);
+  });
+
+  it("a reconnect without one writes null over an old one", async () => {
+    h.findUnique.mockResolvedValue(
+      row({ platform: "linkedin", accountIdentifier: "member-1", metadata: { organizations: [{ id: "101" }], username: "Acme" } }),
+    );
+    await linkedin(undefined);
+    expect(h.updateMany.mock.calls[0][0].data.refreshExpiresAt).toBeNull();
   });
 });

@@ -578,6 +578,8 @@ describe("POST /api/connections/pending/[id]", () => {
         accessToken: "li-access",
         refreshToken: "li-refresh",
         expiresAt: new Date(TOKEN_EXPIRY),
+        // R96: a waiting choice saved before the refresh token's end was carried has none.
+        refreshExpiresAt: null,
         scope: "w_organization_social",
       },
       profile: { sub: "member-1", name: "A B", email: null, picture: null },
@@ -1001,7 +1003,7 @@ describe("POST: a refused choice, by whether the connected one was on the list",
       await expect(response.json()).resolves.toEqual({ error: expected });
       expect(connectionFindUniqueMock).toHaveBeenCalledWith({
         where: { workspaceId_platform: { workspaceId: "ws-1", platform: connection.platform } },
-        select: { platform: true, expiresAt: true, refreshToken: true, needsReconnect: true },
+        select: { platform: true, expiresAt: true, refreshToken: true, refreshExpiresAt: true, needsReconnect: true },
       });
     }
     expect(deleteManyMock).not.toHaveBeenCalled();

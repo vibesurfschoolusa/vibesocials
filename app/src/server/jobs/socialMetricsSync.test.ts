@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   freshLinkedIn: vi.fn(),
   freshPinterest: vi.fn(),
   freshInstagram: vi.fn(),
+  flagRejected: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -40,6 +41,7 @@ vi.mock("@/server/platforms/pinterestMetrics", () => ({ fetchPinterestPinMetrics
 vi.mock("@/server/platforms/linkedinClient", () => ({ ensureFreshLinkedInToken: m.freshLinkedIn }));
 vi.mock("@/server/platforms/pinterestClient", () => ({ ensureFreshPinterestToken: m.freshPinterest }));
 vi.mock("@/server/platforms/instagramClient", () => ({ ensureFreshInstagramToken: m.freshInstagram }));
+vi.mock("@/server/platforms/connectionHealth", () => ({ flagRejectedToken: m.flagRejected }));
 
 import {
   SOCIAL_METRICS_BUDGET_MS,
@@ -471,6 +473,64 @@ describe("syncSocialPostMetrics", () => {
       refusals: { "2": 49, no_answer: 2 },
     });
     expect(JSON.stringify(lines[0])).not.toContain("9_1");
+  });
+
+  // R96: a dead Page token (Meta's OAuthException 190) used to be logged only,
+  // so the owner learned at the next failed post. It is flagged once, through
+  // the guarded flag every client uses; the daily notices then email the owners.
+  describe("a Page token Meta refuses", () => {
+    it("Facebook: flagged once with the token it read, and nothing more is asked of that connection", async () => {
+      const items = Array.from({ length: 51 }, (_, i) => row(`r${i}`, "facebook_page", `9_${i}`));
+      m.findMany.mockResolvedValue(items);
+      m.flagRejected.mockResolvedValue("flagged");
+      m.facebook.mockImplementation(async (refs: Array<{ id: string }>) => ({
+        ...allFound([]),
+        failed: new Set(refs.map((r) => r.id)),
+        refusals: { "190/460": refs.length },
+        commentsRefused: false,
+        tokenRejected: true,
+      }));
+
+      const out = await syncSocialPostMetrics(NOW);
+
+      expect(m.facebook).toHaveBeenCalledTimes(1);
+      expect(m.flagRejected).toHaveBeenCalledTimes(1);
+      expect(m.flagRejected).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "conn-facebook_page", accessToken: "token-conn-facebook_page" }),
+        "FACEBOOK_PAGE_RECONNECT_REQUIRED",
+      );
+      // The second chunk is left for tomorrow, when the flag makes it skipped.
+      expect(out.left).toBe(1);
+    });
+
+    it("Instagram: flagged once", async () => {
+      m.findMany.mockResolvedValue([row("r1", "instagram", "m1")]);
+      m.flagRejected.mockResolvedValue("flagged");
+      m.instagram.mockImplementation(async (ids: string[]) => ({
+        ...allFound([]),
+        failed: new Set(ids),
+        tokenRejected: true,
+      }));
+
+      await syncSocialPostMetrics(NOW);
+
+      expect(m.flagRejected).toHaveBeenCalledTimes(1);
+      expect(m.flagRejected).toHaveBeenCalledWith(expect.objectContaining({ id: "conn-instagram" }), "INSTAGRAM_RECONNECT_REQUIRED");
+    });
+
+    it("a permission error (or any other refusal) is only logged, as before", async () => {
+      m.findMany.mockResolvedValue([row("r1", "facebook_page", "9_1")]);
+      m.facebook.mockImplementation(async (refs: Array<{ id: string }>) => ({
+        ...allFound([]),
+        failed: new Set(refs.map((r) => r.id)),
+        refusals: { "10": refs.length },
+        commentsRefused: false,
+      }));
+
+      await syncSocialPostMetrics(NOW);
+
+      expect(m.flagRejected).not.toHaveBeenCalled();
+    });
   });
 
   it("after a comment-total refusal, asks the rest of that connection's posts without them", async () => {

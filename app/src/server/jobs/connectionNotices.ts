@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+
 import { billingFieldsSelect } from "@/lib/billing";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
@@ -8,7 +10,14 @@ import { isRetryableEmailError, sendEmailOutcome, type SendEmailOutcome } from "
 import { sendOncePer } from "@/server/notifications/onceADay";
 import { flagPinterestApiEnvMismatches } from "@/server/platforms/connectionHealth";
 import { buildExpiryWarningEmail, buildReconnectEmail } from "@/server/notifications/reconnectEmail";
-import { expiryNoticeDue, expiryNoticeWhere } from "./connectionHealthSweep";
+import {
+  STORED_REFRESH_TOKEN,
+  connectionEndsAt,
+  expiryNoticeDue,
+  expiryNoticeWhere,
+  refreshEndNoticeWhere,
+  sameEndWhere,
+} from "./connectionHealthSweep";
 
 /**
  * Connection notices (R5-publishing M1: no connection may die unannounced).
@@ -18,8 +27,10 @@ import { expiryNoticeDue, expiryNoticeWhere } from "./connectionHealthSweep";
  *    The flag's own time is `refreshFailedAt` (written with every flag,
  *    connectionHealth.ts), so the email is due while the flag is newer than
  *    the last email. A reconnect clears the flag; the next flag is newer again.
- *  - `expiryWarnedFor`: the `expiresAt` the last pre-expiry warning was about. A
- *    reconnect writes a new `expiresAt`, so its expiry is warned about again.
+ *  - `expiryWarnedFor`: the end (connectionEndsAt: the `expiresAt` of a sign-in
+ *    with no refresh token, or R96 a refresh token's `refreshExpiresAt`) the last
+ *    pre-expiry warning was about. A reconnect writes a new end, so it is warned
+ *    about again.
  */
 
 /**
@@ -191,15 +202,19 @@ export async function notifyOwnersToReconnect(
 }
 
 /**
- * Warn each owner, in their own time zone, that the sign-in ends on `expiresAt`.
- * Returns how many owners it reached; it is recorded only once none is left to try.
+ * Warn each owner, in their own time zone, that the sign-in ends on `endsAt`.
+ * Returns how many owners it reached; it is recorded only once none is left to try,
+ * and only while the row still ends then (`sameEnd`, sameEndWhere).
  */
-async function warnOwnersOfExpiry(connection: {
-  id: string;
-  platform: Parameters<typeof platformLabel>[0];
-  workspaceId: string;
-  expiresAt: Date;
-}): Promise<number> {
+async function warnOwnersOfExpiry(
+  connection: {
+    id: string;
+    platform: Parameters<typeof platformLabel>[0];
+    workspaceId: string;
+    endsAt: Date;
+  },
+  sameEnd: Prisma.SocialConnectionWhereInput,
+): Promise<number> {
   const [workspace, owners] = await Promise.all([
     prisma.workspace.findUnique({ where: { id: connection.workspaceId }, select: WORKSPACE_SELECT() }),
     prisma.workspaceMember.findMany({
@@ -207,17 +222,17 @@ async function warnOwnersOfExpiry(connection: {
       select: { user: { select: { id: true, email: true, timeZone: true } } },
     }),
   ]);
-  const expiry = connection.expiresAt.toISOString();
+  const expiry = connection.endsAt.toISOString();
   // R93-F: billed by hand (an operator among the owners) is never ended.
   const clientLinks = workspace ? clientLinkPanelStatus(await withOperatorOwnership(connection.workspaceId, workspace)) : {};
   // One warning per owner per expiry, claimed until the sign-in ends.
-  const claim = { keyPrefix: `connection-expiry-owner:${connection.id}:${expiry}`, resetAt: connection.expiresAt };
+  const claim = { keyPrefix: `connection-expiry-owner:${connection.id}:${expiry}`, resetAt: connection.endsAt };
   const { sent, done } = await tellEachOwnerOnce(owners, claim, (owner) => {
     const email = buildExpiryWarningEmail({
       platformLabel: platformLabel(connection.platform),
       workspaceId: connection.workspaceId,
       workspaceName: workspace?.name ?? "your workspace",
-      expiresAt: connection.expiresAt,
+      expiresAt: connection.endsAt,
       timeZone: owner.user.timeZone,
       appBaseUrl: process.env.NEXTAUTH_URL || null,
       clientLinks,
@@ -228,10 +243,10 @@ async function warnOwnersOfExpiry(connection: {
     );
   });
   if (!done) return sent;
-  // Only while the expiry is the one warned about: a reconnect meanwhile has its own.
+  // Only while the end is the one warned about: a reconnect meanwhile has its own.
   await prisma.socialConnection.updateMany({
-    where: { id: connection.id, expiresAt: connection.expiresAt },
-    data: { expiryWarnedFor: connection.expiresAt },
+    where: { id: connection.id, ...sameEnd },
+    data: { expiryWarnedFor: connection.endsAt },
   });
   return sent;
 }
@@ -243,10 +258,11 @@ async function warnOwnersOfExpiry(connection: {
  *     switched on or off) is flagged, without a Pinterest call, so step 3
  *     emails its owners in this same run; a failure here is logged and the
  *     notices go on;
- *  1. a sign-in that cannot be renewed and ends within EXPIRY_WARNING_LEAD_MS:
- *     its owners are warned once ("LinkedIn needs reconnecting by <date>");
+ *  1. a sign-in that ends within EXPIRY_WARNING_LEAD_MS (connectionEndsAt: one
+ *     with no refresh token, or R96 a refresh token whose end the platform
+ *     said): its owners are warned once ("LinkedIn needs reconnecting by <date>");
  *  2. one that has ended: the connection is flagged, only while it is the row
- *     that was read (same `expiresAt`: a reconnect writes a new one), so posts
+ *     that was read (the same end: a reconnect writes a new one), so posts
  *     stop being sent with a dead token and Settings says to reconnect;
  *  3. every flagged connection whose flag has not had its email (step 2's, or a
  *     failed post's): the reconnect email. What was flagged, or had lapsed, at release
@@ -277,26 +293,37 @@ export async function sendConnectionNotices(
     });
   }
 
-  const candidates = await prisma.socialConnection.findMany({
-    where: expiryNoticeWhere(now),
-    select: { id: true, platform: true, workspaceId: true, expiresAt: true, expiryWarnedFor: true },
-    orderBy: { expiresAt: "asc" },
-    take: CONNECTION_NOTICES_BATCH,
-  });
-  for (const candidate of candidates) {
-    if (!candidate.expiresAt) continue;
-    // The WHERE already holds these two; the rule is checked whole.
-    const due = expiryNoticeDue({ ...candidate, refreshToken: null, needsReconnect: false }, now);
-    if (due === "warning") {
-      // Counted when it reached an owner; one not recorded is tried at the next sweep.
-      if ((await warnOwnersOfExpiry({ ...candidate, expiresAt: candidate.expiresAt })) > 0) warned++;
-    } else if (due === "lapsed") {
-      // Flag fields only, never a token (connectionHealth.ts invariant).
-      const flagged = await prisma.socialConnection.updateMany({
-        where: { id: candidate.id, needsReconnect: false, refreshToken: null, expiresAt: candidate.expiresAt },
-        data: { needsReconnect: true, lastRefreshErrorCode: CONNECTION_EXPIRED_CODE, refreshFailedAt: now },
-      });
-      lapsed += flagged.count;
+  // Two reads, as the end is read from one column or the other; neither loads
+  // a token (the WHERE says whether a refresh token is stored).
+  const kinds = [
+    { renewable: false, where: expiryNoticeWhere(now), orderBy: { expiresAt: "asc" as const } },
+    { renewable: true, where: refreshEndNoticeWhere(now), orderBy: { refreshExpiresAt: "asc" as const } },
+  ];
+  for (const kind of kinds) {
+    const candidates = await prisma.socialConnection.findMany({
+      where: kind.where,
+      select: { id: true, platform: true, workspaceId: true, expiresAt: true, refreshExpiresAt: true, expiryWarnedFor: true },
+      orderBy: kind.orderBy,
+      take: CONNECTION_NOTICES_BATCH,
+    });
+    for (const candidate of candidates) {
+      // The WHERE already holds these two; the rule is checked whole.
+      const read = { ...candidate, refreshToken: kind.renewable ? STORED_REFRESH_TOKEN : null, needsReconnect: false };
+      const endsAt = connectionEndsAt(read);
+      if (!endsAt) continue;
+      const sameEnd = sameEndWhere(kind.renewable, endsAt);
+      const due = expiryNoticeDue(read, now);
+      if (due === "warning") {
+        // Counted when it reached an owner; one not recorded is tried at the next sweep.
+        if ((await warnOwnersOfExpiry({ ...candidate, endsAt }, sameEnd)) > 0) warned++;
+      } else if (due === "lapsed") {
+        // Flag fields only, never a token (connectionHealth.ts invariant).
+        const flagged = await prisma.socialConnection.updateMany({
+          where: { id: candidate.id, needsReconnect: false, ...sameEnd },
+          data: { needsReconnect: true, lastRefreshErrorCode: CONNECTION_EXPIRED_CODE, refreshFailedAt: now },
+        });
+        lapsed += flagged.count;
+      }
     }
   }
 

@@ -83,6 +83,7 @@ function makeConnection(overrides: Partial<SocialConnection> = {}): SocialConnec
     refreshFailedAt: null,
     reconnectEmailedAt: null,
     expiryWarnedFor: null,
+    refreshExpiresAt: null,
     createdAt: new Date("2020-01-01T00:00:00Z"),
     updatedAt: new Date("2020-01-01T00:00:00Z"),
     ...overrides,
@@ -709,6 +710,7 @@ describe("refreshTikTokToken", () => {
       "expiresAt",
       "lastRefreshErrorCode",
       "needsReconnect",
+      "refreshExpiresAt",
       "refreshFailedAt",
     ]);
     expect(data.accessToken).toBe("new-access-token");
@@ -757,6 +759,79 @@ describe("refreshTikTokToken", () => {
 
     expect(updateCalls()[0].data).not.toHaveProperty("refreshToken");
     expect(updateCalls()[1].data).not.toHaveProperty("refreshToken");
+  });
+
+  // R96: TikTok's refresh token lasts 180 days; refresh_expires_in is the time
+  // left, so each refresh stores now + that (it moves only if TikTok resets it).
+  it("stores the refresh token's end from refresh_expires_in; leaves it when none is said", async () => {
+    const left = 120 * 24 * 60 * 60;
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({ access_token: "a1", expires_in: 86_400, refresh_expires_in: left }))
+        .mockResolvedValueOnce(jsonResponse({ access_token: "a2", expires_in: 86_400 })),
+    );
+
+    const before = Date.now();
+    await refreshTikTokToken(makeConnection());
+    const after = Date.now();
+    await refreshTikTokToken(makeConnection());
+
+    const endMs = (updateCalls()[0].data.refreshExpiresAt as Date).getTime();
+    expect(endMs).toBeGreaterThanOrEqual(before + left * 1000);
+    expect(endMs).toBeLessThanOrEqual(after + left * 1000);
+    expect(updateCalls()[1].data).not.toHaveProperty("refreshExpiresAt");
+  });
+
+  // R96 review: now + time left drifts by seconds per refresh; the warning is keyed
+  // by the exact date, so the stored date only moves on a real change (over an hour).
+  it("the same time left a few seconds later keeps the stored date; days more replace it", async () => {
+    const stored = new Date(Date.now() + 6 * 24 * 60 * 60 * 1000);
+    const leftS = Math.round((stored.getTime() - Date.now()) / 1000) - 5;
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse({ access_token: "a1", expires_in: 86_400, refresh_expires_in: leftS }))
+        .mockResolvedValueOnce(jsonResponse({ access_token: "a2", expires_in: 86_400, refresh_expires_in: leftS + 3 * 86_400 })),
+    );
+
+    await refreshTikTokToken(makeConnection({ refreshExpiresAt: stored }));
+    await refreshTikTokToken(makeConnection({ refreshExpiresAt: stored }));
+
+    expect(updateCalls()[0].data.refreshExpiresAt).toEqual(stored);
+    const moved = (updateCalls()[1].data.refreshExpiresAt as Date).getTime();
+    expect(moved - stored.getTime()).toBeGreaterThan(3 * 86_400_000 - 60_000);
+  });
+
+  // R96 review: the old token's date must not stay on a new token.
+  it("a rotated refresh token with no refresh_expires_in clears the stored date", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(jsonResponse({ access_token: "a1", expires_in: 86_400, refresh_token: "rotated" })),
+    );
+
+    await refreshTikTokToken(makeConnection({ refreshToken: "old", refreshExpiresAt: new Date(Date.now() + 86_400_000) }));
+
+    expect(updateCalls()[0].data.refreshToken).toBe("rotated");
+    expect(updateCalls()[0].data.refreshExpiresAt).toBeNull();
+  });
+
+  // R96 review: a huge value made an Invalid Date, and the whole write (the rotated token too) was refused.
+  it("a refresh_expires_in too large to be a date writes no date, and the rotated token is still saved", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(jsonResponse({ access_token: "a1", expires_in: 86_400, refresh_token: "rotated", refresh_expires_in: 1e300 })),
+    );
+
+    await refreshTikTokToken(makeConnection({ refreshToken: "old" }));
+
+    const { data } = updateCalls()[0];
+    expect(data.refreshToken).toBe("rotated");
+    expect(data.refreshExpiresAt ?? null).toBeNull();
   });
 
   it("falls back to TikTok's 24h access-token TTL when expires_in is missing, never persisting an Invalid Date", async () => {

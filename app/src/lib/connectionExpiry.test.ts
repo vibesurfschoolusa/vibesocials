@@ -5,6 +5,7 @@ import { EXPIRY_WARNING_LEAD_MS } from "@/server/jobs/connectionHealthSweep";
 import {
   CONNECTION_EXPIRY_SELECT,
   connectionEndNextStep,
+  connectionEndsAt,
   connectionExpiryState,
   expiryEnded,
   inExpiryWarningWindow,
@@ -68,7 +69,13 @@ describe("inExpiryWarningWindow", () => {
   });
 
   it("names the columns it needs, so every caller selects the same ones", () => {
-    expect(CONNECTION_EXPIRY_SELECT).toEqual({ platform: true, expiresAt: true, refreshToken: true, needsReconnect: true });
+    expect(CONNECTION_EXPIRY_SELECT).toEqual({
+      platform: true,
+      expiresAt: true,
+      refreshToken: true,
+      refreshExpiresAt: true,
+      needsReconnect: true,
+    });
   });
 });
 
@@ -86,6 +93,35 @@ describe("expiryEnded", () => {
   it("flagged, renewable or far: not this state", () => {
     expect(expiryEnded(linkedIn({ expiresAt: new Date(NOW.getTime() - DAY), needsReconnect: true }), NOW)).toBe(false);
     expect(expiryEnded(linkedIn({ expiresAt: new Date(NOW.getTime() - DAY), refreshToken: "sealed" }), NOW)).toBe(false);
+  });
+});
+
+// R96: a refresh token that ends on a date the platform said (TikTok 180 days,
+// LinkedIn 365) gets the same Ends soon / Ended state, dated by that end.
+describe("a refresh token's end", () => {
+  const tiktok = (endsIn: number) => ({
+    platform: "tiktok" as const,
+    // The ~24 h access token, often already past between refreshes.
+    expiresAt: new Date(NOW.getTime() - DAY),
+    refreshToken: "sealed",
+    refreshExpiresAt: new Date(NOW.getTime() + endsIn),
+    needsReconnect: false,
+  });
+
+  it("6 days away: Ends soon, dated by that end", () => {
+    expect(inExpiryWarningWindow(tiktok(6 * DAY), NOW)).toBe(true);
+    expect(connectionExpiryState(tiktok(6 * DAY), NOW)).toBe("ends_soon");
+    expect(connectionEndsAt(tiktok(6 * DAY))).toEqual(new Date(NOW.getTime() + 6 * DAY));
+  });
+
+  it("8 days away: nothing, though the access token's expiry has passed", () => {
+    expect(inExpiryWarningWindow(tiktok(8 * DAY), NOW)).toBe(false);
+    expect(connectionExpiryState(tiktok(8 * DAY), NOW)).toBeNull();
+  });
+
+  it("passed and not flagged yet: Ended; a reconnect with a new end clears it", () => {
+    expect(connectionExpiryState(tiktok(-DAY), NOW)).toBe("ended");
+    expect(connectionExpiryState({ ...tiktok(-DAY), refreshExpiresAt: new Date(NOW.getTime() + 180 * DAY) }, NOW)).toBeNull();
   });
 });
 
@@ -133,12 +169,20 @@ describe("connectionEndNextStep", () => {
 // R7 review 4: a new sign-in (callback or a choice from a list) that already ends within the warning window.
 describe("signInEndsSoon", () => {
   it("LinkedIn, no refresh token, ends in 3 days: true; in 60 days: false", () => {
-    expect(signInEndsSoon("linkedin", new Date(NOW.getTime() + 3 * DAY), null, NOW)).toBe(true);
-    expect(signInEndsSoon("linkedin", new Date(NOW.getTime() + 60 * DAY).toISOString(), null, NOW)).toBe(false);
+    expect(signInEndsSoon("linkedin", { expiresAt: new Date(NOW.getTime() + 3 * DAY), refreshToken: null }, NOW)).toBe(true);
+    expect(
+      signInEndsSoon("linkedin", { expiresAt: new Date(NOW.getTime() + 60 * DAY).toISOString(), refreshToken: null }, NOW),
+    ).toBe(false);
   });
 
   it("with a refresh token it renews: false", () => {
-    expect(signInEndsSoon("linkedin", new Date(NOW.getTime() + 3 * DAY), "refresh", NOW)).toBe(false);
+    expect(signInEndsSoon("linkedin", { expiresAt: new Date(NOW.getTime() + 3 * DAY), refreshToken: "refresh" }, NOW)).toBe(false);
+  });
+
+  it("R96: with a refresh token that itself ends within the week: true", () => {
+    const token = { expiresAt: new Date(NOW.getTime() + 60 * DAY), refreshToken: "refresh" };
+    expect(signInEndsSoon("linkedin", { ...token, refreshExpiresAt: new Date(NOW.getTime() + 3 * DAY) }, NOW)).toBe(true);
+    expect(signInEndsSoon("linkedin", { ...token, refreshExpiresAt: new Date(NOW.getTime() + 300 * DAY) }, NOW)).toBe(false);
   });
 });
 

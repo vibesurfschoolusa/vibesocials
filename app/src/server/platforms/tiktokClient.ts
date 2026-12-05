@@ -6,6 +6,7 @@ import { blobLogRef } from "@/lib/blobKey";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit, fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
 import { asStorageReadFailure } from "@/lib/publishFailureText";
+import { keptRefreshEnd, refreshExpiresAtFrom } from "@/lib/refreshExpiry";
 import { truncateUtf16AtWord } from "@/lib/truncate";
 import type { UploadSnapshot, UploadStateStore } from "@/server/jobs/uploadState";
 
@@ -653,6 +654,12 @@ export async function refreshTikTokToken(
   ) {
     data.refreshToken = tokenData.refresh_token;
   }
+  // R96: refresh_expires_in is the refresh token's time left (180 days from
+  // the sign-in), so the stored end moves only if TikTok moves it (keptRefreshEnd).
+  // A rotated token without one drops the old token's date.
+  const refreshExpiresAt = refreshExpiresAtFrom(tokenData.refresh_expires_in);
+  if (refreshExpiresAt) data.refreshExpiresAt = keptRefreshEnd(connection.refreshExpiresAt, refreshExpiresAt);
+  else if (data.refreshToken !== undefined) data.refreshExpiresAt = null;
 
   const { prisma } = await import("@/lib/db");
   const updated = await prisma.socialConnection.update({
@@ -1437,7 +1444,7 @@ async function publishStreamed(args: {
 export const tiktokClient: PlatformClient = {
   // Exposed so the daily connection-health sweep (inngest-functions.ts), which
   // only refreshes clients that have a refreshToken method, keeps TikTok's
-  // ~24h access tokens (and 365d refresh token) alive.
+  // ~24h access tokens (and 180-day refresh token) alive.
   refreshToken: refreshTikTokToken,
 
   async publishVideo(ctx: PublishContext): Promise<PublishResult> {

@@ -590,6 +590,23 @@ describe("SettingsPage — connections about to end", () => {
     expect(sectionProps.ConnectionsSection.endedAt).toEqual({ linkedin: ended.toISOString() });
   });
 
+  // R96: a refresh token that ends on a known date (TikTok 180 days) is dated by that end, not by the access token.
+  it("a refresh token ending in 6 days: Ends soon with that date; 8 days away: nothing", async () => {
+    const endsAt = new Date(Date.now() + 6 * DAY);
+    findConnectionsMock.mockResolvedValue([
+      { ...linkedIn({ expiresAt: new Date(Date.now() - DAY), refreshToken: "sealed", refreshExpiresAt: endsAt }), platform: "tiktok" },
+      {
+        ...linkedIn({ expiresAt: new Date(Date.now() - DAY), refreshToken: "sealed", refreshExpiresAt: new Date(Date.now() + 8 * DAY) }),
+        platform: "youtube",
+      },
+    ]);
+    await render("member");
+    const props = sectionProps.ConnectionsSection as { endsAt?: Record<string, string>; endedAt?: Record<string, string> };
+    expect(sectionProps.ConnectionsSection.reconnectSoon).toEqual(["tiktok"]);
+    expect(props.endsAt).toEqual({ tiktok: endsAt.toISOString() });
+    expect(props.endedAt).toEqual({});
+  });
+
   // R13-pages L3: a member's Ends soon row says when, in UTC (connection-actions.tsx).
   it("an end still ahead is passed on as endsAt, which a member's row writes in UTC", async () => {
     const endsAt = new Date(Date.now() + 3 * DAY);

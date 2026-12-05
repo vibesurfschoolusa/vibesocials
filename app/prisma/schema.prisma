@@ -423,6 +423,11 @@ model SocialConnection {
   // neither reads nor writes them.
   reconnectEmailedAt   DateTime?
   expiryWarnedFor      DateTime?
+  // R96: when the stored refresh token itself ends, as the platform said
+  // (LinkedIn refresh_token_expires_in, TikTok refresh_expires_in), written
+  // with every connect and refresh that brings one; null when none was said.
+  // The week-ahead warning covers it (connectionHealthSweep.ts connectionEndsAt).
+  refreshExpiresAt     DateTime?
 
   user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   // Team Workspaces. Tenant owner of this connection; userId above stays as
