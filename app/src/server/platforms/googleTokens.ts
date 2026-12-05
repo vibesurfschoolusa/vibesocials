@@ -3,6 +3,8 @@ import type { SocialConnection } from "@prisma/client";
 import { assertOk } from "@/lib/assertOk";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
+import { isAppCredentialsRefusal } from "@/lib/publishFailureText";
+import { notifyOperatorAfterResponse, platformCredentialsNotice } from "@/server/notifications/operatorNotice";
 import {
   flagTerminalRefreshFailure,
   isTerminalRefreshFailure,
@@ -203,6 +205,13 @@ export async function refreshGoogleToken(
       error,
     };
     if (!terminal) {
+      // R100-I: invalid_client is our app's credentials: only the operator can fix it.
+      if (isAppCredentialsRefusal(oauthError)) {
+        await notifyOperatorAfterResponse(
+          "platform-credentials",
+          ...platformCredentialsNotice("Google", connection.platform, "GOOGLE_GBP_CLIENT_ID and GOOGLE_GBP_CLIENT_SECRET"),
+        );
+      }
       // 2026-11-01 audit: 429 / 5xx / invalid_client are NOT a dead grant —
       // rethrow the sanitized, status-carrying error unflagged (429/5xx stay
       // retryable in-step via withTransientRetries; the next run tries again).

@@ -1,4 +1,5 @@
 import { FETCH_TIMEOUT_CODE } from "@/lib/fetchWithTimeout";
+import { isAppCredentialsRefusal } from "@/lib/publishFailureText";
 import { pinterestApiEnv, pinterestConnectionApiEnv } from "@/lib/pinterestApi";
 
 // Roadmap Phase 4: connection health / reconnect flag.
@@ -183,6 +184,8 @@ export async function flagRejectedToken(
  *  - 429 / 5xx: transient, regardless of body.
  *  - `invalid_client`: OUR client id/secret is wrong — a deployment problem,
  *    not a dead grant; flagging would mark every user's connection dead.
+ *    R100-I: the one rule is isAppCredentialsRefusal (lib/publishFailureText.ts);
+ *    the refresher tells the operator and passes the code on as `oauthError`.
  *  - HTTP 400 / 401: terminal (e.g. `invalid_grant`: expired or revoked).
  *  - `invalid_grant` on any other non-5xx status (TikTok can send it with
  *    HTTP 200): terminal.
@@ -194,7 +197,7 @@ export function isTerminalRefreshFailure(
   status: number,
   oauthError: string | undefined,
 ): boolean {
-  if (oauthError === "invalid_client") return false;
+  if (isAppCredentialsRefusal(oauthError)) return false;
   if (status === 429 || status >= 500) return false;
   if (status === 400 || status === 401) return true;
   return oauthError === "invalid_grant";

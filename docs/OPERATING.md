@@ -1,8 +1,10 @@
 # Operating Vibe Socials
 
-One person runs the service, on free plans, with no paid monitoring. These emails are how the operator hears that something is wrong. Each is sent by `notifyOperator` (`app/src/server/notifications/operatorNotice.ts`): at most one email of each kind an hour for the whole service, claimed in the database; when the database does not answer within 1.5 seconds (often the very thing that is down), each server instance keeps its own hour in memory instead, so an outage can send one email per instance. It never waits more than 5 seconds, and in a customer's request it sends after the response. The one exception is `server-error`: Next waits for its hook before it answers the failed request, so that notice waits at most 0.3 seconds for the database's claim and 1 second in all, inside the failed request.
+One person runs the service, on free plans, with no paid monitoring. These emails are how the operator hears that something is wrong. Each is sent by `notifyOperator` (`app/src/server/notifications/operatorNotice.ts`): at most one email of each kind an hour, and at most four of each kind a UTC day, for the whole service, counted in the database; when the database does not answer within 1.5 seconds (often the very thing that is down), each server instance keeps its own hour and its own four a day in memory instead, so an outage can send that many per instance. It never waits more than 5 seconds, and in a customer's request it sends after the response. The one exception is `server-error`: Next waits for its hook before it answers the failed request, so that notice waits at most 0.3 seconds for the database's claim and 1 second in all, inside the failed request.
 
-Resend's daily sending quota is shared with every customer email (password resets, sign-in confirmations, post outcomes). The hourly limit keeps the notices to a few a day; if Resend's quota email arrives, customers' resets are at risk first. They hold workspace ids, platform names, error codes, counts and route paths only, never a token, a caption or a customer's address.
+Every email the app sends, these included, first reads the day's email count from the database and then adds itself to it (`app/src/server/notifications/emailAllowance.ts`). Each of the two waits at most 0.2 seconds: when the database fails or does not answer in time, the email goes anyway, uncounted. So with the database down or hanging, the notice still goes, as long as Resend works.
+
+Resend's daily sending quota is shared with every customer email (password resets, sign-in confirmations, post outcomes). One an hour and four a day of each kind keep the notices to a few a day; if Resend's quota email arrives, customers' resets are at risk first. They hold workspace ids, user ids, platform names, error codes, counts and route paths only, never a token, a caption or a customer's address.
 
 ## Who gets them
 
@@ -23,13 +25,17 @@ Resend's daily sending quota is shared with every customer email (password reset
 | `ai-provider` | The AI provider answered 401 (our key), 403 (our project or region), 402 (our credits), a 429 for the quota or billing, or (xAI) a 400 saying the key is invalid or the credits are used up, on a caption, a photo description, Improve or a review reply. A per-minute rate limit and a 5xx are not this. | Check the key and the credits at the provider (production uses `OPENAI_API_KEY`). Customers read "AI captions aren't available right now. This is on our side." and write their own. |
 | `x-access` | X refused the app itself: 402 (credits used up) or 403 `client-not-enrolled`. | Add X API credits, or check the access plan, at console.x.com. No X post goes out until then. |
 | `platform-api` | A platform answered 426 (LinkedIn's retired API version) or 410 (a retired endpoint) to a post. Names the platform, the code and the status. | The platform changed its API under us. Read its changelog and update the client in `app/src/server/platforms`. Customers read "<Platform> isn't taking posts from Vibe Socials right now. This is on our side, not your account". |
+| `platform-credentials` | Google or LinkedIn answered a token refresh with `invalid_client`: the platform refused Vibe Socials' own app (a wrong or rotated client secret, a deleted or disabled app), not the customer's sign-in. Names the platform and the variables. | Check the app in the platform's developer console and `GOOGLE_GBP_CLIENT_ID`/`GOOGLE_GBP_CLIENT_SECRET` or `LINKEDIN_CLIENT_ID`/`LINKEDIN_CLIENT_SECRET` in Vercel, then redeploy production. Connections are left as they are, so nobody has to reconnect once it is fixed. Customers read "<Platform> refused Vibe Socials' own sign-in, not yours. We've been told and are fixing it; there's nothing for you to do." One kind for both platforms: in one hour only the first platform's notice arrives. |
 | `email-cap` | The service-wide daily cap on account emails was reached: sign-up and verification emails, change-email confirmations and password resets are being skipped until 00:00 UTC. | Check Resend for a flood from one address or IP. If the traffic is real, raise `LIMIT_ACCOUNT_EMAILS_PER_DAY` in Vercel (default 80), but keep it below `EMAIL_DAILY_LIMIT` (what the Resend plan sends a day for all email together, 100 on the free plan), or upgrade Resend first. |
 | `ai-new-pool` | Accounts whose email is not confirmed used up their shared daily AI allowance. | Look in /admin for a burst of new workspaces. |
+| `security-notice-failed` | Someone confirmed a change of sign-in email, and the notice to the previous address, which carries the only undo link, did not go after three tries. Names the user id. The change itself is made. | Check Resend (the key, the day's quota, the sending domain) and the Vercel logs for `/api/auth/change-email/confirm` at that time. Security notices are never held by `EMAIL_DAILY_LIMIT`, so this is Resend or the network. If someone writes to the support address that their sign-in email was changed without them, that user id is the account to check first. |
 | `self-check` | The daily self-check found something (below). | See each line. |
 
 ## The daily self-check
 
 The `operator-self-check` Inngest function runs at 07:35 UTC: one step, about 62 executions a month. It emails only when a line below was crossed, all lines in one email. Thresholds are constants in `app/src/server/jobs/selfCheck.ts`.
+
+A morning with no email is the normal case, so it does not tell you that the check ran: if Inngest itself is down, paused or out of executions, the check does not run and nothing arrives either. Now and then, and whenever posts seem late, open the Inngest dashboard and look at `operator-self-check`'s runs: one each day at 07:35 UTC, Completed. A missing or failed run means Inngest is not running the app's functions, and the scanner is not running either (see `scanner-overdue` above).
 
 | Line | Crossed when | What it usually means |
 | --- | --- | --- |
@@ -43,6 +49,26 @@ The `operator-self-check` Inngest function runs at 07:35 UTC: one step, about 62
 ## What a scheduled post does when it is late
 
 A post is claimed by the scanner every 10 minutes. A post whose time is more than `SEND_GIVE_UP_MS` (2 hours) ago is never sent late: it fails with `gaveUpAt` set, its owner gets the existing email ("This post was not sent. Open it in Activity and use Send again to try once more."), and Activity's Send again sends it (for 7 days). A post late by less than that is sent as usual.
+
+## The database is down
+
+What customers see: signing in, pages and saving fail; a page that fails shows "Something went wrong on our side" with Try again. The `server-error` notice arrives (it still goes with the database down or hanging, see the top of this page). Nothing is lost while it lasts: a scheduled post stays `scheduled`, because the scanner cannot claim it. When the database is back, the scanner sends every post that is less than 2 hours late as usual; a post more than 2 hours late is given up (see the next section): its owner gets the "This post was not sent" email and can use Send again in Activity.
+
+What to do:
+
+1. Open Neon's status page (linked from the Neon console) to see whether Neon itself has an incident. If it has, wait for it to end.
+2. In the Neon console, look at the project's compute hours for this month. On 21-22 Nov the database stopped because the plan's hours were used up; it came back only when more hours were bought. If that is it, buying more hours (or the next plan) is the fix; that costs money, so it is the owner's decision.
+3. Do not roll back the deployment: the code is not the cause, and a rollback changes nothing for the database (and has its own steps, below).
+4. When it is back, open the dashboard and Activity once, then the next morning read the self-check: its "Given-up posts" line counts the posts that waited too long.
+
+## A bad deploy
+
+When a release breaks the live site and a fix will take longer than a rollback:
+
+1. **Roll back in Vercel.** Project `vibesocials`, Deployments: open the last production deployment that worked (the one before the bad release), and choose Instant Rollback from its menu (or Instant Rollback on the project's overview and pick that deployment). The site serves the old deployment within seconds. No build runs, and no database migration is undone: every migration is additive (CLAUDE.md), so the old code works with the new schema.
+2. **Resync Inngest right after.** Inngest keeps calling the function list from the last sync, which is the bad release's. The `Inngest sync` GitHub workflow (`.github/workflows/inngest-sync.yml`) syncs only when GitHub reports a new successful Production deployment, and a rollback makes no new deployment, so do it by hand, either way: in the Inngest dashboard open the app and press Resync; or run `curl -X PUT https://vibesocials.wtf/api/inngest`, whose answer must contain "Successfully registered". Then check in the dashboard that the functions list is the old release's (a function the bad release added is gone, a changed schedule is back).
+3. **If the bad release changed how posts are published** (the `publish-to-all-platforms` function's retries, or the scanner), read the Rollback steps in `docs/STAGING_SETUP.md` first: they pause `scheduled-post-scanner` before the rollback and resume it after the resync.
+4. **Undo the rollback once the fix is out.** By Vercel's documentation, after an Instant Rollback the production domains are no longer moved to new deployments: a push to `main` builds a deployment but does not make it live until the rollback is undone in Vercel (Undo Rollback on the project's overview, or Promote to Production on the fixed deployment). Check Vercel's documentation on Instant Rollback for the current steps when you do it. After it goes live, the `Inngest sync` workflow resyncs Inngest as for any release; check that it ran green.
 
 ## A client whose upload link takes no files
 

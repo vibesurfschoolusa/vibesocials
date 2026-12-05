@@ -7,12 +7,18 @@ import { mediaKindOf, photoSetFormatsReason, PLATFORM_CAPTION_LIMITS, unsupporte
 import { extensionOf } from "@/lib/fileExtension";
 import { blobLogRef } from "@/lib/blobKey";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit, fetchWithTimeout } from "@/lib/fetchWithTimeout";
-import { asStorageReadFailure, LINKEDIN_NO_ORGANIZATION_TEXT, LINKEDIN_NOT_SUPER_ADMIN } from "@/lib/publishFailureText";
+import {
+  asStorageReadFailure,
+  isAppCredentialsRefusal,
+  LINKEDIN_NO_ORGANIZATION_TEXT,
+  LINKEDIN_NOT_SUPER_ADMIN,
+} from "@/lib/publishFailureText";
 import { LINKEDIN_REST_BASE_URL, linkedinRestHeaders, toLinkedInLittleText } from "@/lib/linkedinApi";
 import { keptRefreshEnd, refreshExpiresAtFrom } from "@/lib/refreshExpiry";
 import { truncateGraphemesWithinCodePoints, truncateKeepingLinksAtWord } from "@/lib/truncate";
 import type { PostCover } from "@/lib/videoCover";
 import type { UploadSnapshot, UploadStateStore } from "@/server/jobs/uploadState";
+import { notifyOperatorAfterResponse, platformCredentialsNotice } from "@/server/notifications/operatorNotice";
 import {
   connectionTokenChangedError,
   flagRejectedToken,
@@ -307,9 +313,8 @@ export async function refreshLinkedInToken(
   );
 
   // Classify BEFORE assertOk consumes the body (readOAuthErrorCode reads a clone).
-  const terminal =
-    !response.ok &&
-    isTerminalRefreshFailure(response.status, await readOAuthErrorCode(response));
+  const oauthError = response.ok ? undefined : await readOAuthErrorCode(response);
+  const terminal = !response.ok && isTerminalRefreshFailure(response.status, oauthError);
 
   try {
     await assertOk(response, {
@@ -318,6 +323,15 @@ export async function refreshLinkedInToken(
     });
   } catch (error) {
     if (!terminal) {
+      // R100-I: invalid_client is our app's credentials: the operator is told,
+      // and the code rides on the error so the post reads the app-side sentence.
+      if (isAppCredentialsRefusal(oauthError)) {
+        Object.assign(error as object, { oauthError });
+        await notifyOperatorAfterResponse(
+          "platform-credentials",
+          ...platformCredentialsNotice("LinkedIn", "linkedin", "LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET"),
+        );
+      }
       // 2026-11-01 audit: 429 / 5xx / invalid_client are NOT a dead grant —
       // rethrow the sanitized, status-carrying error unflagged (429/5xx stay
       // retryable in-step via withTransientRetries).

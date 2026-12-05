@@ -18,6 +18,13 @@ import { emailDailyLimit, routineEmailCeiling, utcDayKey, utcDayRange } from "@/
  * in Activity) once the day's count reaches 60% of emailDailyLimit(); every
  * other email goes while the count is under the limit. A store that fails lets
  * the email go, as the account-email caps do.
+ *
+ * R100-I: a store that does not answer within EMAIL_STORE_BOUND_MS lets it go
+ * too. In a Neon outage the connections hang rather than fail, and the
+ * operator's notice of that outage (operatorNotice.ts) has under a second to
+ * be sent. A security notice to an account holder is never held (it is still
+ * counted): the old address's email after an email change carries the only
+ * undo link.
  */
 
 export type EmailPriority = "routine" | "essential";
@@ -35,6 +42,29 @@ const ROUTINE_KINDS: ReadonlySet<string> = new Set([POST_SUCCESS_EMAIL_LABEL, "r
 
 export function emailPriority(kind: string): EmailPriority {
   return ROUTINE_KINDS.has(kind) ? "routine" : "essential";
+}
+
+/** The label lib/accountEmails.ts gives a security notice: never held, still counted. */
+export const SECURITY_NOTICE_EMAIL_LABEL = "security-notice";
+
+/**
+ * R100-I: the longest the store may take to read the day's count, or to count
+ * an accepted email, before the send goes on without it. Two of these, plus
+ * Resend's answer, fit inside a quick operator notice's 0.7 seconds of sending.
+ */
+export const EMAIL_STORE_BOUND_MS = 200;
+
+/** `work`, or a rejection once EMAIL_STORE_BOUND_MS has passed (the work itself goes on). */
+async function withinStoreBound<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`the store did not answer within ${EMAIL_STORE_BOUND_MS} ms`)), EMAIL_STORE_BOUND_MS);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const sentKey = (day: string) => `emails-sent:${day}`;
@@ -62,11 +92,13 @@ const isUniqueClash = (error: unknown) => (error as { code?: unknown } | null)?.
 /** Add one to a held or refused count. Logged, never thrown: the count is for the morning's check. */
 async function addOne(key: string, now: Date): Promise<void> {
   try {
-    await prisma.rateLimitEntry.upsert({
-      where: { key },
-      create: { key, count: 1, expiresAt: new Date(utcDayRange(now).end.getTime() + KEEP_COUNTS_MS) },
-      update: { count: { increment: 1 } },
-    });
+    await withinStoreBound(
+      prisma.rateLimitEntry.upsert({
+        where: { key },
+        create: { key, count: 1, expiresAt: new Date(utcDayRange(now).end.getTime() + KEEP_COUNTS_MS) },
+        update: { count: { increment: 1 } },
+      }),
+    );
   } catch (error) {
     console.error("[Notifications] Email count store error (ignored)", error);
   }
@@ -81,9 +113,11 @@ async function addOne(key: string, now: Date): Promise<void> {
 async function firstHoldToday(kind: string, identity: HeldEmailIdentity, now: Date): Promise<boolean> {
   const id = identity.idempotencyKey ? `key:${identity.idempotencyKey}` : `to:${kind}:${(identity.to ?? "").trim().toLowerCase()}`;
   try {
-    await prisma.rateLimitEntry.create({
-      data: { key: heldOnceKey(utcDayKey(now), id), count: 1, expiresAt: utcDayRange(now).end },
-    });
+    await withinStoreBound(
+      prisma.rateLimitEntry.create({
+        data: { key: heldOnceKey(utcDayKey(now), id), count: 1, expiresAt: utcDayRange(now).end },
+      }),
+    );
     return true;
   } catch (error) {
     if (isUniqueClash(error)) return false;
@@ -104,13 +138,16 @@ export async function emailAllowed(
   now: Date = new Date(),
   identity: HeldEmailIdentity = {},
 ): Promise<boolean> {
+  if (kind === SECURITY_NOTICE_EMAIL_LABEL) return true;
   const day = utcDayKey(now);
   const limit = emailDailyLimit();
   const priority = emailPriority(kind);
   const ceiling = priority === "routine" ? routineEmailCeiling(limit) : limit;
   let sent: number;
   try {
-    sent = (await prisma.rateLimitEntry.findUnique({ where: { key: sentKey(day) }, select: { count: true } }))?.count ?? 0;
+    sent =
+      (await withinStoreBound(prisma.rateLimitEntry.findUnique({ where: { key: sentKey(day) }, select: { count: true } })))
+        ?.count ?? 0;
   } catch (error) {
     console.error("[Notifications] Email count store error, letting the email go", error);
     return true;
@@ -127,30 +164,34 @@ export async function emailAllowed(
  * Resend accepted an email (a fresh acceptance, not its already_sent answer):
  * count it in the day. A keyed email counts once per key, so a retry after a
  * lost answer, a replay and the two halves of a Feed and Story pair count once.
- * Logged, never thrown.
+ * Logged, never thrown, and never longer than EMAIL_STORE_BOUND_MS (R100-I).
  */
 export async function countAcceptedEmail(idempotencyKey: string | undefined, now: Date = new Date()): Promise<void> {
   try {
-    if (idempotencyKey) {
-      const key = keyMark(idempotencyKey);
-      const expiresAt = new Date(now.getTime() + KEY_MARK_MS);
-      try {
-        await prisma.rateLimitEntry.create({ data: { key, count: 1, expiresAt } });
-      } catch (error) {
-        if (!isUniqueClash(error)) throw error;
-        // Counted already, unless that mark outlived Resend's 24 hours (a new send).
-        const renewed = await prisma.rateLimitEntry.updateMany({ where: { key, expiresAt: { lte: now } }, data: { expiresAt } });
-        if (renewed.count === 0) return;
-      }
-    }
-    await prisma.rateLimitEntry.upsert({
-      where: { key: sentKey(utcDayKey(now)) },
-      create: { key: sentKey(utcDayKey(now)), count: 1, expiresAt: utcDayRange(now).end },
-      update: { count: { increment: 1 } },
-    });
+    await withinStoreBound(countAccepted(idempotencyKey, now));
   } catch (error) {
     console.error("[Notifications] Email count store error (ignored)", error);
   }
+}
+
+async function countAccepted(idempotencyKey: string | undefined, now: Date): Promise<void> {
+  if (idempotencyKey) {
+    const key = keyMark(idempotencyKey);
+    const expiresAt = new Date(now.getTime() + KEY_MARK_MS);
+    try {
+      await prisma.rateLimitEntry.create({ data: { key, count: 1, expiresAt } });
+    } catch (error) {
+      if (!isUniqueClash(error)) throw error;
+      // Counted already, unless that mark outlived Resend's 24 hours (a new send).
+      const renewed = await prisma.rateLimitEntry.updateMany({ where: { key, expiresAt: { lte: now } }, data: { expiresAt } });
+      if (renewed.count === 0) return;
+    }
+  }
+  await prisma.rateLimitEntry.upsert({
+    where: { key: sentKey(utcDayKey(now)) },
+    create: { key: sentKey(utcDayKey(now)), count: 1, expiresAt: utcDayRange(now).end },
+    update: { count: { increment: 1 } },
+  });
 }
 
 /** Resend refused an email for its daily or monthly quota: counted for the self-check. */

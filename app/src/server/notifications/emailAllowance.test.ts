@@ -24,9 +24,11 @@ vi.mock("@/lib/logger", () => ({
 
 type Row = { key: string; count: number; expiresAt: Date };
 type Where = { key?: string | { in: string[] }; count?: { lt: number }; expiresAt?: { lte: Date } };
-const { rows, store } = vi.hoisted(() => ({ rows: new Map<string, Row>(), store: { failing: false } }));
+const { rows, store } = vi.hoisted(() => ({ rows: new Map<string, Row>(), store: { failing: false, hanging: false } }));
 vi.mock("@/lib/db", () => {
-  const guard = () => {
+  // R100-I: a store that never answers (a Neon outage whose connections hang).
+  const guard = async () => {
+    if (store.hanging) await new Promise(() => {});
     if (store.failing) throw new Error("connection refused");
   };
   const matches = (row: Row, where: Where) => {
@@ -46,19 +48,19 @@ vi.mock("@/lib/db", () => {
     prisma: {
       rateLimitEntry: {
         updateMany: async ({ where, data }: { where: Where; data: Parameters<typeof apply>[1] }) => {
-          guard();
+          await guard();
           const hit = [...rows.values()].filter((row) => matches(row, where));
           for (const row of hit) apply(row, data);
           return { count: hit.length };
         },
         create: async ({ data }: { data: Row }) => {
-          guard();
+          await guard();
           if (rows.has(data.key)) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
           rows.set(data.key, { ...data });
           return data;
         },
         upsert: async ({ where, create, update }: { where: { key: string }; create: Row; update: Parameters<typeof apply>[1] }) => {
-          guard();
+          await guard();
           const row = rows.get(where.key);
           if (!row) {
             rows.set(create.key, { ...create });
@@ -67,11 +69,11 @@ vi.mock("@/lib/db", () => {
           return apply(row, update);
         },
         findUnique: async ({ where }: { where: { key: string } }) => {
-          guard();
+          await guard();
           return rows.get(where.key) ?? null;
         },
         findMany: async ({ where }: { where: Where }) => {
-          guard();
+          await guard();
           return [...rows.values()].filter((row) => matches(row, where));
         },
         deleteMany: async () => ({ count: 0 }),
@@ -84,6 +86,8 @@ vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterRes
 import { deliverAccountEmail } from "@/lib/accountEmails";
 import { sendEmail, sendEmailOutcome } from "@/server/notifications/email";
 import {
+  countAcceptedEmail,
+  EMAIL_STORE_BOUND_MS,
   emailAllowanceSelfCheckLine,
   emailAllowed,
   emailPriority,
@@ -111,6 +115,7 @@ beforeEach(() => {
   vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "");
   rows.clear();
   store.failing = false;
+  store.hanging = false;
   sendMock.mockReset();
   sendMock.mockResolvedValue({ data: { id: "email_1" }, error: null });
   loggerWarnMock.mockReset();
@@ -188,9 +193,20 @@ describe("the day's email allowance, through sendEmail", () => {
     expect(count(SENT_KEY)).toBe(61);
   });
 
-  it("account emails count in the same day: a security notice is held at 100 like any essential email", async () => {
+  // R100-I item 4: a security notice (the old address's only undo link) is never held, and still counts.
+  it("a security notice is never held by the day's allowance, at 100 or past it, and still counts in the day", async () => {
     sentToday(100);
-    await expect(deliverAccountEmail("ana@example.com", { subject: "Changed", html: "<p>c</p>", text: "c" }, "notice")).resolves.toBe(false);
+    await expect(deliverAccountEmail("ana@example.com", { subject: "Changed", html: "<p>c</p>", text: "c" }, "notice")).resolves.toBe(true);
+    sentToday(150);
+    await expect(deliverAccountEmail("ana@example.com", { subject: "Changed", html: "<p>c</p>", text: "c" }, "notice")).resolves.toBe(true);
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(count(SENT_KEY)).toBe(151);
+    expect(count(`emails-held-essential:${DAY}`)).toBe(0);
+  });
+
+  it("the other account emails are still held at 100", async () => {
+    sentToday(100);
+    await expect(deliverAccountEmail("ana@example.com", { subject: "Reset", html: "<p>r</p>", text: "r" }, "password-reset")).resolves.toBe(false);
     expect(sendMock).not.toHaveBeenCalled();
   });
 
@@ -279,6 +295,30 @@ describe("the day's email allowance, through sendEmail", () => {
     await expect(emailAllowed("reviews")).resolves.toBe(true);
     expect(sendMock).toHaveBeenCalledTimes(1);
   });
+
+  // R100-I item 1: in a Neon outage whose connections hang, the read of the
+  // day's count and the accepted-count write each give up after
+  // EMAIL_STORE_BOUND_MS, so the email still goes and the send answers.
+  it("a store that never answers lets the email go, and the send answers within twice the store bound", async () => {
+    store.hanging = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const started = performance.now();
+    await expect(sendEmail(message, essential)).resolves.toBe(true);
+    expect(performance.now() - started).toBeLessThan(2 * EMAIL_STORE_BOUND_MS + 150);
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(EMAIL_STORE_BOUND_MS).toBeLessThanOrEqual(300);
+  }, 5_000);
+
+  it("a store that never answers: emailAllowed and countAcceptedEmail each answer within the bound", async () => {
+    store.hanging = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let started = performance.now();
+    await expect(emailAllowed("reviews")).resolves.toBe(true);
+    expect(performance.now() - started).toBeLessThan(EMAIL_STORE_BOUND_MS + 100);
+    started = performance.now();
+    await expect(countAcceptedEmail("digest/u1/2026-12-04")).resolves.toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(EMAIL_STORE_BOUND_MS + 100);
+  }, 5_000);
 
   it("a Resend quota refusal is counted for the day", async () => {
     sendMock.mockResolvedValue({

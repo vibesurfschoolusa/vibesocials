@@ -16,7 +16,11 @@ const {
   afterMock,
   accountUndoWindowUntilMock,
   addressHeldUntilMock,
+  notifyOperatorMock,
+  loggerErrorMock,
 } = vi.hoisted(() => ({
+  notifyOperatorMock: vi.fn(),
+  loggerErrorMock: vi.fn(),
   accountUndoWindowUntilMock: vi.fn(),
   addressHeldUntilMock: vi.fn(),
   afterMock: vi.fn(),
@@ -36,6 +40,8 @@ vi.mock("next/server", async (importOriginal) => ({
   after: afterMock,
 }));
 vi.mock("@/lib/auth", () => ({ getCurrentUser: getCurrentUserMock }));
+vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: notifyOperatorMock }));
+vi.mock("@/lib/logger", () => ({ logger: { error: loggerErrorMock, warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
 vi.mock("@/server/billing/customerEmail", () => ({ followEmailChangeInStripe: followMock }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 vi.mock("@/server/auth/undoWindow", () => ({
@@ -105,9 +111,12 @@ beforeEach(() => {
     afterMock,
     accountUndoWindowUntilMock,
     addressHeldUntilMock,
+    notifyOperatorMock,
+    loggerErrorMock,
   ]) {
     mock.mockReset();
   }
+  notifyOperatorMock.mockResolvedValue(undefined);
   accountUndoWindowUntilMock.mockResolvedValue(null);
   addressHeldUntilMock.mockResolvedValue(null);
   afterMock.mockImplementation(() => undefined);
@@ -196,6 +205,44 @@ describe("POST /api/auth/change-email/confirm", () => {
     const raw = /\/verify-email\/undo#([A-Za-z0-9_-]+)/.exec(email.text)?.[1];
     expect(raw).toBeTruthy();
     expect(hashAccountToken(raw!)).toBe(claimMock.mock.calls[0][0].data.undoTokenHash);
+  });
+
+  // R100-I item 4: the notice to the old address carries the only undo link.
+  it("tries a failed notice twice more, and stops at the first that goes", async () => {
+    deliverAccountEmailMock.mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const response = await POST(request({ token: "raw-token" }));
+    expect(response.status).toBe(200);
+    expect(deliverAccountEmailMock).toHaveBeenCalledTimes(3);
+    // The same email each time: one undo link, the one whose hash is stored.
+    const texts = deliverAccountEmailMock.mock.calls.map((call) => call[1].text);
+    expect(new Set(texts).size).toBe(1);
+    expect(deliverAccountEmailMock.mock.calls.every((call) => call[0] === "old@example.com" && call[2] === "notice")).toBe(true);
+    // R100-I fix round: one idempotency key for all three, so a try whose
+    // answer was lost cannot make a second copy.
+    const keys = deliverAccountEmailMock.mock.calls.map((call) => call[3]?.idempotencyKey);
+    expect(keys).toEqual(Array(3).fill("security-notice/email-changed/req-1"));
+    expect(loggerErrorMock).not.toHaveBeenCalled();
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  }, 5_000);
+
+  it("after three failed tries: logs an error and tells the operator, with no address", async () => {
+    deliverAccountEmailMock.mockResolvedValue(false);
+    const response = await POST(request({ token: "raw-token" }));
+    expect(response.status).toBe(200);
+    expect(deliverAccountEmailMock).toHaveBeenCalledTimes(3);
+    expect(loggerErrorMock).toHaveBeenCalledTimes(1);
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, subject, lines] = notifyOperatorMock.mock.calls[0];
+    expect(kind).toBe("security-notice-failed");
+    const told = JSON.stringify([subject, lines, loggerErrorMock.mock.calls]);
+    expect(told).not.toMatch(/old@example\.com|new@example\.com/);
+    expect(told).toContain("user-1");
+  }, 5_000);
+
+  it("sends the notice once when it goes", async () => {
+    await POST(request({ token: "raw-token" }));
+    expect(deliverAccountEmailMock).toHaveBeenCalledTimes(1);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
   });
 
   // R7-new-customer H1: a mistyped sign-up address fixed with Change email

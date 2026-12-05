@@ -3592,6 +3592,26 @@ describe("chunked uploads - continuation steps (jobs)", () => {
       });
     });
 
+    // R100-I item 3: the refresher's OAuth code reaches the mapping, so a refusal
+    // of our own app's credentials reads the app-side sentence.
+    it("reads the app-side sentence for a refresh refused with invalid_client (our credentials)", async () => {
+      platformCalls({
+        x: () => {
+          throw Object.assign(new Error("Token refresh failed (status 401)"), {
+            code: "X_TOKEN_REFRESH_FAILED",
+            status: 401,
+            oauthError: "invalid_client",
+          });
+        },
+      });
+
+      await publishRun(["x"]);
+
+      expect(failedWrites()[0]).toMatchObject({
+        errorMessage: "X refused Vibe Socials' own sign-in, not yours. We've been told and are fixing it; there's nothing for you to do.",
+      });
+    });
+
     // Review round 2, item 3: the error's HTTP status reaches the mapping.
     it("tells the user to reconnect when X answered 401", async () => {
       platformCalls({

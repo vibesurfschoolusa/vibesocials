@@ -773,6 +773,8 @@ async function publishToPlatform({
       code: err.code,
       status: (err as { status?: unknown }).status,
       connectionNeedsReconnect: await refreshRefusedForGood(err.code, connectionRef.id),
+      // R100-I: a refresher's OAuth code, so our own app's refused credentials read as ours.
+      oauthError: (err as { oauthError?: unknown }).oauthError,
     });
     await finalizeClaimedResult(resultRecordId, runId, {
       status: "failed",
