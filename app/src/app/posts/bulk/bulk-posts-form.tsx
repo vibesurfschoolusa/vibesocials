@@ -117,24 +117,17 @@ import { withUtcDaySpan } from "@/lib/utcDaySpan";
 import { DraftOffer } from "@/components/composer/draft-offer";
 import { browserDraftStorage } from "@/lib/createDraft";
 import {
-  BULK_OTHER_TAB_TEXT,
   BULK_WRITE_AGAIN_LOST_TEXT,
-  browserSessionStorage,
-  bulkAlreadySentText,
   bulkDraftKey,
   bulkDraftOfferText,
   bulkDraftRestoredText,
   bulkDraftToKeep,
-  bulkSentElsewhere,
-  bulkSentKey,
-  bulkTabId,
   clearBulkDraft,
-  clearBulkDraftAsTab,
-  markBulkSent,
+  clearBulkDraftIfSavedAt,
   readBulkDraft,
-  saveBulkDraftAsTab,
+  removeSentFromBulkDraft,
+  saveBulkDraft,
   sweepBulkDrafts,
-  unmarkBulkSent,
   type BulkDraft,
   type BulkDraftBatch,
   type BulkDraftRow,
@@ -256,7 +249,7 @@ function newMediaRow(item: MediaItemDto): BulkRow {
 function restoredRow(kept: BulkDraftRow): BulkRow {
   return {
     ...newRow({ name: kept.fileName, type: kept.mimeType }),
-    // Its own id, which the record of rows sent from this browser knows it by.
+    // Its own id: the post's key, so a Send again never makes a second post.
     id: kept.id,
     upload: "done",
     blob: kept.blob,
@@ -626,30 +619,23 @@ export function BulkPostsForm({
   const [restoredLine, setRestoredLine] = useState<string | null>(null);
   // `settled` once a kept batch can no longer be lost unseen (there was none, or
   // it was restored, discarded or set aside): nothing is written before, so a
-  // batch not yet offered is never overwritten. `wrote`: this page kept one.
-  const keepRef = useRef({ settled: false, wrote: false, last: "" });
+  // batch not yet offered is never overwritten. `savedAt`: the batch this page
+  // last wrote or restored. Fix round 3: as Create's draft, the last tab to
+  // change the batch keeps it; never posting twice is the server's rule (each
+  // row's id is its post's key), so no tab guards another.
+  const keepRef = useRef<{ settled: boolean; savedAt: number | null; last: string }>({
+    settled: false,
+    savedAt: null,
+    last: "",
+  });
   const keptBatchRef = useRef<BulkDraftBatch | null>(null);
   const sendingModeRef = useRef<BulkFinishMode | null>(null);
-  // Fix round 2 (M1): this tab's id (session storage keeps it across a reload
-  // of the same tab). Only the tab that wrote the kept batch writes or clears it.
-  const tabIdRef = useRef<string | null>(null);
-  function myTabId(): string {
-    tabIdRef.current ??= bulkTabId(browserSessionStorage());
-    return tabIdRef.current;
-  }
-  // Another tab now keeps the batch: said once, in one line.
-  const [otherTabKeeps, setOtherTabKeeps] = useState(false);
-  // Rows a press found already sent from another tab, and took off this list.
-  const [alreadySentCount, setAlreadySentCount] = useState(0);
-  const sentKey = draftUserId && keptUploadMaxAgeMs ? bulkSentKey(workspaceId, draftUserId) : null;
   function keepBatch() {
     const keep = keepRef.current;
     if (!draftKey || !keep.settled || !keptBatchRef.current) return;
-    const tabId = myTabId();
     const draft = bulkDraftToKeep(rowsRef.current, keptBatchRef.current, clockNow(), {
       maxAgeMs: keptUploadMaxAgeMs,
       sendingMode: sendingModeRef.current,
-      tabId,
     });
     // An upload's progress changes nothing kept: no write.
     const same = draft ? JSON.stringify({ ...draft, savedAt: 0 }) : "";
@@ -657,15 +643,14 @@ export function BulkPostsForm({
     keep.last = same;
     const storage = browserDraftStorage();
     if (draft) {
-      const saved = saveBulkDraftAsTab(storage, draftKey, draft);
-      keep.wrote = saved === "saved";
-      // Not written: tried again on the next change.
-      if (saved !== "saved") keep.last = "";
-      setOtherTabKeeps(saved === "other-tab");
-    } else if (keep.wrote) {
-      // Every row sent or removed: nothing is left to offer, unless another tab keeps it now.
-      clearBulkDraftAsTab(storage, draftKey, tabId);
-      keep.wrote = false;
+      // A failed save removed the key; tried again on the next change.
+      const saved = saveBulkDraft(storage, draftKey, draft);
+      keep.savedAt = saved ? draft.savedAt : null;
+      if (!saved) keep.last = "";
+    } else {
+      // Every row sent or removed: this page's batch goes, never one another tab kept since.
+      clearBulkDraftIfSavedAt(storage, draftKey, keep.savedAt);
+      keep.savedAt = null;
     }
   }
   function settleKeptBatch() {
@@ -681,7 +666,6 @@ export function BulkPostsForm({
   }
   const openKeptBatch = useEffectEvent(() => {
     if (!draftKey || !keptUploadMaxAgeMs || keepRef.current.settled) return;
-    myTabId();
     const now = clockNow();
     const storage = browserDraftStorage();
     // Other workspaces' and accounts' batches past the limit go too.
@@ -698,18 +682,13 @@ export function BulkPostsForm({
   function discardKeptBatch() {
     setDraftOffer(null);
     if (draftKey) clearBulkDraft(browserDraftStorage(), draftKey);
-    keepRef.current.wrote = false;
+    keepRef.current.savedAt = null;
     keepRef.current.last = "";
     settleKeptBatch();
   }
   function restoreKeptBatch(draft: BulkDraft) {
     setDraftOffer(null);
-    // Restore makes the kept batch this tab's: from now on only this tab writes it.
-    if (draftKey) {
-      const claimed = { ...draft, tabId: myTabId() };
-      keepRef.current.wrote = saveBulkDraftAsTab(browserDraftStorage(), draftKey, claimed, { claim: true }) === "saved";
-    }
-    setOtherTabKeeps(false);
+    keepRef.current.savedAt = draft.savedAt;
     keepRef.current.settled = true;
     const { batch } = draft;
     setDeselected(new Set(batch.deselected));
@@ -1286,9 +1265,6 @@ export function BulkPostsForm({
       // person's to shorten, so the press takes them to the first one (rows in order).
       altFocusRef.current = altTooLong;
 
-      // Fix round 2 (M1): rows another tab sent are taken off this list, not sent again.
-      const sentElsewhere: string[] = [];
-      setAlreadySentCount(0);
       // One after another. A created row, or one whose post may exist, is never sent again here.
       for (const id of ready) {
         const row = rowsRef.current.find((r) => r.id === id);
@@ -1299,17 +1275,6 @@ export function BulkPostsForm({
           updateRow(id, { sendError: BULK_NO_TIME_MESSAGE });
           continue;
         }
-        // Checked and recorded right before the row is sent, in the record every
-        // tab of this browser reads (lib/bulkDraft.ts).
-        const sentRecord = browserDraftStorage();
-        if (sentKey && bulkSentElsewhere(sentRecord, sentKey, id, myTabId(), clockNow(), keptUploadMaxAgeMs ?? 0)) {
-          sentElsewhere.push(id);
-          continue;
-        }
-        if (sentKey) markBulkSent(sentRecord, sentKey, [id], myTabId(), clockNow(), keptUploadMaxAgeMs ?? 0);
-        const unmark = () => {
-          if (sentKey) unmarkBulkSent(browserDraftStorage(), sentKey, [id]);
-        };
         updateRow(id, { sending: true, sendError: null });
         // As on Create: a frame whose image could not be had still goes as its
         // time (Instagram uses it); an uploaded cover that failed stops this row.
@@ -1317,7 +1282,6 @@ export function BulkPostsForm({
         if (row.mimeType.startsWith("video/") && row.cover.kind !== "default") {
           const { image, error: coverError } = await uploadCoverImage(row.cover, filesRef.current.get(id) ?? row.blob.url);
           if (row.cover.kind === "upload" && !image) {
-            unmark();
             updateRow(id, { sending: false, sendError: coverError ?? BULK_COVER_FAILED_TEXT });
             continue;
           }
@@ -1350,6 +1314,10 @@ export function BulkPostsForm({
         }
         const result = classifySendResponse(response, mode);
         if (result.outcome === "created") {
+          // Fix round 3: a created row, or one the server says exists already
+          // (its key was used: another tab, an earlier try), leaves the kept
+          // batch whichever tab wrote it.
+          if (draftKey) removeSentFromBulkDraft(browserDraftStorage(), draftKey, id);
           // R27 MM4: the last row created removes Schedule all; focus goes to Open the Queue.
           if (rowsRef.current.every((r) => r.id === id || r.postId !== null)) focusAfterPress(pressed, () => queueLinkRef.current);
           updateRow(id, {
@@ -1365,8 +1333,6 @@ export function BulkPostsForm({
             }),
           });
         } else if (result.outcome === "refused") {
-          // A clear refusal created nothing: the row may be sent again, from any tab.
-          unmark();
           // R48 pages-a L1, R49 pages-a L1: the server's too-soon answer is the
           // press's own refusal, timed at the answer: the row is held for its
           // time, and its line is judged live (rowSendLine), so it goes once
@@ -1388,8 +1354,6 @@ export function BulkPostsForm({
           updateRow(id, { sending: false, uncertain: true, uncertainMode: mode });
         }
       }
-      for (const id of sentElsewhere) removeRow(id);
-      setAlreadySentCount(sentElsewhere.length);
       // R44 publishing L1: a draft gave up its place (createdRowWhen), so the
       // rows still to send move up. Hand-set and created rows keep their times.
       respread();
@@ -1451,8 +1415,6 @@ export function BulkPostsForm({
         ) : restoredLine ? (
           <DraftOffer text={restoredLine} />
         ) : null}
-        {alreadySentCount > 0 ? <Alert variant="warning">{bulkAlreadySentText(alreadySentCount)}</Alert> : null}
-        {otherTabKeeps ? <Alert variant="info">{BULK_OTHER_TAB_TEXT}</Alert> : null}
         <div className="flex flex-col gap-2">
           <Label htmlFor="bulk-files">Photos and videos</Label>
           {/* A drop area like Media's: a real file input stays inside its label

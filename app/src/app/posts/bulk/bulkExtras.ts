@@ -1,4 +1,5 @@
 import type { Platform } from "@prisma/client";
+import { BULK_ALREADY_SENT_TEXT } from "@/lib/bulkDraft";
 
 import { pageWorkspaceRefusalText } from "@/lib/workspaceChanged";
 import { requestPhotoDescription, withPhotoDescriptions } from "@/components/composer/attached-photos";
@@ -370,7 +371,13 @@ function storyField(choice: boolean | "both"): { placement: "story" | "both" } {
  * What a created row says. A Feed and Story row (the answer names its Story
  * job) says so; a held row says "Sent for approval" whatever it holds.
  */
+/** R105-A: POST /api/posts found this row's post already made (its key was used before). */
+export function isAlreadyCreatedAnswer(body: unknown): boolean {
+  return typeof body === "object" && body !== null && (body as { alreadyCreated?: unknown }).alreadyCreated === true;
+}
+
 export function bulkRowResultText(input: { heldForApproval: boolean; mode: "schedule" | "draft"; body: unknown }): string {
+  if (isAlreadyCreatedAnswer(input.body)) return BULK_ALREADY_SENT_TEXT;
   if (input.heldForApproval) return "Sent for approval";
   const storyPostJobId = (input.body as { storyPostJobId?: unknown } | null)?.storyPostJobId;
   const feedAndStory = typeof storyPostJobId === "string" && storyPostJobId !== "";
@@ -423,6 +430,8 @@ export function bulkExtrasBlock(row: StoryRowInput & { googleError: string | nul
 
 /** What building one row's body needs to know about the row. */
 export interface BulkBodyRow {
+  /** R105-A: the row's own id, sent as the post's key so the server creates it once. */
+  id?: string;
   mimeType: string;
   blob: UploadedBlob;
   mediaItemId: string | null;
@@ -444,6 +453,7 @@ export interface BulkRowBodyInput {
 
 /** One row's body: Create's upload or reuse body plus the fields Create adds beside it. */
 export type BulkRowBody = (CreatePostRequest | CreatePostReuseRequest) & {
+  clientKey?: string;
   altText?: string;
   instagramMetadata?: { placement: "story" | "both" };
   facebookMetadata?: { placement: "story" | "both" };
@@ -473,6 +483,9 @@ export function buildBulkRowBody(input: BulkRowBodyInput): BulkRowBody {
     : buildUploadPostBody({ ...common, blob: row.blob });
   return {
     ...withPhotoDescriptions(body, isPhoto ? [row.altText] : []),
+    // R105-A: asked twice (another tab, a Send again after a lost answer), the
+    // server answers "already created" instead of posting twice.
+    ...(row.id ? { clientKey: row.id } : {}),
     ...(input.stories.instagram && platforms.includes("instagram")
       ? { instagramMetadata: storyField(input.stories.instagram) }
       : {}),

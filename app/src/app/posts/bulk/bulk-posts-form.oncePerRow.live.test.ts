@@ -3,10 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * R105-A fix round 2: two Add many tabs of one workspace on one browser. Each
- * tab has its own session storage (its tab id) and both share local storage.
- * A row sent from one tab is never sent again from the other; only the tab
- * that wrote the kept batch (or restored it) writes or clears it.
+ * R105-A fix round 3: never posting twice is the server's rule. Each row's
+ * request carries the row's id as the post's key; the fake server below keeps
+ * the rule (a key it has seen answers "already created"). Two tabs, a
+ * duplicated tab, or a Send again after a lost answer post each row once.
+ * The kept batch works as Create's draft: the last tab to change it keeps it,
+ * and a sent row leaves it whichever tab wrote it.
  */
 
 vi.mock("next/link", async () => {
@@ -28,32 +30,38 @@ vi.mock("@vercel/blob/client", () => ({
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { ToastProvider } from "@/components/ui/toast";
-import { BULK_OTHER_TAB_TEXT, BULK_WRITE_AGAIN_LOST_TEXT, bulkAlreadySentText, bulkDraftKey } from "@/lib/bulkDraft";
+import { BULK_ALREADY_SENT_TEXT, BULK_WRITE_AGAIN_LOST_TEXT, bulkDraftKey } from "@/lib/bulkDraft";
 import { BulkPostsForm } from "./bulk-posts-form";
 
 const MAX_AGE = 6 * 24 * 60 * 60 * 1000;
 const KEY = bulkDraftKey("ws-1", "user-1");
 
-type Tab = { root: Root; node: FakeNode; session: Map<string, string> };
+type Tab = { root: Root; node: FakeNode };
 let doc: ReturnType<typeof makeDocument>["doc"];
 let store: Map<string, string>;
 let storageFull: boolean;
-let session: Map<string, string>;
-let posts: number;
-let attempts: number;
-let refuseFrom: number;
 let tabs: Tab[];
+/** The fake server: each key it created a post for, and the keys every request carried. */
+let created: Map<string, string>;
+let keysSent: (string | undefined)[];
+/** The next request's answer is lost: "after" the post was made, or "before" it was. */
+let loseNext: "after" | "before" | null;
 
-const fetchMock = vi.fn(async (input: unknown, init?: { method?: string }) => {
+const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
   const url = String(input);
   if (url.startsWith("/api/posts/scheduled-times")) return Response.json({ times: [], slots: [] });
   if (url === "/api/posts" && init?.method === "POST") {
-    attempts += 1;
-    if (attempts >= refuseFrom) {
-      return Response.json({ error: "This post was refused." }, { status: 400 });
-    }
-    posts += 1;
-    return Response.json({ postJob: { id: `post-${posts}` } });
+    const key = (JSON.parse(String(init.body)) as { clientKey?: string }).clientKey;
+    keysSent.push(key);
+    const lose = loseNext;
+    loseNext = null;
+    if (lose === "before") throw new TypeError("Failed to fetch");
+    const existing = key ? created.get(key) : undefined;
+    if (existing) return Response.json({ alreadyCreated: true, postJob: { id: existing }, postJobId: existing, results: [] });
+    const id = `post-${created.size + 1}`;
+    created.set(key ?? id, id);
+    if (lose === "after") throw new TypeError("Failed to fetch");
+    return Response.json({ postJob: { id } });
   }
   return Response.json({});
 });
@@ -83,11 +91,11 @@ function button(tab: Tab, label: string): FakeNode {
 const text = (tab: Tab) => tab.node.textContent as string;
 const boxes = (tab: Tab) => findAll(tab.node, (n) => n.nodeName === "TEXTAREA");
 const captions = (tab: Tab) => boxes(tab).map((n) => props(n).value as unknown as string);
-const kept = () => {
+const keptRows = () => {
   const raw = store.get(KEY);
-  return raw ? (JSON.parse(raw) as { tabId: string; rows: { caption: string }[] }) : null;
+  return raw ? (JSON.parse(raw) as { rows: { id: string; caption: string }[] }).rows : null;
 };
-const tabIdOf = (tab: Tab) => [...tab.session.values()][0];
+const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
 
 async function settle() {
   for (let i = 0; i < 8; i += 1) {
@@ -103,12 +111,11 @@ async function run(step: () => unknown) {
   await settle();
 }
 
-/** A tab opened on Add many, with its own session storage (or the one given: the same tab reloaded). */
-async function open(sessionOf: Map<string, string> = new Map()): Promise<Tab> {
+/** A tab opened on Add many; every tab shares this browser's local storage. */
+async function open(): Promise<Tab> {
   const node = (doc.createElement as (tag: string) => unknown)("div") as FakeNode;
-  const tab: Tab = { root: createRoot(node as unknown as HTMLElement), node, session: sessionOf };
+  const tab: Tab = { root: createRoot(node as unknown as HTMLElement), node };
   tabs.push(tab);
-  session = sessionOf;
   await act(async () => {
     tab.root.render(
       createElement(
@@ -135,6 +142,7 @@ async function addPhotos(tab: Tab, names: string[]) {
   }
 }
 const saveAll = (tab: Tab) => run(() => props(button(tab, "Save all as drafts")).onClick({ currentTarget: null }));
+const restore = (tab: Tab) => run(() => props(button(tab, "Restore")).onClick());
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -142,8 +150,10 @@ beforeEach(() => {
   doc = made.doc;
   store = new Map();
   storageFull = false;
-  session = new Map();
   tabs = [];
+  created = new Map();
+  keysSent = [];
+  loseNext = null;
   vi.stubGlobal("window", made.doc.defaultView);
   vi.stubGlobal("document", made.doc);
   vi.stubGlobal("fetch", fetchMock);
@@ -157,26 +167,19 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  const local = {
-    getItem: (key: string) => (key.startsWith("vs:bulk-") ? (store.get(key) ?? null) : null),
-    setItem: (key: string, value: string) => {
-      if (storageFull) throw new Error("QuotaExceededError");
-      store.set(key, value);
-    },
-    removeItem: (key: string) => void store.delete(key),
-    get length() {
-      return store.size;
-    },
-    key: (index: number) => [...store.keys()][index] ?? null,
-  };
-  const sessionStorage = {
-    getItem: (key: string) => session.get(key) ?? null,
-    setItem: (key: string, value: string) => void session.set(key, value),
-    removeItem: (key: string) => void session.delete(key),
-  };
   Object.assign(made.doc.defaultView as object, {
-    localStorage: local,
-    sessionStorage,
+    localStorage: {
+      getItem: (key: string) => (key.startsWith("vs:bulk-") ? (store.get(key) ?? null) : null),
+      setItem: (key: string, value: string) => {
+        if (storageFull) throw new Error("QuotaExceededError");
+        store.set(key, value);
+      },
+      removeItem: (key: string) => void store.delete(key),
+      get length() {
+        return store.size;
+      },
+      key: (index: number) => [...store.keys()][index] ?? null,
+    },
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
     location: { href: "http://localhost/posts/bulk" },
     confirm: () => false,
@@ -184,9 +187,6 @@ beforeEach(() => {
     removeEventListener() {},
   });
   Object.assign(made.doc, { addEventListener() {}, removeEventListener() {} });
-  posts = 0;
-  attempts = 0;
-  refuseFrom = Number.POSITIVE_INFINITY;
 });
 
 afterEach(async () => {
@@ -194,85 +194,101 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("Add many in two tabs", () => {
-  it("B restores A's rows, A sends them all: B's send posts nothing and says they were sent from another tab", async () => {
+describe("Add many posts each row once, whatever the tabs do", () => {
+  it("every request carries its row's id as the post's key", async () => {
+    const a = await open();
+    await addPhotos(a, ["a", "b"]);
+    await saveAll(a);
+    expect(keysSent).toHaveLength(2);
+    expect(new Set(keysSent).size).toBe(2);
+    for (const key of keysSent) expect(key).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+  }, 30_000);
+
+  it("two tabs restore the same rows and both send: each row is posted once, the second tab's rows say already sent", async () => {
     const a = await open();
     await addPhotos(a, ["a", "b"]);
     const b = await open();
-    await run(() => props(button(b, "Restore")).onClick());
+    await restore(b);
     expect(captions(b)).toEqual(["a caption", "b caption"]);
     await saveAll(a);
-    expect(posts).toBe(2);
     await saveAll(b);
-    expect(posts).toBe(2);
-    expect(captions(b)).toEqual([]);
-    expect(text(b)).toContain(bulkAlreadySentText(2));
+    expect(created.size).toBe(2);
+    expect(count(text(b), BULK_ALREADY_SENT_TEXT)).toBe(2);
+    expect(count(text(a), BULK_ALREADY_SENT_TEXT)).toBe(0);
+    expect(text(b)).toContain("Every post is created.");
   }, 30_000);
 
-  it("A sends 2 of 5, B restores: B gets and can send only the other 3", async () => {
-    refuseFrom = 3;
+  it("a duplicated tab (the same kept rows) sending first: the first tab's rows say already sent", async () => {
     const a = await open();
-    await addPhotos(a, ["a", "b", "c", "d", "e"]);
+    await addPhotos(a, ["a", "b"]);
+    const copy = await open();
+    await restore(copy);
+    await saveAll(copy);
     await saveAll(a);
-    expect(posts).toBe(2);
-    await close(a);
-    refuseFrom = Number.POSITIVE_INFINITY;
-    const b = await open();
-    await run(() => props(button(b, "Restore")).onClick());
-    expect(captions(b)).toEqual(["c caption", "d caption", "e caption"]);
-    await saveAll(b);
-    expect(posts).toBe(5);
-    expect(text(b)).not.toContain("already sent from another tab");
-  }, 40_000);
+    expect(created.size).toBe(2);
+    expect(count(text(a), BULK_ALREADY_SENT_TEXT)).toBe(2);
+  }, 30_000);
 
-  it("B adding its own rows never overwrites A's batch, and B says once that its posts aren't kept", async () => {
+  it("a lost answer, then Send again from a new tab: already created when it had landed", async () => {
     const a = await open();
     await addPhotos(a, ["a"]);
+    loseNext = "after";
+    await saveAll(a);
+    expect(created.size).toBe(1);
+    await close(a);
     const b = await open();
-    await addPhotos(b, ["mine", "also"]);
-    expect(kept()).toMatchObject({ tabId: tabIdOf(a), rows: [{ caption: "a caption" }] });
-    expect(text(b).split(BULK_OTHER_TAB_TEXT)).toHaveLength(2);
-    expect(text(a)).not.toContain(BULK_OTHER_TAB_TEXT);
+    await restore(b);
+    await run(() => props(button(b, "Send again")).onClick());
+    await saveAll(b);
+    expect(created.size).toBe(1);
+    expect(text(b)).toContain(BULK_ALREADY_SENT_TEXT);
   }, 30_000);
 
-  it("Restore makes the batch this tab's; A's send then never clears it", async () => {
+  it("a lost answer, then Send again from a new tab: created when it had not landed", async () => {
+    const a = await open();
+    await addPhotos(a, ["a"]);
+    loseNext = "before";
+    await saveAll(a);
+    expect(created.size).toBe(0);
+    await close(a);
+    const b = await open();
+    await restore(b);
+    await run(() => props(button(b, "Send again")).onClick());
+    await saveAll(b);
+    expect(created.size).toBe(1);
+    expect(text(b)).not.toContain(BULK_ALREADY_SENT_TEXT);
+  }, 30_000);
+
+  it("a sent row leaves the kept batch even when another tab wrote it last", async () => {
     const a = await open();
     await addPhotos(a, ["a", "b"]);
     const b = await open();
-    await run(() => props(button(b, "Restore")).onClick());
-    expect(kept()?.tabId).toBe(tabIdOf(b));
+    await restore(b);
     await run(() => props(boxes(b)[0]).onChange({ target: { value: "edited in B" } }));
+    expect(keptRows()?.map((row) => row.caption)).toEqual(["edited in B", "b caption"]);
     await saveAll(a);
-    expect(posts).toBe(2);
-    expect(kept()).toMatchObject({ tabId: tabIdOf(b), rows: [{ caption: "edited in B" }, { caption: "b caption" }] });
-    expect(text(a)).toContain(BULK_OTHER_TAB_TEXT);
+    expect(created.size).toBe(2);
+    expect(store.has(KEY)).toBe(false);
   }, 30_000);
 
-  it("the same tab after an iOS reload keeps writing its batch", async () => {
+  it("the last tab to change the batch keeps it", async () => {
     const a = await open();
     await addPhotos(a, ["a"]);
-    const sessionA = a.session;
-    await close(a);
-    const again = await open(sessionA);
-    await run(() => props(button(again, "Restore")).onClick());
-    await run(() => props(boxes(again)[0]).onChange({ target: { value: "after the reload" } }));
-    expect(kept()).toMatchObject({ tabId: tabIdOf(again), rows: [{ caption: "after the reload" }] });
-    await addPhotos(again, ["more"]);
-    expect(kept()?.rows).toHaveLength(2);
-    expect(text(again)).not.toContain(BULK_OTHER_TAB_TEXT);
+    const b = await open();
+    await addPhotos(b, ["mine"]);
+    expect(keptRows()?.map((row) => row.caption)).toEqual(["mine caption"]);
   }, 30_000);
 
   it("storage full after a save: the key is removed and nothing stale is offered", async () => {
     const a = await open();
     await addPhotos(a, ["a"]);
-    expect(kept()).not.toBeNull();
+    expect(keptRows()).not.toBeNull();
     storageFull = true;
     await run(() => props(boxes(a)[0]).onChange({ target: { value: "not kept" } }));
     expect(store.has(KEY)).toBe(false);
-    const sessionA = a.session;
     await close(a);
     storageFull = false;
-    const again = await open(sessionA);
+    const again = await open();
     expect(buttons(again, "Restore")).toHaveLength(0);
   }, 30_000);
 
@@ -282,10 +298,9 @@ describe("Add many in two tabs", () => {
     const raw = JSON.parse(store.get(KEY)!) as { rows: Record<string, unknown>[] };
     raw.rows[0] = { ...raw.rows[0], writeAgainLost: true };
     store.set(KEY, JSON.stringify(raw));
-    const sessionA = a.session;
     await close(a);
-    const again = await open(sessionA);
-    await run(() => props(button(again, "Restore")).onClick());
+    const again = await open();
+    await restore(again);
     expect(captions(again)).toEqual(["a caption"]);
     expect(text(again)).toContain(BULK_WRITE_AGAIN_LOST_TEXT);
   }, 30_000);

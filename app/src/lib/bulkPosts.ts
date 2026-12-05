@@ -302,11 +302,13 @@ export type BulkSendResult =
 
 /**
  * What one `POST /api/posts` did. The route creates the post before it
- * answers and takes no idempotency key, so an answer that never came, a 5xx,
+ * answers, so an answer that never came, a 5xx,
  * or a body that can't be read may hide a post that exists: "unknown", never
  * resent on its own. A 4xx is a clear refusal (nothing was made) and keeps the
  * server's sentence, read as on Create (composerSubmitOutcome). A readable
- * success keeps its id, or a marker when it names none.
+ * success keeps its id, or a marker when it names none. R105-A: each row is
+ * sent with its id as the post's key, so a Send again of an unknown row is
+ * answered "already created" (a success with the id) when the post exists.
  */
 export function classifySendResponse(response: BulkSendResponse, mode: BulkFinishMode): BulkSendResult {
   if ("threw" in response) return { outcome: "unknown" };

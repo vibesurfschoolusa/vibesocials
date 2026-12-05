@@ -37,7 +37,7 @@ export function bulkDraftMaxAgeMs(sweepWindowMs: number): number {
 
 /** What the page's row holds that the kept batch reads. */
 export interface BulkDraftRowInput {
-  /** The row's own id: kept, so a send from any tab is known by it (the sent record). */
+  /** The row's own id, kept: it is the post's key (clientKey), so the server creates the post once. */
   id: string;
   fileName: string;
   mimeType: string;
@@ -105,8 +105,6 @@ export interface BulkDraftBatch {
 
 export interface BulkDraft {
   savedAt: number;
-  /** The tab that wrote it (bulkTabId): only that tab writes or clears it. */
-  tabId: string | null;
   rows: BulkDraftRow[];
   /** Rows not yet uploaded (or failed) when it was kept: they must be added again. */
   notKept: number;
@@ -177,8 +175,7 @@ export function bulkDraftToKeep(
   {
     maxAgeMs = Number.POSITIVE_INFINITY,
     sendingMode = null,
-    tabId = null,
-  }: { maxAgeMs?: number; sendingMode?: BulkFinishMode | null; tabId?: string | null } = {},
+  }: { maxAgeMs?: number; sendingMode?: BulkFinishMode | null } = {},
 ): BulkDraft | null {
   const kept: BulkDraftRow[] = [];
   let notKept = 0;
@@ -193,7 +190,7 @@ export function bulkDraftToKeep(
     }
   }
   if (kept.length === 0) return null;
-  return { savedAt: now, tabId, rows: kept, notKept, coversLost, batch: { ...batch, deselected: [...batch.deselected] } };
+  return { savedAt: now, rows: kept, notKept, coversLost, batch: { ...batch, deselected: [...batch.deselected] } };
 }
 
 /**
@@ -212,168 +209,47 @@ export function saveBulkDraft(storage: DraftStorage | null, key: string, draft: 
   }
 }
 
-/** The tab id of the kept batch in storage, null when there is none (or none readable). */
-function keptTabId(storage: DraftStorage | null, key: string): string | null | undefined {
-  let raw: string | null;
-  try {
-    raw = storage?.getItem(key) ?? null;
-  } catch {
-    return undefined;
-  }
-  if (raw === null) return null;
-  try {
-    const parsed = parseDraft(JSON.parse(raw));
-    return parsed ? parsed.tabId : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Fix round 2 (M1): one writer. A tab writes the kept batch only when there is
- * none or it is its own, so two Add many tabs never take turns overwriting it
- * (Restore makes it this tab's by writing it with the force flag).
+ * R105-A fix round 3, as Create's clearCreateDraftIfSavedAt: removes the kept
+ * batch only while it is still the one this page last wrote (or restored), so
+ * a page whose rows are all sent never takes a batch another tab kept since.
  */
-export function saveBulkDraftAsTab(
-  storage: DraftStorage | null,
-  key: string,
-  draft: BulkDraft,
-  { claim = false }: { claim?: boolean } = {},
-): "saved" | "other-tab" | "failed" {
-  if (!claim) {
-    const owner = keptTabId(storage, key);
-    if (owner === undefined) return "failed";
-    if (owner !== null && owner !== draft.tabId) return "other-tab";
+export function clearBulkDraftIfSavedAt(storage: DraftStorage | null, key: string, savedAt: number | null): boolean {
+  if (savedAt === null) return false;
+  try {
+    const raw = storage?.getItem(key) ?? null;
+    if (raw === null) return false;
+    const kept = JSON.parse(raw) as { savedAt?: unknown } | null;
+    if (kept?.savedAt !== savedAt) return false;
+  } catch {
+    return false;
   }
-  return saveBulkDraft(storage, key, draft) ? "saved" : "failed";
-}
-
-/** Removes the kept batch only when it is this tab's; true when removed. */
-export function clearBulkDraftAsTab(storage: DraftStorage | null, key: string, tabId: string): boolean {
-  if (keptTabId(storage, key) !== tabId) return false;
   clearBulkDraft(storage, key);
   return true;
 }
 
-const TAB_ID_KEY = "vs:bulk-tab";
-
 /**
- * This tab's id, kept in session storage, which a reload of the same tab (iOS
- * included) keeps and another tab doesn't share. Without it, one for this page.
+ * R105-A fix round 3, as Create's clearCreateDraftIfSent: a row the server
+ * created (or answered already created) leaves the kept batch whichever tab
+ * wrote it, so a sent row is never offered as unsent. True when it was there.
  */
-export function bulkTabId(session: Pick<Storage, "getItem" | "setItem"> | null): string {
-  const made = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+export function removeSentFromBulkDraft(storage: DraftStorage | null, key: string, rowId: string): boolean {
+  let draft: BulkDraft | null;
   try {
-    const known = session?.getItem(TAB_ID_KEY);
-    if (known) return known;
-    session?.setItem(TAB_ID_KEY, made);
+    const raw = storage?.getItem(key) ?? null;
+    draft = raw === null ? null : parseDraft(JSON.parse(raw));
   } catch {
-    // This page's own id: a reload counts as another tab, whose Restore claims the batch.
+    return false;
   }
-  return made;
+  if (!draft || !draft.rows.some((row) => row.id === rowId)) return false;
+  const rows = draft.rows.filter((row) => row.id !== rowId);
+  if (rows.length === 0) clearBulkDraft(storage, key);
+  else saveBulkDraft(storage, key, { ...draft, rows });
+  return true;
 }
 
-/** The browser's session storage, or null where it can't be reached. */
-export function browserSessionStorage(): Pick<Storage, "getItem" | "setItem"> | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
-
-const SENT_PREFIX = "vs:bulk-sent:";
-
-/** The rows sent from this browser, per workspace and person. */
-export function bulkSentKey(workspaceId: string, userId: string): string {
-  return `${SENT_PREFIX}v1:${workspaceId}:${userId}`;
-}
-
-type SentRecord = Record<string, { at: number; tab: string }>;
-
-function readSent(storage: DraftStorage | null, key: string, now: number, maxAgeMs: number): SentRecord | null {
-  let raw: string | null;
-  try {
-    raw = storage?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
-  const record: SentRecord = {};
-  if (raw === null) return record;
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return record;
-  }
-  if (!isObject(value)) return record;
-  for (const [rowId, entry] of Object.entries(value)) {
-    if (isObject(entry) && isNumber(entry.at) && isString(entry.tab) && now - entry.at <= maxAgeMs) {
-      record[rowId] = { at: entry.at, tab: entry.tab };
-    }
-  }
-  return record;
-}
-
-function writeSent(storage: DraftStorage | null, key: string, record: SentRecord): void {
-  try {
-    if (Object.keys(record).length === 0) storage?.removeItem(key);
-    else storage?.setItem(key, JSON.stringify(record));
-  } catch {
-    // No record: sending works as before.
-  }
-}
-
-/**
- * Fix round 2 (M1): written before a row's request leaves. The row id is the
- * identity, which a restored row keeps (a file's address would also match a
- * Media item rightly posted again). Entries past the batch age limit go.
- */
-export function markBulkSent(
-  storage: DraftStorage | null,
-  key: string,
-  rowIds: readonly string[],
-  tabId: string,
-  now: number,
-  maxAgeMs: number,
-): void {
-  const record = readSent(storage, key, now, maxAgeMs);
-  if (!record) return;
-  for (const rowId of rowIds) record[rowId] = { at: now, tab: tabId };
-  writeSent(storage, key, record);
-}
-
-/** A send the server clearly refused created nothing: the row may be sent again from any tab. */
-export function unmarkBulkSent(storage: DraftStorage | null, key: string, rowIds: readonly string[]): void {
-  const record = readSent(storage, key, 0, Number.POSITIVE_INFINITY);
-  if (!record) return;
-  for (const rowId of rowIds) delete record[rowId];
-  writeSent(storage, key, record);
-}
-
-/** Was this row sent (or is it being sent) from another tab? Never for this tab's own sends. */
-export function bulkSentElsewhere(
-  storage: DraftStorage | null,
-  key: string,
-  rowId: string,
-  tabId: string,
-  now: number,
-  maxAgeMs: number,
-): boolean {
-  const entry = readSent(storage, key, now, maxAgeMs)?.[rowId];
-  return entry !== undefined && entry.tab !== tabId;
-}
-
-/** The line for rows a press found already sent from another tab, and took off this list. */
-export function bulkAlreadySentText(count: number): string {
-  return count === 1
-    ? "1 post was already sent from another tab, so it was taken off this list. Check the Queue to see it."
-    : `${count} posts were already sent from another tab, so they were taken off this list. Check the Queue to see them.`;
-}
-
-/** Said once by a tab whose kept batch another tab now writes. */
-export const BULK_OTHER_TAB_TEXT =
-  "Another Add many tab is keeping its unsent posts, so the posts on this page won't come back if it reloads. Send them or save them as drafts before you leave.";
+/** A row's line when the server answered that its post already exists. */
+export const BULK_ALREADY_SENT_TEXT = "Already sent, from another tab or an earlier try";
 
 /** Under a restored row whose Write again hadn't answered. */
 export const BULK_WRITE_AGAIN_LOST_TEXT =
@@ -522,8 +398,7 @@ function parseDraft(value: unknown): BulkDraft | null {
   const batch = parseBatch(value.batch);
   if (!batch) return null;
   const count = (field: unknown) => (Number.isInteger(field) && (field as number) > 0 ? (field as number) : 0);
-  const tabId = isString(value.tabId) ? value.tabId : null;
-  return { savedAt: value.savedAt, tabId, rows: rows as BulkDraftRow[], notKept: count(value.notKept), coversLost: count(value.coversLost), batch };
+  return { savedAt: value.savedAt, rows: rows as BulkDraftRow[], notKept: count(value.notKept), coversLost: count(value.coversLost), batch };
 }
 
 function filesToAddAgain(count: number): string {
