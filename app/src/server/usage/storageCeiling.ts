@@ -1,4 +1,4 @@
-import { UPLOAD_COUNT_WINDOW_MS, unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
+import { STORAGE_MEASUREMENT_MAX_AGE_MS, unconfirmedRuleFor } from "@/app/api/upload/uploadBudget";
 import { SERVICE_STORAGE_FULL_CODE, SERVICE_STORAGE_FULL_MESSAGE } from "@/app/api/upload/uploadRefusal";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
@@ -28,17 +28,24 @@ export const STORAGE_HIGH_SHARE = 0.7;
 export const SERVICE_STORAGE_READ_BOUND_MS = 1_000;
 
 /**
- * The window the total reads uploads through their day counters instead of
- * media rows: the orphan sweep's wait plus a day (uploadBudget.ts).
+ * R106-L fix round 2: the daily orphan sweep's measurement of the store (the
+ * sum of every file it listed, less the ones it deleted) is kept in one
+ * RateLimitEntry row under this key: `count` holds the total in KiB, and
+ * `expiresAt` is the time its listing started plus STORAGE_MEASUREMENT_ROW_KEEP_MS.
+ * No schema change. The rate limiter's clean-up deletes only rows whose expiry
+ * has passed, and the next sweep replaces this one every day, so it is never
+ * cleaned up while it matters.
  */
-export const STORAGE_COUNT_WINDOW_MS = UPLOAD_COUNT_WINDOW_MS;
+export const STORAGE_MEASUREMENT_KEY = "storage-measured";
+export const STORAGE_MEASUREMENT_ROW_KEEP_MS = 400 * 24 * 60 * 60 * 1000;
 
-/** How long one process keeps the media rows' sums (the counters are read every time). */
-export const STORAGE_ROWS_CACHE_MS = 60_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The row's count is a 32-bit Int: KiB, at most this many (about 2 TiB). */
+const MAX_INT = 2_147_483_647;
 
 /** A client's upload link (/u): the client has no Media page. */
 export const SERVICE_STORAGE_FULL_LINK_MESSAGE =
-  "Vibe Socials' file storage is full for now, so this file wasn't uploaded. We've been told and are making room. Try again later.";
+  "Vibe Socials' file storage is full for now, so this file wasn't uploaded. We've been told. Try again later, or send the file to the business another way.";
 
 /** BLOB_STORAGE_LIMIT_BYTES when it is a whole number of bytes above zero, else Hobby's 1 GB. */
 export function blobStorageLimitBytes(env: Record<string, string | undefined> = process.env): number {
@@ -48,7 +55,16 @@ export function blobStorageLimitBytes(env: Record<string, string | undefined> = 
   return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_BLOB_STORAGE_LIMIT_BYTES;
 }
 
-export type ServiceStorage = { storedBytes: number; limitBytes: number };
+export type ServiceStorage = { storedBytes: number; limitBytes: number; measuredAt: Date };
+
+/**
+ * What the total can be: measured (a measurement at most 48 hours old, plus
+ * the uploads counted since its day), or not measured (none, or the latest is
+ * older: then nothing is refused, and the daily self-check says so).
+ */
+export type StorageReading =
+  | { measured: true; storage: ServiceStorage }
+  | { measured: false; lastMeasuredAt: Date | null };
 
 function highBytes(limitBytes: number): number {
   return Math.floor(limitBytes * STORAGE_HIGH_SHARE);
@@ -69,90 +85,115 @@ function percentOf(storage: ServiceStorage): number {
   return Math.floor((storage.storedBytes * 100) / storage.limitBytes);
 }
 
+/** "2026-12-05 06:25 UTC". */
+function utcMinute(at: Date): string {
+  return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
 /**
- * The stored total, one rule (R105-B fix round 1). Uploads that were never
- * registered as media stay in the Blob store until the orphan sweep deletes
- * them (7 days for a signed-in upload) and Vercel counts them, so media rows
- * alone would let one account fill the store with files it never registers.
- * Window W = UPLOAD_COUNT_WINDOW_MS (the sweep's wait plus a day). The total is:
- *
- * - Live media rows registered BEFORE the window, by size. Only MediaItem
- *   holds a file's size. Two rows sharing one file count twice (errs high).
- * - Every signed-in upload day counter of the window (uploadBudget.ts keeps
- *   each row for W after its day, so the rows not yet expired are exactly the
- *   window's): the bytes each token was signed for, an upper bound of what
- *   was written, registered or not. A file deleted inside the window is still
- *   counted until its counter expires: over-counted, which is the cautious side.
- * - The client links (/u): their day counter (linkBytes.ts) is kept only until
- *   the end of its day, so it counts today's link uploads; link files
- *   registered earlier in the window are counted by their live rows (under
- *   ul/). Today's registered link files are in both: over-counted by at most a
- *   day of link uploads. A link upload never registered on an earlier day is
- *   not counted (the sweep deletes those after a day).
- *
- * Left out: covers (PostJob.coverImageUrl) and report logos
- * (Workspace.logoUrl) have no size anywhere, and files waiting for deletion
- * (PendingBlobDeletion) neither. docs/OPERATING.md says the total is an
- * estimate. Counters written before this release ended with their day, so
- * for the first week only the uploads since then are counted that way.
- *
- * The media rows' sums are kept STORAGE_ROWS_CACHE_MS in this process: they
- * are the heavy part (a scan of MediaItem on every token request) and change
- * slowly, as a new file is counted by its counter, not its row, inside the
- * window. The counters are read every time: one account can sign 20 GB in
- * a minute, and a cached counter would let all of it past the ceiling.
+ * R106-L fix round 3: the sweep lists four places only (files at the root, and
+ * the `ul/`, `covers/` and `logos/` folders); a root listing in folded mode
+ * gives other folders as names, not files. Media stored anywhere else is not
+ * listed, such as Media uploads before 2026-07-11 at `<userId>/<ts>-<name>`
+ * (server/storage/vercelBlobStorage.ts), kept while never posted. Their live
+ * MediaItem rows are added by size, in one SQL sum when the measurement is
+ * recorded (no extra list calls). A stored address with a folder that is not
+ * one of the three listed ones is counted; a root file or one in a listed
+ * folder is not, as the sweep already measured it. Two rows sharing one file
+ * count twice (errs high). Covers and logos elsewhere have no size and are
+ * not counted.
  */
-async function storedBytesNow(now: Date): Promise<number> {
-  const rows = await mediaRowsBytes(now);
+async function bytesOutsideMeasuredPlaces(): Promise<number> {
+  const rows = await prisma.$queryRaw<{ bytes: bigint | number | null }[]>`
+    SELECT COALESCE(SUM("sizeBytes"), 0)::bigint AS "bytes" FROM "MediaItem"
+    WHERE "deletedAt" IS NULL
+      AND "storageLocation" LIKE ${"%://%/%/%"}
+      AND "storageLocation" NOT LIKE ${"%://%/ul/%"}
+      AND "storageLocation" NOT LIKE ${"%://%/covers/%"}
+      AND "storageLocation" NOT LIKE ${"%://%/logos/%"}`;
+  return Number(rows[0]?.bytes ?? 0);
+}
+
+/**
+ * The sweep's write, only after it listed every source: the listed total plus
+ * the media rows stored outside the listed places. Never throws: a failed
+ * read or write is logged and the previous measurement stays.
+ */
+export async function recordStorageMeasurement(measurement: { totalBytes: number; startedAt: Date }): Promise<void> {
+  const expiresAt = new Date(measurement.startedAt.getTime() + STORAGE_MEASUREMENT_ROW_KEEP_MS);
+  try {
+    const totalBytes = measurement.totalBytes + (await bytesOutsideMeasuredPlaces());
+    const count = Math.min(MAX_INT, Math.ceil(Math.max(0, totalBytes) / 1024));
+    await prisma.rateLimitEntry.upsert({
+      where: { key: STORAGE_MEASUREMENT_KEY },
+      create: { key: STORAGE_MEASUREMENT_KEY, count, expiresAt },
+      update: { count, expiresAt },
+    });
+  } catch (error) {
+    logger.warn("[storage] Couldn't record the store's measured total; the previous one stays", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * The stored total, one rule (R106-L fix round 2): the latest measurement of
+ * the store by the daily orphan sweep, if at most STORAGE_MEASUREMENT_MAX_AGE_MS
+ * old, plus every upload day counter (signed-in, uploadBudget.ts, and client
+ * link, linkBytes.ts) counted on or after the measurement's UTC day. That day's
+ * counters are counted whole, though the measurement already saw the files
+ * uploaded before its listing: a cautious over-count of a few hours. A counter
+ * holds the size a page declared for its token, so a token that never uploads
+ * counts only until the next measurement, which sees what is really stored.
+ * The counters are read on every request: one account can sign 20 GB in a
+ * minute.
+ */
+async function readingNow(now: Date): Promise<StorageReading> {
+  const row = await prisma.rateLimitEntry.findUnique({
+    where: { key: STORAGE_MEASUREMENT_KEY },
+    select: { count: true, expiresAt: true },
+  });
+  if (!row) return { measured: false, lastMeasuredAt: null };
+  const measuredAt = new Date(new Date(row.expiresAt).getTime() - STORAGE_MEASUREMENT_ROW_KEEP_MS);
+  if (now.getTime() - measuredAt.getTime() > STORAGE_MEASUREMENT_MAX_AGE_MS) {
+    return { measured: false, lastMeasuredAt: measuredAt };
+  }
+  const fromDay = Math.floor(measuredAt.getTime() / DAY_MS);
+  // The key ends in the counter's day (`...:bytes-day:<day>`).
   const counters = await prisma.$queryRaw<{ kib: bigint | number | null }[]>`
     SELECT COALESCE(SUM("count"), 0)::bigint AS "kib" FROM "RateLimitEntry"
     WHERE "expiresAt" > ${now}
-      AND ("key" LIKE '%:upload/bytes-day:%' OR "key" LIKE '%:upload-link/bytes-day:%')`;
-  return rows + Number(counters[0]?.kib ?? 0) * 1024;
-}
-
-let rowsCache: { at: number; bytes: number } | null = null;
-
-/** For tests: forget the cached media rows' sums. */
-export function resetServiceStorageCacheForTest(): void {
-  rowsCache = null;
-}
-
-async function mediaRowsBytes(now: Date): Promise<number> {
-  const at = now.getTime();
-  if (rowsCache && at >= rowsCache.at && at - rowsCache.at < STORAGE_ROWS_CACHE_MS) return rowsCache.bytes;
-  const windowStart = new Date(at - STORAGE_COUNT_WINDOW_MS);
-  const rows = await prisma.$queryRaw<{ settled: bigint | number | null; linkRows: bigint | number | null }[]>`
-    SELECT
-      (SELECT COALESCE(SUM("sizeBytes"), 0) FROM "MediaItem"
-        WHERE "deletedAt" IS NULL AND "createdAt" < ${windowStart})::bigint AS "settled",
-      (SELECT COALESCE(SUM("sizeBytes"), 0) FROM "MediaItem"
-        WHERE "deletedAt" IS NULL AND "createdAt" >= ${windowStart}
-          AND "storageLocation" LIKE '%blob.vercel-storage.com/ul/%')::bigint AS "linkRows"`;
-  const bytes = Number(rows[0]?.settled ?? 0) + Number(rows[0]?.linkRows ?? 0);
-  rowsCache = { at, bytes };
-  return bytes;
+      AND ("key" LIKE '%:upload/bytes-day:%' OR "key" LIKE '%:upload-link/bytes-day:%')
+      AND CAST(substring("key" from '[0-9]+$') AS bigint) >= ${fromDay}`;
+  return {
+    measured: true,
+    storage: {
+      storedBytes: row.count * 1024 + Number(counters[0]?.kib ?? 0) * 1024,
+      limitBytes: blobStorageLimitBytes(),
+      measuredAt,
+    },
+  };
 }
 
 /**
- * The stored total and the ceiling, or null when the total can't be read
- * within `boundMs` (an upload's SERVICE_STORAGE_READ_BOUND_MS unless a job
- * gives its own): then nothing is refused (as the email allowance's store, a
- * database blip never stops uploads). One log line.
+ * The reading, or null when it can't be read within `boundMs` (an upload's
+ * SERVICE_STORAGE_READ_BOUND_MS unless a job gives its own): then nothing is
+ * refused (as the email allowance's store, a database blip never stops
+ * uploads). One log line.
  */
 export async function readServiceStorage(
   now: Date = new Date(),
   boundMs: number = SERVICE_STORAGE_READ_BOUND_MS,
-): Promise<ServiceStorage | null> {
+): Promise<StorageReading | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((resolve) => {
     timer = setTimeout(() => resolve("late"), boundMs);
   });
   try {
     const read = Promise.resolve()
-      .then(() => storedBytesNow(now))
+      .then(() => readingNow(now))
       .then(
-        (storedBytes) => ({ storedBytes }),
+        (reading) => ({ reading }),
         (error: unknown) => ({ error }),
       );
     const answer = await Promise.race([read, late]);
@@ -167,7 +208,7 @@ export async function readServiceStorage(
       });
       return null;
     }
-    return { storedBytes: answer.storedBytes, limitBytes: blobStorageLimitBytes() };
+    return answer.reading;
   } finally {
     clearTimeout(timer);
   }
@@ -178,17 +219,34 @@ export function storageHighNotice(storage: ServiceStorage): [string, string[]] {
   return [
     `File storage is at ${percentOf(storage)}% of its ceiling`,
     [
-      `Stored, as the database counts it: ${formatStoredBytes(storage.storedBytes)} of the ${formatStoredBytes(storage.limitBytes)} ceiling (BLOB_STORAGE_LIMIT_BYTES).`,
+      `Stored: ${formatStoredBytes(storage.storedBytes)} of the ${formatStoredBytes(storage.limitBytes)} ceiling (BLOB_STORAGE_LIMIT_BYTES): measured ${utcMinute(storage.measuredAt)} by the orphan sweep, plus uploads since.`,
       "From 70% new uploads to self-serve workspaces are refused; your own and Exempt workspaces still upload. If the store passes the Vercel plan's storage, Vercel switches Blob off for every customer for 30 days.",
-      "What to do: see 'File storage is filling' in docs/OPERATING.md. Check Vercel's Usage page, find the largest workspaces in /admin and pause any abuse, or move to a paid Vercel plan and raise BLOB_STORAGE_LIMIT_BYTES.",
+      "What to do: see 'File storage is filling' in docs/OPERATING.md. Check Vercel's Usage page and find the largest workspaces in /admin. Pausing one stops its uploads but frees nothing; ask its owner to delete what they don't need. More room otherwise comes only from customers deleting files, retention of posted media, or a paid Vercel plan with a higher BLOB_STORAGE_LIMIT_BYTES (the owner's decision).",
     ],
   ];
 }
 
-/** The /admin line: the service's total against the ceiling. */
-export function serviceStorageLine(storage: ServiceStorage | null): string {
-  if (!storage) return "File storage, all workspaces: couldn't be read just now. Reload the page to try again.";
-  return `File storage, all workspaces: ${formatStoredBytes(storage.storedBytes)} of the ${formatStoredBytes(storage.limitBytes)} ceiling (${percentOf(storage)}%). From 70%, uploads to self-serve workspaces are refused.`;
+/** The notice when the store hasn't been measured for over 48 hours, or ever: as notifyOperator's subject and lines. */
+export function storageUnmeasuredNotice(lastMeasuredAt: Date | null): [string, string[]] {
+  return [
+    lastMeasuredAt ? `File storage couldn't be measured since ${utcMinute(lastMeasuredAt)}` : "File storage hasn't been measured yet",
+    [
+      "The storage ceiling has no measurement under 48 hours old, so uploads are not held back by it until the store is measured again.",
+      "What to check: the orphan-blob-sweep runs in Inngest (daily at 06:25 UTC). It measures the store only when it finishes listing every file: a run that ran out of time, could not list storage or did not run records nothing. See 'File storage is filling' in docs/OPERATING.md.",
+    ],
+  ];
+}
+
+/** The /admin line: the measured total and its time against the ceiling. */
+export function serviceStorageLine(reading: StorageReading | null): string {
+  if (!reading) return "File storage, all workspaces: couldn't be read just now. Reload the page to try again.";
+  if (!reading.measured) {
+    return reading.lastMeasuredAt
+      ? `File storage, all workspaces: not measured since ${utcMinute(reading.lastMeasuredAt)}. Uploads are not held back until the daily sweep measures it again.`
+      : "File storage, all workspaces: not measured yet. Uploads are not held back until the daily sweep measures it.";
+  }
+  const { storage } = reading;
+  return `File storage, all workspaces: ${formatStoredBytes(storage.storedBytes)} of the ${formatStoredBytes(storage.limitBytes)} ceiling (${percentOf(storage)}%): measured ${utcMinute(storage.measuredAt)}, plus uploads since. From 70%, uploads to self-serve workspaces are refused.`;
 }
 
 /** The total when it is past 70% for a counted `workspaceId`, else null (see serviceStorageRefusal). */
@@ -202,9 +260,10 @@ async function ceilingRefuses(workspaceId: string, now: Date): Promise<ServiceSt
     });
     return null;
   }
-  const storage = await readServiceStorage(now);
-  if (!storage || storage.storedBytes <= highBytes(storage.limitBytes)) return null;
-  return storage;
+  const reading = await readServiceStorage(now);
+  // Not measured (none, or over 48 hours old): let through; the self-check tells the operator.
+  if (!reading?.measured || reading.storage.storedBytes <= highBytes(reading.storage.limitBytes)) return null;
+  return reading.storage;
 }
 
 /**
@@ -214,7 +273,8 @@ async function ceilingRefuses(workspaceId: string, now: Date): Promise<ServiceSt
  * The caller adds the file to its counter first (the atomic add) and gives
  * the bytes back on a refusal: two requests sent at once then each see the
  * other's file, so together they cannot pass the line (fix round 2). A
- * workspace or a total that can't be read lets it through.
+ * workspace or a total that can't be read, or a store not measured in 48
+ * hours, lets it through.
  * A refusal is logged with reason "service-storage-full" and tells the
  * operator (storage-high, after the response; its hour and day cap apply).
  */

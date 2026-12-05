@@ -72,6 +72,7 @@ function detail(extra: Record<string, unknown> = {}) {
     peopleUsage: [],
     connections: [],
     members: [],
+    uploadLinks: [],
     ...extra,
   };
 }
@@ -239,6 +240,29 @@ describe("the workspace page's disconnect panel", () => {
     expect(page).toContain("Instagram: surfco, connected 2026-11-05 09:00 UTC");
     expect(page).toContain("X: no account name stored, connected 2026-11-06 10:30 UTC");
     expect(page).toContain("Whether an account came through a client's connect link is not recorded.");
+  });
+});
+
+// R106-L fix round 3: the ids of the workspace's client upload links, so a
+// large `ul/<id>/` folder in the Blob browser can be matched to it.
+describe("the workspace page's client upload links", () => {
+  it("names each link's id, its folder, when it was made and whether it was revoked, and never a token", async () => {
+    const page = await workspacePage({
+      uploadLinks: [
+        { id: "clink123abc", createdAt: new Date("2026-11-02T10:00:00Z"), revokedAt: null },
+        { id: "clinkold789", createdAt: new Date("2026-10-01T10:00:00Z"), revokedAt: new Date("2026-11-01T09:30:00Z") },
+      ],
+    });
+    expect(page).toContain("Client upload links");
+    expect(page).toContain("clink123abc");
+    expect(page).toContain("ul/clink123abc/");
+    expect(page).toContain("made 2026-11-02 10:00 UTC, in use");
+    expect(page).toContain("made 2026-10-01 10:00 UTC, revoked 2026-11-01 09:30 UTC");
+    expect(page).not.toMatch(/token/i);
+  });
+
+  it("says when the workspace has none", async () => {
+    expect(await workspacePage()).toContain("No client upload link.");
   });
 });
 

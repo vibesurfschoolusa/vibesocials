@@ -4,7 +4,6 @@ import { logger } from "@/lib/logger";
 import { MAX_MEDIA_BYTES } from "@/lib/mediaInput";
 import { isOperatorUser } from "@/lib/operator";
 import type { RateLimitResult } from "@/lib/rateLimit";
-import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/lib/orphanAges";
 import { serviceCapApplies } from "@/server/usage/usageLog";
 
 import { UPLOAD_DAY_LIMIT_MESSAGE, UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, type UploadRefusalReason } from "./uploadRefusal";
@@ -40,14 +39,20 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const KIB = 1024;
 
 /**
- * R105-B: how long a day's byte counter is kept after its day: the orphan
- * sweep's wait for a signed-in upload nobody registered, plus a day for the
- * sweep's daily run. Until then such a file is still in the Blob store and the
- * counter is the only record of it, so the service's stored total
- * (server/usage/storageCeiling.ts) counts these rows, and media registered
- * before this window by size.
+ * R106-L fix round 2: the service's stored total (server/usage/storageCeiling.ts)
+ * is the daily orphan sweep's measurement plus the upload day counters counted
+ * since the measurement's UTC day. A measurement is used for at most this long.
  */
-export const UPLOAD_COUNT_WINDOW_MS = SIGNED_IN_UPLOAD_MIN_AGE_MS + DAY_MS;
+export const STORAGE_MEASUREMENT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * How long a day's byte counter (this one and the client links', linkBytes.ts)
+ * is kept after its day: as long as a measurement taken on that day may be
+ * used, since the total counts that day's counters whole. A measurement made
+ * at the end of day D is used until 48 hours later, so "its day plus one day"
+ * would drop day D's counter while it is still needed.
+ */
+export const UPLOAD_COUNTER_KEEP_AFTER_DAY_MS = STORAGE_MEASUREMENT_MAX_AGE_MS;
 
 function dayKey(userId: string, now: number): { key: string; resetAt: Date; keepUntil: Date } {
   const bucket = Math.floor(now / DAY_MS);
@@ -55,7 +60,7 @@ function dayKey(userId: string, now: number): { key: string; resetAt: Date; keep
   return {
     key: `${userId}:upload/bytes-day:${bucket}`,
     resetAt,
-    keepUntil: new Date(resetAt.getTime() + UPLOAD_COUNT_WINDOW_MS),
+    keepUntil: new Date(resetAt.getTime() + UPLOAD_COUNTER_KEEP_AFTER_DAY_MS),
   };
 }
 
@@ -167,7 +172,7 @@ export async function consumeUploadDayBytes(
   const kib = toKib(bytes);
   const limitKib = limitBytes / KIB;
   try {
-    // The key ends the day at midnight UTC; the row is kept for the storage window.
+    // The key ends the day at midnight UTC; the row is kept while the stored total may need it.
     const entry = await prisma.rateLimitEntry.upsert({
       where: { key },
       create: { key, count: kib, expiresAt: keepUntil },

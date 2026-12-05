@@ -10,6 +10,7 @@ vi.mock("@/lib/db", () => ({
   prisma: { rateLimitEntry: { upsert: upsertMock, update: updateMock, updateMany: updateManyMock } },
 }));
 
+import { UPLOAD_COUNTER_KEEP_AFTER_DAY_MS } from "@/app/api/upload/uploadBudget";
 import { UPLOAD_LINK_BYTES_PER_DAY } from "@/lib/uploadLink";
 
 import { consumeUploadLinkDayBytes, releaseUploadLinkReservation } from "./linkBytes";
@@ -51,15 +52,28 @@ describe("consumeUploadLinkDayBytes", () => {
     expect(UPLOAD_LINK_BYTES_PER_DAY).toBe(20 * 1024 * 1024 * 1024);
   });
 
-  it("counts in kilobytes under one key per link and UTC day, ending at midnight UTC", async () => {
+  it("counts in kilobytes under one key per link and UTC day, the row kept while a measurement of its day may be used", async () => {
     countingStore();
     await expect(consumeUploadLinkDayBytes("link-1", 5000, NOW)).resolves.toEqual({ allowed: true });
 
+    // R106-L: the service's stored total adds this row to the sweep's
+    // measurement while a measurement of its day may be used, as the
+    // signed-in counter (uploadBudget.ts); the day itself is the key.
+    const keptUntil = new Date((BUCKET + 1) * DAY_MS + UPLOAD_COUNTER_KEEP_AFTER_DAY_MS);
     expect(upsertMock).toHaveBeenCalledWith({
       where: { key: `upload-link:link-1:upload-link/bytes-day:${BUCKET}` },
-      create: { key: `upload-link:link-1:upload-link/bytes-day:${BUCKET}`, count: 5, expiresAt: new Date((BUCKET + 1) * DAY_MS) },
-      update: { count: { increment: 5 } },
+      create: { key: `upload-link:link-1:upload-link/bytes-day:${BUCKET}`, count: 5, expiresAt: keptUntil },
+      update: { count: { increment: 5 }, expiresAt: keptUntil },
     });
+  });
+
+  it("the link's day is unchanged: its 20 GB resets at midnight UTC, under the next day's key", async () => {
+    const rows = countingStore();
+    rows.set(`upload-link:link-1:upload-link/bytes-day:${BUCKET}`, UPLOAD_LINK_BYTES_PER_DAY / 1024);
+    const refused = await consumeUploadLinkDayBytes("link-1", 1024, NOW);
+    expect(refused).toMatchObject({ allowed: false, retryAfterSeconds: ((BUCKET + 1) * DAY_MS - NOW) / 1000 });
+    await expect(consumeUploadLinkDayBytes("link-1", 1024, (BUCKET + 1) * DAY_MS)).resolves.toEqual({ allowed: true });
+    expect(rows.get(`upload-link:link-1:upload-link/bytes-day:${BUCKET + 1}`)).toBe(1);
   });
 
   it("refuses once the day's bytes are used, gives the refused share back, and leaves other links alone", async () => {

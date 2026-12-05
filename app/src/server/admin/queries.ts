@@ -309,6 +309,11 @@ export type AdminWorkspaceDetail = {
   connections: AdminConnectionView[];
   /** Owners first, then by joining; at most ADMIN_MEMBERS_SHOWN. */
   members: AdminMemberView[];
+  /**
+   * R106-L: the workspace's client upload links, newest first: the id names
+   * the Blob folder its files go to (`ul/<id>/`). Never the token.
+   */
+  uploadLinks: { id: string; createdAt: Date; revokedAt: Date | null }[];
 };
 
 export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<AdminWorkspaceDetail | null> {
@@ -345,7 +350,7 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
     aiLimited: !operatorOwned,
   }));
 
-  const [counts, usage, actions, failed, peopleUsage, connectionRows, memberRows] = await Promise.all([
+  const [counts, usage, actions, failed, peopleUsage, connectionRows, memberRows, uploadLinks] = await Promise.all([
     countsFor([workspace.id], now),
     getWorkspaceUsageOrNull(workspace.id, now),
     prisma.adminAction.findMany({
@@ -372,6 +377,12 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
       orderBy: [{ role: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       take: ADMIN_MEMBERS_SHOWN,
       select: { role: true, user: { select: { email: true } } },
+    }),
+    // Only the id and the two dates: never the token's hash or its sealed copy.
+    prisma.workspaceUploadLink.findMany({
+      where: { workspaceId: workspace.id },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { id: true, createdAt: true, revokedAt: true },
     }),
   ]);
 
@@ -419,5 +430,6 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
       }))
       .sort((a, b) => PLATFORM_ORDER.indexOf(a.platform) - PLATFORM_ORDER.indexOf(b.platform)),
     members: memberRows.map((member) => ({ email: member.user.email, role: member.role })),
+    uploadLinks,
   };
 }

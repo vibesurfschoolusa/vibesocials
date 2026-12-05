@@ -5,7 +5,7 @@ import { platformLabel } from "@/lib/platforms";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
 import { emailAllowanceSelfCheckLine } from "@/server/notifications/emailAllowance";
 import { OPERATOR_LINE_MAX, notifyOperator } from "@/server/notifications/operatorNotice";
-import { readServiceStorage, storageHighNotice, storageIsHigh } from "@/server/usage/storageCeiling";
+import { readServiceStorage, storageHighNotice, storageIsHigh, storageUnmeasuredNotice } from "@/server/usage/storageCeiling";
 
 /** Failures that are the workspace's own state, not the platform refusing us (R83). */
 const WORKSPACE_OWN_CODES: ReadonlySet<string> = new Set([
@@ -172,7 +172,12 @@ export async function runSelfCheck(now: Date): Promise<{ lines: number; sent: bo
   const sent =
     lines.length > 0 && (await notifyOperator("self-check", `Daily self-check: ${lines.length} things to look at`, lines));
   // After the other lines, so a slow storage read delays nothing else.
-  const storage = await readServiceStorage(now, SELF_CHECK_STORAGE_READ_BOUND_MS);
-  if (storage && storageIsHigh(storage)) await notifyOperator("storage-high", ...storageHighNotice(storage));
+  const reading = await readServiceStorage(now, SELF_CHECK_STORAGE_READ_BOUND_MS);
+  if (reading?.measured && storageIsHigh(reading.storage)) {
+    await notifyOperator("storage-high", ...storageHighNotice(reading.storage));
+  } else if (reading && !reading.measured) {
+    // R106-L: no measurement under 48 hours old, so uploads are not held back.
+    await notifyOperator("storage-unmeasured", ...storageUnmeasuredNotice(reading.lastMeasuredAt));
+  }
   return { lines: lines.length, sent };
 }
