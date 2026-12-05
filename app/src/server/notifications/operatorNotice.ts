@@ -41,7 +41,8 @@ export type OperatorNoticeKind =
   | "self-check"
   | "email-cap"
   | "ai-new-pool"
-  | "security-notice-failed";
+  | "security-notice-failed"
+  | "platform-credentials";
 
 const NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -315,6 +316,22 @@ export function aiProviderRefusedUs(status: number, body: unknown): boolean {
   const text = fields.filter((field): field is string => typeof field === "string").join(" ");
   if (status === 429) return /insufficient_quota|quota|billing|credit/i.test(text);
   return /incorrect api key|invalid api key|api key (?:is )?invalid|invalid[_ ]?key|credits?\b.*(?:exhausted|used up|run out|insufficient)|(?:no|any|insufficient|exhausted) credits?/i.test(text);
+}
+
+/**
+ * R100-I: the operator's notice when a platform's token endpoint refused our
+ * own app's credentials (invalid_client): who refused, the platform, and the
+ * variables that hold the app's id and secret. No token and no account.
+ */
+export function platformCredentialsNotice(provider: string, platform: string, variables: string): [string, string[]] {
+  return [
+    `${provider} refused Vibe Socials' own app credentials`,
+    [
+      `Platform: ${platform}. The token refresh was answered invalid_client: the app's client id or secret is wrong, was rotated, or the app was disabled.`,
+      `Check the app in ${provider}'s developer console and the values of ${variables} in Vercel; after a change, redeploy production.`,
+      "Connections are left as they are. Customers read that the platform refused Vibe Socials' own sign-in and that there is nothing for them to do.",
+    ],
+  ];
 }
 
 /** What the person reads then, by what they asked the AI for. */

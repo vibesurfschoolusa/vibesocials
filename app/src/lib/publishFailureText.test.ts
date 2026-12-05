@@ -11,7 +11,9 @@ import { PLATFORM_LABELS } from "./platforms";
 import { PUBLISH_UNCONFIRMED_MESSAGE } from "./publishOutcomes";
 
 import {
+  appCredentialsRefusedMessage,
   connectionGoneMessage,
+  isAppCredentialsRefusal,
   hasInternalDetail,
   memberReconnectMessage,
   notSentAtCreation,
@@ -171,6 +173,23 @@ describe("publishErrorMessage (F1 L7)", () => {
       );
     });
 
+    // R100-I item 3: the platform refused OUR app's credentials, not the
+    // person's grant: nothing they can do, and Disconnect would only lose data.
+    it.each([400, 401])("invalid_client (%s), with the OAuth code passed on, reads the app-side sentence", (status) => {
+      expect(
+        publishErrorMessage(platform, { ...refresh(status), connectionNeedsReconnect: false, oauthError: "invalid_client" }),
+      ).toBe(appCredentialsRefusedMessage(platform));
+    });
+
+    it("another OAuth code keeps its sentence", () => {
+      expect(
+        publishErrorMessage(platform, { ...refresh(400), connectionNeedsReconnect: true, oauthError: "invalid_grant" }),
+      ).toBe(reconnectRequiredMessage(platform));
+      expect(
+        publishErrorMessage(platform, { ...refresh(403), connectionNeedsReconnect: false, oauthError: "access_denied" }),
+      ).toBe(renewalRefusedMessage(platform));
+    });
+
     it.each([
       ["a 429", 429],
       ["a 5xx", 503],
@@ -186,6 +205,17 @@ describe("publishErrorMessage (F1 L7)", () => {
       expect(publishErrorMessage(platform, refresh(500))).toBe(platformDownMessage(platform));
       expect(publishErrorMessage(platform, refresh())).toBe(platformDownMessage(platform));
     });
+  });
+
+  // R100-I item 3: the sentence the brief asked for, word for word.
+  it("the app-side refusal says whose sign-in it was and that there's nothing to do", () => {
+    expect(appCredentialsRefusedMessage("linkedin")).toBe(
+      "LinkedIn refused Vibe Socials' own sign-in, not yours. We've been told and are fixing it; there's nothing for you to do.",
+    );
+    expect(isAppCredentialsRefusal("invalid_client")).toBe(true);
+    for (const code of [undefined, "", "invalid_grant", "unauthorized_client", "invalid_request", 401]) {
+      expect(isAppCredentialsRefusal(code)).toBe(false);
+    }
   });
 
   it("tells the user to reconnect when the platform answered 401", () => {

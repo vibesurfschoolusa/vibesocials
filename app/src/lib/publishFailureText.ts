@@ -360,8 +360,26 @@ export function notAnsweredInTimeMessage(platform: Platform): string {
  * error nobody wrote for the user. Not a refusal, so no rules advice.
  */
 /**
- * A token refresh refused with a 4xx the refresher did not flag: our own app
- * setup (invalid_client) or a refusal it could not classify (e.g. TikTok 403).
+ * R100-I: whether a token endpoint's OAuth error code (RFC 6749 section 5.2)
+ * refuses OUR app's credentials rather than the person's grant: invalid_client,
+ * a rotated or wrong client secret or a disabled app. Never flagged (the
+ * refreshers' rule, connectionHealth.ts isTerminalRefreshFailure, uses this),
+ * and the post reads {@link appCredentialsRefusedMessage}.
+ */
+export function isAppCredentialsRefusal(oauthError: unknown): boolean {
+  return oauthError === "invalid_client";
+}
+
+/** R100-I: the platform refused our app's own sign-in; the operator was told (platform-credentials). */
+export function appCredentialsRefusedMessage(platform: Platform): string {
+  return `${platformLabel(platform)} refused Vibe Socials' own sign-in, not yours. We've been told and are fixing it; there's nothing for you to do.`;
+}
+
+/**
+ * A token refresh refused with a 4xx the refresher did not flag, and not our
+ * app's credentials (those read appCredentialsRefusedMessage, when the
+ * refresher passed the OAuth code on): a refusal it could not classify (e.g.
+ * TikTok 403), or our setup when the code was not passed.
  * Waiting fixes the first, a new sign-in the second, so say both. R96-O item 4:
  * the row is not flagged, and the sweep never flags such refusals
  * (connectionHealth.ts isTerminalRefreshFailure), so Settings shows no
@@ -416,7 +434,8 @@ export function hasInternalDetail(text: string): boolean {
  * whatever its status ({@link STORAGE_READ_CODES}); a token refresh failure reads the reconnect sentence only when it was
  * refused for good, that is when the refresher flagged the connection
  * (`connectionNeedsReconnect`; it never flags a 429, a 5xx or our own
- * invalid_client), or, when the caller cannot tell, on a 400/401; otherwise
+ * invalid_client, which reads appCredentialsRefusedMessage when `oauthError`
+ * carries it), or, when the caller cannot tell, on a 400/401; otherwise
  * "try again later" (second review, item 2). Then a connection that must be
  * renewed (its code, or a 401) reads the reconnect sentence, a removed one the
  * connection-gone sentence; a 5xx (the
@@ -427,7 +446,7 @@ export function hasInternalDetail(text: string): boolean {
  */
 export function publishErrorMessage(
   platform: Platform,
-  error: { message?: unknown; code?: unknown; status?: unknown; connectionNeedsReconnect?: boolean },
+  error: { message?: unknown; code?: unknown; status?: unknown; connectionNeedsReconnect?: boolean; oauthError?: unknown },
 ): string {
   const message = typeof error.message === "string" ? error.message.trim() : "";
   const code = typeof error.code === "string" ? error.code : "";
@@ -442,6 +461,7 @@ export function publishErrorMessage(
   }
 
   if (REFRESH_FAILED_CODE.test(code)) {
+    if (isAppCredentialsRefusal(error.oauthError)) return appCredentialsRefusedMessage(platform);
     const refusedForGood = error.connectionNeedsReconnect ?? (status === 400 || status === 401);
     if (refusedForGood) return reconnectRequiredMessage(platform);
     if (status !== null && status >= 400 && status < 500 && status !== 429) return renewalRefusedMessage(platform);

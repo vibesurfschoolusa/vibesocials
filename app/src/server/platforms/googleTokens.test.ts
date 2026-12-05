@@ -18,9 +18,15 @@ import { MIN_REQUEST_WINDOW_MS, PUBLISH_BUDGET_EXCEEDED_CODE } from "@/server/pl
 // vi.mock + vi.hoisted are hoisted above imports by vitest; refreshGoogleToken
 // resolves prisma via `await import("@/lib/db")` at call time, so it receives
 // this mock. No real database is touched.
-const { updateMock, findUniqueMock } = vi.hoisted(() => ({
+const { updateMock, findUniqueMock, notifyOperatorMock } = vi.hoisted(() => ({
   updateMock: vi.fn(),
   findUniqueMock: vi.fn(),
+  notifyOperatorMock: vi.fn(async () => {}),
+}));
+// R100-I item 3: the operator's notice when Google refuses our own app.
+vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
+  notifyOperatorAfterResponse: notifyOperatorMock,
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -321,6 +327,36 @@ describe("refreshGoogleToken — failure classification", () => {
         ? { error: GOOGLE_REFUSED_MESSAGE, reconnect: true, signIn: true }
         : { error: GOOGLE_NOT_ANSWERING_MESSAGE },
     );
+  });
+
+  // R100-I item 3: invalid_client is our app's credentials (a rotated or wrong
+  // secret, a disabled client): the operator is told, the connection stays.
+  it("401 invalid_client: tells the operator (platform-credentials, naming Google) and leaves the connection healthy", async () => {
+    notifyOperatorMock.mockClear();
+    failWith(401, { error: "invalid_client", error_description: "The OAuth client was not found." });
+
+    const error = await refreshError();
+
+    expect(error).toMatchObject({ code: "GOOGLE_TOKEN_REFRESH_FAILED", status: 401, oauthError: "invalid_client" });
+    expect(updateMock).not.toHaveBeenCalled();
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, subject, lines] = notifyOperatorMock.mock.calls[0] as unknown as [string, string, string[]];
+    expect(kind).toBe("platform-credentials");
+    expect(subject).toContain("Google");
+    expect(lines.join(" ")).toContain("GOOGLE_GBP_CLIENT_SECRET");
+    expect(JSON.stringify([subject, lines])).not.toMatch(/refresh-token|access-token/);
+  });
+
+  it.each([
+    ["400 invalid_grant", 400, { error: "invalid_grant" }],
+    ["429", 429, { error: "rate_limit_exceeded" }],
+    ["503", 503, "<html>down</html>"],
+  ] as const)("%s: the operator is not told", async (_l, status, body) => {
+    notifyOperatorMock.mockClear();
+    findUniqueMock.mockResolvedValue({ accessToken: "access-token", refreshToken: "refresh-token" });
+    failWith(status, body);
+    await refreshError();
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
   });
 
   it("carries no oauthError when the body has no OAuth code, and the message is unchanged", async () => {

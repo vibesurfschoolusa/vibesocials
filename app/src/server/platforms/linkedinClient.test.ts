@@ -41,10 +41,16 @@ import { publishErrorMessage, sentenceForRecipient } from "@/lib/publishFailureT
 // Mirrors googleTokens.test.ts: vi.mock + vi.hoisted are hoisted above imports,
 // and refreshLinkedInToken resolves prisma via `await import("@/lib/db")` at
 // call time, so it receives this mock. No real database is touched.
-const { updateMock, findUniqueMock, refreshConnectionTokenMock } = vi.hoisted(() => ({
+const { updateMock, findUniqueMock, refreshConnectionTokenMock, notifyOperatorMock } = vi.hoisted(() => ({
   updateMock: vi.fn(),
   findUniqueMock: vi.fn(),
   refreshConnectionTokenMock: vi.fn(),
+  notifyOperatorMock: vi.fn(async () => {}),
+}));
+// R100-I item 3: the operator's notice when LinkedIn refuses our own app.
+vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
+  notifyOperatorAfterResponse: notifyOperatorMock,
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -618,6 +624,37 @@ describe("ensureFreshLinkedInToken — non-terminal refresh failures", () => {
     // status is carried so withTransientRetries can retry 429/5xx in-step.
     expect(error?.status).toBe(status);
     expect(updateMock).not.toHaveBeenCalled();
+  });
+
+  // R100-I item 3: invalid_client is our app's credentials: the operator is
+  // told, the connection stays, and the OAuth code rides on the error so the
+  // post's failure reads the app-side sentence.
+  it("401 invalid_client: carries oauthError, tells the operator (platform-credentials, naming LinkedIn), flags nothing", async () => {
+    notifyOperatorMock.mockClear();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "invalid_client", error_description: "Client authentication failed" }), { status: 401 })),
+    );
+
+    const error = await ensureError();
+
+    expect(error).toMatchObject({ code: "LINKEDIN_TOKEN_REFRESH_FAILED", status: 401, oauthError: "invalid_client" });
+    expect(updateMock).not.toHaveBeenCalled();
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, subject, lines] = notifyOperatorMock.mock.calls[0] as unknown as [string, string, string[]];
+    expect(kind).toBe("platform-credentials");
+    expect(subject).toContain("LinkedIn");
+    expect(lines.join(" ")).toContain("LINKEDIN_CLIENT_SECRET");
+  });
+
+  it.each([
+    ["429", 429, { error: "rate_limited" }],
+    ["503", 503, { error: "temporarily_unavailable" }],
+  ] as const)("%s: the operator is not told", async (_l, status, body) => {
+    notifyOperatorMock.mockClear();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status })));
+    await ensureError();
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
   });
 
   it("propagates a network failure unchanged and does not flag", async () => {
