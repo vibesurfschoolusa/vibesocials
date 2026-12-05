@@ -85,7 +85,7 @@ function percentOf(storage: ServiceStorage): number {
   return Math.floor((storage.storedBytes * 100) / storage.limitBytes);
 }
 
-/** "2026-12-05 06:25 UTC". */
+/** "2026-12-05 00:10 UTC". */
 function utcMinute(at: Date): string {
   return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
@@ -142,7 +142,9 @@ export async function recordStorageMeasurement(measurement: { totalBytes: number
  * old, plus every upload day counter (signed-in, uploadBudget.ts, and client
  * link, linkBytes.ts) counted on or after the measurement's UTC day. That day's
  * counters are counted whole, though the measurement already saw the files
- * uploaded before its listing: a cautious over-count of a few hours. A counter
+ * uploaded before its listing: a cautious over-count of about ten minutes, as
+ * the sweep runs at 00:10 UTC (R107-L; at 06:25 it was six hours of the US
+ * evening, enough to refuse self-serve uploads the next day). A counter
  * holds the size a page declared for its token, so a token that never uploads
  * counts only until the next measurement, which sees what is really stored.
  * The counters are read on every request: one account can sign 20 GB in a
@@ -221,7 +223,10 @@ export function storageHighNotice(storage: ServiceStorage): [string, string[]] {
     [
       `Stored: ${formatStoredBytes(storage.storedBytes)} of the ${formatStoredBytes(storage.limitBytes)} ceiling (BLOB_STORAGE_LIMIT_BYTES): measured ${utcMinute(storage.measuredAt)} by the orphan sweep, plus uploads since.`,
       "From 70% new uploads to self-serve workspaces are refused; your own and Exempt workspaces still upload. If the store passes the Vercel plan's storage, Vercel switches Blob off for every customer for 30 days.",
-      "What to do: see 'File storage is filling' in docs/OPERATING.md. Check Vercel's Usage page and find the largest workspaces in /admin. Pausing one stops its uploads but frees nothing; ask its owner to delete what they don't need. More room otherwise comes only from customers deleting files, retention of posted media, or a paid Vercel plan with a higher BLOB_STORAGE_LIMIT_BYTES (the owner's decision).",
+      // R107-L: each line fits OPERATOR_LINE_MAX, or the email cuts it.
+      "What to do: see 'File storage is filling' in docs/OPERATING.md. Check Vercel's Usage page and find the largest workspaces in /admin.",
+      "Pausing one stops its uploads but frees nothing; ask its owner to delete what they don't need.",
+      "More room otherwise comes only from customers deleting files, retention of posted media, or a paid Vercel plan with a higher BLOB_STORAGE_LIMIT_BYTES (the owner's decision).",
     ],
   ];
 }
@@ -232,7 +237,7 @@ export function storageUnmeasuredNotice(lastMeasuredAt: Date | null): [string, s
     lastMeasuredAt ? `File storage couldn't be measured since ${utcMinute(lastMeasuredAt)}` : "File storage hasn't been measured yet",
     [
       "The storage ceiling has no measurement under 48 hours old, so uploads are not held back by it until the store is measured again.",
-      "What to check: the orphan-blob-sweep runs in Inngest (daily at 06:25 UTC). It measures the store only when it finishes listing every file: a run that ran out of time, could not list storage or did not run records nothing. See 'File storage is filling' in docs/OPERATING.md.",
+      "What to check: the orphan-blob-sweep runs in Inngest (daily at 00:10 UTC). It measures the store only when it finishes listing every file: a run that ran out of time, could not list storage or did not run records nothing. See 'File storage is filling' in docs/OPERATING.md.",
     ],
   ];
 }

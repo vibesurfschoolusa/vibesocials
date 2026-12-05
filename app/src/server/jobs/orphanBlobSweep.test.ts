@@ -435,7 +435,7 @@ describe("orphanBlobSweep (orphan-blob-sweep)", () => {
     const triggers = getConfig
       .call(orphanBlobSweep, { baseUrl: new URL("https://app.example/api/inngest"), appPrefix: "vibe-socials" })
       .find((config) => config.id === "vibe-socials-orphan-blob-sweep")?.triggers;
-    expect(triggers).toEqual([{ cron: "25 6 * * *" }]);
+    expect(triggers).toEqual([{ cron: "10 0 * * *" }]);
   });
 });
 

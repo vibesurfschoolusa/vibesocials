@@ -269,7 +269,7 @@ describe("runSelfCheck", () => {
       key: { in: ["emails-held:2026-12-03", "emails-held-essential:2026-12-03", "emails-refused:2026-12-03"] },
     });
     expect(lines()).toEqual([
-      "Yesterday 7 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 1 important email was held because the day's limit was reached, and 2 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.",
+      "Yesterday 7 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 1 important email was held at the day's limit, and 2 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.",
     ]);
     expect(scrubOperatorLine(lines()[0])).toBe(lines()[0]);
   });

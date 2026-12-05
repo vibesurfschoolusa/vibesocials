@@ -46,10 +46,10 @@ describe("the /admin list's service storage line", () => {
   it("shows the measured total and its time against the ceiling", async () => {
     h.readServiceStorage.mockResolvedValue({
       measured: true,
-      storage: { storedBytes: 712_000_000, limitBytes: 1_000_000_000, measuredAt: new Date("2026-12-05T06:25:00Z") },
+      storage: { storedBytes: 712_000_000, limitBytes: 1_000_000_000, measuredAt: new Date("2026-12-05T00:10:00Z") },
     });
     expect(await render()).toContain(
-      "File storage, all workspaces: 712 MB of the 1.0 GB ceiling (71%): measured 2026-12-05 06:25 UTC, plus uploads since. From 70%, uploads to self-serve workspaces are refused.",
+      "File storage, all workspaces: 712 MB of the 1.0 GB ceiling (71%): measured 2026-12-05 00:10 UTC, plus uploads since. From 70%, uploads to self-serve workspaces are refused.",
     );
   });
 
