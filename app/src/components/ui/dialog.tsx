@@ -16,7 +16,6 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
-import { DialogLiveRegions } from "@/components/ui/announcer";
 import { Button, type ButtonVariant } from "@/components/ui/button";
 import { focusFallbacks, restoreFocus, watchFocusAfterClose } from "@/lib/focusAfter";
 import { answerLostText } from "@/lib/answerLost";
@@ -45,6 +44,46 @@ function unlockBodyScroll() {
   if (scrollLockCount === 0) {
     document.body.style.overflow = savedBodyOverflow;
   }
+}
+
+/**
+ * R96-K 1: what an open Dialog makes inert: every child of <body> but its own
+ * layer and the live layers (the toast stack and the announcer region, marked
+ * data-live-layer). The dialog has no aria-modal: VoiceOver hides all outside
+ * an aria-modal dialog, the toasts and the announcer region too, so a message
+ * raised while a dialog was open was never spoken. Inert keeps the page out of
+ * reach instead, and each toast or announcement is said by its own element. A
+ * dialog under a confirm is a child of <body> too, so it is inert while the
+ * confirm is open. Counted, so nested dialogs release only what they hold, and
+ * an element made inert by someone else is left alone.
+ */
+const inertHolds = new Map<Element, number>();
+
+function inertOutside(own: Element | null): () => void {
+  const held: Element[] = [];
+  for (const node of Array.from(document.body.childNodes)) {
+    if (node.nodeType !== 1) continue;
+    const element = node as Element;
+    if (element === own || element.hasAttribute("data-live-layer")) continue;
+    const holds = inertHolds.get(element);
+    if (holds === undefined) {
+      if (element.hasAttribute("inert")) continue;
+      element.setAttribute("inert", "");
+    }
+    inertHolds.set(element, (holds ?? 0) + 1);
+    held.push(element);
+  }
+  return () => {
+    for (const element of held) {
+      const left = (inertHolds.get(element) ?? 1) - 1;
+      if (left > 0) {
+        inertHolds.set(element, left);
+      } else {
+        inertHolds.delete(element);
+        element.removeAttribute("inert");
+      }
+    }
+  };
 }
 
 interface DialogContextValue {
@@ -76,7 +115,8 @@ export interface DialogProps {
 }
 
 /**
- * Accessible modal dialog: `role="dialog"` + `aria-modal`, focus trap, Esc to
+ * Accessible modal dialog: `role="dialog"`, the rest of the page inert (not
+ * aria-modal: inertOutside says why), focus trap, Esc to
  * close, backdrop-click to close, body scroll lock, and focus restored to the
  * trigger on close (or, when the trigger is gone or disabled, to its neighbour
  * or the nearest heading above it: lib/focusAfter). Controlled via `open` / `onOpenChange`.
@@ -96,6 +136,7 @@ export function keepAtLeftEdge(event: { currentTarget: { scrollLeft: number } })
 export function Dialog({ open, onOpenChange, children, label, className }: DialogProps) {
   const titleId = useId();
   const descriptionId = useId();
+  const layerRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
   const fallbacks = useRef<HTMLElement[]>([]);
@@ -126,9 +167,12 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
     const panel = panelRef.current;
     const first = panel?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
     (first ?? panel)?.focus();
+    const releaseInert = inertOutside(layerRef.current);
 
     return () => {
       unlockBodyScroll();
+      // Before focus goes back: an inert page takes no focus.
+      releaseInert();
       restoreFocus(previouslyFocused.current, fallbacks.current);
       watchFocusAfterClose(previouslyFocused.current, fallbacks.current);
     };
@@ -214,7 +258,7 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
 
   return createPortal(
     <DialogContext.Provider value={contextValue}>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div ref={layerRef} className="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div
           className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm"
           onClick={() => onOpenChange(false)}
@@ -223,7 +267,7 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
         <div
           ref={panelRef}
           role="dialog"
-          aria-modal="true"
+          data-modal-dialog=""
           aria-label={label}
           aria-labelledby={hasTitle ? titleId : undefined}
           aria-describedby={hasDescription ? descriptionId : undefined}
@@ -234,8 +278,6 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
             className
           )}
         >
-          {/* R96-K 1: toasts and announcements raised while it is open are said here. */}
-          <DialogLiveRegions />
           {children}
         </div>
       </div>

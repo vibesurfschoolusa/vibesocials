@@ -8,12 +8,9 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
-
-import { dialogIsOpen, sayInOpenDialog, subscribeOpenDialogs } from "@/components/ui/announcer";
 
 type ToastVariant = "success" | "error" | "info";
 
@@ -89,8 +86,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (message: string, variant: ToastVariant) => {
       idRef.current += 1;
       const id = idRef.current;
-      // R96-K 1: outside an open aria-modal dialog the stack is not heard, so the dialog says it.
-      sayInOpenDialog(message, variant === "error" ? "assertive" : "polite");
       setToasts((prev) => [...prev, { id, message, variant }]);
       armDismiss(id, variant);
     },
@@ -156,13 +151,14 @@ function Toaster({
   onPause: (id: number) => void;
   onResume: (id: number, variant: ToastVariant) => void;
 }) {
-  // While a dialog is open it says each toast (sayInOpenDialog), so the stack
-  // is quiet then; once it closes the stack is live again.
-  const dialogOpen = useSyncExternalStore(subscribeOpenDialogs, dialogIsOpen, () => false);
   return (
+    // R96-K 1: a child of <body> beside the app (AppShell), marked so an open
+    // Dialog leaves it out of what it makes inert: a toast is heard, and said
+    // once by its own element, while a dialog is open.
     <div
-      aria-live={dialogOpen ? "off" : "polite"}
+      aria-live="polite"
       aria-atomic="false"
+      data-live-layer=""
       className="pointer-events-none fixed bottom-[calc(1rem+var(--publish-bar-offset,0px))] left-4 right-4 sm:left-auto sm:w-full sm:max-w-sm z-[60] flex flex-col gap-2"
     >
       {toasts.map((toast) => {

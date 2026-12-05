@@ -76,3 +76,37 @@ describe("the dialog's focus trap", () => {
     expect(doc.activeElement).toBe(add);
   }, 5_000);
 });
+
+// R96-K: the trap and Escape are unchanged by the inert background.
+describe("the dialog's focus trap and Escape", () => {
+  async function open(onOpenChange: (open: boolean) => void) {
+    await act(async () => {
+      root.render(
+        createElement(
+          Dialog,
+          { open: true, onOpenChange } as Omit<DialogProps, "children"> as DialogProps,
+          createElement(DialogTitle, null, "Choose from Media"),
+          createElement("button", null, "Cancel"),
+          createElement("button", null, "Add"),
+        ),
+      );
+    });
+    return findAll(doc.body, (n) => n.nodeName === "BUTTON");
+  }
+
+  it("Tab from the last control goes to the first; Shift+Tab from the first to the last", async () => {
+    const [cancel, add] = await open(() => {});
+    doc.activeElement = add;
+    keydown!({ key: "Tab", shiftKey: false, preventDefault: vi.fn() });
+    expect(doc.activeElement).toBe(cancel);
+    keydown!({ key: "Tab", shiftKey: true, preventDefault: vi.fn() });
+    expect(doc.activeElement).toBe(add);
+  }, 5_000);
+
+  it("Escape closes it", async () => {
+    const onOpenChange = vi.fn();
+    await open(onOpenChange);
+    keydown!({ key: "Escape", shiftKey: false, preventDefault: vi.fn() });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  }, 5_000);
+});

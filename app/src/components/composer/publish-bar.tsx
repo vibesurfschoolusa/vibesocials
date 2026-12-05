@@ -91,7 +91,7 @@ export function PublishBar({
     <div
       hidden={dialogOpen}
       ref={barRef}
-      className="fixed inset-x-0 bottom-0 z-10 border-t border-border bg-background px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:hidden [body:has([role=dialog][aria-modal=true])_&]:hidden">
+      className="fixed inset-x-0 bottom-0 z-10 border-t border-border bg-background px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:hidden [body:has([data-modal-dialog])_&]:hidden">
       {tiktokDeclaration ? (
         <div className="mb-2">
           <TikTokConsentDeclaration brandedContent={tiktokDeclaration.brandedContent} />

@@ -45,7 +45,12 @@ function makeWorld() {
     querySelector() {
       const walk = (node: Fake): Fake | null => {
         const role = node.getAttribute("role");
-        if ((role === "dialog" && node.getAttribute("aria-modal") === "true") || role === "alertdialog") return node;
+        if (
+          node.getAttribute("data-modal-dialog") !== null ||
+          (role === "dialog" && node.getAttribute("aria-modal") === "true") ||
+          role === "alertdialog"
+        )
+          return node;
         for (const child of node.children) {
           const found = walk(child);
           if (found) return found;
@@ -296,7 +301,7 @@ describe("the focus keeper", () => {
 
   it("never acts while a dialog is open", () => {
     const { buttons, rows, focusOn, remove, doc, el, body } = setup();
-    const dialog = el("DIV", [el("BUTTON")], { role: "dialog", "aria-modal": "true" });
+    const dialog = el("DIV", [el("BUTTON")], { role: "dialog", "data-modal-dialog": "" });
     dialog.parentElement = body;
     body.children.push(dialog);
     focusOn(buttons[1]);
@@ -308,7 +313,7 @@ describe("the focus keeper", () => {
   it("never acts for a control that was inside a dialog: the dialog keeps its own restore", () => {
     const { focusOn, remove, doc, el, body, buttons } = setup();
     const confirm = el("BUTTON");
-    const dialog = el("DIV", [confirm], { role: "dialog", "aria-modal": "true" });
+    const dialog = el("DIV", [confirm], { role: "dialog", "data-modal-dialog": "" });
     const portal = el("DIV", [dialog]);
     portal.parentElement = body;
     body.children.push(portal);
@@ -328,7 +333,7 @@ describe("the focus keeper", () => {
     const loadMore = el("BUTTON");
     const list = el("UL", [el("LI", [el("INPUT", [], { type: "checkbox" })])]);
     const cancel = el("BUTTON");
-    const panelAttrs: Record<string, string> = { role: "dialog", "aria-modal": "true" };
+    const panelAttrs: Record<string, string> = { role: "dialog", "data-modal-dialog": "" };
     if (withTitle) panelAttrs["aria-labelledby"] = "dialog-title";
     const dialog = el("DIV", [...(withTitle ? [el("DIV", [title])] : []), list, el("DIV", [loadMore]), el("DIV", [cancel])], panelAttrs);
     const portal = el("DIV", [dialog]);

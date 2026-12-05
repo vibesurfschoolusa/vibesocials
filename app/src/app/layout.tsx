@@ -56,7 +56,9 @@ export default function RootLayout({
       >
         <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
         <ServiceWorkerRegistration />
-        {/* R30 PP2: the page's one announcer, around the shell and the /c, /u and /v pages. */}
+        {/* R30 PP2: the page's one announcer, around the shell and the /c, /u and /v pages.
+            R96-K: straight in <body>, so its region is a child of <body> that an open
+            Dialog leaves out of what it makes inert (dialog.tsx inertOutside). */}
         <AnnouncerProvider>
           <AppSessionProvider>
             {/* 23: no prop at all until payments are configured. */}

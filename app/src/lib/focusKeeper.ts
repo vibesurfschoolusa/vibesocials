@@ -70,8 +70,12 @@ export interface KeeperEnv {
 
 const OBSERVED_ATTRIBUTES = ["disabled", "aria-hidden", "inert", "hidden"];
 
-/** A dialog has its own focus trap and restore; the keeper waits it out. */
-const OPEN_DIALOG = '[role="dialog"][aria-modal="true"], [role="alertdialog"], dialog[open]';
+/**
+ * A dialog has its own focus trap and restore; the keeper waits it out. The
+ * shared Dialog is marked data-modal-dialog (R96-K: it has no aria-modal); the
+ * mobile drawer is still aria-modal.
+ */
+const OPEN_DIALOG = '[data-modal-dialog], [role="dialog"][aria-modal="true"], [role="alertdialog"], dialog[open]';
 
 function isDialog(element: Element): boolean {
   const role = element.getAttribute("role");
