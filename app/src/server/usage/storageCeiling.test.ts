@@ -3,12 +3,16 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// R105-B item 1: one customer could fill Vercel Blob for every customer. The
-// service's stored total is read from the database and compared with a
-// ceiling; uploads to self-serve workspaces stop at 70% of it.
+// R105-B item 1: one customer could fill Vercel Blob for every customer.
+// R106-L fix round 2: the total is MEASURED: the daily orphan sweep sums every
+// stored file's size and records it; the ceiling adds the upload counters
+// counted since that measurement's UTC day. Uploads to self-serve workspaces
+// stop at 70% of the ceiling.
 
 const m = vi.hoisted(() => ({
   queryRaw: vi.fn(),
+  findUnique: vi.fn(),
+  upsert: vi.fn(),
   memberFindMany: vi.fn(),
   workspaceFindUnique: vi.fn(),
   sendEmail: vi.fn(),
@@ -17,6 +21,10 @@ const m = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({
   prisma: {
     $queryRaw: (...args: unknown[]) => m.queryRaw(...args),
+    rateLimitEntry: {
+      findUnique: (...args: unknown[]) => m.findUnique(...args),
+      upsert: (...args: unknown[]) => m.upsert(...args),
+    },
     workspaceMember: { findMany: (...args: unknown[]) => m.memberFindMany(...args) },
     workspace: { findUnique: (...args: unknown[]) => m.workspaceFindUnique(...args) },
   },
@@ -24,9 +32,8 @@ vi.mock("@/lib/db", () => ({
 // The operator notice runs for real (its hour and its day's cap); only the email is mocked.
 vi.mock("@/server/notifications/email", () => ({ sendEmail: (...args: unknown[]) => m.sendEmail(...args) }));
 
-import { UPLOAD_COUNT_WINDOW_MS } from "@/app/api/upload/uploadBudget";
+import { STORAGE_MEASUREMENT_MAX_AGE_MS } from "@/app/api/upload/uploadBudget";
 import { logger } from "@/lib/logger";
-import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/server/jobs/orphanBlobSweep";
 import { resetOperatorNoticesForTest } from "@/server/notifications/operatorNotice";
 
 import {
@@ -35,38 +42,46 @@ import {
   SERVICE_STORAGE_FULL_LINK_MESSAGE,
   SERVICE_STORAGE_FULL_MESSAGE,
   SERVICE_STORAGE_READ_BOUND_MS,
-  STORAGE_COUNT_WINDOW_MS,
+  STORAGE_MEASUREMENT_KEY,
+  STORAGE_MEASUREMENT_ROW_KEEP_MS,
   blobStorageLimitBytes,
   readServiceStorage,
-  resetServiceStorageCacheForTest,
+  recordStorageMeasurement,
   serviceStorageLine,
   serviceStorageRefusal,
   storageHighNotice,
   storageIsHigh,
+  storageUnmeasuredNotice,
 } from "./storageCeiling";
 
 const NOW = new Date("2026-12-05T12:00:00Z");
+/** This morning's sweep. */
+const MEASURED_AT = new Date("2026-12-05T06:25:00Z");
 const OLD = new Date("2026-10-01T00:00:00Z");
 const MB = 1_000_000;
+const HOUR = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR;
 
 /** The SQL text of a $queryRaw call (a tagged template: its strings first). */
 const sqlOf = (call: unknown[]) => (call[0] as readonly string[]).join("?");
-const isCounterQuery = (call: unknown[]) => sqlOf(call).includes("RateLimitEntry");
 
-/**
- * What the two reads answer. `settled`: live media registered before the
- * window; `kib`: the upload day counters kept for the window (signed-in and
- * the client links alike, R106-L).
- */
-function store(parts: { settled?: number; kib?: number }) {
-  m.queryRaw.mockImplementation(async (...call: unknown[]) =>
-    isCounterQuery(call) ? [{ kib: BigInt(parts.kib ?? 0) }] : [{ settled: BigInt(parts.settled ?? 0) }],
-  );
+/** The measurement row as recordStorageMeasurement writes it: KiB, and its time in the expiry. */
+function measured(bytes: number, at: Date = MEASURED_AT) {
+  m.findUnique.mockResolvedValue({ count: Math.ceil(bytes / 1024), expiresAt: new Date(at.getTime() + STORAGE_MEASUREMENT_ROW_KEEP_MS) });
 }
 
-/** A total of `bytes`, all of it in settled media. */
+/** The bytes a measurement of `bytes` reads back as (rounded up to whole KiB). */
+const asStored = (bytes: number) => Math.ceil(bytes / 1024) * 1024;
+
+/** The upload counters since the measurement's day, in KiB. */
+function counters(kib: number) {
+  m.queryRaw.mockResolvedValue([{ kib: BigInt(kib) }]);
+}
+
+/** A total of `bytes`: this morning's measurement, no uploads since. */
 function totals(bytes: number) {
-  store({ settled: bytes });
+  measured(bytes);
+  counters(0);
 }
 
 function selfServe() {
@@ -82,8 +97,8 @@ beforeEach(() => {
   vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
   vi.stubEnv("RESEND_API_KEY", "re_test");
   resetOperatorNoticesForTest();
-  resetServiceStorageCacheForTest();
   m.sendEmail.mockResolvedValue(true);
+  m.upsert.mockResolvedValue({});
   selfServe();
   totals(100 * MB);
   warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
@@ -115,68 +130,68 @@ describe("blobStorageLimitBytes", () => {
   });
 });
 
-describe("readServiceStorage", () => {
-  const windowStartOf = (now: Date) => new Date(now.getTime() - STORAGE_COUNT_WINDOW_MS);
-  const rowsCalls = () => m.queryRaw.mock.calls.filter((call) => !isCounterQuery(call));
-  const counterCalls = () => m.queryRaw.mock.calls.filter((call) => isCounterQuery(call));
-
-  it("the window is the orphan sweep's wait for a signed-in upload plus a day", () => {
-    expect(STORAGE_COUNT_WINDOW_MS).toBe(SIGNED_IN_UPLOAD_MIN_AGE_MS + 24 * 60 * 60 * 1000);
-    expect(UPLOAD_COUNT_WINDOW_MS).toBe(STORAGE_COUNT_WINDOW_MS);
+describe("recordStorageMeasurement (the sweep's write)", () => {
+  it("keeps the total in KiB and its time in one long-lived row the rate limiter's clean-up leaves alone", async () => {
+    await recordStorageMeasurement({ totalBytes: 600 * MB, startedAt: MEASURED_AT });
+    const expiresAt = new Date(MEASURED_AT.getTime() + STORAGE_MEASUREMENT_ROW_KEEP_MS);
+    const kib = Math.ceil((600 * MB) / 1024);
+    expect(m.upsert).toHaveBeenCalledWith({
+      where: { key: STORAGE_MEASUREMENT_KEY },
+      create: { key: STORAGE_MEASUREMENT_KEY, count: kib, expiresAt },
+      update: { count: kib, expiresAt },
+    });
+    // The clean-up deletes only rows whose expiry has passed; the next sweep replaces this one daily.
+    expect(STORAGE_MEASUREMENT_ROW_KEEP_MS).toBeGreaterThanOrEqual(365 * DAY_MS);
   });
 
-  it("counts uploads that were never registered: the day counters' bytes", async () => {
-    // 250,000 KiB signed today and never registered: no media row at all.
-    store({ kib: 250_000 });
+  it("never throws: a failed write is logged and the old measurement stays", async () => {
+    m.upsert.mockRejectedValue(new Error("db down"));
+    await expect(recordStorageMeasurement({ totalBytes: MB, startedAt: MEASURED_AT })).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("readServiceStorage", () => {
+  it("is the latest measurement plus the upload counters counted since its UTC day", async () => {
+    measured(400 * MB);
+    counters(250_000);
     await expect(readServiceStorage(NOW)).resolves.toEqual({
-      storedBytes: 250_000 * 1024,
-      limitBytes: DEFAULT_BLOB_STORAGE_LIMIT_BYTES,
+      measured: true,
+      storage: {
+        storedBytes: asStored(400 * MB) + 250_000 * 1024,
+        limitBytes: DEFAULT_BLOB_STORAGE_LIMIT_BYTES,
+        measuredAt: MEASURED_AT,
+      },
     });
-    // The counters kept are read by their expiry: the signed-in ones live for
-    // the window, the /u ones until the end of their day.
-    const [call] = counterCalls();
+    const [call] = m.queryRaw.mock.calls;
+    // Signed-in and client link counters alike, from the measurement's day on (that day whole).
     expect(sqlOf(call)).toContain(":upload/bytes-day:");
     expect(sqlOf(call)).toContain(":upload-link/bytes-day:");
-    expect(call).toContainEqual(NOW);
+    expect(call).toContain(Math.floor(MEASURED_AT.getTime() / DAY_MS));
+    expect(m.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { key: STORAGE_MEASUREMENT_KEY } }));
   });
 
-  it("counts media rows registered before the window once, by their size", async () => {
-    store({ settled: 400 * MB });
-    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ storedBytes: 400 * MB });
-    const [call] = rowsCalls();
-    expect(sqlOf(call)).toMatch(/"createdAt" < \?/);
-    expect(call).toContainEqual(windowStartOf(NOW));
+  it("a measurement up to 48 hours old is used", async () => {
+    measured(400 * MB, new Date(NOW.getTime() - STORAGE_MEASUREMENT_MAX_AGE_MS));
+    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ measured: true });
+    expect(STORAGE_MEASUREMENT_MAX_AGE_MS).toBe(48 * HOUR);
   });
 
-  it("a row registered inside the window, signed in or through a client link, is counted only through its upload's counter", async () => {
-    // 300 MB uploaded and registered yesterday: its counter holds it (an upper
-    // bound), and the rows read takes only rows from before the window.
-    store({ settled: 100 * MB, kib: 300_000 });
-    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ storedBytes: 100 * MB + 300_000 * 1024 });
-    // R106-L: the client links' counters are kept for the window too, so no
-    // rule reads their rows inside it any more.
-    const rowsSql = sqlOf(rowsCalls()[0]);
-    expect(rowsSql).not.toContain("/ul/");
-    expect(rowsSql).not.toMatch(/"createdAt" >= /);
+  it("one older than 48 hours is not: not measured, with when it last was", async () => {
+    const at = new Date(NOW.getTime() - STORAGE_MEASUREMENT_MAX_AGE_MS - 1);
+    measured(400 * MB, at);
+    await expect(readServiceStorage(NOW)).resolves.toEqual({ measured: false, lastMeasuredAt: at });
+    expect(m.queryRaw).not.toHaveBeenCalled();
   });
 
-  it("keeps the rows' sums a minute, and reads the counters every time", async () => {
-    store({ settled: 400 * MB, kib: 0 });
-    await readServiceStorage(NOW);
-    store({ settled: 999 * MB, kib: 1024 });
-    await expect(readServiceStorage(new Date(NOW.getTime() + 59_000))).resolves.toMatchObject({
-      storedBytes: 400 * MB + 1024 * 1024,
-    });
-    expect(rowsCalls()).toHaveLength(1);
-    expect(counterCalls()).toHaveLength(2);
-    await expect(readServiceStorage(new Date(NOW.getTime() + 61_000))).resolves.toMatchObject({
-      storedBytes: 999 * MB + 1024 * 1024,
-    });
+  it("none at all (the first day, before the first sweep): not measured", async () => {
+    m.findUnique.mockResolvedValue(null);
+    await expect(readServiceStorage(NOW)).resolves.toEqual({ measured: false, lastMeasuredAt: null });
   });
 
   it("reads the ceiling from the environment", async () => {
     vi.stubEnv("BLOB_STORAGE_LIMIT_BYTES", "100000000000");
-    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ limitBytes: 100_000_000_000 });
+    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ storage: { limitBytes: 100_000_000_000 } });
   });
 
   it("answers null, logged once, when the total can't be read", async () => {
@@ -189,7 +204,7 @@ describe("readServiceStorage", () => {
     "answers null within its bound, logged once, when the read hangs",
     async () => {
       let rejectLate!: (error: Error) => void;
-      m.queryRaw.mockReturnValue(new Promise((_, reject) => (rejectLate = reject)));
+      m.findUnique.mockReturnValue(new Promise((_, reject) => (rejectLate = reject)));
       const started = Date.now();
       await expect(readServiceStorage(NOW)).resolves.toBeNull();
       expect(Date.now() - started).toBeLessThan(SERVICE_STORAGE_READ_BOUND_MS + 500);
@@ -204,15 +219,15 @@ describe("readServiceStorage", () => {
 
 describe("storageIsHigh", () => {
   it("is false at 69% and true from 70%", () => {
-    expect(storageIsHigh({ storedBytes: 690 * MB, limitBytes: 1_000 * MB })).toBe(false);
-    expect(storageIsHigh({ storedBytes: 700 * MB, limitBytes: 1_000 * MB })).toBe(true);
+    expect(storageIsHigh({ storedBytes: 690 * MB, limitBytes: 1_000 * MB, measuredAt: MEASURED_AT })).toBe(false);
+    expect(storageIsHigh({ storedBytes: 700 * MB, limitBytes: 1_000 * MB, measuredAt: MEASURED_AT })).toBe(true);
   });
 });
 
 describe("serviceStorageRefusal", () => {
   // Fix round 2: the routes add the file to its day counter first, so the total holds it.
   it("lets a file through while the total, this file in it, stays at or under 70%", async () => {
-    totals(700 * MB);
+    totals(699 * MB);
     await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.toBeNull();
   });
 
@@ -249,19 +264,27 @@ describe("serviceStorageRefusal", () => {
     totals(990 * MB);
     m.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: OLD } }]);
     await expect(serviceStorageRefusal("ws-ops", "signed-in", NOW)).resolves.toBeNull();
-    expect(m.queryRaw).not.toHaveBeenCalled();
+    expect(m.findUnique).not.toHaveBeenCalled();
   });
 
   it("never refuses an Exempt workspace", async () => {
     totals(990 * MB);
     m.workspaceFindUnique.mockResolvedValue({ billingExempt: true });
     await expect(serviceStorageRefusal("ws-exempt", "link", NOW)).resolves.toBeNull();
-    expect(m.queryRaw).not.toHaveBeenCalled();
+    expect(m.findUnique).not.toHaveBeenCalled();
   });
 
   it("lets the file through when the total can't be read", async () => {
     m.queryRaw.mockRejectedValue(new Error("db down"));
     await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.toBeNull();
+  });
+
+  it("lets the file through when the store hasn't been measured for over 48 hours, or ever", async () => {
+    measured(990 * MB, new Date(NOW.getTime() - STORAGE_MEASUREMENT_MAX_AGE_MS - 1));
+    counters(10_000_000);
+    await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.toBeNull();
+    m.findUnique.mockResolvedValue(null);
+    await expect(serviceStorageRefusal("ws-1", "link", NOW)).resolves.toBeNull();
   });
 
   it("lets the file through when the workspace can't be read", async () => {
@@ -273,7 +296,7 @@ describe("serviceStorageRefusal", () => {
   it(
     "lets the file through within the bound when the total read hangs",
     async () => {
-      m.queryRaw.mockReturnValue(new Promise(() => {}));
+      m.findUnique.mockReturnValue(new Promise(() => {}));
       const started = Date.now();
       await expect(serviceStorageRefusal("ws-1", "signed-in", NOW)).resolves.toBeNull();
       expect(Date.now() - started).toBeLessThan(SERVICE_STORAGE_READ_BOUND_MS + 500);
@@ -292,16 +315,33 @@ describe("serviceStorageRefusal", () => {
 
 describe("the storage-high notice", () => {
   it("gives the total, the ceiling and what to do", () => {
-    const [subject, lines] = storageHighNotice({ storedBytes: 720 * MB, limitBytes: 1_000 * MB });
+    const [subject, lines] = storageHighNotice({ storedBytes: 720 * MB, limitBytes: 1_000 * MB, measuredAt: MEASURED_AT });
     expect(subject).toBe("File storage is at 72% of its ceiling");
     const text = lines.join("\n");
     expect(text).toContain("720 MB of the 1.0 GB ceiling");
+    expect(text).toContain("measured 2026-12-05 06:25 UTC");
     expect(text).toContain("BLOB_STORAGE_LIMIT_BYTES");
     expect(text).toContain("docs/OPERATING.md");
     expect(text).toMatch(/30 days/);
     // R106-L M1: what is true: pausing stops uploads and frees nothing.
     expect(text).toMatch(/frees nothing/);
     expect(text).not.toMatch(/pause any abuse/);
+  });
+});
+
+// No measurement for over 48 hours, or none yet: the daily self-check says so.
+describe("the storage-unmeasured notice", () => {
+  it("says since when, that uploads are not held back, and to check the sweep's runs in Inngest", () => {
+    const [subject, lines] = storageUnmeasuredNotice(new Date("2026-12-03T06:25:00Z"));
+    expect(subject).toBe("File storage couldn't be measured since 2026-12-03 06:25 UTC");
+    const text = lines.join("\n");
+    expect(text).toContain("orphan-blob-sweep");
+    expect(text).toContain("Inngest");
+    expect(text).toMatch(/not held back/);
+  });
+
+  it("says it was never measured when there is no measurement", () => {
+    expect(storageUnmeasuredNotice(null)[0]).toBe("File storage hasn't been measured yet");
   });
 });
 
@@ -325,8 +365,23 @@ describe("docs/OPERATING.md, where the notice sends the operator", () => {
     expect(section).toContain("section 5");
     expect(section).toContain("a change to the Terms and a tool");
     expect(section).toContain("30 days after its last use");
-    expect(section).toContain("up to about 30 hours");
     expect(section).not.toContain("deleted after a day");
+  });
+
+  // Fix round 2: how the total is measured, the first day, and how to find who filled it.
+  it("says the total is measured daily by the sweep plus uploads since, and how to find who filled it", () => {
+    const start = doc.indexOf("## File storage is filling");
+    const section = doc.slice(start, doc.indexOf("\n## ", start + 1));
+    expect(section).toContain("measured once a day by the orphan sweep");
+    expect(section).toContain("before the first sweep");
+    expect(section).toContain("ul/<linkId>/");
+    expect(section).toContain("[upload-link] Generating token");
+    expect(section).toContain("[Upload] Generating token");
+    expect(section).not.toContain("8 days");
+  });
+
+  it("lists storage-unmeasured among the notices, with what to check", () => {
+    expect(doc).toMatch(/^\| `storage-unmeasured` \|.*orphan-blob-sweep/m);
   });
 
   it("lists storage-high among the notices, with what to do", () => {
@@ -335,9 +390,20 @@ describe("docs/OPERATING.md, where the notice sends the operator", () => {
 });
 
 describe("serviceStorageLine (/admin)", () => {
-  it("shows the total against the ceiling", () => {
-    expect(serviceStorageLine({ storedBytes: 712 * MB, limitBytes: 1_000 * MB })).toBe(
-      "File storage, all workspaces: 712 MB of the 1.0 GB ceiling (71%). From 70%, uploads to self-serve workspaces are refused.",
+  it("shows the measured total and its time against the ceiling", () => {
+    expect(
+      serviceStorageLine({ measured: true, storage: { storedBytes: 712 * MB, limitBytes: 1_000 * MB, measuredAt: MEASURED_AT } }),
+    ).toBe(
+      "File storage, all workspaces: 712 MB of the 1.0 GB ceiling (71%): measured 2026-12-05 06:25 UTC, plus uploads since. From 70%, uploads to self-serve workspaces are refused.",
+    );
+  });
+
+  it("says when it hasn't been measured, and that uploads are not held back meanwhile", () => {
+    expect(serviceStorageLine({ measured: false, lastMeasuredAt: new Date("2026-12-03T06:25:00Z") })).toBe(
+      "File storage, all workspaces: not measured since 2026-12-03 06:25 UTC. Uploads are not held back until the daily sweep measures it again.",
+    );
+    expect(serviceStorageLine({ measured: false, lastMeasuredAt: null })).toBe(
+      "File storage, all workspaces: not measured yet. Uploads are not held back until the daily sweep measures it.",
     );
   });
 

@@ -46,7 +46,8 @@ export type OperatorNoticeKind =
   | "ai-new-pool"
   | "security-notice-failed"
   | "platform-credentials"
-  | "storage-high";
+  | "storage-high"
+  | "storage-unmeasured";
 
 const NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;

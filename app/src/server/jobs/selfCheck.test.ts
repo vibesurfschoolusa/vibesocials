@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { aggregateMock, countMock, resultGroupByMock, connectionGroupByMock, rateLimitFindManyMock, notifyOperatorMock, queryRawMock } = vi.hoisted(() => ({
+const { aggregateMock, countMock, resultGroupByMock, connectionGroupByMock, rateLimitFindManyMock, notifyOperatorMock, queryRawMock, measurementMock } = vi.hoisted(() => ({
   queryRawMock: vi.fn(),
+  measurementMock: vi.fn(),
   aggregateMock: vi.fn(),
   countMock: vi.fn(),
   resultGroupByMock: vi.fn(),
@@ -16,8 +17,9 @@ vi.mock("@/lib/db", () => ({
     postJobResult: { groupBy: resultGroupByMock },
     socialConnection: { groupBy: connectionGroupByMock },
     // R92-E: yesterday's held and refused email counts.
-    rateLimitEntry: { findMany: rateLimitFindManyMock },
-    // R105-B: the service's stored total (storageCeiling.ts).
+    // R106-L: findUnique reads the sweep's storage measurement (storageCeiling.ts).
+    rateLimitEntry: { findMany: rateLimitFindManyMock, findUnique: (...args: unknown[]) => measurementMock(...args) },
+    // R105-B: the upload counters since the measurement (storageCeiling.ts).
     $queryRaw: (...args: unknown[]) => queryRawMock(...args),
   },
 }));
@@ -30,7 +32,7 @@ vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
 import { platformLabel } from "@/lib/platforms";
 import { scrubOperatorLine } from "@/server/notifications/operatorNotice";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
-import { resetServiceStorageCacheForTest } from "@/server/usage/storageCeiling";
+import { STORAGE_MEASUREMENT_ROW_KEEP_MS } from "@/server/usage/storageCeiling";
 
 import {
   OVERDUE_AFTER_MS,
@@ -71,13 +73,13 @@ function quiet() {
 }
 
 /** The service's stored total the storage read answers, in bytes (of the default 1 GB ceiling). */
-function storedTotal(bytes: number) {
-  // Two reads (storageCeiling.ts): the media rows, and the upload day counters (none here).
-  queryRawMock.mockImplementation(async (strings: readonly string[]) =>
-    strings.join("?").includes("RateLimitEntry")
-      ? [{ kib: BigInt(0) }]
-      : [{ settled: BigInt(bytes) }],
-  );
+function storedTotal(bytes: number, measuredAt: Date = new Date(NOW.getTime() - 60 * 60 * 1000)) {
+  // The sweep's measurement (in KiB, its time in the expiry), and no uploads since.
+  measurementMock.mockResolvedValue({
+    count: Math.ceil(bytes / 1024),
+    expiresAt: new Date(measuredAt.getTime() + STORAGE_MEASUREMENT_ROW_KEEP_MS),
+  });
+  queryRawMock.mockResolvedValue([{ kib: BigInt(0) }]);
 }
 
 const lines = () => notifyOperatorMock.mock.calls[0][2] as string[];
@@ -89,7 +91,7 @@ beforeEach(() => {
   connectionGroupByMock.mockReset();
   rateLimitFindManyMock.mockReset();
   queryRawMock.mockReset();
-  resetServiceStorageCacheForTest();
+  measurementMock.mockReset();
   vi.unstubAllEnvs();
   notifyOperatorMock.mockReset();
   notifyOperatorMock.mockResolvedValue(true);
@@ -375,6 +377,23 @@ describe("runSelfCheck and the service's file storage", () => {
     },
     10_000,
   );
+
+  // R106-L fix round 2: no measurement for over 48 hours, or none at all,
+  // means uploads are not held back: the operator is told what to check.
+  it("tells the operator when storage hasn't been measured for over 48 hours", async () => {
+    storedTotal(100_000_000, new Date(NOW.getTime() - 49 * 60 * 60 * 1000));
+    await runSelfCheck(NOW);
+    expect(notifyOperatorMock.mock.calls.map((call) => call[0])).toEqual(["storage-unmeasured"]);
+    expect(notifyOperatorMock.mock.calls[0][1]).toBe("File storage couldn't be measured since 2026-12-02 06:35 UTC");
+    expect((notifyOperatorMock.mock.calls[0][2] as string[]).join(" ")).toContain("orphan-blob-sweep");
+  });
+
+  it("tells the operator when storage was never measured", async () => {
+    measurementMock.mockResolvedValue(null);
+    await runSelfCheck(NOW);
+    expect(notifyOperatorMock.mock.calls.map((call) => call[0])).toEqual(["storage-unmeasured"]);
+    expect(notifyOperatorMock.mock.calls[0][1]).toBe("File storage hasn't been measured yet");
+  });
 
   it("measures against BLOB_STORAGE_LIMIT_BYTES when it is set", async () => {
     vi.stubEnv("BLOB_STORAGE_LIMIT_BYTES", "10000000000");

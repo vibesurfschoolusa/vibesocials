@@ -10,7 +10,7 @@ vi.mock("@/lib/db", () => ({
   prisma: { rateLimitEntry: { upsert: upsertMock, update: updateMock, updateMany: updateManyMock } },
 }));
 
-import { UPLOAD_COUNT_WINDOW_MS } from "@/app/api/upload/uploadBudget";
+import { UPLOAD_COUNTER_KEEP_AFTER_DAY_MS } from "@/app/api/upload/uploadBudget";
 import { UPLOAD_LINK_BYTES_PER_DAY } from "@/lib/uploadLink";
 
 import { consumeUploadLinkDayBytes, releaseUploadLinkReservation } from "./linkBytes";
@@ -52,14 +52,14 @@ describe("consumeUploadLinkDayBytes", () => {
     expect(UPLOAD_LINK_BYTES_PER_DAY).toBe(20 * 1024 * 1024 * 1024);
   });
 
-  it("counts in kilobytes under one key per link and UTC day, the row kept for the storage window after its day", async () => {
+  it("counts in kilobytes under one key per link and UTC day, the row kept while a measurement of its day may be used", async () => {
     countingStore();
     await expect(consumeUploadLinkDayBytes("link-1", 5000, NOW)).resolves.toEqual({ allowed: true });
 
-    // R106-L: the service's stored total reads this row as the record of a
-    // file nobody registered, so it outlives its day by the same window as
-    // the signed-in counter (uploadBudget.ts); the day itself is the key.
-    const keptUntil = new Date((BUCKET + 1) * DAY_MS + UPLOAD_COUNT_WINDOW_MS);
+    // R106-L: the service's stored total adds this row to the sweep's
+    // measurement while a measurement of its day may be used, as the
+    // signed-in counter (uploadBudget.ts); the day itself is the key.
+    const keptUntil = new Date((BUCKET + 1) * DAY_MS + UPLOAD_COUNTER_KEEP_AFTER_DAY_MS);
     expect(upsertMock).toHaveBeenCalledWith({
       where: { key: `upload-link:link-1:upload-link/bytes-day:${BUCKET}` },
       create: { key: `upload-link:link-1:upload-link/bytes-day:${BUCKET}`, count: 5, expiresAt: keptUntil },

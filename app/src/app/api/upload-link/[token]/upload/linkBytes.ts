@@ -1,4 +1,4 @@
-import { UPLOAD_COUNT_WINDOW_MS } from "@/app/api/upload/uploadBudget";
+import { UPLOAD_COUNTER_KEEP_AFTER_DAY_MS } from "@/app/api/upload/uploadBudget";
 import { prisma } from "@/lib/db";
 import { UPLOAD_LINK_BYTES_PER_DAY } from "@/lib/uploadLink";
 import type { RateLimitResult } from "@/lib/rateLimit";
@@ -15,10 +15,9 @@ const LIMIT_KIB = UPLOAD_LINK_BYTES_PER_DAY / 1024;
  * route is public and each token can write 512 MB.
  *
  * R106-L: the day is the key (it resets at midnight UTC), but the row is kept
- * for UPLOAD_COUNT_WINDOW_MS after its day, as the signed-in counter is. A
- * file sent and never registered stays in the Blob store until the orphan
- * sweep after its day, and this row is its only record: the service's stored
- * total (server/usage/storageCeiling.ts) counts the rows not yet expired.
+ * for UPLOAD_COUNTER_KEEP_AFTER_DAY_MS after its day, as the signed-in counter
+ * is: the service's stored total (server/usage/storageCeiling.ts) adds the
+ * counters counted since the daily measurement's day to that measurement.
  */
 export async function consumeUploadLinkDayBytes(
   linkId: string,
@@ -28,7 +27,7 @@ export async function consumeUploadLinkDayBytes(
   const bucket = Math.floor(now / DAY_MS);
   const key = `upload-link:${linkId}:upload-link/bytes-day:${bucket}`;
   const resetAt = new Date((bucket + 1) * DAY_MS);
-  const keepUntil = new Date(resetAt.getTime() + UPLOAD_COUNT_WINDOW_MS);
+  const keepUntil = new Date(resetAt.getTime() + UPLOAD_COUNTER_KEEP_AFTER_DAY_MS);
   const kib = Math.max(1, Math.ceil(bytes / 1024));
   try {
     const entry = await prisma.rateLimitEntry.upsert({

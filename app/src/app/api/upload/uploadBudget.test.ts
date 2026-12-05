@@ -28,9 +28,9 @@ import {
   linkTakesFiles,
   unconfirmedRuleFor,
   uploadDayAllowance,
-  UPLOAD_COUNT_WINDOW_MS,
+  STORAGE_MEASUREMENT_MAX_AGE_MS,
+  UPLOAD_COUNTER_KEEP_AFTER_DAY_MS,
 } from "./uploadBudget";
-import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/server/jobs/orphanBlobSweep";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 10, 14, 15, 0, 0);
@@ -89,13 +89,13 @@ describe("consumeUploadDayBytes", () => {
     expect(UPLOAD_BYTES_PER_DAY).toBe(20 * 1024 * 1024 * 1024);
   });
 
-  it("counts in kilobytes under one key per person and UTC day, the row kept for the storage window after its day", async () => {
+  it("counts in kilobytes under one key per person and UTC day, the row kept while a measurement of its day may be used", async () => {
     countingStore();
     await expect(consumeUploadDayBytes("user-1", 5000, NOW)).resolves.toEqual({ allowed: true });
-    // R105-B: the service's stored total reads these rows for the window
-    // (files never registered stay until the orphan sweep), so they outlive
-    // their day by it; the day itself still ends at midnight UTC (the key).
-    const keptUntil = new Date((BUCKET + 1) * DAY_MS + UPLOAD_COUNT_WINDOW_MS);
+    // R106-L fix round 2: the stored total is the sweep's measurement plus the
+    // counters since its day, and a measurement is used for 48 hours, so a
+    // row outlives its day by that; the day itself still ends at midnight UTC.
+    const keptUntil = new Date((BUCKET + 1) * DAY_MS + UPLOAD_COUNTER_KEEP_AFTER_DAY_MS);
     expect(upsertMock).toHaveBeenCalledWith({
       where: { key: KEY },
       create: { key: KEY, count: 5, expiresAt: keptUntil },
@@ -103,8 +103,9 @@ describe("consumeUploadDayBytes", () => {
     });
   });
 
-  it("the window outlasts the orphan sweep's wait for a signed-in upload by a day", () => {
-    expect(UPLOAD_COUNT_WINDOW_MS).toBe(SIGNED_IN_UPLOAD_MIN_AGE_MS + DAY_MS);
+  it("a row is kept after its day for as long as a measurement taken that day may be used (48 hours)", () => {
+    expect(UPLOAD_COUNTER_KEEP_AFTER_DAY_MS).toBe(STORAGE_MEASUREMENT_MAX_AGE_MS);
+    expect(STORAGE_MEASUREMENT_MAX_AGE_MS).toBe(2 * DAY_MS);
   });
 
   it("refuses the file that would go over the day and gives its share back, so a smaller one still fits", async () => {

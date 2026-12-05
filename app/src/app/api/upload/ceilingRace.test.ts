@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // atomic add), then reads the total, which includes every counter, so two
 // racing requests see each other. Here the real day counters, the real
 // ceiling and both real routes run over an in-memory RateLimitEntry table.
+// R106-L fix round 2: the total is the sweep's measurement (a row of that
+// table) plus the counters counted since the measurement's UTC day.
 
 type Row = { key: string; count: number; expiresAt: Date };
 
 const h = vi.hoisted(() => ({
   rows: new Map<string, { key: string; count: number; expiresAt: Date }>(),
-  settledBytes: 0,
   getWorkspaceContext: vi.fn(),
   notify: vi.fn(),
   /** Fix round 3: run while the counters are read (the clock passing midnight). */
@@ -74,17 +75,17 @@ vi.mock("@/lib/db", () => ({
     },
     $queryRaw: async (strings: readonly string[], ...values: unknown[]) => {
       await turn();
-      if (strings.join("?").includes("RateLimitEntry")) {
-        h.onCounterRead?.();
-        const now = values[0] as Date;
-        let kib = 0;
-        for (const row of h.rows.values()) {
-          const isCounter = row.key.includes(":upload/bytes-day:") || row.key.includes(":upload-link/bytes-day:");
-          if (isCounter && row.expiresAt.getTime() > now.getTime()) kib += row.count;
-        }
-        return [{ kib: BigInt(kib) }];
+      if (!strings.join("?").includes("RateLimitEntry")) throw new Error("unexpected query");
+      h.onCounterRead?.();
+      // The counters not yet expired, of the measurement's UTC day or later (the key ends in the day).
+      const [now, fromDay] = values as [Date, number];
+      let kib = 0;
+      for (const row of h.rows.values()) {
+        const isCounter = row.key.includes(":upload/bytes-day:") || row.key.includes(":upload-link/bytes-day:");
+        const day = Number(row.key.split(":").pop());
+        if (isCounter && row.expiresAt.getTime() > now.getTime() && day >= fromDay) kib += row.count;
       }
-      return [{ settled: BigInt(h.settledBytes) }];
+      return [{ kib: BigInt(kib) }];
     },
     workspaceMember: {
       findMany: async () => [{ user: { email: "ana@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z") } }],
@@ -107,10 +108,14 @@ vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
 }));
 
 import { makeWorkspaceContext } from "../__test-helpers__/workspaceContextMock";
-import { readServiceStorage, resetServiceStorageCacheForTest } from "@/server/usage/storageCeiling";
+import {
+  STORAGE_MEASUREMENT_KEY,
+  STORAGE_MEASUREMENT_ROW_KEEP_MS,
+  readServiceStorage,
+  recordStorageMeasurement,
+} from "@/server/usage/storageCeiling";
 
 import { consumeUploadLinkDayBytes } from "../upload-link/[token]/upload/linkBytes";
-import { UPLOAD_COUNT_WINDOW_MS } from "./uploadBudget";
 
 import { POST as linkPost } from "../upload-link/[token]/upload/route";
 import { POST } from "./route";
@@ -144,16 +149,26 @@ function linkRequest(): Promise<Response> {
   return linkPost(request, { params: Promise.resolve({ token: "T".repeat(43) }) });
 }
 
+/** The sweep's measurement, as recordStorageMeasurement writes it. */
+function setMeasurement(bytes: number, at: number) {
+  h.rows.set(STORAGE_MEASUREMENT_KEY, {
+    key: STORAGE_MEASUREMENT_KEY,
+    count: Math.ceil(bytes / 1024),
+    expiresAt: new Date(at + STORAGE_MEASUREMENT_ROW_KEEP_MS),
+  });
+}
+let measuredBytes = 0;
+
 const counterBytes = (fragment: string) =>
   [...h.rows.values()].filter((row) => row.key.includes(fragment)).reduce((sum, row) => sum + row.count, 0) * 1024;
 
 beforeEach(() => {
   h.rows.clear();
-  // 500 MB already stored: room for 200 MB under 70%, so at most 3 files of 50 MiB.
-  h.settledBytes = 500_000_000;
+  // 500 MB measured this morning: room for 200 MB under 70%, so at most 3 files of 50 MiB.
+  measuredBytes = 500_000_000;
+  setMeasurement(measuredBytes, Date.now() - 60 * 60 * 1000);
   h.notify.mockReset();
   h.notify.mockResolvedValue(undefined);
-  resetServiceStorageCacheForTest();
   const context = makeWorkspaceContext();
   h.getWorkspaceContext.mockResolvedValue({ ...context, user: { ...context.user, emailVerifiedAt: new Date("2026-10-01T00:00:00Z") } });
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -167,7 +182,7 @@ describe("the storage ceiling under requests sent at once", () => {
     const passed = answers.filter((answer) => answer.status === 200).length;
     const refused = answers.filter((answer) => answer.status === 403).length;
     expect(passed + refused).toBe(10);
-    expect(h.settledBytes + passed * FILE).toBeLessThanOrEqual(HIGH);
+    expect(measuredBytes + passed * FILE).toBeLessThanOrEqual(HIGH);
     expect(refused).toBeGreaterThanOrEqual(7);
     // The day allowance holds exactly the files that passed: a refusal left it as it was.
     expect(counterBytes(":upload/bytes-day:")).toBe(passed * FILE);
@@ -178,7 +193,7 @@ describe("the storage ceiling under requests sent at once", () => {
 
     const passed = answers.filter((answer) => answer.status === 200).length;
     expect(answers.every((answer) => answer.status === 200 || answer.status === 403)).toBe(true);
-    expect(h.settledBytes + passed * FILE).toBeLessThanOrEqual(HIGH);
+    expect(measuredBytes + passed * FILE).toBeLessThanOrEqual(HIGH);
     expect(counterBytes(":upload-link/bytes-day:")).toBe(passed * FILE);
   });
 
@@ -193,7 +208,7 @@ describe("the storage ceiling under requests sent at once", () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(COUNTED);
-      h.settledBytes = 690_000_000;
+      setMeasurement(690_000_000, COUNTED - 60 * 60 * 1000);
       // The total is read after midnight: the clock moves while it is read.
       h.onCounterRead = () => vi.setSystemTime(REFUSED);
     });
@@ -227,7 +242,7 @@ describe("the storage ceiling under requests sent at once", () => {
   });
 
   it("a refusal on its own leaves the person's day as it was", async () => {
-    h.settledBytes = 690_000_000;
+    setMeasurement(690_000_000, Date.now() - 60 * 60 * 1000);
     const bucket = Math.floor(Date.now() / DAY_MS);
     h.rows.set(`user-1:upload/bytes-day:${bucket}`, { key: `user-1:upload/bytes-day:${bucket}`, count: 1000, expiresAt: new Date(Date.now() + 9 * DAY_MS) });
 
@@ -238,26 +253,26 @@ describe("the storage ceiling under requests sent at once", () => {
   });
 });
 
-// R106-L H1: a file sent through a client link and never registered stays in
-// the Blob store until the orphan sweep after its day (up to ~30 hours). Its
-// byte counter is its only record, so the total must keep counting it after
-// midnight, through the window, like a signed-in upload's.
-describe("a client link file nobody registered, in the total over time", () => {
-  const COUNTED = Date.UTC(2026, 11, 5, 23, 50, 0);
-  const dayEnd = Date.UTC(2026, 11, 6, 0, 0, 0);
+// R106-L fix round 2: a token counts the size its page declared, whether or
+// not a file ever arrives. It counts only until the next measurement, which
+// sees what is really stored; a file that never arrived is not in it.
+describe("a token that never uploads", () => {
   const total = async (at: number) => {
-    resetServiceStorageCacheForTest();
-    return (await readServiceStorage(new Date(at)))?.storedBytes;
+    const reading = await readServiceStorage(new Date(at));
+    return reading?.measured ? reading.storage.storedBytes : undefined;
   };
 
-  it("is counted at 00:01, still on day 7, and leaves the total after the window", async () => {
-    h.settledBytes = 0;
-    expect((await consumeUploadLinkDayBytes("link-1", 600 * MB, COUNTED)).allowed).toBe(true);
-    const counted = Math.ceil((600 * MB) / 1024) * 1024;
+  it("counts only until the next measurement", async () => {
+    setMeasurement(0, Date.UTC(2026, 11, 5, 6, 25));
+    expect((await consumeUploadLinkDayBytes("link-1", 600 * MB, Date.UTC(2026, 11, 5, 10, 0))).allowed).toBe(true);
+    const signed = Math.ceil((600 * MB) / 1024) * 1024;
 
-    await expect(total(COUNTED + 60_000)).resolves.toBe(counted);
-    await expect(total(Date.UTC(2026, 11, 6, 0, 1, 0))).resolves.toBe(counted);
-    await expect(total(dayEnd + 7 * DAY_MS)).resolves.toBe(counted);
-    await expect(total(dayEnd + UPLOAD_COUNT_WINDOW_MS + 1)).resolves.toBe(0);
+    await expect(total(Date.UTC(2026, 11, 5, 12, 0))).resolves.toBe(signed);
+    // Still counted after midnight while that measurement is the latest.
+    await expect(total(Date.UTC(2026, 11, 6, 0, 1))).resolves.toBe(signed);
+
+    // The next sweep lists the store: the file never arrived, so it is not there.
+    await recordStorageMeasurement({ totalBytes: 0, startedAt: new Date(Date.UTC(2026, 11, 6, 6, 25)) });
+    await expect(total(Date.UTC(2026, 11, 6, 7, 0))).resolves.toBe(0);
   });
 });

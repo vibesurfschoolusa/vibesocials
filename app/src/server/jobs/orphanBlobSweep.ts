@@ -5,9 +5,11 @@ import { guardBlobKey } from "@/lib/blobUrl";
 import { prisma } from "@/lib/db";
 import { inngest } from "@/lib/inngest";
 import { logger } from "@/lib/logger";
+import { MAX_MEDIA_BYTES } from "@/lib/mediaInput";
 import { clearPassedUndoWindows } from "@/server/auth/undoWindow";
 import { clearPassedPendingConnections } from "@/server/connections/pendingConnection";
 import { BLOB_DELETE_TIMEOUT_MS } from "@/server/jobs/mediaBlob";
+import { recordStorageMeasurement } from "@/server/usage/storageCeiling";
 import { pruneUsageEvents } from "@/server/usage/usageLog";
 
 /**
@@ -43,6 +45,13 @@ import { pruneUsageEvents } from "@/server/usage/usageLog";
  * server/account/deleteWorkspace.ts) take that lock. The signed-in registrations (POST
  * /api/media, POST /api/posts) take none, and a person may upload on Create and
  * post later, so their files wait a week instead of a day.
+ *
+ * R106-L fix round 2: the run also MEASURES the store for the storage ceiling
+ * (server/usage/storageCeiling.ts). It adds up the size of every file it
+ * lists, of any shape, less the files it deletes, and records that total and
+ * the time its listing started only when it listed every source. A run cut
+ * short records nothing and yesterday's measurement stays. Summing is
+ * read-only: it never changes what the run deletes or keeps.
  */
 
 // The ages live in lib/orphanAges.ts so the upload routes can read them
@@ -73,7 +82,8 @@ const SOURCES = [
   { prefix: "logos/", mode: "expanded" as const, shape: LOGO_FILE, minAgeMs: LOGO_MIN_AGE_MS },
 ];
 
-type ListedBlob = { url: string; pathname: string; uploadedAt: Date };
+/** `size` in bytes, as the store's list answer gives it. */
+type ListedBlob = { url: string; pathname: string; uploadedAt: Date; size?: number };
 type ListPage = { blobs: ListedBlob[]; hasMore: boolean; cursor?: string };
 type SweepDb = Pick<typeof prisma, "mediaItem" | "postJob" | "workspace" | "$transaction">;
 
@@ -84,6 +94,16 @@ export interface OrphanSweepResult {
   failed: number;
   /** False when the time ran out first; tomorrow's run starts again from the top. */
   finished: boolean;
+  /** R106-L: the bytes of every file listed, less the deleted ones; recorded only when `finished`. */
+  measuredBytes: number;
+}
+
+/**
+ * A listed file's bytes. A file the list answer gives no size counts as the
+ * largest an upload may be (MAX_MEDIA_BYTES, 512 MB): cautious.
+ */
+function sizeOf(blob: ListedBlob): number {
+  return typeof blob.size === "number" && Number.isFinite(blob.size) && blob.size >= 0 ? blob.size : MAX_MEDIA_BYTES;
 }
 
 /**
@@ -185,14 +205,18 @@ export async function sweepOrphanBlobs(
     now?: () => number;
     budgetMs?: number;
     listTimeoutMs?: number;
+    /** Where a finished run's measurement goes (storageCeiling.ts; tests pass their own). */
+    record?: (measurement: { totalBytes: number; startedAt: Date }) => Promise<void>;
   } = {},
 ): Promise<OrphanSweepResult> {
   const list = opts.list ?? (blobList as unknown as NonNullable<typeof opts.list>);
   const del = opts.del ?? (blobDel as unknown as NonNullable<typeof opts.del>);
   const db = opts.db ?? prisma;
   const now = opts.now ?? Date.now;
+  const record = opts.record ?? recordStorageMeasurement;
+  const startedAt = new Date(now());
   const deadline = now() + (opts.budgetMs ?? ORPHAN_SWEEP_BUDGET_MS);
-  const result: OrphanSweepResult = { listed: 0, deleted: 0, kept: 0, failed: 0, finished: false };
+  const result: OrphanSweepResult = { listed: 0, deleted: 0, kept: 0, failed: 0, finished: false, measuredBytes: 0 };
 
   // R2 M1: today's place first, then the others in turn.
   const first = Math.floor(now() / DAY_MS) % SOURCES.length;
@@ -222,6 +246,7 @@ export async function sweepOrphanBlobs(
       }
       cursor = page.hasMore ? page.cursor : undefined;
       result.listed += page.blobs.length;
+      for (const blob of page.blobs) result.measuredBytes += sizeOf(blob);
 
       const cutoff = now() - source.minAgeMs;
       const candidates = page.blobs.filter(
@@ -238,6 +263,7 @@ export async function sweepOrphanBlobs(
         try {
           const outcome = await deleteUnlessReferenced(db, blob, del);
           result[outcome] += 1;
+          if (outcome === "deleted") result.measuredBytes -= sizeOf(blob);
         } catch (error) {
           result.failed += 1;
           logger.warn("[orphanBlobSweep] Couldn't delete an unregistered upload (tried again tomorrow)", {
@@ -250,6 +276,12 @@ export async function sweepOrphanBlobs(
   }
 
   result.finished = true;
+  // Only a run that listed every source measured the whole store.
+  try {
+    await record({ totalBytes: result.measuredBytes, startedAt });
+  } catch (error) {
+    logger.warn("[orphanBlobSweep] Couldn't record the store's measurement (the previous one stays)", { error });
+  }
   return result;
 }
 
