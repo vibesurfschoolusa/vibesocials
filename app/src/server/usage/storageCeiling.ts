@@ -38,7 +38,7 @@ export const STORAGE_ROWS_CACHE_MS = 60_000;
 
 /** A client's upload link (/u): the client has no Media page. */
 export const SERVICE_STORAGE_FULL_LINK_MESSAGE =
-  "Vibe Socials' file storage is full for now, so this file wasn't uploaded. We've been told and are making room. Try again later.";
+  "Vibe Socials' file storage is full for now, so this file wasn't uploaded. We've been told. Try again later, or send the file to the business another way.";
 
 /** BLOB_STORAGE_LIMIT_BYTES when it is a whole number of bytes above zero, else Hobby's 1 GB. */
 export function blobStorageLimitBytes(env: Record<string, string | undefined> = process.env): number {
@@ -78,17 +78,14 @@ function percentOf(storage: ServiceStorage): number {
  *
  * - Live media rows registered BEFORE the window, by size. Only MediaItem
  *   holds a file's size. Two rows sharing one file count twice (errs high).
- * - Every signed-in upload day counter of the window (uploadBudget.ts keeps
- *   each row for W after its day, so the rows not yet expired are exactly the
- *   window's): the bytes each token was signed for, an upper bound of what
- *   was written, registered or not. A file deleted inside the window is still
- *   counted until its counter expires: over-counted, which is the cautious side.
- * - The client links (/u): their day counter (linkBytes.ts) is kept only until
- *   the end of its day, so it counts today's link uploads; link files
- *   registered earlier in the window are counted by their live rows (under
- *   ul/). Today's registered link files are in both: over-counted by at most a
- *   day of link uploads. A link upload never registered on an earlier day is
- *   not counted (the sweep deletes those after a day).
+ * - Every upload day counter of the window, signed-in (uploadBudget.ts) and
+ *   client link (linkBytes.ts, R106-L) alike: each row is kept for W after
+ *   its day, so the rows not yet expired are exactly the window's. They hold
+ *   the bytes each token was signed for, an upper bound of what was written,
+ *   registered or not. A file deleted inside the window is still counted
+ *   until its counter expires: over-counted, which is the cautious side.
+ *   A client link file nobody registered stays in the store until the sweep
+ *   after its day (up to about 30 hours): its counter counts it all that time.
  *
  * Left out: covers (PostJob.coverImageUrl) and report logos
  * (Workspace.logoUrl) have no size anywhere, and files waiting for deletion
@@ -122,14 +119,10 @@ async function mediaRowsBytes(now: Date): Promise<number> {
   const at = now.getTime();
   if (rowsCache && at >= rowsCache.at && at - rowsCache.at < STORAGE_ROWS_CACHE_MS) return rowsCache.bytes;
   const windowStart = new Date(at - STORAGE_COUNT_WINDOW_MS);
-  const rows = await prisma.$queryRaw<{ settled: bigint | number | null; linkRows: bigint | number | null }[]>`
-    SELECT
-      (SELECT COALESCE(SUM("sizeBytes"), 0) FROM "MediaItem"
-        WHERE "deletedAt" IS NULL AND "createdAt" < ${windowStart})::bigint AS "settled",
-      (SELECT COALESCE(SUM("sizeBytes"), 0) FROM "MediaItem"
-        WHERE "deletedAt" IS NULL AND "createdAt" >= ${windowStart}
-          AND "storageLocation" LIKE '%blob.vercel-storage.com/ul/%')::bigint AS "linkRows"`;
-  const bytes = Number(rows[0]?.settled ?? 0) + Number(rows[0]?.linkRows ?? 0);
+  const rows = await prisma.$queryRaw<{ settled: bigint | number | null }[]>`
+    SELECT COALESCE(SUM("sizeBytes"), 0)::bigint AS "settled" FROM "MediaItem"
+    WHERE "deletedAt" IS NULL AND "createdAt" < ${windowStart}`;
+  const bytes = Number(rows[0]?.settled ?? 0);
   rowsCache = { at, bytes };
   return bytes;
 }
@@ -180,7 +173,7 @@ export function storageHighNotice(storage: ServiceStorage): [string, string[]] {
     [
       `Stored, as the database counts it: ${formatStoredBytes(storage.storedBytes)} of the ${formatStoredBytes(storage.limitBytes)} ceiling (BLOB_STORAGE_LIMIT_BYTES).`,
       "From 70% new uploads to self-serve workspaces are refused; your own and Exempt workspaces still upload. If the store passes the Vercel plan's storage, Vercel switches Blob off for every customer for 30 days.",
-      "What to do: see 'File storage is filling' in docs/OPERATING.md. Check Vercel's Usage page, find the largest workspaces in /admin and pause any abuse, or move to a paid Vercel plan and raise BLOB_STORAGE_LIMIT_BYTES.",
+      "What to do: see 'File storage is filling' in docs/OPERATING.md. Check Vercel's Usage page and find the largest workspaces in /admin. Pausing one stops its uploads but frees nothing; ask its owner to delete what they don't need. More room otherwise comes only from customers deleting files, retention of posted media, or a paid Vercel plan with a higher BLOB_STORAGE_LIMIT_BYTES (the owner's decision).",
     ],
   ];
 }

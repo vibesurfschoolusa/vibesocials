@@ -76,7 +76,7 @@ function storedTotal(bytes: number) {
   queryRawMock.mockImplementation(async (strings: readonly string[]) =>
     strings.join("?").includes("RateLimitEntry")
       ? [{ kib: BigInt(0) }]
-      : [{ settled: BigInt(bytes), linkRows: BigInt(0) }],
+      : [{ settled: BigInt(bytes) }],
   );
 }
 

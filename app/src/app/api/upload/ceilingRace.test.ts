@@ -84,7 +84,7 @@ vi.mock("@/lib/db", () => ({
         }
         return [{ kib: BigInt(kib) }];
       }
-      return [{ settled: BigInt(h.settledBytes), linkRows: BigInt(0) }];
+      return [{ settled: BigInt(h.settledBytes) }];
     },
     workspaceMember: {
       findMany: async () => [{ user: { email: "ana@example.com", emailVerifiedAt: new Date("2026-10-01T00:00:00Z") } }],
@@ -107,7 +107,10 @@ vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
 }));
 
 import { makeWorkspaceContext } from "../__test-helpers__/workspaceContextMock";
-import { resetServiceStorageCacheForTest } from "@/server/usage/storageCeiling";
+import { readServiceStorage, resetServiceStorageCacheForTest } from "@/server/usage/storageCeiling";
+
+import { consumeUploadLinkDayBytes } from "../upload-link/[token]/upload/linkBytes";
+import { UPLOAD_COUNT_WINDOW_MS } from "./uploadBudget";
 
 import { POST as linkPost } from "../upload-link/[token]/upload/route";
 import { POST } from "./route";
@@ -232,5 +235,29 @@ describe("the storage ceiling under requests sent at once", () => {
 
     expect(answer.status).toBe(403);
     expect(h.rows.get(`user-1:upload/bytes-day:${bucket}`)?.count).toBe(1000);
+  });
+});
+
+// R106-L H1: a file sent through a client link and never registered stays in
+// the Blob store until the orphan sweep after its day (up to ~30 hours). Its
+// byte counter is its only record, so the total must keep counting it after
+// midnight, through the window, like a signed-in upload's.
+describe("a client link file nobody registered, in the total over time", () => {
+  const COUNTED = Date.UTC(2026, 11, 5, 23, 50, 0);
+  const dayEnd = Date.UTC(2026, 11, 6, 0, 0, 0);
+  const total = async (at: number) => {
+    resetServiceStorageCacheForTest();
+    return (await readServiceStorage(new Date(at)))?.storedBytes;
+  };
+
+  it("is counted at 00:01, still on day 7, and leaves the total after the window", async () => {
+    h.settledBytes = 0;
+    expect((await consumeUploadLinkDayBytes("link-1", 600 * MB, COUNTED)).allowed).toBe(true);
+    const counted = Math.ceil((600 * MB) / 1024) * 1024;
+
+    await expect(total(COUNTED + 60_000)).resolves.toBe(counted);
+    await expect(total(Date.UTC(2026, 11, 6, 0, 1, 0))).resolves.toBe(counted);
+    await expect(total(dayEnd + 7 * DAY_MS)).resolves.toBe(counted);
+    await expect(total(dayEnd + UPLOAD_COUNT_WINDOW_MS + 1)).resolves.toBe(0);
   });
 });

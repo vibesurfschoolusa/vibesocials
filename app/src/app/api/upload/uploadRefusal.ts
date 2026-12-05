@@ -64,7 +64,7 @@ export const UNCONFIRMED_DAY_LIMIT_MESSAGE =
  * through GET /api/upload, as upload() drops the refusal's body.
  */
 export const SERVICE_STORAGE_FULL_MESSAGE =
-  "Vibe Socials' file storage is full for now, so this file wasn't uploaded. We've been told and are making room. Meanwhile, use photos and videos already in Media, or try again later.";
+  "Vibe Socials' file storage is full for now, so this file wasn't uploaded. We've been told. Meanwhile, you can use photos and videos already in Media, or try again later.";
 export const SERVICE_STORAGE_FULL_CODE = "SERVICE_STORAGE_FULL";
 
 export type UploadRefusalReason =

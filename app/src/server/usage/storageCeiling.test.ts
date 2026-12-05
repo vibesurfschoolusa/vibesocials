@@ -55,14 +55,12 @@ const isCounterQuery = (call: unknown[]) => sqlOf(call).includes("RateLimitEntry
 
 /**
  * What the two reads answer. `settled`: live media registered before the
- * window; `linkRows`: live client-link media registered inside it; `kib`: the
- * upload day counters kept (signed-in for the window, /u for today).
+ * window; `kib`: the upload day counters kept for the window (signed-in and
+ * the client links alike, R106-L).
  */
-function store(parts: { settled?: number; linkRows?: number; kib?: number }) {
+function store(parts: { settled?: number; kib?: number }) {
   m.queryRaw.mockImplementation(async (...call: unknown[]) =>
-    isCounterQuery(call)
-      ? [{ kib: BigInt(parts.kib ?? 0) }]
-      : [{ settled: BigInt(parts.settled ?? 0), linkRows: BigInt(parts.linkRows ?? 0) }],
+    isCounterQuery(call) ? [{ kib: BigInt(parts.kib ?? 0) }] : [{ settled: BigInt(parts.settled ?? 0) }],
   );
 }
 
@@ -150,17 +148,16 @@ describe("readServiceStorage", () => {
     expect(call).toContainEqual(windowStartOf(NOW));
   });
 
-  it("a signed-in row registered inside the window is counted only through its upload's counter, never also by its size", async () => {
+  it("a row registered inside the window, signed in or through a client link, is counted only through its upload's counter", async () => {
     // 300 MB uploaded and registered yesterday: its counter holds it (an upper
     // bound), and the rows read takes only rows from before the window.
     store({ settled: 100 * MB, kib: 300_000 });
     await expect(readServiceStorage(NOW)).resolves.toMatchObject({ storedBytes: 100 * MB + 300_000 * 1024 });
-    expect(sqlOf(rowsCalls()[0])).toMatch(/"createdAt" >= \?[^]*\/ul\//);
-  });
-
-  it("counts a client link's files registered inside the window by their rows, as /u's counter lasts only its day", async () => {
-    store({ settled: 100 * MB, linkRows: 50 * MB, kib: 0 });
-    await expect(readServiceStorage(NOW)).resolves.toMatchObject({ storedBytes: 150 * MB });
+    // R106-L: the client links' counters are kept for the window too, so no
+    // rule reads their rows inside it any more.
+    const rowsSql = sqlOf(rowsCalls()[0]);
+    expect(rowsSql).not.toContain("/ul/");
+    expect(rowsSql).not.toMatch(/"createdAt" >= /);
   });
 
   it("keeps the rows' sums a minute, and reads the counters every time", async () => {
@@ -225,6 +222,8 @@ describe("serviceStorageRefusal", () => {
     expect(refusal).toEqual({ error: SERVICE_STORAGE_FULL_MESSAGE, code: SERVICE_STORAGE_FULL_CODE });
     expect(SERVICE_STORAGE_FULL_MESSAGE).toMatch(/We've been told/);
     expect(SERVICE_STORAGE_FULL_MESSAGE).toMatch(/already in Media/);
+    // R106-L M1: nothing promised that may not happen (no files are removed by us).
+    expect(SERVICE_STORAGE_FULL_MESSAGE).not.toMatch(/making room|will be|soon/i);
     expect(SERVICE_STORAGE_FULL_MESSAGE).toMatch(/try again later/i);
     expect(warn).toHaveBeenCalledWith(
       expect.any(String),
@@ -242,6 +241,8 @@ describe("serviceStorageRefusal", () => {
       code: SERVICE_STORAGE_FULL_CODE,
     });
     expect(SERVICE_STORAGE_FULL_LINK_MESSAGE).not.toMatch(/Media/);
+    expect(SERVICE_STORAGE_FULL_LINK_MESSAGE).not.toMatch(/making room|will be|soon/i);
+    expect(SERVICE_STORAGE_FULL_LINK_MESSAGE).toMatch(/another way/);
   });
 
   it("never refuses a workspace the operator owns", async () => {
@@ -298,6 +299,9 @@ describe("the storage-high notice", () => {
     expect(text).toContain("BLOB_STORAGE_LIMIT_BYTES");
     expect(text).toContain("docs/OPERATING.md");
     expect(text).toMatch(/30 days/);
+    // R106-L M1: what is true: pausing stops uploads and frees nothing.
+    expect(text).toMatch(/frees nothing/);
+    expect(text).not.toMatch(/pause any abuse/);
   });
 });
 
@@ -311,6 +315,18 @@ describe("docs/OPERATING.md, where the notice sends the operator", () => {
     expect(section).toContain("BLOB_STORAGE_LIMIT_BYTES");
     expect(section).toContain("30 days");
     expect(section).toContain("service-storage-full");
+  });
+
+  // R106-L M1: the steps say what is true after abuse.
+  it("says pausing frees nothing, to ask the owner citing section 5, and where room can come from", () => {
+    const start = doc.indexOf("## File storage is filling");
+    const section = doc.slice(start, doc.indexOf("\n## ", start + 1));
+    expect(section).toContain("it frees nothing");
+    expect(section).toContain("section 5");
+    expect(section).toContain("a change to the Terms and a tool");
+    expect(section).toContain("30 days after its last use");
+    expect(section).toContain("up to about 30 hours");
+    expect(section).not.toContain("deleted after a day");
   });
 
   it("lists storage-high among the notices, with what to do", () => {

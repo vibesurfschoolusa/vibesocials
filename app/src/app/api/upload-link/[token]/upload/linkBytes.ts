@@ -1,3 +1,4 @@
+import { UPLOAD_COUNT_WINDOW_MS } from "@/app/api/upload/uploadBudget";
 import { prisma } from "@/lib/db";
 import { UPLOAD_LINK_BYTES_PER_DAY } from "@/lib/uploadLink";
 import type { RateLimitResult } from "@/lib/rateLimit";
@@ -12,6 +13,12 @@ const LIMIT_KIB = UPLOAD_LINK_BYTES_PER_DAY / 1024;
  * by one. A refused file gives its share back, so a smaller one still fits,
  * and `leftBytes` says how much did (R62 pages-a-2 L1). Fails closed: the
  * route is public and each token can write 512 MB.
+ *
+ * R106-L: the day is the key (it resets at midnight UTC), but the row is kept
+ * for UPLOAD_COUNT_WINDOW_MS after its day, as the signed-in counter is. A
+ * file sent and never registered stays in the Blob store until the orphan
+ * sweep after its day, and this row is its only record: the service's stored
+ * total (server/usage/storageCeiling.ts) counts the rows not yet expired.
  */
 export async function consumeUploadLinkDayBytes(
   linkId: string,
@@ -21,12 +28,13 @@ export async function consumeUploadLinkDayBytes(
   const bucket = Math.floor(now / DAY_MS);
   const key = `upload-link:${linkId}:upload-link/bytes-day:${bucket}`;
   const resetAt = new Date((bucket + 1) * DAY_MS);
+  const keepUntil = new Date(resetAt.getTime() + UPLOAD_COUNT_WINDOW_MS);
   const kib = Math.max(1, Math.ceil(bytes / 1024));
   try {
     const entry = await prisma.rateLimitEntry.upsert({
       where: { key },
-      create: { key, count: kib, expiresAt: resetAt },
-      update: { count: { increment: kib } },
+      create: { key, count: kib, expiresAt: keepUntil },
+      update: { count: { increment: kib }, expiresAt: keepUntil },
     });
     if (entry.count <= LIMIT_KIB) return { allowed: true };
     await prisma.rateLimitEntry
