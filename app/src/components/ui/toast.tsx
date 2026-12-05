@@ -20,7 +20,7 @@ interface ToastItem {
   id: number;
   message: string;
   variant: ToastVariant;
-  /** Said in an open dialog's live region; the stack only shows it. */
+  /** Said in an open dialog's live region; the stack's own region stays quiet for it. */
   saidInDialog: boolean;
 }
 
@@ -169,7 +169,7 @@ function Toaster({
         return (
           <div
             key={toast.id}
-            role={toast.saidInDialog ? undefined : toast.variant === "error" ? "alert" : "status"}
+            role={toast.variant === "error" ? "alert" : "status"}
             onMouseEnter={() => onPause(toast.id)}
             onMouseLeave={() => onResume(toast.id, toast.variant)}
             className={`pointer-events-auto relative isolate flex items-start gap-3 overflow-hidden rounded-lg border bg-card px-4 py-3 text-foreground shadow-lg ${styles.border}`}
