@@ -337,8 +337,9 @@ describe("deliverAccountEmail", () => {
     await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
 
     expect(loggerErrorMock).toHaveBeenCalledTimes(1);
+    // R100-I: a security notice is sent under its own label (never held by the day's allowance).
     expect(loggerErrorMock).toHaveBeenCalledWith("[Notifications] Resend rejected email", {
-      kind: "account-email",
+      kind: "security-notice",
       error: { name: "invalid_from_address", message: "Invalid `from` field.", statusCode: 422 },
     });
     expect(JSON.stringify(loggerErrorMock.mock.calls)).not.toContain("user@example.com");
@@ -358,7 +359,8 @@ describe("deliverAccountEmail", () => {
     emailAllowedMock.mockClear();
     emailAllowedMock.mockResolvedValueOnce(false);
 
-    await expect(deliverAccountEmail("user@example.com", email, "notice")).resolves.toBe(false);
+    // R100-I: a capped kind; a security notice is never held (emailAllowance.test.ts).
+    await expect(deliverAccountEmail("user@example.com", email, "verify")).resolves.toBe(false);
 
     // R93-F: with who and which, so a held email tried again is counted once.
     expect(emailAllowedMock).toHaveBeenCalledWith("account-email", expect.any(Date), {

@@ -4,7 +4,7 @@ const { sendEmailMock, loggerErrorMock, store } = vi.hoisted(() => ({
   sendEmailMock: vi.fn(),
   loggerErrorMock: vi.fn(),
   /** The database's once-per-window claims (sendOncePer): up, down (answers failed at once) or slow (never answers). */
-  store: { mode: "up" as "up" | "down" | "slow", claimed: new Set<string>() },
+  store: { mode: "up" as "up" | "down" | "slow", claimed: new Set<string>(), days: new Map<string, number>() },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
 // after(): a request scope collects the task; outside one, Next's after() throws.
@@ -24,6 +24,16 @@ vi.mock("@/server/notifications/onceADay", () => ({
     return "failed";
   },
 }));
+// R100-I item 2: the day's count per kind is a fixed window in the same store.
+vi.mock("@/lib/rateLimit", () => ({
+  consumeFixedWindow: async ({ key, limit }: { key: string; limit: number }) => {
+    if (store.mode === "down") return { allowed: false, retryAfterSeconds: 60, unavailable: true };
+    if (store.mode === "slow") return new Promise(() => {});
+    const count = (store.days.get(key) ?? 0) + 1;
+    store.days.set(key, count);
+    return count > limit ? { allowed: false, retryAfterSeconds: 60 } : { allowed: true };
+  },
+}));
 vi.mock("@/lib/logger", () => ({
   logger: { error: loggerErrorMock, warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
@@ -35,6 +45,7 @@ import {
   OPERATOR_NOTICE_QUICK_BOUND_MS,
   OPERATOR_NOTICE_QUICK_CLAIM_BOUND_MS,
   OPERATOR_NOTICE_SEND_BOUND_MS,
+  OPERATOR_NOTICES_PER_KIND_PER_DAY,
   notifyOperator,
   notifyOperatorAfterResponse,
   operatorNoticeRecentlySent,
@@ -49,6 +60,7 @@ describe("notifyOperator", () => {
     resetOperatorNoticesForTest();
     store.mode = "up";
     store.claimed.clear();
+    store.days.clear();
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     loggerErrorMock.mockReset();
@@ -187,6 +199,7 @@ describe("notifyOperator across instances", () => {
     resetOperatorNoticesForTest();
     store.mode = "up";
     store.claimed.clear();
+    store.days.clear();
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     loggerErrorMock.mockReset();
@@ -222,6 +235,68 @@ describe("notifyOperator across instances", () => {
   }, 8_000);
 });
 
+// R100-I item 2: the notices share the day's email allowance with resets and
+// failure emails, so each kind sends at most 4 a UTC day: counted in the
+// database for the whole service, and in each process when the database is
+// down or slow.
+describe("notifyOperator: at most 4 of a kind a UTC day", () => {
+  beforeEach(() => {
+    resetOperatorNoticesForTest();
+    store.mode = "up";
+    store.claimed.clear();
+    store.days.clear();
+    sendEmailMock.mockReset();
+    sendEmailMock.mockResolvedValue(true);
+    loggerErrorMock.mockReset();
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  /** One notice of `kind` in each of `hours` (UTC, on 4 Dec); `newProcess`: each from a fresh process. */
+  async function hourly(kind: "server-error" | "pool-refused", hours: number[], newProcess: boolean): Promise<boolean[]> {
+    const sent: boolean[] = [];
+    for (const hour of hours) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, 4, hour, 5)));
+      if (newProcess) resetOperatorNoticesForTest();
+      sent.push(await notifyOperator(kind, "A page failed", [`hour ${hour}`]));
+    }
+    return sent;
+  }
+
+  it("four a day for the whole service while the database answers, one an hour each", async () => {
+    expect(OPERATOR_NOTICES_PER_KIND_PER_DAY).toBe(4);
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    await expect(hourly("server-error", [1, 2, 3, 4, 5, 6], true)).resolves.toEqual([true, true, true, true, false, false]);
+    expect(sendEmailMock).toHaveBeenCalledTimes(4);
+    expect(loggerErrorMock).not.toHaveBeenCalled();
+
+    // The next UTC day starts again.
+    vi.setSystemTime(new Date("2026-12-05T00:10:00Z"));
+    resetOperatorNoticesForTest();
+    await expect(notifyOperator("server-error", "A page failed", ["next day"])).resolves.toBe(true);
+    expect(sendEmailMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("another kind has its own four", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    await hourly("server-error", [1, 2, 3, 4, 5], true);
+    await expect(hourly("pool-refused", [6], true)).resolves.toEqual([true]);
+  });
+
+  it("the database down: each process keeps its own four", async () => {
+    store.mode = "down";
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    await expect(hourly("server-error", [1, 2, 3, 4, 5, 6], false)).resolves.toEqual([true, true, true, true, false, false]);
+    expect(sendEmailMock).toHaveBeenCalledTimes(4);
+    vi.setSystemTime(new Date("2026-12-05T00:10:00Z"));
+    await expect(notifyOperator("server-error", "A page failed", ["next day"])).resolves.toBe(true);
+  });
+});
+
 // Fix round 2, item 2a: in a request the notice goes after the response and
 // the caller does not wait for it; with no request it is awaited.
 describe("notifyOperatorAfterResponse", () => {
@@ -229,6 +304,7 @@ describe("notifyOperatorAfterResponse", () => {
     resetOperatorNoticesForTest();
     store.mode = "up";
     store.claimed.clear();
+    store.days.clear();
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     afterMock.mockReset();
@@ -285,6 +361,7 @@ describe("notifyOperator quick (short database claim, at most 1 s)", () => {
     resetOperatorNoticesForTest();
     store.mode = "up";
     store.claimed.clear();
+    store.days.clear();
     sendEmailMock.mockReset();
     sendEmailMock.mockResolvedValue(true);
     vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
@@ -316,6 +393,7 @@ describe("notifyOperator quick (memory only)", () => {
     resetOperatorNoticesForTest();
     store.mode = "slow";
     store.claimed.clear();
+    store.days.clear();
     sendEmailMock.mockReset();
     vi.stubEnv("ADMIN_EMAILS", "ops@example.com");
   });

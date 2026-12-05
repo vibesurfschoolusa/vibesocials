@@ -3,6 +3,7 @@ import { after } from "next/server";
 import { cutBlobUrls } from "@/lib/blobKey";
 import { logger } from "@/lib/logger";
 import { parseAdminEmails } from "@/lib/operator";
+import { consumeFixedWindow } from "@/lib/rateLimit";
 import { redactLinkTokens } from "@/lib/sentryRedaction";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import { truncateGraphemesAtWord } from "@/lib/truncate";
@@ -21,6 +22,9 @@ import { sendOncePer } from "@/server/notifications/onceADay";
  * rule every once-per-window email uses) when it answers within
  * OPERATOR_NOTICE_CLAIM_BOUND_MS; when the database is down or slow (often the
  * very thing being reported) each process falls back to its own in-memory hour.
+ * R100-I: and at most OPERATOR_NOTICES_PER_KIND_PER_DAY of a kind a UTC day,
+ * counted the same way (the database, else each process's memory), since the
+ * notices share the day's email allowance with resets and failure emails.
  * Never throws and never waits longer than OPERATOR_NOTICE_SEND_BOUND_MS.
  * Callers pass workspace ids, platform names, codes, counts and route paths
  * only; every line is still scrubbed here, so a token, a customer's address or
@@ -36,9 +40,14 @@ export type OperatorNoticeKind =
   | "platform-api"
   | "self-check"
   | "email-cap"
-  | "ai-new-pool";
+  | "ai-new-pool"
+  | "security-notice-failed";
 
 const NOTICE_INTERVAL_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** R100-I: the most notices of one kind in a UTC day. */
+export const OPERATOR_NOTICES_PER_KIND_PER_DAY = 4;
 
 /** The longest a notice may hold its caller. */
 export const OPERATOR_NOTICE_SEND_BOUND_MS = 5_000;
@@ -68,10 +77,19 @@ export const OPERATOR_LINE_MAX = 300;
 export const OPERATOR_LINES_MAX = 40;
 
 const sentAt = new Map<OperatorNoticeKind, number>();
+/** This process's notices of each kind on one UTC day (its start, ms): the day's count when the database can't keep it. */
+const triedToday = new Map<OperatorNoticeKind, { day: number; count: number }>();
 
 /** For tests: forget every notice sent in this process. */
 export function resetOperatorNoticesForTest(): void {
   sentAt.clear();
+  triedToday.clear();
+}
+
+/** How many notices of `kind` this process sent (or tried) on the UTC day of `now`. */
+function processCountToday(kind: OperatorNoticeKind, now: number): number {
+  const entry = triedToday.get(kind);
+  return entry && entry.day === Math.floor(now / DAY_MS) * DAY_MS ? entry.count : 0;
 }
 
 /** Whether this process sent (or tried) a notice of this kind within the hour, so a caller can skip the work of building one. */
@@ -134,6 +152,12 @@ function buildEmail(kind: OperatorNoticeKind, subject: string, lines: readonly s
   return { subject: `Vibe Socials: ${scrubOperatorLine(subject)}`, html: kept.join("\n") };
 }
 
+/** The UTC day's key and end for the database's count. */
+function dayWindow(now: number): { key: string; resetAt: Date } {
+  const start = Math.floor(now / DAY_MS) * DAY_MS;
+  return { key: new Date(start).toISOString().slice(0, 10), resetAt: new Date(start + DAY_MS) };
+}
+
 /** The hour's key and end for the database claim. */
 function hourWindow(now: number): { key: string; resetAt: Date } {
   const start = Math.floor(now / NOTICE_INTERVAL_MS) * NOTICE_INTERVAL_MS;
@@ -160,7 +184,10 @@ export async function notifyOperator(
   try {
     const now = Date.now();
     if (operatorNoticeRecentlySent(kind, now)) return false;
+    const countToday = processCountToday(kind, now);
+    if (countToday >= OPERATOR_NOTICES_PER_KIND_PER_DAY) return false;
     sentAt.set(kind, now);
+    triedToday.set(kind, { day: Math.floor(now / DAY_MS) * DAY_MS, count: countToday + 1 });
     const email = buildEmail(kind, subject, lines);
     const sendAll = (): Promise<string> =>
       Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" }))).then(
@@ -170,12 +197,31 @@ export async function notifyOperator(
         () => "threw",
       );
 
+    // R100-I: the service's count for the day, in the store that just claimed
+    // the hour. When it fails or is slow, this process's own count (checked
+    // above) decides.
+    const withinServiceDay = async (bound: number): Promise<boolean> => {
+      const day = dayWindow(now);
+      const counted = await Promise.race([
+        consumeFixedWindow({
+          key: `operator-notices:${kind}:${day.key}`,
+          limit: OPERATOR_NOTICES_PER_KIND_PER_DAY,
+          resetAt: day.resetAt,
+          failClosed: true,
+        }).catch(() => null),
+        wait(bound, null),
+      ]);
+      return counted === null || counted.allowed || counted.unavailable === true;
+    };
+
     // The database's claim, bounded: `claimed` settles when the hour is
     // claimed (the send starts) or sendOncePer answers without sending.
     let abandoned = false;
     let sending: Promise<string> | null = null;
     let settleClaim!: (value: "claimed" | "not claimed") => void;
     const claimed = new Promise<"claimed" | "not claimed">((resolve) => (settleClaim = resolve));
+    const claimBound = options.quick ? OPERATOR_NOTICE_QUICK_CLAIM_BOUND_MS : OPERATOR_NOTICE_CLAIM_BOUND_MS;
+    const sendBound = (options.quick ? OPERATOR_NOTICE_QUICK_BOUND_MS : OPERATOR_NOTICE_SEND_BOUND_MS) - claimBound;
     const { key, resetAt } = hourWindow(now);
     const once = sendOncePer(
       { key: `operator-notice:${kind}:${key}`, resetAt, keysFrom: null },
@@ -183,7 +229,7 @@ export async function notifyOperator(
         // Too late: this process already fell back to its own hour.
         if (abandoned) return false;
         settleClaim("claimed");
-        sending = sendAll();
+        sending = withinServiceDay(claimBound).then((allowed) => (allowed ? sendAll() : "day-full"));
         return (await sending) === "sent";
       },
       () => {},
@@ -198,8 +244,6 @@ export async function notifyOperator(
       },
     );
 
-    const claimBound = options.quick ? OPERATOR_NOTICE_QUICK_CLAIM_BOUND_MS : OPERATOR_NOTICE_CLAIM_BOUND_MS;
-    const sendBound = (options.quick ? OPERATOR_NOTICE_QUICK_BOUND_MS : OPERATOR_NOTICE_SEND_BOUND_MS) - claimBound;
     const claim = await Promise.race([claimed, wait(claimBound, "slow" as const)]);
     let outcome: string;
     if (claim === "claimed") {
@@ -213,6 +257,8 @@ export async function notifyOperator(
       outcome = await Promise.race([sendAll(), wait(sendBound, "timeout")]);
     }
     if (outcome === "sent") return true;
+    // The day's notices of this kind went already: not a failure.
+    if (outcome === "day-full") return false;
     logger.error("[operator] Couldn't email the operator", { kind, reason: outcome });
     return false;
   } catch {

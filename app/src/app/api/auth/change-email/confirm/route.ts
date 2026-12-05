@@ -12,6 +12,7 @@ import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
 import { accountUndoWindowUntil, addressHeldUntil } from "@/server/auth/undoWindow";
 import { followEmailChangeInStripe } from "@/server/billing/customerEmail";
+import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
 
 /**
  * How long the old mailbox's "This wasn't me: undo" link works: long enough
@@ -21,6 +22,23 @@ import { followEmailChangeInStripe } from "@/server/billing/customerEmail";
  * help a hijacker.
  */
 const UNDO_TTL_MS = 72 * 60 * 60 * 1000;
+
+/**
+ * R100-I: the notice to the old address carries the only undo link, so a send
+ * that did not go is tried twice more after this pause (a Resend blip passes);
+ * a notice that still did not go is an error the operator is told of.
+ */
+const NOTICE_TRIES = 3;
+const NOTICE_RETRY_PAUSE_MS = 300;
+
+/** Sends the old address's notice, up to NOTICE_TRIES times; whether one went. */
+async function deliverChangedNotice(send: () => Promise<boolean>): Promise<boolean> {
+  for (let attempt = 1; attempt <= NOTICE_TRIES; attempt += 1) {
+    if (await send()) return true;
+    if (attempt < NOTICE_TRIES) await new Promise((resolve) => setTimeout(resolve, NOTICE_RETRY_PAUSE_MS));
+  }
+  return false;
+}
 
 const RATE_LIMIT = { route: "auth/change-email-confirm", limit: 10, windowMs: 15 * 60 * 1000 } as const;
 
@@ -158,19 +176,26 @@ export async function POST(request: Request) {
       );
     }
 
-    // Best-effort: deliverAccountEmail logs and returns false on any failure.
-    // An unconfirmed previous address is told nothing: the notice would name
-    // the new address to whoever owns that mailbox.
+    // deliverAccountEmail logs and returns false on any failure; the change
+    // is made either way. An unconfirmed previous address is told nothing:
+    // the notice would name the new address to whoever owns that mailbox.
     if (previousConfirmed) {
-      await deliverAccountEmail(
-        record.user.email,
-        buildEmailChangedNoticeEmail({
-          newEmail: record.newEmail,
-          rawUndoToken: undo.raw,
-          baseUrl: process.env.NEXTAUTH_URL ?? "",
-        }),
-        "notice",
-      );
+      const notice = buildEmailChangedNoticeEmail({
+        newEmail: record.newEmail,
+        rawUndoToken: undo.raw,
+        baseUrl: process.env.NEXTAUTH_URL ?? "",
+      });
+      if (!(await deliverChangedNotice(() => deliverAccountEmail(record.user.email, notice, "notice")))) {
+        // The user id only: never an address.
+        logger.error("[POST /api/auth/change-email/confirm] The old address's notice was not sent", {
+          userId: record.userId,
+          tries: NOTICE_TRIES,
+        });
+        await notifyOperatorAfterResponse("security-notice-failed", "An email-change notice to the old address was not sent", [
+          `User: ${record.userId}. The sign-in email was changed, and the notice to the previous address, which holds the only undo link, did not go after ${NOTICE_TRIES} tries.`,
+          "Check Resend (the key, the day's quota, the sending domain) and the Vercel logs for this route at this time. If someone writes to the support address that their sign-in email was changed without them, this user id is the account to check first.",
+        ]);
+      }
     }
     // After the answer is sent, never on its path: Stripe can be slow or
     // down, and the change is already made. It logs and never throws; the

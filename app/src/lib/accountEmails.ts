@@ -211,7 +211,8 @@ export function buildAccountDeletedEmail(): AccountEmail {
  * reach their own account.
  *  - "notice": about something the signed-in holder did to their own account
  *    (password changed, email changed to the old address, account deleted, the
- *    undo's reset link). Never capped and never counted.
+ *    undo's reset link). Never capped and never counted here; the day of all
+ *    email (emailAllowance.ts) counts it but never holds it (R100-I).
  *  - "password-reset": one per address per 2 minutes, 20 a UTC day (and the
  *    route's own per-address and per-network limits). Past the 20 one still
  *    goes when the holder has no live reset link (fix round 2), so a flood
@@ -357,11 +358,15 @@ export async function deliverAccountEmail(
 
   if (kind !== "notice" && !(await accountEmailAllowed(to, kind, options))) return false;
 
-  // Every account email is essential in the service's day (emailAllowance.ts).
-  // Held by it reads as the service's day, so the routes say "after midnight UTC".
-  const outcome = await sendEmailOutcome(
-    { to, subject: email.subject, html: email.html, text: email.text },
-    { label: "account-email", onHeld: () => options.onSkipped?.("service-day") },
-  );
+  const message = { to, subject: email.subject, html: email.html, text: email.text };
+  // R100-I: a security notice is never held by the service's day (emailAllowance.ts
+  // SECURITY_NOTICE_EMAIL_LABEL), and still counts in it.
+  if (kind === "notice") return (await sendEmailOutcome(message, { label: "security-notice" })).sent;
+  // Every other account email is essential in the service's day. Held by it
+  // reads as the service's day, so the routes say "after midnight UTC".
+  const outcome = await sendEmailOutcome(message, {
+    label: "account-email",
+    onHeld: () => options.onSkipped?.("service-day"),
+  });
   return outcome.sent;
 }
