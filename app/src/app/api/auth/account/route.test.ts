@@ -94,6 +94,28 @@ vi.mock("@/app/api/workspaces/members/formerOwnerNotice", () => ({ noticeOwnersO
 // The window query itself is tested in server/auth/undoWindow.test.ts.
 vi.mock("@/server/auth/undoWindow", () => ({ accountUndoWindowUntil: m.undoWindowUntil }));
 
+// R100-V: the platform revoke's own rules are in server/connections/revokeAtPlatform.test.ts.
+// Each mock notes the last step of the call log when it ran (and adds none, so the logs above stay).
+const rv = vi.hoisted(() => ({
+  steps: [] as string[],
+  afterCallbacks: [] as (() => unknown)[],
+  connectionsBeingRemoved: vi.fn(),
+  revokesAfterRemoval: vi.fn(),
+  revokeAtPlatform: vi.fn(),
+}));
+vi.mock("@/server/connections/revokeAtPlatform", () => ({
+  connectionsBeingRemoved: rv.connectionsBeingRemoved,
+  revokesAfterRemoval: rv.revokesAfterRemoval,
+  revokeAtPlatform: rv.revokeAtPlatform,
+}));
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (callback: () => unknown) => {
+    rv.steps.push(`after registered, after ${m.callLog.at(-1)}`);
+    rv.afterCallbacks.push(callback);
+  },
+}));
+
 import { DELETE } from "./route";
 
 const USER_ID = "user-1";
@@ -106,6 +128,9 @@ let memberships: Membership[];
 let media: { id: string; workspaceId: string; storageLocation: string }[];
 /** The user's memberships as read inside the transaction; null = same as `memberships`. */
 let freshMemberships: Membership[] | null;
+
+const REMOVED = [{ id: "conn-yt", platform: "youtube", workspaceId: "ws-personal" }];
+const TARGETS = [{ connectionId: "conn-yt", workspaceId: "ws-personal", platform: "youtube", token: "old-refresh" }];
 
 const day = (n: number) => new Date(`2026-01-0${n}T00:00:00Z`);
 
@@ -144,6 +169,18 @@ beforeEach(() => {
   memberships = [{ role: "owner", workspace: { id: "ws-personal", name: "Personal", members: [] } }];
   media = [];
   freshMemberships = null;
+
+  rv.steps = [];
+  rv.afterCallbacks = [];
+  rv.connectionsBeingRemoved.mockReset().mockImplementation(async () => {
+    rv.steps.push(`read tokens, after ${m.callLog.at(-1)}`);
+    return REMOVED;
+  });
+  rv.revokesAfterRemoval.mockReset().mockImplementation(async () => {
+    rv.steps.push(`check shared grant, after ${m.callLog.at(-1)}`);
+    return TARGETS;
+  });
+  rv.revokeAtPlatform.mockReset().mockResolvedValue(undefined);
 
   m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", passwordHash });
   m.checkRateLimit.mockResolvedValue({ allowed: true });
@@ -406,6 +443,36 @@ describe("DELETE /api/auth/account", () => {
     expect(m.callLog.at(-1)).toBe("rollback");
     expect(m.del).not.toHaveBeenCalled();
     expect(m.deliverAccountEmail).not.toHaveBeenCalled();
+  });
+
+  // R100-V: the connections that go with the account (its workspaces', and any
+  // left in its name after the handover) are revoked at the platform.
+  it("reads the connections that go after the handover, checks for a shared grant after the user is deleted, and revokes after the commit", async () => {
+    memberships = [
+      { role: "owner", workspace: { id: "ws-personal", name: "Personal", members: [] } },
+      {
+        role: "member",
+        workspace: { id: "ws-joined", name: "Joined", members: [{ userId: "u-boss", role: "owner", createdAt: day(1) }] },
+      },
+    ];
+
+    const response = await DELETE(request({ password: "right-password" }));
+
+    expect(response.status).toBe(200);
+    const tx = rv.connectionsBeingRemoved.mock.calls[0]?.[0];
+    expect(rv.connectionsBeingRemoved).toHaveBeenCalledWith(tx, {
+      OR: [{ workspaceId: { in: ["ws-personal"] } }, { userId: USER_ID }],
+    });
+    expect(rv.revokesAfterRemoval).toHaveBeenCalledWith(tx, REMOVED);
+    expect(rv.steps).toEqual([
+      expect.stringMatching(/^read tokens, after reassign postMetric /),
+      `check shared grant, after delete user ${JSON.stringify({ where: { id: USER_ID } })}`,
+      expect.stringMatching(/^after registered, after (commit|del |unqueue )/),
+    ]);
+    expect(rv.revokeAtPlatform).not.toHaveBeenCalled();
+    for (const callback of rv.afterCallbacks) await callback();
+    expect(rv.revokeAtPlatform).toHaveBeenCalledTimes(1);
+    expect(rv.revokeAtPlatform).toHaveBeenCalledWith(TARGETS);
   });
 
   it("locks, checks, queues and deletes in one transaction, deletes the user last, then the files", async () => {

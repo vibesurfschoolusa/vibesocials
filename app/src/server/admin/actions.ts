@@ -7,6 +7,7 @@ import { utcDateLabel } from "@/lib/usageLimits";
 import { clearStripeLink } from "@/server/billing/missingStripeIds";
 import { trialEmailClaimsWhere } from "@/server/billing/reminders";
 import { disconnectDeletes } from "@/server/connections/disconnectDeletes";
+import { connectionsBeingRemoved, revokesAfterRemoval, type RevokeTarget } from "@/server/connections/revokeAtPlatform";
 
 /**
  * What the operator can change on /admin (2026-11-10): a workspace's limit
@@ -378,17 +379,24 @@ export async function endTrialNow(args: { operator: Operator; workspaceId: strin
  * "unchanged" when the platform has no connection now, "wrong_platform" when
  * the id is this workspace's connection on another platform, else "replaced"
  * (an account connected since).
+ *
+ * R100-V: "changed" carries the revokes to send once it has committed
+ * (revokeAtPlatform.ts), read in this transaction like the owner's Disconnect.
  */
 export async function disconnectWorkspacePlatform(args: {
   operator: Operator;
   workspaceId: string;
   platform: Platform;
   connectionId: string;
-}): Promise<PauseChangeResult | { status: "replaced" | "wrong_platform" }> {
+}): Promise<
+  | Exclude<PauseChangeResult, { status: "changed" }>
+  | { status: "changed"; actionId: string; workspaceName: string; revokes: RevokeTarget[] }
+  | { status: "replaced" | "wrong_platform" }
+> {
   return withLockedWorkspace(args.workspaceId, async (tx, row) => {
-    const { count } = await tx.socialConnection.deleteMany({
-      where: { id: args.connectionId, workspaceId: row.id, platform: args.platform },
-    });
+    const where = { id: args.connectionId, workspaceId: row.id, platform: args.platform };
+    const removing = await connectionsBeingRemoved(tx, where);
+    const { count } = await tx.socialConnection.deleteMany({ where });
     if (count === 0) {
       const live = await tx.socialConnection.findFirst({
         where: { workspaceId: row.id, platform: args.platform },
@@ -408,7 +416,8 @@ export async function disconnectWorkspacePlatform(args: {
       old: { platform: args.platform, connected: true },
       new: { platform: args.platform, connected: false },
     });
-    return { status: "changed" as const, actionId: action.id, workspaceName: row.name };
+    const revokes = await revokesAfterRemoval(tx, removing);
+    return { status: "changed" as const, actionId: action.id, workspaceName: row.name, revokes };
   });
 }
 

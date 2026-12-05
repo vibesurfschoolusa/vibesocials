@@ -31,6 +31,28 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+// R100-V: the platform revoke. The module's own rules are in
+// server/connections/revokeAtPlatform.test.ts; here, when the route calls it.
+const rv = vi.hoisted(() => ({
+  steps: [] as string[],
+  afterCallbacks: [] as (() => unknown)[],
+  connectionsBeingRemoved: vi.fn(),
+  revokesAfterRemoval: vi.fn(),
+  revokeAtPlatform: vi.fn(),
+}));
+vi.mock("@/server/connections/revokeAtPlatform", () => ({
+  connectionsBeingRemoved: rv.connectionsBeingRemoved,
+  revokesAfterRemoval: rv.revokesAfterRemoval,
+  revokeAtPlatform: rv.revokeAtPlatform,
+}));
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (callback: () => unknown) => {
+    rv.steps.push("after registered");
+    rv.afterCallbacks.push(callback);
+  },
+}));
+
 vi.mock("@/lib/workspace", () => ({
   requireOwnerContext: requireOwnerContextMock,
   getWorkspaceContext: getWorkspaceContextMock,
@@ -72,19 +94,44 @@ beforeEach(() => {
   metricDeleteManyMock.mockReturnValue(Promise.resolve({ count: 4 }));
   listingMetricDeleteManyMock.mockReturnValue(Promise.resolve({ count: 30 }));
   pendingDeleteManyMock.mockReturnValue(Promise.resolve({ count: 0 }));
-  // An array runs as one batch; a function (R79-O's pinned disconnect) gets a
-  // client whose methods are the same mocks.
-  transactionMock.mockImplementation(async (arg: Promise<unknown>[] | ((tx: unknown) => Promise<unknown>)) =>
-    typeof arg === "function"
-      ? arg({
-          socialConnection: { deleteMany: connectionDeleteManyMock, findFirst: connectionFindFirstMock },
-          postMetric: { deleteMany: metricDeleteManyMock },
-          locationMetricDaily: { deleteMany: listingMetricDeleteManyMock },
-          pendingConnection: { deleteMany: pendingDeleteManyMock },
-        })
-      : Promise.all(arg),
-  );
+  // The transaction gets a client whose methods are the same mocks.
+  transactionMock.mockImplementation(async (arg: (tx: unknown) => Promise<unknown>) => {
+    const result = await arg(TX);
+    rv.steps.push("commit");
+    return result;
+  });
+  rv.steps = [];
+  rv.afterCallbacks = [];
+  rv.connectionsBeingRemoved.mockImplementation(async (tx: unknown) => {
+    rv.steps.push(tx === TX ? "read tokens in tx" : "read tokens OUTSIDE tx");
+    return [REMOVED];
+  });
+  connectionDeleteManyMock.mockImplementation(async () => {
+    rv.steps.push("delete");
+    return { count: 1 };
+  });
+  rv.revokesAfterRemoval.mockImplementation(async (tx: unknown) => {
+    rv.steps.push(tx === TX ? "check shared grant in tx" : "check OUTSIDE tx");
+    return [TARGET];
+  });
+  rv.revokeAtPlatform.mockImplementation(async () => {
+    rv.steps.push("revoke");
+  });
 });
+
+const TX = {
+  socialConnection: { deleteMany: connectionDeleteManyMock, findFirst: connectionFindFirstMock },
+  postMetric: { deleteMany: metricDeleteManyMock },
+  locationMetricDaily: { deleteMany: listingMetricDeleteManyMock },
+  pendingConnection: { deleteMany: pendingDeleteManyMock },
+};
+const OLD_TOKEN = "old-refresh-token-value";
+const REMOVED = { id: "conn-a", platform: "youtube", workspaceId: "ws-1", refreshToken: OLD_TOKEN };
+const TARGET = { connectionId: "conn-a", workspaceId: "ws-1", platform: "youtube", token: OLD_TOKEN };
+
+async function runAfterCallbacks() {
+  for (const callback of rv.afterCallbacks) await callback();
+}
 
 describe("DELETE /api/connections/[platform]", () => {
   // R31 security-billing L1: an unfinished account choice holds sealed tokens
@@ -96,7 +143,7 @@ describe("DELETE /api/connections/[platform]", () => {
     expect(pendingDeleteManyMock).toHaveBeenCalledTimes(1);
     expect(pendingDeleteManyMock).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "facebook_page" } });
     expect(transactionMock).toHaveBeenCalledTimes(1);
-    expect(transactionMock.mock.calls[0][0]).toContain(pendingDeleteManyMock.mock.results[0].value);
+    expect(rv.steps.indexOf("commit")).toBeGreaterThan(rv.steps.indexOf("delete"));
   });
 
   it("is owner-only", async () => {
@@ -133,7 +180,7 @@ describe("DELETE /api/connections/[platform]", () => {
       expect(metricDeleteManyMock).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform } });
       expect(listingMetricDeleteManyMock).not.toHaveBeenCalled();
       expect(transactionMock).toHaveBeenCalledTimes(1);
-      expect(transactionMock.mock.calls[0][0]).toHaveLength(3);
+      expect(pendingDeleteManyMock).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -151,7 +198,7 @@ describe("DELETE /api/connections/[platform]", () => {
     });
     expect(listingMetricDeleteManyMock).toHaveBeenCalledWith({ where: { workspaceId: "ws-1" } });
     expect(transactionMock).toHaveBeenCalledTimes(1);
-    expect(transactionMock.mock.calls[0][0]).toHaveLength(4);
+    expect(pendingDeleteManyMock).toHaveBeenCalledTimes(1);
   });
 
   // F3 (R1 security H1): the active workspace is one cookie for every tab.
@@ -244,6 +291,19 @@ describe("DELETE /api/connections/[platform]: only the connection the page shows
     expect(listingMetricDeleteManyMock).not.toHaveBeenCalled();
   });
 
+  // R100-V: the account connected since is not this disconnect's, so its token is never revoked.
+  it("another account connected since: nothing is revoked", async () => {
+    connectionDeleteManyMock.mockReturnValue(Promise.resolve({ count: 0 }));
+    connectionFindFirstMock.mockResolvedValue({ id: "conn-b" });
+    rv.connectionsBeingRemoved.mockResolvedValue([]);
+    const response = await disconnect("youtube", { workspaceId: "ws-1", connectionId: "conn-a" });
+    expect(response.status).toBe(409);
+    expect(rv.connectionsBeingRemoved).toHaveBeenCalledWith(TX, { id: "conn-a", workspaceId: "ws-1", platform: "youtube" });
+    expect(rv.revokesAfterRemoval).not.toHaveBeenCalled();
+    expect(rv.afterCallbacks).toHaveLength(0);
+    expect(rv.revokeAtPlatform).not.toHaveBeenCalled();
+  });
+
   it("already disconnected and nothing connected since: ok", async () => {
     connectionDeleteManyMock.mockReturnValue(Promise.resolve({ count: 0 }));
     connectionFindFirstMock.mockResolvedValue(null);
@@ -255,5 +315,65 @@ describe("DELETE /api/connections/[platform]: only the connection the page shows
     const response = await disconnect("instagram", { workspaceId: "ws-1", connectionId: 5 });
     expect(response.status).toBe(400);
     nothingDeleted();
+  });
+});
+
+// R100-V (YouTube developer policy III.D.2.c): Disconnect and Switch account
+// (which disconnects first) revoke the old token at the platform once the
+// delete has committed, best effort.
+describe("DELETE /api/connections/[platform]: revoking at the platform", () => {
+  it.each([
+    ["the page's connection", { workspaceId: "ws-1", connectionId: "conn-a" }, { id: "conn-a", workspaceId: "ws-1", platform: "youtube" }],
+    ["whichever is connected (a page from before R79-O)", { workspaceId: "ws-1" }, { workspaceId: "ws-1", platform: "youtube" }],
+  ])("%s: tokens read and the shared-grant check made in the delete's transaction, then one revoke after the commit", async (_label, body, where) => {
+    const response = await disconnect("youtube", body);
+
+    expect(response.status).toBe(200);
+    expect(rv.connectionsBeingRemoved).toHaveBeenCalledWith(TX, where);
+    expect(rv.revokesAfterRemoval).toHaveBeenCalledWith(TX, [REMOVED]);
+    // The response is decided before the revoke runs.
+    expect(rv.revokeAtPlatform).not.toHaveBeenCalled();
+    await runAfterCallbacks();
+    expect(rv.revokeAtPlatform).toHaveBeenCalledTimes(1);
+    expect(rv.revokeAtPlatform).toHaveBeenCalledWith([TARGET]);
+    expect(rv.steps).toEqual([
+      "read tokens in tx",
+      "delete",
+      "check shared grant in tx",
+      "commit",
+      "after registered",
+      "revoke",
+    ]);
+  });
+
+  it("a revoke that fails or times out leaves the disconnect done, with the same answer", async () => {
+    const actual = await vi.importActual<typeof import("@/server/connections/revokeAtPlatform")>(
+      "@/server/connections/revokeAtPlatform",
+    );
+    rv.revokeAtPlatform.mockImplementation(actual.revokeAtPlatform);
+    const fetchMock = vi.fn(async () => {
+      throw Object.assign(new Error("Request timed out after 5000ms"), { code: "FETCH_TIMEOUT" });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const response = await disconnect("youtube", { workspaceId: "ws-1", connectionId: "conn-a" });
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ ok: true, deletedCount: 1 });
+      await expect(runAfterCallbacks()).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a delete that fails revokes nothing", async () => {
+    connectionDeleteManyMock.mockRejectedValue(new Error("db down"));
+
+    const response = await disconnect("youtube", { workspaceId: "ws-1", connectionId: "conn-a" });
+
+    expect(response.status).toBe(500);
+    expect(rv.afterCallbacks).toHaveLength(0);
+    expect(rv.revokeAtPlatform).not.toHaveBeenCalled();
   });
 });

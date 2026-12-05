@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 
 import { getWorkspaceContext, requireOwnerContext } from "@/lib/workspace";
 import { prisma } from "@/lib/db";
@@ -9,6 +9,7 @@ import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChange
 import { Platform, type Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { disconnectDeletes } from "@/server/connections/disconnectDeletes";
+import { connectionsBeingRemoved, revokeAtPlatform, revokesAfterRemoval } from "@/server/connections/revokeAtPlatform";
 
 interface PlatformRouteContext {
   params: Promise<{ platform: string }> | { platform: string };
@@ -89,6 +90,12 @@ export async function GET(request: NextRequest, context: PlatformRouteContext) {
  * deleted, with its numbers; if another account was connected since (a
  * client through /c), 409 CONNECTION_REPLACED and nothing is deleted. Without
  * it (a page open across the release): whichever is connected, as before.
+ *
+ * R100-V: a YouTube connection's results lose their video id and link in the
+ * same transaction, and once it commits the old token is revoked at Google or
+ * TikTok unless another live connection may share the grant
+ * (server/connections/revokeAtPlatform.ts). Switch account disconnects here
+ * first, so it revokes the old account the same way.
  */
 export async function DELETE(request: NextRequest, context: PlatformRouteContext) {
   const contextOrError = await requireOwnerContext();
@@ -131,27 +138,22 @@ export async function DELETE(request: NextRequest, context: PlatformRouteContext
   try {
     // The numbers and unfinished choices go with the connection (disconnectDeletes).
     const numbers = (db: Prisma.TransactionClient | typeof prisma) => disconnectDeletes(db, workspace.id, platform);
+    const where = connectionId === null ? { workspaceId: workspace.id, platform } : { id: connectionId, workspaceId: workspace.id, platform };
 
-    if (connectionId === null) {
-      const [result] = await prisma.$transaction([
-        prisma.socialConnection.deleteMany({ where: { workspaceId: workspace.id, platform } }),
-        ...numbers(prisma),
-      ]);
-      return NextResponse.json({ ok: true, deletedCount: result.count }, { status: 200 });
-    }
-
-    // One platform has one connection, so another live row is an account
-    // connected since: it and its numbers are left alone.
-    const deletedCount = await prisma.$transaction(async (tx) => {
-      const { count } = await tx.socialConnection.deleteMany({ where: { id: connectionId, workspaceId: workspace.id, platform } });
-      if (count === 0) {
+    // One platform has one connection, so another live row (with an id) is an
+    // account connected since: it and its numbers are left alone.
+    const outcome = await prisma.$transaction(async (tx) => {
+      // R100-V: the tokens are the deleted row's, read in its transaction.
+      const removing = await connectionsBeingRemoved(tx, where);
+      const { count } = await tx.socialConnection.deleteMany({ where });
+      if (count === 0 && connectionId !== null) {
         const live = await tx.socialConnection.findFirst({ where: { workspaceId: workspace.id, platform }, select: { id: true } });
         if (live) return null;
       }
       for (const remove of numbers(tx)) await remove;
-      return count;
+      return { count, revokes: await revokesAfterRemoval(tx, removing) };
     });
-    if (deletedCount === null) {
+    if (outcome === null) {
       return NextResponse.json(
         {
           error: `${platformLabel(platform)} was connected again since this page loaded, so nothing was disconnected. Check the account shown now, then disconnect it if you meant to.`,
@@ -160,7 +162,10 @@ export async function DELETE(request: NextRequest, context: PlatformRouteContext
         { status: 409 },
       );
     }
-    return NextResponse.json({ ok: true, deletedCount }, { status: 200 });
+    // Best effort, after the answer: it never fails or undoes the disconnect.
+    const { revokes } = outcome;
+    after(() => revokeAtPlatform(revokes));
+    return NextResponse.json({ ok: true, deletedCount: outcome.count }, { status: 200 });
   } catch (error) {
     logger.error("[DELETE /api/connections/[platform]] Unexpected error", {
       error,

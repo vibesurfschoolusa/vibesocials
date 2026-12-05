@@ -1,5 +1,5 @@
 import bcrypt from "bcryptjs";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 
 import { buildAccountDeletedEmail, deliverAccountEmail } from "@/lib/accountEmails";
 import { getCurrentUser } from "@/lib/auth";
@@ -33,6 +33,12 @@ import { accountUndoWindowUntil } from "@/server/auth/undoWindow";
 import { payerRefusal } from "@/server/billing/payerRefusal";
 import { noticeOwnersOfFormerOwner } from "@/app/api/workspaces/members/formerOwnerNotice";
 import { copyUsageBeforeDeletion } from "@/server/usage/usageLog";
+import {
+  connectionsBeingRemoved,
+  revokeAtPlatform,
+  revokesAfterRemoval,
+  type RevokeTarget,
+} from "@/server/connections/revokeAtPlatform";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 
 // Same bound as DELETE /api/workspaces/active: a 15 s transaction, then at
@@ -131,8 +137,9 @@ export async function DELETE(request: Request) {
 
   let queued: QueuedFile[];
   let joinLinksRevoked: ReadonlyMap<string, number>;
+  let revokes: RevokeTarget[];
   try {
-    ({ queued, joinLinksRevoked } = await deleteInTransaction(user.id, plan));
+    ({ queued, joinLinksRevoked, revokes } = await deleteInTransaction(user.id, plan));
   } catch (error) {
     if (error instanceof DeletionRefusedError) {
       const message = cancelled ? `${CANCELLED_ACCOUNT_KEPT_PREFIX} ${error.message}` : error.message;
@@ -147,6 +154,8 @@ export async function DELETE(request: Request) {
 
   // Never throws; what it cannot finish stays queued for the hourly drain.
   await deleteQueuedFiles(queued);
+  // R100-V: the connections that went with the account; best effort, after the answer.
+  after(() => revokeAtPlatform(revokes));
 
   // R5-security L1 (review): in each co-owned workspace that carries on, the
   // owners left are told the deleted owner had its client links. After the
@@ -183,7 +192,7 @@ export async function DELETE(request: Request) {
 async function deleteInTransaction(
   userId: string,
   plan: AccountDeletionPlan,
-): Promise<{ queued: QueuedFile[]; joinLinksRevoked: Map<string, number> }> {
+): Promise<{ queued: QueuedFile[]; joinLinksRevoked: Map<string, number>; revokes: RevokeTarget[] }> {
   return prisma.$transaction(
     async (tx) => {
       // The same ws-owners lock the leave and demote paths take, on the union
@@ -235,6 +244,12 @@ async function deleteInTransaction(
         await tx.postMetric.updateMany(args);
       }
 
+      // R100-V: what goes now is the deleted workspaces' connections and any
+      // still in this user's name (User cascades them), read after the handover.
+      const removing = await connectionsBeingRemoved(tx, {
+        OR: [{ workspaceId: { in: plan.deleteWorkspaceIds } }, { userId }],
+      });
+
       // R5-security M1: what still counts toward the limits outlives the rows.
       await copyUsageBeforeDeletion(tx, { workspaceIds: plan.deleteWorkspaceIds, userId, now: new Date() });
       await deleteWorkspaceRows(tx, plan.deleteWorkspaceIds);
@@ -262,7 +277,8 @@ async function deleteInTransaction(
       });
 
       await tx.user.delete({ where: { id: userId } });
-      return { queued, joinLinksRevoked };
+      const revokes = await revokesAfterRemoval(tx, removing);
+      return { queued, joinLinksRevoked, revokes };
     },
     { timeout: 15_000 },
   );

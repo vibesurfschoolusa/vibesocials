@@ -5,6 +5,7 @@ import { adminNotFoundResponse, adminOtherMethods, requireOperator } from "@/lib
 import { platformLabel } from "@/lib/platforms";
 import { disconnectWorkspacePlatform, validateDisconnectBody } from "@/server/admin/actions";
 import { notifyOwnersOfOperatorDisconnect } from "@/server/admin/disconnectEmail";
+import { revokeAtPlatform } from "@/server/connections/revokeAtPlatform";
 
 type AdminWorkspaceRouteContext = { params: Promise<{ id: string }> };
 
@@ -13,7 +14,8 @@ type AdminWorkspaceRouteContext = { params: Promise<{ id: string }> };
  * (R85-S item 4). Disconnects the platform as the owner's Disconnect does and
  * records it, to honour a deletion request from whoever connected it. The
  * owners are emailed after the response, so the email never fails the
- * disconnect. Anyone else gets the plain 404 of a route that does not exist.
+ * disconnect, and the old token is revoked at the platform then too (R100-V,
+ * best effort). Anyone else gets the plain 404 of a route that does not exist.
  */
 export async function POST(request: Request, context: AdminWorkspaceRouteContext) {
   const operator = await requireOperator("change");
@@ -52,9 +54,12 @@ export async function POST(request: Request, context: AdminWorkspaceRouteContext
     );
   }
 
-  const { actionId, workspaceName } = result;
+  const { actionId, workspaceName, revokes } = result;
   after(() =>
-    notifyOwnersOfOperatorDisconnect({ actionId, workspaceId: id, workspaceName, platform: parsed.platform }),
+    Promise.all([
+      notifyOwnersOfOperatorDisconnect({ actionId, workspaceId: id, workspaceName, platform: parsed.platform }),
+      revokeAtPlatform(revokes),
+    ]),
   );
   return NextResponse.json({ ok: true, changed: true });
 }
