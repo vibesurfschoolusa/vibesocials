@@ -84,8 +84,10 @@ export default function PrivacyPage() {
             <strong className="text-foreground">Google Business reviews:</strong> if you connect a
             Google Business Profile, the reviews you open in the Service and the replies you send. Once
             a day we also check each location you watch (by default every location your Google login
-            lists) for new reviews, to email you about them; we keep only when
-            the newest review we saw was written, not the reviews.
+            lists) for new reviews, to email you about them; that email quotes up to 10 new
+            reviews, each with the reviewer&apos;s name, star rating and the first 300 characters of
+            the comment. We keep only when the newest review we saw was written, not the reviews;
+            our email provider keeps sent emails for 30 days.
           </li>
           <li>
             <strong className="text-foreground">What your clients send through your links:</strong> through
@@ -99,7 +101,10 @@ export default function PrivacyPage() {
             attempts to sign in, create an account, reset a password, verify or change an email
             address (including confirming or undoing that change), and use a client link; each
             counter expires after an hour at most and is deleted soon after, in a cleanup that runs as
-            the Service is used.
+            the Service is used. Counters for an email address, which limit sign-in attempts, password
+            reset requests and the emails sent to that address, hold a code made from the address with
+            a secret key, never the address itself; each expires by the end of the day (UTC) at the
+            latest and is deleted the same way.
           </li>
           <li>
             <strong className="text-foreground">Cookies and browser storage:</strong> we set only the
@@ -107,7 +112,9 @@ export default function PrivacyPage() {
             short-lived cookies our sign-in library uses to protect signing in), a cookie that
             remembers which of your workspaces is open, and, while someone connects an account through
             a connect link, a cookie that ties the connection to that link. In your browser&apos;s local
-            storage we keep an unsent post from Create, the time zone last sent to us, your light or
+            storage we keep an unsent post from Create, the posts Add many has not sent yet (their
+            captions, alt text, file names, chosen times and the addresses of their uploaded files),
+            the time zone last sent to us, your light or
             dark choice, the Queue view you last used, whether Add many writes captions with AI, the
             Reviews location you last chose, and a note that tells your other tabs you signed out. In
             the tab&apos;s session storage, which the browser empties when the tab closes, we keep a
@@ -314,15 +321,28 @@ export default function PrivacyPage() {
             for the daily and monthly limits, is kept for 62 days, also after a workspace or account is
             deleted.
           </li>
-          <li>Server logs are kept for a short time, typically days.</li>
+          <li>
+            Server logs are kept for about an hour on our current hosting plan. While error
+            reporting is switched on, error reports are kept by Sentry for up to 90 days.
+          </li>
           <li>
             The sign-in cookie lasts until you sign out or 30 days without a visit; the workspace
             cookie up to a year; a connect link&apos;s cookie 15 minutes. An unsent post kept by Create
-            is removed when it is sent, or once it is 7 days old and Create is opened. To remove all of
+            is removed when it is sent, or once it is 7 days old and Create is opened. Add many&apos;s
+            unsent posts are removed when they are sent or discarded, and a post whose file was
+            uploaded more than 6 days ago is removed when Add many is opened. To remove all of
             these at once, clear this site&apos;s cookies and site data in your browser&apos;s settings;
             you will be signed out.
           </li>
         </ul>
+        <p className="mt-2">
+          Copies held by our service providers are removed by them within their own periods, also
+          after you delete something here: our email provider keeps sent emails, with the
+          addresses, captions and client names and notes in them, for 30 days; our background-job
+          provider keeps each job&apos;s history, which can include captions and what a client sent
+          with a file, for 24 hours; and our database provider&apos;s restore history keeps earlier
+          states of the database for up to 7 days.
+        </p>
       </LegalSection>
 
       <LegalSection title="7. Your choices and deletion">

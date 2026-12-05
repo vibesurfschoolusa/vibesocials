@@ -279,7 +279,7 @@ describe("Privacy: cookies and browser storage", () => {
       "Cookies and browser storage: we set only the cookies the Service needs to work: a sign-in cookie that keeps you signed in (with short-lived cookies our sign-in library uses to protect signing in), a cookie that remembers which of your workspaces is open, and, while someone connects an account through a connect link, a cookie that ties the connection to that link.",
     );
     expect(one).toContain(
-      "In your browser's local storage we keep an unsent post from Create, the time zone last sent to us, your light or dark choice, the Queue view you last used, whether Add many writes captions with AI, the Reviews location you last chose, and a note that tells your other tabs you signed out.",
+      "In your browser's local storage we keep an unsent post from Create, the posts Add many has not sent yet (their captions, alt text, file names, chosen times and the addresses of their uploaded files), the time zone last sent to us, your light or dark choice, the Queue view you last used, whether Add many writes captions with AI, the Reviews location you last chose, and a note that tells your other tabs you signed out.",
     );
     expect(one).toContain(
       "In the tab's session storage, which the browser empties when the tab closes, we keep a change note typed on a review link, a LinkedIn page address typed during setup, and which platform an account choice is for.",
@@ -338,5 +338,56 @@ describe("Privacy: Pinterest, service providers and IP addresses", () => {
     expect(text()).toContain(
       "IP addresses are also kept in our database as counters that limit repeated attempts to sign in, create an account, reset a password, verify or change an email address (including confirming or undoing that change), and use a client link; each counter expires after an hour at most and is deleted soon after, in a cleanup that runs as the Service is used.",
     );
+  });
+});
+
+// R109-C (reader "copies"): what the page says is kept is what is kept, and
+// for how long, here and at the providers that hold copies.
+describe("Privacy: copies and how long they last (R109-C)", () => {
+  function section(page: string, from: string, to: string): string {
+    return page.slice(page.indexOf(from), page.indexOf(to));
+  }
+
+  it("section 1 names Add many's kept posts beside Create's unsent post", () => {
+    const one = section(text(), "1. Information we collect", "2. How we use it");
+    expect(one).toContain(
+      "we keep an unsent post from Create, the posts Add many has not sent yet (their captions, alt text, file names, chosen times and the addresses of their uploaded files),",
+    );
+  });
+
+  it("section 6 says when Add many's kept posts are removed", () => {
+    const six = section(text(), "6. How long we keep it", "7. Your choices and deletion");
+    expect(six).toContain(
+      "Add many's unsent posts are removed when they are sent or discarded, and a post whose file was uploaded more than 6 days ago is removed when Add many is opened.",
+    );
+  });
+
+  it("the review check says what its email quotes and that the email provider keeps it 30 days", () => {
+    const page = text();
+    expect(page).toContain(
+      "for new reviews, to email you about them; that email quotes up to 10 new reviews, each with the reviewer's name, star rating and the first 300 characters of the comment. We keep only when the newest review we saw was written, not the reviews; our email provider keeps sent emails for 30 days.",
+    );
+    expect(page).not.toContain("we keep only when the newest review we saw was written, not the reviews.");
+  });
+
+  it("section 6 names each provider's copies and how long they last", () => {
+    const six = section(text(), "6. How long we keep it", "7. Your choices and deletion");
+    expect(six).toContain(
+      "Copies held by our service providers are removed by them within their own periods, also after you delete something here: our email provider keeps sent emails, with the addresses, captions and client names and notes in them, for 30 days; our background-job provider keeps each job's history, which can include captions and what a client sent with a file, for 24 hours; and our database provider's restore history keeps earlier states of the database for up to 7 days.",
+    );
+  });
+
+  // Fix round 1: every limit keyed by an email address holds a keyed hash.
+  it("says counters for an email address hold no address, and how long they last", () => {
+    expect(text()).toContain(
+      "Counters for an email address, which limit sign-in attempts, password reset requests and the emails sent to that address, hold a code made from the address with a secret key, never the address itself; each expires by the end of the day (UTC) at the latest and is deleted the same way.",
+    );
+  });
+
+  it("server logs: about an hour on the current hosting plan; error reports only while reporting is on", () => {
+    const six = section(text(), "6. How long we keep it", "7. Your choices and deletion");
+    expect(six).toContain("Server logs are kept for about an hour on our current hosting plan.");
+    expect(six).toContain("While error reporting is switched on, error reports are kept by Sentry for up to 90 days.");
+    expect(six).not.toContain("typically days");
   });
 });

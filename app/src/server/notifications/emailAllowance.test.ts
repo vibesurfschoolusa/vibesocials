@@ -288,6 +288,23 @@ describe("the day's email allowance, through sendEmail", () => {
     for (const mark of marks) expect(mark.expiresAt.getTime()).toBeGreaterThan(new Date(`${DAY}T23:59:59.000Z`).getTime());
   });
 
+  // R109-C fix round 1: the mark is a keyed hash (lib/emailLimitKey.ts), so an
+  // address cannot be confirmed against it without the server secret.
+  it("a held email's mark depends on the server secret", async () => {
+    sentToday(60);
+    vi.stubEnv("NEXTAUTH_SECRET", "secret-one");
+    await sendEmail(message, routine);
+    const first = [...rows.keys()].filter((key) => key.startsWith("email-held-once:"));
+    rows.clear();
+    sentToday(60);
+    vi.stubEnv("NEXTAUTH_SECRET", "secret-two");
+    await sendEmail(message, routine);
+    const second = [...rows.keys()].filter((key) => key.startsWith("email-held-once:"));
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(second[0]).not.toBe(first[0]);
+  });
+
   it("the next day the same held notice counts again", async () => {
     sentToday(60);
     await sendEmail(message, routine);

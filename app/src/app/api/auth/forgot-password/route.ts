@@ -4,6 +4,7 @@ import { buildPasswordResetEmail, deliverAccountEmail } from "@/lib/accountEmail
 import { hasLiveAccountToken, hashAccountToken, issueAccountToken } from "@/lib/accountToken";
 import { prisma } from "@/lib/db";
 import { isEmailShaped, normalizeEmail } from "@/lib/email";
+import { emailLimitKey } from "@/lib/emailLimitKey";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -53,9 +54,10 @@ export async function POST(request: Request) {
   // can be targeted; per-ip caps enumeration across many addresses from one host.
   // The throttle key is normalized (trim + lowercase) so case rotation
   // ("User@x.com", "uSer@X.com", ...) can't mint fresh buckets for one mailbox
-  // (review Important #1).
+  // (review Important #1). R109-C: the row holds a keyed hash of that form,
+  // never the address.
   const normalizedEmail = normalizeEmail(email);
-  const rateLimitEmailKey = `email:${normalizedEmail}`;
+  const rateLimitEmailKey = `email:${emailLimitKey(normalizedEmail)}`;
   const emailLimit = await checkRateLimit({
     userId: rateLimitEmailKey,
     ...EMAIL_RATE_LIMIT,

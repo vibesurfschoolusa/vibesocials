@@ -44,6 +44,8 @@ vi.mock("@/lib/db", () => {
   const prisma: Record<string, unknown> = {
     $executeRaw: m.executeRaw,
     workspace: { update: m.update, deleteMany: m.workspaceDeleteMany },
+    // R109-C: deleteWorkspaceRows deletes the workspace's admin action records first.
+    adminAction: { deleteMany: async () => ({ count: 0 }) },
     // The workspace's report logo, read under a row lock and queued with its files (none here).
     $queryRaw: async () => [],
     workspaceMember: { count: m.memberCount, findMany: m.memberFindMany },

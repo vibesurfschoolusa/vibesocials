@@ -124,7 +124,7 @@ describe("Data deletion: usage counts for the limits", () => {
 describe("Data deletion: an unsent post kept in a browser", () => {
   it("says where it is removed and when it goes elsewhere", () => {
     expect(text()).toContain(
-      "An unsent post that Create kept in your browser is removed from the browser you delete in. In any other browser it can no longer be opened, and it is removed there once it is 7 days old and Create is opened.",
+      "An unsent post that Create kept in your browser, and the posts Add many kept there, are removed from the browser you delete in. In any other browser they can no longer be opened, and they are removed there when Create or Add many is opened: Create's post once it is 7 days old, Add many's posts once their files were uploaded more than 6 days ago.",
     );
   });
 });
@@ -165,6 +165,26 @@ describe("Data deletion: revoking from the platform's side", () => {
   it("names every platform's setting, X included", () => {
     expect(text()).toContain(
       "Google Account permissions, Facebook Business Integrations, TikTok security settings, LinkedIn permitted services, Pinterest security settings, or X's connected apps.",
+    );
+  });
+});
+
+// R109-C (reader "copies"): Add many's kept posts are named, and copies held
+// by providers outlive "at once" for their own periods, which the page names.
+describe("Data deletion: copies held elsewhere (R109-C)", () => {
+  it("names Add many's kept posts beside Create's unsent post", () => {
+    expect(text()).toContain("An unsent post that Create kept in your browser, and the posts Add many kept there, are removed from the browser you delete in.");
+  });
+
+  it("says deleting removes the data from Vibe Socials at once, not everywhere", () => {
+    const page = text();
+    expect(page).toContain("Deleting there removes the data from Vibe Socials at once.");
+    expect(page).not.toContain("Deleting there removes the data at once.");
+  });
+
+  it("names each provider's period for its copies", () => {
+    expect(text()).toContain(
+      "Copies held by our service providers are removed by them within their own periods: sent emails after 30 days at our email provider, background-job history after 24 hours, and our database provider's restore history after up to 7 days.",
     );
   });
 });

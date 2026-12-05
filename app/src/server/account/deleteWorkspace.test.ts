@@ -460,11 +460,39 @@ describe("isOnlyWorkspace", () => {
 });
 
 describe("deleteWorkspaceRows", () => {
+  const adminActionDeleteMany = vi.fn(async () => ({ count: 0 }));
+  function tx() {
+    return { workspace: { deleteMany: m.workspaceDeleteMany }, adminAction: { deleteMany: adminActionDeleteMany } } as never;
+  }
+
   it("deletes exactly the given workspace rows", async () => {
     m.workspaceDeleteMany.mockResolvedValue({ count: 2 });
 
-    await deleteWorkspaceRows({ workspace: { deleteMany: m.workspaceDeleteMany } } as never, ["ws-1", "ws-2"]);
+    await deleteWorkspaceRows(tx(), ["ws-1", "ws-2"]);
 
     expect(m.workspaceDeleteMany).toHaveBeenCalledWith({ where: { id: { in: ["ws-1", "ws-2"] } } });
+  });
+
+  // R109-C item 4: the admin action records (workspace name, a pause reason,
+  // old Stripe ids) outlived the workspace, its link set to null.
+  it("deletes the workspaces' admin action records, and orphans of earlier deletions, before the workspaces", async () => {
+    const order: string[] = [];
+    adminActionDeleteMany.mockImplementationOnce(async () => {
+      order.push("admin actions");
+      return { count: 3 };
+    });
+    m.workspaceDeleteMany.mockImplementationOnce(async () => {
+      order.push("workspaces");
+      return { count: 2 };
+    });
+
+    await deleteWorkspaceRows(tx(), ["ws-1", "ws-2"]);
+
+    // Every admin action is written with its workspace (server/admin/actions.ts
+    // record(), on a locked existing row), so a null workspace means a deleted one.
+    expect(adminActionDeleteMany).toHaveBeenCalledWith({
+      where: { OR: [{ workspaceId: { in: ["ws-1", "ws-2"] } }, { workspaceId: null }] },
+    });
+    expect(order).toEqual(["admin actions", "workspaces"]);
   });
 });

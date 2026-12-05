@@ -60,6 +60,8 @@ vi.mock("@/lib/db", () => {
     $queryRaw: async () => [],
     workspaceMember: { findMany: m.memberFindMany, count: m.memberCount },
     workspace: { findMany: m.workspaceFindMany, deleteMany: m.workspaceDeleteMany },
+    // R109-C: deleteWorkspaceRows deletes the workspaces' admin action records first.
+    adminAction: { deleteMany: async () => ({ count: 0 }) },
     socialConnection: {
       findMany: m.connectionFindMany,
       findUnique: m.connectionFindUnique,
