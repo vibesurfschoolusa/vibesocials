@@ -122,10 +122,11 @@ import {
   bulkDraftKey,
   bulkDraftOfferText,
   bulkDraftRestoredText,
+  bulkDraftTooOldText,
   bulkDraftToKeep,
   clearBulkDraft,
   clearBulkDraftIfSavedAt,
-  readBulkDraft,
+  openBulkDraft,
   removeSentFromBulkDraft,
   saveBulkDraft,
   sweepBulkDrafts,
@@ -669,11 +670,16 @@ export function BulkPostsForm({
     if (!draftKey || !keptUploadMaxAgeMs || keepRef.current.settled) return;
     const now = clockNow();
     const storage = browserDraftStorage();
+    // R106-A: this page's batch first, row by row (a row past the limit goes,
+    // the rest are offered); a batch with none left is removed and said once.
+    const { draft, expiredRows, expiredNotKept } = openBulkDraft(storage, draftKey, now, keptUploadMaxAgeMs);
     // Other workspaces' and accounts' batches past the limit go too.
     sweepBulkDrafts(storage, now, keptUploadMaxAgeMs);
-    const draft = readBulkDraft(storage, draftKey, now, keptUploadMaxAgeMs);
     if (draft) setDraftOffer({ draft, text: bulkDraftOfferText(draft, new Date()) });
-    else settleKeptBatch();
+    else {
+      if (expiredRows > 0) setRestoredLine(bulkDraftTooOldText(expiredRows, expiredNotKept));
+      settleKeptBatch();
+    }
   });
   useEffect(() => {
     if (!draftKey) return;
@@ -716,7 +722,7 @@ export function BulkPostsForm({
     const added = fresh.slice(0, take).map(restoredRow);
     setTooMany(over);
     if (fresh.length < draft.rows.length) setDuplicateNote(draft.rows.length - fresh.length);
-    setRestoredLine(added.length > 0 ? bulkDraftRestoredText(added.length, draft.notKept, draft.coversLost) : null);
+    setRestoredLine(added.length > 0 ? bulkDraftRestoredText(added.length, draft.notKept, draft.coversLost, draft.tooOld) : null);
     respread((current) => [...current, ...added]);
     void runWork();
   }
