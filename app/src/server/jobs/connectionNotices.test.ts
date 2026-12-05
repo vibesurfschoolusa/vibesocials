@@ -69,6 +69,7 @@ vi.mock("@/server/notifications/email", async (importOriginal) => ({
 import { logger } from "@/lib/logger";
 import { EmailRetryableError } from "@/server/notifications/email";
 import { htmlToPlainText } from "@/server/notifications/plainText";
+import { keptRefreshEnd } from "@/lib/refreshExpiry";
 import { expiryNoticeWhere } from "./connectionHealthSweep";
 import {
   CONNECTION_EXPIRED_CODE,
@@ -715,6 +716,30 @@ describe("sendConnectionNotices", () => {
 
       expect(await run()).toEqual({ warned: 0, lapsed: 0, reconnectEmails: 0 });
       expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    // R96 review: each refresh stores now + time left, which drifts by seconds; the
+    // stored date moves only on a real change, so the owners are warned once.
+    it("a refresh with the same time left keeps the date: no second warning; days more: warned again for the new date", async () => {
+      tiktok("conn-t", 6 * DAY_MS);
+      expect(await run()).toEqual({ warned: 1, lapsed: 0, reconnectEmails: 0 });
+      const stored = table.get("conn-t")!.refreshExpiresAt as Date;
+
+      table.get("conn-t")!.refreshExpiresAt = keptRefreshEnd(stored, new Date(stored.getTime() + 9_000));
+      sendEmailMock.mockClear();
+      expect(await run()).toEqual({ warned: 0, lapsed: 0, reconnectEmails: 0 });
+      expect(sendEmailMock).not.toHaveBeenCalled();
+
+      const extended = new Date(stored.getTime() + 3 * DAY_MS);
+      table.get("conn-t")!.refreshExpiresAt = keptRefreshEnd(stored, extended);
+      expect(await run()).toEqual({ warned: 0, lapsed: 0, reconnectEmails: 0 });
+      vi.setSystemTime(new Date(NOW.getTime() + 3 * DAY_MS));
+      expect(await sendConnectionNotices(new Date(NOW.getTime() + 3 * DAY_MS).toISOString(), "2026-11-17")).toEqual({
+        warned: 1,
+        lapsed: 0,
+        reconnectEmails: 0,
+      });
+      expect(sendEmailMock.mock.calls[0][1].idempotencyKey).toBe(`expiry-warning/conn-t/${extended.toISOString()}/user-a`);
     });
 
     it("LAPSED: flagged only while that end is the one stored, and the owners get the reconnect email", async () => {

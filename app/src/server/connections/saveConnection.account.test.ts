@@ -74,7 +74,7 @@ describe("saveSocialConnection", () => {
     await expect(save("open-1")).resolves.toEqual({ ok: true });
     expect(h.findUnique).toHaveBeenCalledWith({
       where: WHERE,
-      select: { id: true, updatedAt: true, platform: true, accountIdentifier: true, metadata: true, needsReconnect: true },
+      select: { id: true, updatedAt: true, platform: true, accountIdentifier: true, metadata: true, needsReconnect: true, refreshExpiresAt: true },
     });
     expect(h.create).toHaveBeenCalledWith({
       data: { userId: "user-1", workspaceId: "ws-1", platform: "tiktok", accountIdentifier: "open-1", accessToken: "a", metadata: {} },
@@ -656,6 +656,22 @@ describe("saveLinkedInConnection: the refresh token's end", () => {
     const end = new Date("2027-12-04T12:00:00.000Z");
     await linkedin(end);
     expect(h.create.mock.calls[0][0].data.refreshExpiresAt).toEqual(end);
+  });
+
+  // R96 review: a reconnect that LinkedIn answers with the same end, seconds
+  // apart, keeps the stored date, so the warning already sent is not sent again.
+  it("a reconnect whose end is within an hour of the stored one keeps the stored date", async () => {
+    const stored = new Date("2027-12-04T12:00:00.000Z");
+    h.findUnique.mockResolvedValue(
+      row({
+        platform: "linkedin",
+        accountIdentifier: "member-1",
+        metadata: { organizations: [{ id: "101" }], username: "Acme" },
+        refreshExpiresAt: stored,
+      }),
+    );
+    await linkedin(new Date(stored.getTime() + 30_000));
+    expect(h.updateMany.mock.calls[0][0].data.refreshExpiresAt).toEqual(stored);
   });
 
   it("a reconnect without one writes null over an old one", async () => {

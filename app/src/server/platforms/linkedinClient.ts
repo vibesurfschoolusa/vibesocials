@@ -9,7 +9,7 @@ import { blobLogRef } from "@/lib/blobKey";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit, fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { asStorageReadFailure } from "@/lib/publishFailureText";
 import { LINKEDIN_REST_BASE_URL, linkedinRestHeaders, toLinkedInLittleText } from "@/lib/linkedinApi";
-import { refreshExpiresAtFrom } from "@/lib/refreshExpiry";
+import { keptRefreshEnd, refreshExpiresAtFrom } from "@/lib/refreshExpiry";
 import { truncateGraphemesWithinCodePoints, truncateKeepingLinksAtWord } from "@/lib/truncate";
 import type { PostCover } from "@/lib/videoCover";
 import type { UploadSnapshot, UploadStateStore } from "@/server/jobs/uploadState";
@@ -362,7 +362,7 @@ export async function refreshLinkedInToken(
     data: {
       accessToken: tokenData.access_token,
       expiresAt,
-      ...(refreshExpiresAt ? { refreshExpiresAt } : {}),
+      ...(refreshExpiresAt ? { refreshExpiresAt: keptRefreshEnd(connection.refreshExpiresAt, refreshExpiresAt) } : {}),
       needsReconnect: false,
       lastRefreshErrorCode: null,
       refreshFailedAt: null,

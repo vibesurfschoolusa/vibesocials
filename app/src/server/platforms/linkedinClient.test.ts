@@ -230,6 +230,26 @@ describe("refreshLinkedInToken", () => {
     expect((updateMock.mock.calls[1][0] as { data: Record<string, unknown> }).data).not.toHaveProperty("refreshExpiresAt");
   });
 
+  // R96 review: the end LinkedIn says drifts by seconds per refresh; the stored
+  // date moves only on a real change, so the week-ahead warning goes once.
+  it("the same end a few seconds later keeps the stored date; a value too large to be a date writes none", async () => {
+    const stored = new Date(Date.now() + 6 * 24 * 60 * 60 * 1000);
+    const leftS = Math.round((stored.getTime() - Date.now()) / 1000) + 4;
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(tokenResponse({ access_token: "a1", expires_in: 5_184_000, refresh_token_expires_in: leftS }))
+        .mockResolvedValueOnce(tokenResponse({ access_token: "a2", expires_in: 5_184_000, refresh_token_expires_in: 1e300 })),
+    );
+
+    await refreshLinkedInToken(makeConnection({ refreshToken: "refresh-xyz", refreshExpiresAt: stored }));
+    await refreshLinkedInToken(makeConnection({ refreshToken: "refresh-xyz", refreshExpiresAt: stored }));
+
+    expect((updateMock.mock.calls[0][0] as { data: Record<string, unknown> }).data.refreshExpiresAt).toEqual(stored);
+    expect((updateMock.mock.calls[1][0] as { data: Record<string, unknown> }).data).not.toHaveProperty("refreshExpiresAt");
+  });
+
   it("falls back to a ~60-day default expiry when expires_in is missing, and still omits refreshToken", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       tokenResponse({

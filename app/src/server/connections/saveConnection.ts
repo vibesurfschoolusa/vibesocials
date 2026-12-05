@@ -6,6 +6,7 @@ import { CONNECT_CALL_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeou
 import { logger } from "@/lib/logger";
 import { connectedAccountName } from "@/lib/differentAccount";
 import { platformLabel } from "@/lib/platforms";
+import { keptRefreshEnd } from "@/lib/refreshExpiry";
 import { META_GRAPH_BASE_URL } from "@/lib/metaGraph";
 import { LINKEDIN_SCOPES } from "@/lib/oauthScopes";
 import type { PinterestApiEnv, PinterestBoard } from "@/lib/pinterestApi";
@@ -269,7 +270,15 @@ export async function saveSocialConnection({
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
     const existing = await prisma.socialConnection.findUnique({
       where,
-      select: { id: true, updatedAt: true, platform: true, accountIdentifier: true, metadata: true, needsReconnect: true },
+      select: {
+        id: true,
+        updatedAt: true,
+        platform: true,
+        accountIdentifier: true,
+        metadata: true,
+        needsReconnect: true,
+        refreshExpiresAt: true,
+      },
     });
     if (!existing) {
       try {
@@ -305,6 +314,11 @@ export async function saveSocialConnection({
         connectedName,
         signedInName: signedInName?.trim() || `a different ${platformLabel(platform)} account`,
       };
+    }
+    // R96 review: a new end within an hour of the stored one keeps the stored
+    // date, so the warning already sent for it is not sent again.
+    if (data.refreshExpiresAt instanceof Date) {
+      data = { ...data, refreshExpiresAt: keptRefreshEnd(existing.refreshExpiresAt, data.refreshExpiresAt) };
     }
     const { count } = await prisma.socialConnection.updateMany({
       where: { id: existing.id, updatedAt: existing.updatedAt },
