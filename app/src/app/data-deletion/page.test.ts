@@ -40,16 +40,14 @@ describe("Data deletion: what a disconnect does at the platform", () => {
   it("says Google and TikTok access is withdrawn, and exactly when it is kept", () => {
     // A closing tag reads as a space; the page has none before its punctuation.
     const page = text().replace(/ ([,.])/g, "$1");
-    // R103: the rules as revokeAtPlatform applies them, and the honest limit.
+    // R103: a plain statement true in every case; the exact rules live in docs/OPERATING.md.
     expect(page).toContain(
-      "For YouTube, Google Business Profile and TikTok it also withdraws Vibe Socials' access at the platform, unless another connection in Vibe Socials may still need it. For TikTok, that is the same TikTok account connected in any workspace. For Google (YouTube and Google Business Profile share one Google access), it is: another YouTube or Business Profile connection in the same workspace; one of the same YouTube channel or Business Profile account; or, between connections a person made in their own workspaces (not through a link a business sent them), one the same person connected in another workspace.",
-    );
-    expect(page).toContain(
-      "Vibe Socials can't see which Google account sits behind a connection, so when the same Google account is connected in two places that none of these rules links (for example once through a business's link and once in your own workspace, or through links into two different workspaces), disconnecting one can stop the other working until it is connected again. A connection made through a link before December 2026 is treated as the business owner's own.",
+      "For YouTube, Google Business Profile and TikTok it also withdraws Vibe Socials' access at the platform when no other connection in Vibe Socials may still need it. One Google or TikTok sign-in can be used by more than one connection (YouTube and Google Business Profile share one Google access), so Vibe Socials sometimes keeps the access, and withdrawing it can sometimes stop another connection on the same account until it is connected again. To be sure the access is gone, remove Vibe Socials yourself: for Google, in your Google Account under Security, Your connections to third-party apps and services (myaccount.google.com/permissions); for the other platforms, see step 5.",
     );
     expect(page).not.toContain("counts as yours, not the business owner's");
+    expect(page).not.toContain("When the access stays, it stays until that other connection is disconnected too");
     expect(page).toContain(
-      "When the access stays, it stays until that other connection is disconnected too, or until you remove Vibe Socials yourself: for Google, in your Google Account under Security, Your connections to third-party apps and services (myaccount.google.com/permissions); for the other platforms, see step 5.",
+      "As with Disconnect (step 1), it also withdraws Vibe Socials' access at YouTube, Google Business Profile and TikTok when no other connection may still need it.",
     );
     expect(page).not.toContain("for example a YouTube channel and a Business Profile signed in with one Google account");
   });
