@@ -1,4 +1,4 @@
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +18,39 @@ vi.mock("@/hooks/useConnections", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/useConnections")>()),
   useConnections: () => ({ connections: [], loading: false, error: null, reload: () => {} }),
 }));
+// R96-O item 1: Reject asks first. The real dialog renders into a portal; this
+// one shows its confirm button in place.
+vi.mock("@/components/ui/dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/dialog")>();
+  const { createElement: h } = await import("react");
+  return {
+    ...actual,
+    ConfirmDialog: ({ open, title, confirmText, onConfirm, onOpenChange }: {
+      open: boolean;
+      title: string;
+      confirmText?: string;
+      onConfirm: () => unknown;
+      onOpenChange: (open: boolean) => void;
+    }): ReactNode =>
+      open
+        ? h(
+            "div",
+            { "data-dialog": title },
+            h(
+              "button",
+              {
+                "aria-label": `${title} ${confirmText}`,
+                onClick: async () => {
+                  await onConfirm();
+                  onOpenChange(false);
+                },
+              },
+              confirmText,
+            ),
+          )
+        : null,
+  };
+});
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { ToastProvider } from "@/components/ui/toast";
@@ -115,6 +148,18 @@ async function press(label: string) {
     void props(button).onClick({ currentTarget: null });
   });
   await settle();
+  // R96-O item 1: Reject is sent from its dialog.
+  if (label.startsWith("Reject ")) {
+    const confirm = findAll(
+      container,
+      (n) => n.tagName === "BUTTON" && n.attributes?.["aria-label"] === "Reject this post? Reject",
+    )[0];
+    if (!confirm) throw new Error("no Reject dialog");
+    await act(async () => {
+      void props(confirm).onClick();
+    });
+    await settle();
+  }
 }
 
 const approveButtons = (node: FakeNode) => findAll(node, (n) => n.tagName === "BUTTON" && n.textContent === "Approve");

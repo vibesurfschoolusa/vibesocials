@@ -3577,7 +3577,8 @@ describe("chunked uploads - continuation steps (jobs)", () => {
       expect(failedWrites()[0]).toMatchObject({ errorMessage: "Reconnect X in Settings, then retry." });
     });
 
-    it("reads try later, then reconnect, for a refresh refusal that left the connection healthy (invalid_client)", async () => {
+    // R96-O item 4: the row isn't flagged, so the step is Disconnect, not Reconnect.
+    it("reads try later, then disconnect and connect again, for a refresh refusal that left the connection healthy (invalid_client)", async () => {
       platformCalls({
         x: () => {
           throw Object.assign(new Error("Token refresh failed (status 401)"), { code: "X_TOKEN_REFRESH_FAILED", status: 401 });
@@ -3587,7 +3588,7 @@ describe("chunked uploads - continuation steps (jobs)", () => {
       await publishRun(["x"]);
 
       expect(failedWrites()[0]).toMatchObject({
-        errorMessage: "X didn't renew the connection. Try again later; if it keeps happening, reconnect X in Settings.",
+        errorMessage: "X didn't renew the connection. Try again later. If it keeps happening, disconnect X in Settings and connect it again.",
       });
     });
 

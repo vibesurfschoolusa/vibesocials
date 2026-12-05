@@ -64,7 +64,7 @@ describe("platform sources: no HTTP status in the middle of a message", () => {
   it("the Pinterest renewal text, the one exception, never reaches the user", () => {
     for (const status of [403, 404, 429, 500]) {
       const shown = publishErrorMessage("pinterest", {
-        message: `Pinterest did not renew this connection (status ${status}). If this keeps happening, reconnect Pinterest in Settings.`,
+        message: `Pinterest did not renew this connection (status ${status}). If this keeps happening, disconnect Pinterest in Settings and connect it again.`,
         code: "PINTEREST_TOKEN_REFRESH_FAILED",
         status,
       });

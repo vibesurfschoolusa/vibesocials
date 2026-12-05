@@ -181,6 +181,24 @@ describe("buildApprovalDecisionEmail", () => {
     expect(rejected.html).not.toMatch(/queue/i);
   });
 
+  // R96-O item 3: a rejected post is cancelled, and the files of a cancelled post go
+  // 30 days after they were last added to a post (mediaRetention.ts), so "any time" was untrue.
+  it("a rejection says how long the post's files stay in Media", () => {
+    const rejected = buildApprovalDecisionEmail({
+      approved: false,
+      workspaceId: "ws_2",
+      workspaceName: "Acme",
+      timeZone: null,
+      caption: "x",
+      scheduledFor: null,
+      appBaseUrl: null,
+    });
+    expect(rejected.html).toContain(
+      "<p>Ask them what to change, then submit a new version. Any photos or videos it used stay in Media until 30 days after they were last added to a post.</p>",
+    );
+    expect(rejected.html).not.toContain("any time");
+  });
+
   it("without a base URL, a rejection says where to go in words", () => {
     const rejected = buildApprovalDecisionEmail({
       approved: false,

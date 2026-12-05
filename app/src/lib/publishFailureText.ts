@@ -2,6 +2,7 @@ import type { Platform } from "@prisma/client";
 
 import { connectionStepSentence, type ConnectionStep } from "./connectionSteps";
 import { platformLabel } from "./platforms";
+import { SUPPORT_EMAIL } from "./siteInfo";
 
 /**
  * Sentences a publish result or a post carries when it did not go out (F1, fix
@@ -28,15 +29,14 @@ function memberVariants(platform: Platform): ReadonlyMap<string, string> {
   const label = platformLabel(platform);
   const reconnect = memberReconnectMessage(platform);
   const chooseBoard = `The workspace owner can reconnect ${label} and choose a board; then retry.`;
-  const linkedinNotSuperAdminMember =
-    "LinkedIn refused the post because the connected LinkedIn account is not a Super admin of this company page. A Super admin of the page can add that account as a Super admin (Page admin tools > Manage admins); then the workspace owner can reconnect LinkedIn.";
   return new Map([
     [reconnectRequiredMessage(platform), reconnect],
     [connectionGoneMessage(platform), connectionStepSentence({ form: "row", platform, step: "connect" }, "member")],
     [
       renewalRefusedMessage(platform),
-      `${label} didn't renew the connection. Try again later; if it keeps happening, the workspace owner can reconnect ${label}.`,
+      `${label} didn't renew the connection. Try again later. If it keeps happening, the workspace owner can disconnect ${label} and connect it again.`,
     ],
+    [LINKEDIN_NO_ORGANIZATION_TEXT, LINKEDIN_NO_ORGANIZATION_MEMBER],
     ["This platform needs to be reconnected in Settings before publishing.", reconnect],
     ["This platform is no longer connected. Reconnect it in Settings and try again.", `${label} is no longer connected. ${reconnect}`],
     ["This platform connection was removed. Reconnect and retry.", `The ${label} connection was removed. ${reconnect}`],
@@ -48,7 +48,6 @@ function memberVariants(platform: Platform): ReadonlyMap<string, string> {
       "This store code matches more than one Google Business Profile location. In Settings, choose the location from the list under Google Business Profile, or paste its full resource name under Advanced, then retry.",
       "This store code matches more than one Google Business Profile location. The workspace owner can choose the location; then retry.",
     ],
-    [LINKEDIN_NOT_SUPER_ADMIN, linkedinNotSuperAdminMember],
     [
       GBP_ACCESS_REFUSED_TEXT,
       "Google refused this post, so nothing was posted: the connected Google account may no longer manage this Business Profile listing. The workspace owner can sign in to Google again with the account that manages this listing; then retry.",
@@ -74,9 +73,36 @@ function memberVariants(platform: Platform): ReadonlyMap<string, string> {
   ]);
 }
 
-/** linkedinClient's sentence for an account that is not a Super admin of the page. */
-const LINKEDIN_NOT_SUPER_ADMIN =
+/**
+ * linkedinClient's sentence for an account that is not a Super admin of the
+ * page. R96-O item 4: the step is the role, given in LinkedIn; the connection
+ * keeps working, so Settings shows no Reconnect for it, and LinkedIn checks
+ * the role at each post, so Retry follows. A member can ask and retry too.
+ */
+export const LINKEDIN_NOT_SUPER_ADMIN =
+  "LinkedIn refused the post because the connected LinkedIn account isn't a Super admin of this company page. Ask a Super admin of the page to give that account the Super admin role in LinkedIn (Page admin tools > Manage admins), then press Retry.";
+/** The sentence before R96-O, which said to reconnect; posts that failed before keep it. */
+const LINKEDIN_NOT_SUPER_ADMIN_R11 =
   "LinkedIn refused the post because the LinkedIn account you connected is not a Super admin of this company page. Ask a Super admin of the page to add that account as a Super admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.";
+
+/**
+ * R96-O item 5: linkedinClient's sentence for a connection with no company
+ * page. Its pages are read when it is connected, so the step is Switch account
+ * (Settings shows no Reconnect for a working connection), to an account that is
+ * a Super admin of the page; the same account works once it has that role.
+ */
+export const LINKEDIN_NO_ORGANIZATION_TEXT = `The connected LinkedIn account isn't a Super admin of any company page, and Vibe Socials posts only to company pages. In Settings, use Switch account on LinkedIn to connect an account that is a Super admin of the page, then press Retry. If that doesn't help, write to ${SUPPORT_EMAIL}.`;
+const LINKEDIN_NO_ORGANIZATION_MEMBER =
+  "The connected LinkedIn account isn't a Super admin of any company page, and Vibe Socials posts only to company pages. The workspace owner can switch LinkedIn to an account that is a Super admin of the page; then retry.";
+/** linkedinClient's help before R96-O; posts that failed before keep it. */
+const LINKEDIN_NO_ORGANIZATION_LINES =
+  "No LinkedIn company pages configured. This app only posts to company pages, not personal profiles.\n\n" +
+  "To fix this:\n" +
+  "1. Ensure you are an ADMINISTRATOR of a LinkedIn Company Page\n" +
+  "2. Go to Settings → Connections\n" +
+  "3. Disconnect and reconnect your LinkedIn account\n" +
+  "4. The app will automatically detect your company pages\n\n" +
+  "If this still fails, contact support with error code: LINKEDIN_NO_ORGANIZATION";
 
 /**
  * R26 platform-clients L4: a Google 403 on a post that is not quota or our own
@@ -130,6 +156,9 @@ const SUPERSEDED: ReadonlyMap<string, string> = new Map([
     "LinkedIn refused the post because the LinkedIn account you connected is not an admin of this company page. Ask a page admin to add that account as a Super admin or Content admin (Page admin tools > Manage admins), then reconnect LinkedIn in Settings.",
     LINKEDIN_NOT_SUPER_ADMIN,
   ],
+  // R96-O items 4 and 5: the role, not a reconnect; one plain sentence, not numbered lines.
+  [LINKEDIN_NOT_SUPER_ADMIN_R11, LINKEDIN_NOT_SUPER_ADMIN],
+  [LINKEDIN_NO_ORGANIZATION_LINES.trim(), LINKEDIN_NO_ORGANIZATION_TEXT],
   // R19 publishing L6: "Connections page" named no page a member (or anyone) can find.
   ["Google Business Profile location is not configured. Set it from the Connections page.", GBP_NO_LOCATION],
   // R20 publishing L2: Meta's 2xx without a container id, in the words used before R20.
@@ -168,18 +197,18 @@ export function sentenceForRecipient(
   role: "owner" | "member",
 ): string | null {
   if (message !== null) message = SUPERSEDED.get(message.trim()) ?? message;
+  // R96-O item 4: a refused renewal in the words before (it said reconnect, which Settings didn't offer).
+  if (message !== null && message.trim() === renewalRefusedMessageR95(platform)) message = renewalRefusedMessage(platform);
   if (role !== "member" || message === null || !OWNER_STEP.test(message)) return message;
   const exact = memberVariants(platform).get(message.trim());
   if (exact) return exact;
-  // linkedinClient's no-organization help is several lines; its reason is kept.
-  if (message.startsWith("No LinkedIn company pages configured")) {
-    return "The connected LinkedIn account is not a Super admin of any company page. The workspace owner can reconnect with an account that is a Super admin of one; then retry.";
-  }
+  // linkedinClient's no-organization help before R96-O was several lines; its reason is kept.
+  if (message.startsWith("No LinkedIn company pages configured")) return LINKEDIN_NO_ORGANIZATION_MEMBER;
   const state = CONNECTION_STATE.exec(message);
   if (state) return `The ${state[1]} connection ${state[2]}. The workspace owner can reconnect ${state[1]}; then retry.`;
   // pinterestClient's renewal refusal carries the HTTP status.
   if (message.startsWith("Pinterest did not renew this connection")) {
-    return "Pinterest did not renew this connection. If this keeps happening, the workspace owner can reconnect Pinterest.";
+    return "Pinterest did not renew this connection. If this keeps happening, the workspace owner can disconnect Pinterest and connect it again.";
   }
   return `The workspace owner can fix ${platformLabel(platform)}'s connection; then retry.`;
 }
@@ -333,9 +362,18 @@ export function notAnsweredInTimeMessage(platform: Platform): string {
 /**
  * A token refresh refused with a 4xx the refresher did not flag: our own app
  * setup (invalid_client) or a refusal it could not classify (e.g. TikTok 403).
- * Waiting fixes the first, reconnecting the second, so say both.
+ * Waiting fixes the first, a new sign-in the second, so say both. R96-O item 4:
+ * the row is not flagged, and the sweep never flags such refusals
+ * (connectionHealth.ts isTerminalRefreshFailure), so Settings shows no
+ * Reconnect for it; Disconnect, whose dialog says what it removes, is the step.
  */
 export function renewalRefusedMessage(platform: Platform): string {
+  const name = platformLabel(platform);
+  return `${name} didn't renew the connection. Try again later. If it keeps happening, disconnect ${name} in Settings and connect it again.`;
+}
+
+/** The sentence before R96-O; posts that failed before keep it. */
+function renewalRefusedMessageR95(platform: Platform): string {
   const name = platformLabel(platform);
   return `${name} didn't renew the connection. Try again later; if it keeps happening, reconnect ${name} in Settings.`;
 }

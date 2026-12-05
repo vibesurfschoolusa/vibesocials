@@ -492,10 +492,11 @@ describe("DELETE /api/media/[id] - a photo of a post with several photos (07a)",
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({ code: "MEDIA_IN_USE" });
+    // R96-O item 2: a post whose first photo it is was counted already (PostJob.mediaItemId).
     expect(postJobMediaCountMock).toHaveBeenCalledWith({
       where: {
         mediaItemId: "media-2",
-        postJob: { status: { notIn: ["completed", "failed", "cancelled"] } },
+        postJob: { status: { notIn: ["completed", "failed", "cancelled"] }, mediaItemId: { not: "media-2" } },
       },
     });
     expect(mediaItemUpdateMock).not.toHaveBeenCalled();
@@ -571,5 +572,74 @@ describe("DELETE /api/media/[id]: the page's workspace id", () => {
       code: "WORKSPACE_CHANGED",
     });
     expect(findFirstMock).not.toHaveBeenCalled();
+  });
+});
+
+// R96-O item 2: the refusal says how many unsent posts use the file, and a file
+// failed posts use is deleted only once the person has been told they can't be
+// retried after (the page sends ?failedPostsOk=1 on the second Delete).
+describe("DELETE /api/media/[id] - how many posts use the file", () => {
+  const withFlag = { url: "http://localhost/api/media/x?workspaceId=ws-1&failedPostsOk=1" } as NextRequest;
+
+  it("one unsent post: the sentence as before", async () => {
+    findFirstMock.mockResolvedValue(makeItemRow());
+    postJobCountMock.mockResolvedValue(1);
+    const body = (await (await DELETE(dummyRequest, ctx("media-1"))).json()) as { error?: string; unsentPostCount?: number };
+    expect(body.error).toMatch(/^A post that hasn't gone out yet uses this file\. /);
+    expect(body.unsentPostCount).toBe(1);
+  });
+
+  it("two unsent posts (one as its first file, one as a later photo): names the two", async () => {
+    findFirstMock.mockResolvedValue(makeItemRow());
+    postJobCountMock.mockResolvedValue(1);
+    postJobMediaCountMock.mockResolvedValue(1);
+    const response = await DELETE(dummyRequest, ctx("media-1"));
+    const body = (await response.json()) as { error?: string; code?: string; unsentPostCount?: number };
+    expect(response.status).toBe(409);
+    expect(body.code).toBe("MEDIA_IN_USE");
+    expect(body.unsentPostCount).toBe(2);
+    expect(body.error).toBe(
+      "2 posts that haven't gone out yet use this file. If one is a draft, awaiting approval or scheduled, delete or cancel it in Queue first. If one is pending or in progress, wait until it has finished.",
+    );
+  });
+
+  it("failed posts use it: refused with their count, nothing deleted", async () => {
+    findFirstMock.mockResolvedValue(makeItemRow());
+    // Unsent (first file, later photo), then failed (first file, later photo).
+    postJobCountMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    postJobMediaCountMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    const response = await DELETE(dummyRequest, ctx("media-1"));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      // R96-O round 2: a page loaded before the release never sends the flag, so the sentence says what to do then.
+      error:
+        "2 failed posts use this file. After you delete it they can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
+      code: "MEDIA_USED_BY_FAILED_POSTS",
+      failedPostCount: 2,
+    });
+    expect(postJobCountMock).toHaveBeenLastCalledWith({ where: { mediaItemId: "media-1", status: "failed" } });
+    expect(postJobMediaCountMock).toHaveBeenLastCalledWith({
+      where: { mediaItemId: "media-1", postJob: { status: "failed", mediaItemId: { not: "media-1" } } },
+    });
+    expect(mediaItemUpdateMock).not.toHaveBeenCalled();
+    expect(delMock).not.toHaveBeenCalled();
+  });
+
+  it("one failed post: the singular sentence", async () => {
+    findFirstMock.mockResolvedValue(makeItemRow());
+    postJobCountMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    const body = (await (await DELETE(dummyRequest, ctx("media-1"))).json()) as { error?: string };
+    expect(body.error).toBe(
+      "1 failed post uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again. If this message comes back, reload the page and delete it again.",
+    );
+  });
+
+  it("failed posts use it and the person was told (failedPostsOk=1): deleted, failed posts not counted", async () => {
+    findFirstMock.mockResolvedValue(makeItemRow());
+    postJobCountMock.mockResolvedValue(0);
+    const response = await DELETE(withFlag, ctx("media-1"));
+    expect(response.status).toBe(200);
+    expect(postJobCountMock).toHaveBeenCalledTimes(1);
+    expect(mediaItemUpdateMock).toHaveBeenCalledTimes(1);
   });
 });

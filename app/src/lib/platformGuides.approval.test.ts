@@ -45,6 +45,17 @@ describe("TikTok approves the app", () => {
   });
 });
 
+// R96-O item 5: TikTok's refusal tells people to set their account to private,
+// so /help says how, while the review lasts.
+describe("TikTok's /help note while it reviews", () => {
+  it("says how to make a TikTok account private", async () => {
+    const guides = await load();
+    expect(guides.PLATFORM_GUIDES.tiktok.status).toBe(
+      "TikTok is reviewing Vibe Socials. Until the review finishes, posts can only go to TikTok accounts that are set to private. To make yours private, open the TikTok app, go to Profile, then Menu, then Settings and privacy, then Privacy, and turn on Private account.",
+    );
+  });
+});
+
 describe("LinkedIn approves the app", () => {
   it("its guide note goes and the first step names it", async () => {
     h.reviewing = ["tiktok"];

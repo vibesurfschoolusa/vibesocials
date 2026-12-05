@@ -105,8 +105,9 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
       "Each time you post, you choose who can see the video and the other TikTok settings shown on the Create page.",
     ],
     tips: ["Videos only."],
+    // R96-O item 5: TikTok's refusal says to set the account to private, so this says how.
     status: appReviewOpen("tiktok")
-      ? "TikTok is reviewing Vibe Socials. Until the review finishes, posts can only go to TikTok accounts that are set to private."
+      ? "TikTok is reviewing Vibe Socials. Until the review finishes, posts can only go to TikTok accounts that are set to private. To make yours private, open the TikTok app, go to Profile, then Menu, then Settings and privacy, then Privacy, and turn on Private account."
       : undefined,
   },
   pinterest: {

@@ -1,4 +1,4 @@
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +9,50 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  */
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
+// R96-O item 5: End the trial now asks first. The real dialog renders into a
+// portal; this one shows its text and buttons in place.
+vi.mock("@/components/ui/dialog", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/ui/dialog")>();
+  const { createElement: h } = await import("react");
+  return {
+    ...actual,
+    ConfirmDialog: ({
+      open,
+      title,
+      description,
+      confirmText,
+      cancelText,
+      onConfirm,
+      onOpenChange,
+    }: {
+      open: boolean;
+      title: string;
+      description?: ReactNode;
+      confirmText?: string;
+      cancelText?: string;
+      onConfirm: () => unknown;
+      onOpenChange: (open: boolean) => void;
+    }): ReactNode =>
+      open
+        ? h(
+            "div",
+            { "data-dialog": title },
+            h("p", null, description ?? ""),
+            h("button", { onClick: () => onOpenChange(false) }, cancelText ?? "Cancel"),
+            h(
+              "button",
+              {
+                onClick: async () => {
+                  await onConfirm();
+                  onOpenChange(false);
+                },
+              },
+              confirmText ?? "Confirm",
+            ),
+          )
+        : null,
+  };
+});
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 
@@ -201,6 +245,7 @@ describe("a 404 on any control says what may have happened", () => {
   it.each(["Exempt this workspace", "End the trial now", "Set the trial's end"])("%s", async (button) => {
     fetchMock.mockImplementation(notFound);
     await billing(button);
+    if (button === "End the trial now") await press("End the trial");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(statusText()).toBe(GONE);
   });
@@ -211,6 +256,44 @@ describe("a 404 on any control says what may have happened", () => {
     expect(statusText()).toBe("Pick a day from tomorrow.");
     fetchMock.mockImplementation(() => Promise.resolve(Response.json({}, { status: 500 })));
     await press("End the trial now");
+    await press("End the trial");
     expect(statusText()).toBe("That did not work. Reload the page and try again.");
+  });
+});
+
+// R96-O item 5: ending the trial also clears Exempt and puts the workspace under
+// the free limits at once (server/admin/actions.ts endTrialNow), so it asks first.
+describe("End the trial now asks first", () => {
+  const dialog = () => find(container, (n) => n.attributes?.["data-dialog"] === "End the trial now?");
+
+  async function open() {
+    await act(async () =>
+      root.render(createElement(AdminBillingControls, { workspaceId: "ws-1", exempt: true, trialEndDate: null })),
+    );
+    await press("End the trial now");
+  }
+
+  it("the press opens the dialog, which says what else changes, and sends nothing", async () => {
+    await open();
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.textContent).toContain(
+      "This also clears Exempt and puts the workspace under the free limits at once.",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("Keep it sends nothing", async () => {
+    await open();
+    await press("Keep it");
+    expect(dialog()).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("End the trial sends it and says so", async () => {
+    await open();
+    await press("End the trial");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toBe("/api/admin/workspaces/ws-1/end-trial");
+    expect(statusText()).toBe("Trial ended.");
   });
 });
