@@ -30,7 +30,8 @@ vi.mock("@vercel/blob/client", () => ({
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { ToastProvider } from "@/components/ui/toast";
-import { BULK_ALREADY_SENT_TEXT, BULK_WRITE_AGAIN_LOST_TEXT, bulkDraftKey } from "@/lib/bulkDraft";
+import { BULK_ALREADY_CREATED_NOTE, BULK_WRITE_AGAIN_LOST_TEXT, bulkDraftKey } from "@/lib/bulkDraft";
+import { toDateTimeLocalValue } from "@/lib/scheduling";
 import { BulkPostsForm } from "./bulk-posts-form";
 
 const MAX_AGE = 6 * 24 * 60 * 60 * 1000;
@@ -42,7 +43,7 @@ let store: Map<string, string>;
 let storageFull: boolean;
 let tabs: Tab[];
 /** The fake server: each key it created a post for, and the keys every request carried. */
-let created: Map<string, string>;
+let created: Map<string, { id: string; status: string; scheduledFor: string | null }>;
 let keysSent: (string | undefined)[];
 /** The next request's answer is lost: "after" the post was made, or "before" it was. */
 let loseNext: "after" | "before" | null;
@@ -51,15 +52,28 @@ const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: 
   const url = String(input);
   if (url.startsWith("/api/posts/scheduled-times")) return Response.json({ times: [], slots: [] });
   if (url === "/api/posts" && init?.method === "POST") {
-    const key = (JSON.parse(String(init.body)) as { clientKey?: string }).clientKey;
+    const sent = JSON.parse(String(init.body)) as { clientKey?: string; scheduledFor?: string };
+    const key = sent.clientKey;
     keysSent.push(key);
     const lose = loseNext;
     loseNext = null;
     if (lose === "before") throw new TypeError("Failed to fetch");
     const existing = key ? created.get(key) : undefined;
-    if (existing) return Response.json({ alreadyCreated: true, postJob: { id: existing }, postJobId: existing, results: [] });
+    if (existing) {
+      return Response.json({
+        alreadyCreated: true,
+        existing: { status: existing.status, scheduledFor: existing.scheduledFor, awaitingApproval: false },
+        postJob: { id: existing.id },
+        postJobId: existing.id,
+        results: [],
+      });
+    }
     const id = `post-${created.size + 1}`;
-    created.set(key ?? id, id);
+    created.set(key ?? id, {
+      id,
+      status: sent.scheduledFor ? "scheduled" : "draft",
+      scheduledFor: sent.scheduledFor ?? null,
+    });
     if (lose === "after") throw new TypeError("Failed to fetch");
     return Response.json({ postJob: { id } });
   }
@@ -213,8 +227,8 @@ describe("Add many posts each row once, whatever the tabs do", () => {
     await saveAll(a);
     await saveAll(b);
     expect(created.size).toBe(2);
-    expect(count(text(b), BULK_ALREADY_SENT_TEXT)).toBe(2);
-    expect(count(text(a), BULK_ALREADY_SENT_TEXT)).toBe(0);
+    expect(count(text(b), BULK_ALREADY_CREATED_NOTE)).toBe(2);
+    expect(count(text(a), BULK_ALREADY_CREATED_NOTE)).toBe(0);
     expect(text(b)).toContain("Every post is created.");
   }, 30_000);
 
@@ -226,7 +240,7 @@ describe("Add many posts each row once, whatever the tabs do", () => {
     await saveAll(copy);
     await saveAll(a);
     expect(created.size).toBe(2);
-    expect(count(text(a), BULK_ALREADY_SENT_TEXT)).toBe(2);
+    expect(count(text(a), BULK_ALREADY_CREATED_NOTE)).toBe(2);
   }, 30_000);
 
   it("a lost answer, then Send again from a new tab: already created when it had landed", async () => {
@@ -241,7 +255,7 @@ describe("Add many posts each row once, whatever the tabs do", () => {
     await run(() => props(button(b, "Send again")).onClick());
     await saveAll(b);
     expect(created.size).toBe(1);
-    expect(text(b)).toContain(BULK_ALREADY_SENT_TEXT);
+    expect(text(b)).toContain(BULK_ALREADY_CREATED_NOTE);
   }, 30_000);
 
   it("a lost answer, then Send again from a new tab: created when it had not landed", async () => {
@@ -256,7 +270,7 @@ describe("Add many posts each row once, whatever the tabs do", () => {
     await run(() => props(button(b, "Send again")).onClick());
     await saveAll(b);
     expect(created.size).toBe(1);
-    expect(text(b)).not.toContain(BULK_ALREADY_SENT_TEXT);
+    expect(text(b)).not.toContain(BULK_ALREADY_CREATED_NOTE);
   }, 30_000);
 
   it("a sent row leaves the kept batch even when another tab wrote it last", async () => {
@@ -303,5 +317,35 @@ describe("Add many posts each row once, whatever the tabs do", () => {
     await restore(again);
     expect(captions(again)).toEqual(["a caption"]);
     expect(text(again)).toContain(BULK_WRITE_AGAIN_LOST_TEXT);
+  }, 30_000);
+
+  // Fix round 4: an already created row shows the stored post, not this press's time or kind.
+  it("already created at another time: the row shows the stored time, scheduled", async () => {
+    const a = await open();
+    await addPhotos(a, ["a"]);
+    const b = await open();
+    await restore(b);
+    await run(() => props(button(a, "Schedule all")).onClick({ currentTarget: null }));
+    const stored = [...created.values()][0];
+    expect(stored.status).toBe("scheduled");
+    const timeField = () => findAll(b.node, (n) => String(n.attributes?.id ?? "").startsWith("bulk-when-"))[0];
+    const later = "2030-01-01T15:00";
+    await run(() => props(timeField()).onChange({ target: { value: later } }));
+    await run(() => props(button(b, "Schedule all")).onClick({ currentTarget: null }));
+    expect(created.size).toBe(1);
+    expect(text(b)).toContain(`Scheduled. ${BULK_ALREADY_CREATED_NOTE}`);
+    expect(props(timeField()).value).toBe(toDateTimeLocalValue(new Date(stored.scheduledFor!)));
+  }, 30_000);
+
+  it("saved as a draft, then Schedule all from another tab: the row says draft, with no time", async () => {
+    const a = await open();
+    await addPhotos(a, ["a"]);
+    const b = await open();
+    await restore(b);
+    await saveAll(a);
+    await run(() => props(button(b, "Schedule all")).onClick({ currentTarget: null }));
+    expect(created.size).toBe(1);
+    expect(text(b)).toContain(`Saved as a draft. ${BULK_ALREADY_CREATED_NOTE}`);
+    expect(text(b)).not.toContain("Scheduled.");
   }, 30_000);
 });

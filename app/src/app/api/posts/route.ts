@@ -783,23 +783,6 @@ export async function POST(request: Request) {
   const blocked = accessBlockResponse(context);
   if (blocked) return (await staleTabRefusal(request, context)) ?? blocked;
 
-  // Roadmap Phase 2 (spec §1.2): POST /api/posts triggers live
-  // multi-platform publishing — the heaviest external action in the app —
-  // and was unlimited until now. Shared by both the blobUrl and mediaItemId
-  // (reuse) creation paths below; checked right after auth, before any
-  // parsing/DB work. Team Workspaces (Task 4): keyed by user id, not
-  // workspace — a per-member throttle, same as every other rate-limited route.
-  const rateLimit = await checkRateLimit({
-    userId: context.user.id,
-    route: "posts/publish",
-    limit: 30,
-    windowMs: 5 * 60 * 1000,
-  });
-
-  if (!rateLimit.allowed) {
-    return tooManyTriesResponse(rateLimit);
-  }
-
   const contentType = request.headers.get("content-type") || "";
 
   if (!contentType.includes("application/json")) {
@@ -842,6 +825,25 @@ export async function POST(request: Request) {
     if (existing) return NextResponse.json(alreadyCreatedBody(existing));
   }
   const clientKeyArgs = clientKey ? { clientKey } : {};
+
+  // Roadmap Phase 2 (spec §1.2): POST /api/posts triggers live
+  // multi-platform publishing — the heaviest external action in the app —
+  // and was unlimited until now. Shared by both the blobUrl and mediaItemId
+  // (reuse) creation paths below. R105-A fix round 4: checked after the
+  // workspace check and the key lookup (one indexed read), so a repeat answered
+  // "already created" uses no try; still before any storage read or write.
+  // Team Workspaces (Task 4): keyed by user id, not workspace — a per-member
+  // throttle, same as every other rate-limited route.
+  const rateLimit = await checkRateLimit({
+    userId: context.user.id,
+    route: "posts/publish",
+    limit: 30,
+    windowMs: 5 * 60 * 1000,
+  });
+
+  if (!rateLimit.allowed) {
+    return tooManyTriesResponse(rateLimit);
+  }
 
   // Posts without a photo (2026-11-10). Only `true` turns it on, so every other
   // body takes the file paths below exactly as before.

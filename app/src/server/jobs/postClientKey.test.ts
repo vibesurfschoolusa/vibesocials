@@ -39,11 +39,36 @@ describe("parseClientKey", () => {
 });
 
 describe("findPostByClientKey", () => {
-  it("finds the post of this workspace holding the key, and its Story half", async () => {
-    findFirstMock.mockResolvedValueOnce({ id: "feed-1" }).mockResolvedValueOnce({ id: "story-1" });
-    expect(await findPostByClientKey("ws-1", "key-1")).toEqual({ postJobId: "feed-1", storyPostJobId: "story-1" });
-    expect(findFirstMock).toHaveBeenNthCalledWith(1, { where: { workspaceId: "ws-1", clientKey: "key-1" }, select: { id: true } });
+  const SELECT = { id: true, status: true, scheduledFor: true, submittedForApprovalAt: true, approvedAt: true };
+  const stored = (over: Record<string, unknown> = {}) => ({
+    id: "feed-1",
+    status: "scheduled",
+    scheduledFor: new Date("2026-12-06T09:00:00Z"),
+    submittedForApprovalAt: null,
+    approvedAt: null,
+    ...over,
+  });
+
+  it("finds the post of this workspace holding the key, its Story half, and what it is now", async () => {
+    findFirstMock.mockResolvedValueOnce(stored()).mockResolvedValueOnce({ id: "story-1" });
+    expect(await findPostByClientKey("ws-1", "key-1")).toEqual({
+      postJobId: "feed-1",
+      storyPostJobId: "story-1",
+      existing: { status: "scheduled", scheduledFor: "2026-12-06T09:00:00.000Z", awaitingApproval: false },
+    });
+    expect(findFirstMock).toHaveBeenNthCalledWith(1, { where: { workspaceId: "ws-1", clientKey: "key-1" }, select: SELECT });
     expect(findFirstMock).toHaveBeenNthCalledWith(2, { where: { storyOfPostJobId: "feed-1" }, select: { id: true } });
+  });
+
+  it("a draft held for approval says so; a draft has no time", async () => {
+    findFirstMock
+      .mockResolvedValueOnce(stored({ status: "draft", scheduledFor: null, submittedForApprovalAt: new Date() }))
+      .mockResolvedValueOnce(null);
+    expect((await findPostByClientKey("ws-1", "key-1"))?.existing).toEqual({
+      status: "draft",
+      scheduledFor: null,
+      awaitingApproval: true,
+    });
   });
 
   it("no post: null", async () => {
@@ -51,9 +76,12 @@ describe("findPostByClientKey", () => {
     expect(await findPostByClientKey("ws-1", "key-1")).toBeNull();
   });
 
-  it("a post without a Story half: only its id", async () => {
-    findFirstMock.mockResolvedValueOnce({ id: "feed-1" }).mockResolvedValueOnce(null);
-    expect(await findPostByClientKey("ws-1", "key-1")).toEqual({ postJobId: "feed-1" });
+  it("a post without a Story half: no Story id", async () => {
+    findFirstMock.mockResolvedValueOnce(stored({ status: "completed", scheduledFor: null })).mockResolvedValueOnce(null);
+    expect(await findPostByClientKey("ws-1", "key-1")).toEqual({
+      postJobId: "feed-1",
+      existing: { status: "completed", scheduledFor: null, awaitingApproval: false },
+    });
   });
 });
 
@@ -75,8 +103,10 @@ describe("isClientKeyConflict", () => {
 
 describe("the answer", () => {
   it("says the post was already created, with its ids", () => {
-    expect(alreadyCreatedBody({ postJobId: "feed-1", storyPostJobId: "story-1" })).toEqual({
+    const existing = { status: "scheduled" as const, scheduledFor: "2026-12-06T09:00:00.000Z", awaitingApproval: false };
+    expect(alreadyCreatedBody({ postJobId: "feed-1", storyPostJobId: "story-1", existing })).toEqual({
       alreadyCreated: true,
+      existing,
       postJob: { id: "feed-1" },
       postJobId: "feed-1",
       storyPostJobId: "story-1",

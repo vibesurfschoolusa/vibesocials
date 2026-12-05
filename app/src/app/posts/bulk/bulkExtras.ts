@@ -1,5 +1,6 @@
 import type { Platform } from "@prisma/client";
-import { BULK_ALREADY_SENT_TEXT } from "@/lib/bulkDraft";
+import { BULK_ALREADY_CREATED_NOTE } from "@/lib/bulkDraft";
+import { toDateTimeLocalValue } from "@/lib/scheduling";
 
 import { pageWorkspaceRefusalText } from "@/lib/workspaceChanged";
 import { requestPhotoDescription, withPhotoDescriptions } from "@/components/composer/attached-photos";
@@ -376,8 +377,37 @@ export function isAlreadyCreatedAnswer(body: unknown): boolean {
   return typeof body === "object" && body !== null && (body as { alreadyCreated?: unknown }).alreadyCreated === true;
 }
 
+const EXISTING_STATE: Record<string, string> = {
+  draft: "Saved as a draft",
+  scheduled: "Scheduled",
+  pending: "Publishing",
+  in_progress: "Publishing",
+  completed: "Published",
+  failed: "Had a problem: open Activity to see why",
+  cancelled: "Cancelled",
+};
+
+/**
+ * R105-A fix round 4: a row whose post already existed shows that post as the
+ * Queue does (its stored time, a draft, held for approval, published), never
+ * the time or kind of the press that asked again, with a note why. Null for
+ * any other answer.
+ */
+export function alreadyCreatedRow(body: unknown): { result: string; when: string } | null {
+  if (!isAlreadyCreatedAnswer(body)) return null;
+  const existing = (body as { existing?: { status?: unknown; scheduledFor?: unknown; awaitingApproval?: unknown } }).existing;
+  const status = typeof existing?.status === "string" ? existing.status : "";
+  const state = existing?.awaitingApproval === true ? "Sent for approval" : (EXISTING_STATE[status] ?? "Created");
+  const at = typeof existing?.scheduledFor === "string" ? new Date(existing.scheduledFor) : null;
+  return {
+    result: `${state}. ${BULK_ALREADY_CREATED_NOTE}`,
+    when: at && !Number.isNaN(at.getTime()) ? toDateTimeLocalValue(at) : "",
+  };
+}
+
 export function bulkRowResultText(input: { heldForApproval: boolean; mode: "schedule" | "draft"; body: unknown }): string {
-  if (isAlreadyCreatedAnswer(input.body)) return BULK_ALREADY_SENT_TEXT;
+  const existing = alreadyCreatedRow(input.body);
+  if (existing) return existing.result;
   if (input.heldForApproval) return "Sent for approval";
   const storyPostJobId = (input.body as { storyPostJobId?: unknown } | null)?.storyPostJobId;
   const feedAndStory = typeof storyPostJobId === "string" && storyPostJobId !== "";

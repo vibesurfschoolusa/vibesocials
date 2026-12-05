@@ -89,6 +89,7 @@ import { BatchSettingsFieldset } from "./batch-settings";
 import {
   BULK_CAPTION_LOST_TEXT,
   BULK_COVER_FAILED_TEXT,
+  alreadyCreatedRow,
   automaticRequestMayGo,
   autoCaptionRequestBody,
   buildBulkRowBody,
@@ -1318,6 +1319,9 @@ export function BulkPostsForm({
           // (its key was used: another tab, an earlier try), leaves the kept
           // batch whichever tab wrote it.
           if (draftKey) removeSentFromBulkDraft(browserDraftStorage(), draftKey, id);
+          const answerBody = "body" in response ? response.body : null;
+          // Fix round 4: a post that already existed shows its own stored time and kind.
+          const existing = alreadyCreatedRow(answerBody);
           // R27 MM4: the last row created removes Schedule all; focus goes to Open the Queue.
           if (rowsRef.current.every((r) => r.id === id || r.postId !== null)) focusAfterPress(pressed, () => queueLinkRef.current);
           updateRow(id, {
@@ -1326,11 +1330,8 @@ export function BulkPostsForm({
             // time sent. A draft holds none, so its row takes no place in the spreads.
             postId: result.postId,
             when: createdRowWhen(mode, row.when),
-            result: bulkRowResultText({
-              heldForApproval: result.heldForApproval,
-              mode,
-              body: "body" in response ? response.body : null,
-            }),
+            ...(existing ? { when: existing.when } : {}),
+            result: bulkRowResultText({ heldForApproval: result.heldForApproval, mode, body: answerBody }),
           });
         } else if (result.outcome === "refused") {
           // R48 pages-a L1, R49 pages-a L1: the server's too-soon answer is the

@@ -248,8 +248,8 @@ export function removeSentFromBulkDraft(storage: DraftStorage | null, key: strin
   return true;
 }
 
-/** A row's line when the server answered that its post already exists. */
-export const BULK_ALREADY_SENT_TEXT = "Already sent, from another tab or an earlier try";
+/** Said after the stored post's state when the server answered that it already exists. */
+export const BULK_ALREADY_CREATED_NOTE = "Already created, from another tab or an earlier try.";
 
 /** Under a restored row whose Write again hadn't answered. */
 export const BULK_WRITE_AGAIN_LOST_TEXT =

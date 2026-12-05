@@ -1,3 +1,6 @@
+import type { PostJobStatus } from "@prisma/client";
+
+import { deriveApprovalState } from "@/lib/approval";
 import { prisma } from "@/lib/db";
 
 /**
@@ -21,17 +24,41 @@ export function parseClientKey(value: unknown): { ok: true; key: string | null }
   return { ok: false, error: CLIENT_KEY_INVALID_MESSAGE };
 }
 
+/**
+ * Fix round 4: what the post that exists is now, so the page shows what the
+ * Queue shows (its own time, a draft, held for approval, published), never the
+ * time or kind of the press that asked again.
+ */
+export interface ExistingPost {
+  status: PostJobStatus;
+  /** ISO time it is scheduled for, or null (a draft without one, a post sent now). */
+  scheduledFor: string | null;
+  awaitingApproval: boolean;
+}
+
 export interface PostByClientKey {
   postJobId: string;
   storyPostJobId?: string;
+  existing: ExistingPost;
 }
 
 /** The post of this workspace holding the key (its feed job, and its Story half when it has one), or null. */
 export async function findPostByClientKey(workspaceId: string, clientKey: string): Promise<PostByClientKey | null> {
-  const feed = await prisma.postJob.findFirst({ where: { workspaceId, clientKey }, select: { id: true } });
+  const feed = await prisma.postJob.findFirst({
+    where: { workspaceId, clientKey },
+    select: { id: true, status: true, scheduledFor: true, submittedForApprovalAt: true, approvedAt: true },
+  });
   if (!feed) return null;
   const story = await prisma.postJob.findFirst({ where: { storyOfPostJobId: feed.id }, select: { id: true } });
-  return { postJobId: feed.id, ...(story ? { storyPostJobId: story.id } : {}) };
+  return {
+    postJobId: feed.id,
+    ...(story ? { storyPostJobId: story.id } : {}),
+    existing: {
+      status: feed.status,
+      scheduledFor: feed.scheduledFor ? feed.scheduledFor.toISOString() : null,
+      awaitingApproval: deriveApprovalState(feed) === "pending",
+    },
+  };
 }
 
 /**
@@ -47,6 +74,7 @@ export function isClientKeyConflict(error: unknown): boolean {
 export function alreadyCreatedBody(found: PostByClientKey) {
   return {
     alreadyCreated: true as const,
+    existing: found.existing,
     postJob: { id: found.postJobId },
     postJobId: found.postJobId,
     ...(found.storyPostJobId ? { storyPostJobId: found.storyPostJobId } : {}),
