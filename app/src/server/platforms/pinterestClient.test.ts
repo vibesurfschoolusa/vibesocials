@@ -744,6 +744,15 @@ describe("refreshPinterestToken", () => {
     expect(updateMock).not.toHaveBeenCalled();
   });
 
+  // R96-O round 2: the row is not flagged, so Settings shows no Reconnect; Disconnect is the step there is.
+  it("a refused renewal it does not flag names Disconnect, not Reconnect", async () => {
+    fetchMock.mockResolvedValueOnce(json(401, { code: 2, message: "Authentication failed." }));
+
+    const error = (await refreshPinterestToken(makeConnection()).catch((e: unknown) => e)) as Error;
+
+    expect(error.message).toBe("Pinterest did not renew this connection (status 401). If this keeps happening, disconnect Pinterest in Settings and connect it again.");
+  });
+
   it("an outage (503) is PINTEREST_TOKEN_REFRESH_FAILED with the status, and flags nothing", async () => {
     fetchMock.mockResolvedValueOnce(json(503, {}));
 

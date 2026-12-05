@@ -208,7 +208,7 @@ export function sentenceForRecipient(
   if (state) return `The ${state[1]} connection ${state[2]}. The workspace owner can reconnect ${state[1]}; then retry.`;
   // pinterestClient's renewal refusal carries the HTTP status.
   if (message.startsWith("Pinterest did not renew this connection")) {
-    return "Pinterest did not renew this connection. If this keeps happening, the workspace owner can reconnect Pinterest.";
+    return "Pinterest did not renew this connection. If this keeps happening, the workspace owner can disconnect Pinterest and connect it again.";
   }
   return `The workspace owner can fix ${platformLabel(platform)}'s connection; then retry.`;
 }

@@ -1418,10 +1418,11 @@ export function QueueEmptyActions({ addManyIncluded = true }: { addManyIncluded?
 /**
  * R96-O item 1: what the Reject dialog says. A rejected post is cancelled and its
  * member is emailed (api/posts/[postJobId]/approval), so neither can be taken back.
+ * Round 2: the route emails only a submitter who is still a member.
  */
 export function rejectDialogText(memberName: string | null): string {
   const who = memberName?.trim() ? memberName.trim() : "the member who sent it";
-  return `It won't be published, and ${who} is told by email. This can't be undone.`;
+  return `It won't be published, and ${who} is emailed if they're still in this workspace. This can't be undone.`;
 }
 
 export function QueueView({

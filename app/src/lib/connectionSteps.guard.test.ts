@@ -91,8 +91,8 @@ const PUBLISH_PATH: Record<string, Record<string, string>> = {
     "3. Disconnect and reconnect your LinkedIn account\n":
       "R96-O: a line of the superseded linkedinClient no-page help old rows keep",
     "The ${} connection ${}. The workspace owner can reconnect ${}; then retry.": "an expired connection's member form: it exists",
-    "Pinterest did not renew this connection. If this keeps happening, the workspace owner can reconnect Pinterest.":
-      "a refused Pinterest renewal's member form: the connection exists",
+    "Pinterest did not renew this connection. If this keeps happening, the workspace owner can disconnect Pinterest and connect it again.":
+      "R96-O: a refused Pinterest renewal's member form: the row is not flagged, so Settings offers Disconnect, not Reconnect",
   },
   "server/notifications/postOutcomeEmail.ts": {},
   "server/jobs/failPendingResults.ts": {},

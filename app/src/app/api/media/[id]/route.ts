@@ -57,12 +57,15 @@ function mediaInUseText(count: number): string {
 /**
  * R96-O item 2: Retry refuses a post whose file was deleted (retry route,
  * MEDIA_UNAVAILABLE), so a delete is refused once with this, and the Media
- * page's dialog shows it until the second Delete (`?failedPostsOk=1`).
+ * page's dialog shows it until the second Delete (`?failedPostsOk=1`). A page
+ * loaded before that release never sends the flag, so the last sentence tells
+ * its reader to reload; on a current page the second Delete goes through.
  */
 function failedPostsText(count: number): string {
+  const again = "If this message comes back, reload the page and delete it again.";
   return count === 1
-    ? "1 failed post uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again."
-    : `${count} failed posts use this file. After you delete it they can't be retried. To delete it anyway, press Delete again.`;
+    ? `1 failed post uses this file. After you delete it, it can't be retried. To delete it anyway, press Delete again. ${again}`
+    : `${count} failed posts use this file. After you delete it they can't be retried. To delete it anyway, press Delete again. ${again}`;
 }
 
 /**

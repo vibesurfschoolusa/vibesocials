@@ -192,7 +192,8 @@ describe("Queue: Reject asks first", () => {
     const shown = dialog("Reject this post?");
     expect(shown).toBeDefined();
     expect(String(shown!.textContent)).toContain(
-      "It won't be published, and Sam is told by email. This can't be undone.",
+      // R96-O round 2: the approval route emails only a submitter who is still a member.
+      "It won't be published, and Sam is emailed if they're still in this workspace. This can't be undone.",
     );
     expect(dialogButton("Reject this post?", "confirm").textContent).toBe("Reject");
     expect(dialogButton("Reject this post?", "cancel").textContent).toBe("Keep it");
@@ -203,7 +204,7 @@ describe("Queue: Reject asks first", () => {
     await mount();
     await pressCardButton('Reject "No name');
     expect(String(dialog("Reject this post?")!.textContent)).toContain(
-      "It won't be published, and the member who sent it is told by email. This can't be undone.",
+      "It won't be published, and the member who sent it is emailed if they're still in this workspace. This can't be undone.",
     );
   }, 10_000);
 

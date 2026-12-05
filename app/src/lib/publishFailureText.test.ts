@@ -610,13 +610,15 @@ describe("sentenceForRecipient", () => {
     expect(
       sentenceForRecipient("Your Facebook Page connection is no longer valid — please reconnect it in Settings.", "facebook_page", "member"),
     ).toBe("The Facebook Page connection is no longer valid. The workspace owner can reconnect Facebook Page; then retry.");
-    expect(
-      sentenceForRecipient(
-        "Pinterest did not renew this connection (status 403). If this keeps happening, reconnect Pinterest in Settings.",
-        "pinterest",
-        "member",
-      ),
-    ).toBe("Pinterest did not renew this connection. If this keeps happening, the workspace owner can reconnect Pinterest.");
+    // R96-O round 2: the row is not flagged, so the step is Disconnect, for the sentence now and the one old rows keep.
+    for (const stored of [
+      "Pinterest did not renew this connection (status 403). If this keeps happening, disconnect Pinterest in Settings and connect it again.",
+      "Pinterest did not renew this connection (status 403). If this keeps happening, reconnect Pinterest in Settings.",
+    ]) {
+      expect(sentenceForRecipient(stored, "pinterest", "member")).toBe(
+        "Pinterest did not renew this connection. If this keeps happening, the workspace owner can disconnect Pinterest and connect it again.",
+      );
+    }
   });
 
   it("a sentence nobody wrote a member variant for: the owner can fix the connection, not reconnect it", () => {

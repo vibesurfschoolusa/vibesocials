@@ -308,7 +308,8 @@ export async function refreshPinterestToken(
       throw pinterestReconnectRequiredError();
     }
     throw codedError(
-      `Pinterest did not renew this connection (status ${response.status}). If this keeps happening, reconnect Pinterest in Settings.`,
+      // R96-O round 2: not flagged, so Settings shows no Reconnect; Disconnect is the step there is.
+      `Pinterest did not renew this connection (status ${response.status}). If this keeps happening, disconnect Pinterest in Settings and connect it again.`,
       "PINTEREST_TOKEN_REFRESH_FAILED",
       response.status,
     );
