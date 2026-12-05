@@ -14,7 +14,12 @@ import { Dialog, DialogTitle, type DialogProps } from "./dialog";
 
 let root: Root;
 let doc: Record<string, unknown> & { activeElement: unknown; body: FakeNode };
-let keydown: ((event: { key: string; shiftKey: boolean; preventDefault: () => void }) => void) | null;
+type KeyListener = (event: { key: string; shiftKey: boolean; preventDefault: () => void }) => void;
+/** Every document keydown listener, as the browser calls them all. */
+const listeners = new Set<KeyListener>();
+const keydown: KeyListener = (event) => {
+  for (const listener of Array.from(listeners)) listener(event);
+};
 
 function findAll(node: FakeNode, test: (n: FakeNode) => boolean, hits: FakeNode[] = []): FakeNode[] {
   if (test(node)) hits.push(node);
@@ -26,9 +31,12 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const made = makeDocument();
   doc = made.doc as typeof doc;
-  keydown = null;
-  doc.addEventListener = (type: string, listener: typeof keydown) => {
-    if (type === "keydown") keydown = listener;
+  listeners.clear();
+  doc.addEventListener = (type: string, listener: KeyListener) => {
+    if (type === "keydown") listeners.add(listener);
+  };
+  doc.removeEventListener = (type: string, listener: KeyListener) => {
+    if (type === "keydown") listeners.delete(listener);
   };
   const create = (doc.createElement as (tag: string) => FakeNode).bind(doc);
   doc.createElement = (tag: string) => {
@@ -71,7 +79,7 @@ describe("the dialog's focus trap", () => {
     const [, add] = findAll(doc.body, (n) => n.nodeName === "BUTTON");
     doc.activeElement = title;
     const preventDefault = vi.fn();
-    keydown!({ key: "Tab", shiftKey: true, preventDefault });
+    keydown({ key: "Tab", shiftKey: true, preventDefault });
     expect(preventDefault).toHaveBeenCalled();
     expect(doc.activeElement).toBe(add);
   }, 5_000);
@@ -97,16 +105,64 @@ describe("the dialog's focus trap and Escape", () => {
   it("Tab from the last control goes to the first; Shift+Tab from the first to the last", async () => {
     const [cancel, add] = await open(() => {});
     doc.activeElement = add;
-    keydown!({ key: "Tab", shiftKey: false, preventDefault: vi.fn() });
+    keydown({ key: "Tab", shiftKey: false, preventDefault: vi.fn() });
     expect(doc.activeElement).toBe(cancel);
-    keydown!({ key: "Tab", shiftKey: true, preventDefault: vi.fn() });
+    keydown({ key: "Tab", shiftKey: true, preventDefault: vi.fn() });
     expect(doc.activeElement).toBe(add);
   }, 5_000);
 
   it("Escape closes it", async () => {
     const onOpenChange = vi.fn();
     await open(onOpenChange);
-    keydown!({ key: "Escape", shiftKey: false, preventDefault: vi.fn() });
+    keydown({ key: "Escape", shiftKey: false, preventDefault: vi.fn() });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  }, 5_000);
+});
+
+// R96-K last round: every open dialog listened to the document's keys, so
+// Escape in a confirm over the Edit dialog closed both and lost the edit.
+describe("a confirm over a dialog", () => {
+  async function show(confirm: boolean, onEdit: (open: boolean) => void, onConfirm: (open: boolean) => void) {
+    const props = (open: boolean, onOpenChange: (open: boolean) => void) =>
+      ({ open, onOpenChange }) as Omit<DialogProps, "children"> as DialogProps;
+    await act(async () => {
+      root.render(
+        createElement(
+          Dialog,
+          props(true, onEdit),
+          createElement(DialogTitle, null, "Edit post"),
+          createElement("button", null, "Save"),
+          createElement(
+            Dialog,
+            props(confirm, onConfirm),
+            createElement(DialogTitle, null, "Delete this draft?"),
+            createElement("button", null, "Keep"),
+            createElement("button", null, "Delete"),
+          ),
+        ),
+      );
+    });
+  }
+  const named = (name: string) => findAll(doc.body, (n) => n.nodeName === "BUTTON" && n.textContent === name)[0]!;
+
+  it("Escape closes only the confirm; Tab cycles inside it; once it closes, Escape closes the dialog under it", async () => {
+    const onEdit = vi.fn();
+    const onConfirm = vi.fn();
+    await show(false, onEdit, onConfirm);
+    await show(true, onEdit, onConfirm);
+
+    doc.activeElement = named("Delete");
+    keydown({ key: "Tab", shiftKey: false, preventDefault: vi.fn() });
+    expect(doc.activeElement).toBe(named("Keep"));
+    keydown({ key: "Tab", shiftKey: true, preventDefault: vi.fn() });
+    expect(doc.activeElement).toBe(named("Delete"));
+
+    keydown({ key: "Escape", shiftKey: false, preventDefault: vi.fn() });
+    expect(onConfirm).toHaveBeenCalledWith(false);
+    expect(onEdit).not.toHaveBeenCalled();
+
+    await show(false, onEdit, onConfirm);
+    keydown({ key: "Escape", shiftKey: false, preventDefault: vi.fn() });
+    expect(onEdit).toHaveBeenCalledWith(false);
   }, 5_000);
 });

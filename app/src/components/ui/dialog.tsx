@@ -211,6 +211,9 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
     if (!open) return;
 
     function onKeyDown(event: KeyboardEvent) {
+      // R96-K: every open dialog listens here; only the topmost acts, so Escape
+      // in a confirm over the Edit dialog closes the confirm alone.
+      if (openLayers[openLayers.length - 1] !== layerRef.current) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onOpenChange(false);
