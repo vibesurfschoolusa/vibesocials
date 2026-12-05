@@ -168,7 +168,7 @@ function LoginPageInner() {
               </Button>
             </form>
 
-            <GoogleSignInButton callbackUrl={callbackUrl} />
+            <GoogleSignInButton callbackUrl={callbackUrl} agreement />
 
             <p className="mt-6 text-center text-sm text-muted-foreground">
               Need an account?{" "}

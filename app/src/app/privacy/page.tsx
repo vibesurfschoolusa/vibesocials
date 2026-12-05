@@ -97,7 +97,8 @@ export default function PrivacyPage() {
             such as IP address and browser type in short-lived server logs, used for security and to
             prevent abuse. IP addresses are also kept in our database as counters that limit repeated
             requests to sign in, create an account, reset a password or use a client link; each
-            counter ends within an hour and is then deleted in routine cleanup.
+            counter expires after an hour at most and is deleted soon after, in a cleanup that runs as
+            the Service is used.
           </li>
           <li>
             <strong className="text-foreground">Cookies and browser storage:</strong> we set only the
