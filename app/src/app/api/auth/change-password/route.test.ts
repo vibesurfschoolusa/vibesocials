@@ -8,8 +8,10 @@ const {
   checkRateLimitMock,
   deliverAccountEmailMock,
   changeRequestDeleteManyMock,
+  accountTokenDeleteManyMock,
 } = vi.hoisted(() => ({
   changeRequestDeleteManyMock: vi.fn(),
+  accountTokenDeleteManyMock: vi.fn(),
   getCurrentUserMock: vi.fn(),
   userUpdateMock: vi.fn(),
   transactionMock: vi.fn(),
@@ -61,12 +63,18 @@ beforeEach(() => {
   deliverAccountEmailMock.mockReset();
   changeRequestDeleteManyMock.mockReset();
   changeRequestDeleteManyMock.mockResolvedValue({ count: 0 });
+  accountTokenDeleteManyMock.mockReset();
+  accountTokenDeleteManyMock.mockResolvedValue({ count: 0 });
   getCurrentUserMock.mockResolvedValue(user());
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   deliverAccountEmailMock.mockResolvedValue(false);
   userUpdateMock.mockResolvedValue({});
   transactionMock.mockImplementation((cb: (tx: unknown) => unknown) =>
-    cb({ user: { update: userUpdateMock }, emailChangeRequest: { deleteMany: changeRequestDeleteManyMock } }),
+    cb({
+      user: { update: userUpdateMock },
+      emailChangeRequest: { deleteMany: changeRequestDeleteManyMock },
+      accountToken: { deleteMany: accountTokenDeleteManyMock },
+    }),
   );
 });
 
@@ -195,6 +203,33 @@ describe("POST /api/auth/change-password", () => {
     const response = await POST(request({ currentPassword: "old-password", newPassword: "new-password" }));
     expect(response.status).toBe(200);
     expect(changeRequestDeleteManyMock).toHaveBeenCalledWith({ where: { userId: "user-1", usedAt: null } });
+  });
+
+  // R109 tokens: a reset link sent before the change kept working for up to
+  // an hour after it, though the change-email confirm route assumes it doesn't.
+  it("deletes this person's unused reset links in the same transaction, and no one else's", async () => {
+    type Token = { userId: string; type: string; usedAt: Date | null };
+    let tokens: Token[] = [
+      { userId: USER_ID, type: "password_reset", usedAt: null },
+      { userId: USER_ID, type: "password_reset", usedAt: new Date("2026-12-01T00:00:00Z") },
+      { userId: USER_ID, type: "email_verify", usedAt: null },
+      { userId: "user-2", type: "password_reset", usedAt: null },
+    ];
+    accountTokenDeleteManyMock.mockImplementation(async ({ where }: { where: Partial<Token> }) => {
+      const before = tokens.length;
+      tokens = tokens.filter((t) => !Object.entries(where).every(([k, v]) => t[k as keyof Token] === v));
+      return { count: before - tokens.length };
+    });
+
+    const response = await POST(request({ currentPassword: "old-password", newPassword: "new-password" }));
+
+    expect(response.status).toBe(200);
+    expect(accountTokenDeleteManyMock).toHaveBeenCalledTimes(1);
+    expect(tokens).toEqual([
+      { userId: USER_ID, type: "password_reset", usedAt: new Date("2026-12-01T00:00:00Z") },
+      { userId: USER_ID, type: "email_verify", usedAt: null },
+      { userId: "user-2", type: "password_reset", usedAt: null },
+    ]);
   });
 
   it("still succeeds when the email is not sent", async () => {
