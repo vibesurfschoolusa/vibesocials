@@ -163,6 +163,7 @@ describe("listAdminWorkspaces", () => {
         pausedAt: NOW,
         // 21a: computed from the plan columns; this row was never offered a trial.
         planState: "exempt",
+        stripeLinked: false,
       },
       {
         id: "ws-b",
@@ -177,6 +178,7 @@ describe("listAdminWorkspaces", () => {
         storageBytes: 1024,
         pausedAt: null,
         planState: "ended",
+        stripeLinked: false,
       },
     ]);
   });
@@ -196,6 +198,9 @@ describe("listAdminWorkspaces", () => {
       trialEndsAt: true,
       currentPeriodEnd: true,
       planPaidAt: true,
+      // R93-F: only to mark the row "Stripe linked"; the ids never leave the query.
+      stripeCustomerId: true,
+      stripeSubscriptionId: true,
       members: {
         where: { role: "owner" },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -225,8 +230,21 @@ describe("listAdminWorkspaces", () => {
         "published30d",
         "reconnectPlatforms",
         "storageBytes",
+        "stripeLinked",
       ].sort(),
     );
+  });
+
+  it("marks a row Stripe linked when a Stripe customer or subscription is stored, without the ids", async () => {
+    db.workspaceFindMany.mockResolvedValue([
+      workspaceRow("ws-a", CREATED_A, ["a@example.com"], { stripeCustomerId: "cus_test", stripeSubscriptionId: null }),
+      workspaceRow("ws-b", CREATED_B, ["b@example.com"], { stripeCustomerId: null, stripeSubscriptionId: "sub_test" }),
+      workspaceRow("ws-c", CREATED_B, ["c@example.com"], { stripeCustomerId: null, stripeSubscriptionId: null }),
+    ]);
+    stubCounts();
+    const { rows } = await listAdminWorkspaces({ search: "", page: 0, now: NOW });
+    expect(rows.map((row) => row.stripeLinked)).toEqual([true, true, false]);
+    expect(JSON.stringify(rows)).not.toMatch(/cus_test|sub_test/);
   });
 
   it("searches the workspace name and the owners' emails, nothing else", async () => {
@@ -321,6 +339,9 @@ describe("getAdminWorkspaceDetail", () => {
         trialEndsAt: true,
         currentPeriodEnd: true,
         planPaidAt: true,
+        // R93-F: the row's Stripe linked mark, as the list reads it.
+        stripeCustomerId: true,
+        stripeSubscriptionId: true,
         members: {
           where: { role: "owner" },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],

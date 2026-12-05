@@ -44,6 +44,7 @@ function WorkspaceRowCard({ row }: { row: AdminWorkspaceRow }) {
           {row.name}
         </Link>
         {row.pausedAt ? <Badge variant="danger">Paused</Badge> : null}
+        {row.stripeLinked ? <Badge>Stripe linked</Badge> : null}
       </div>
       <p className="break-all text-sm text-muted-foreground">
         {row.ownerEmails.length ? row.ownerEmails.join(", ") : "No owner"}

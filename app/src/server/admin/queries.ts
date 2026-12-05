@@ -49,6 +49,8 @@ export type AdminWorkspaceRow = {
   pausedAt: Date | null;
   /** 21a: the state the plan columns give, whether or not billing is on. */
   planState: PlanState;
+  /** R93-F: a Stripe customer or subscription is stored (billing step 4 in OPERATING.md). Never the ids. */
+  stripeLinked: boolean;
 };
 
 const OWNERS_SELECT = {
@@ -57,7 +59,10 @@ const OWNERS_SELECT = {
   select: { user: { select: { email: true } } },
 } satisfies Prisma.Workspace$membersArgs;
 
-type Counts = Omit<AdminWorkspaceRow, "id" | "name" | "createdAt" | "ownerEmails" | "pausedAt" | "planState">;
+type Counts = Omit<
+  AdminWorkspaceRow,
+  "id" | "name" | "createdAt" | "ownerEmails" | "pausedAt" | "planState" | "stripeLinked"
+>;
 
 /** 21a: the plan columns, read on both admin pages billing on or off. */
 const BILLING_SELECT = {
@@ -174,6 +179,8 @@ function toRow(
     createdAt: Date;
     pausedAt: Date | null;
     members: { user: { email: string } }[];
+    stripeCustomerId: string | null;
+    stripeSubscriptionId: string | null;
   } & BillingColumns,
   counts: Counts | undefined,
   now: Date,
@@ -191,6 +198,7 @@ function toRow(
     storageBytes: counts?.storageBytes ?? 0,
     pausedAt: workspace.pausedAt,
     planState: planState(workspace, now),
+    stripeLinked: Boolean(workspace.stripeCustomerId || workspace.stripeSubscriptionId),
   };
 }
 
@@ -219,7 +227,16 @@ export async function listAdminWorkspaces(args: {
     skip: page * ADMIN_PAGE_SIZE,
     // One more than a page, to know whether there is a next one.
     take: ADMIN_PAGE_SIZE + 1,
-    select: { id: true, name: true, createdAt: true, pausedAt: true, ...BILLING_SELECT, members: OWNERS_SELECT },
+    select: {
+      id: true,
+      name: true,
+      createdAt: true,
+      pausedAt: true,
+      ...BILLING_SELECT,
+      stripeCustomerId: true,
+      stripeSubscriptionId: true,
+      members: OWNERS_SELECT,
+    },
   });
   const shown = found.slice(0, ADMIN_PAGE_SIZE);
   const counts = await countsFor(
@@ -298,6 +315,8 @@ export async function getAdminWorkspaceDetail(id: string, now: Date): Promise<Ad
       limitYoutubeUploadsPerDay: true,
       limitStorageMb: true,
       ...BILLING_SELECT,
+      stripeCustomerId: true,
+      stripeSubscriptionId: true,
       members: { ...OWNERS_SELECT, select: { user: { select: { id: true, email: true, emailVerifiedAt: true } } } },
     },
   });
