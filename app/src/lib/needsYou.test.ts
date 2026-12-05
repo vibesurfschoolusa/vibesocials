@@ -4,6 +4,8 @@ import {
   formatNextPostTime,
   hasGoogleListing,
   needsYouRows,
+  needsAttentionRows,
+  NEEDS_ATTENTION_KINDS,
   CHECKING_REVIEWS_TEXT,
   needsYouHeading,
   needsYouView,
@@ -425,5 +427,61 @@ describe("waitingReviewsFrom", () => {
     expect(waitingReviewsFrom({ error: "x" })).toBeNull();
     expect(waitingReviewsFrom({ total: 1, locations: "nope", omitted: 0 })).toBeNull();
     expect(waitingReviewsFrom({ total: 1, locations: [{ locationName: 3 }], omitted: 0 })).toBeNull();
+  });
+});
+
+// R109-G item 2: one person running many client workspaces sees, on any of
+// them, that another needs them, and which workspace "all caught up" is about.
+describe("needsYouRows: the person's other workspaces", () => {
+  const others = (needingAttention: number) => ({ workspaceName: "Client 3", needingAttention });
+
+  it("says when another workspace needs attention, with the way to see it, and names this one as caught up", () => {
+    const card = rows({ otherWorkspaces: others(1) }, 0);
+    expect(card.title).toBe("You're all caught up in Client 3");
+    expect(card.caughtUp).toBe(true);
+    expect(card.rows).toEqual([
+      { kind: "other_workspaces", text: "1 other workspace needs you. Open Workspaces to see it.", href: "/workspaces" },
+      { kind: "add_many", text: "Nothing scheduled yet. Plan the next few weeks with Add many.", href: "/posts/bulk" },
+    ]);
+    expect(rows({ otherWorkspaces: others(3) }, 0).rows[0].text).toBe(
+      "3 other workspaces need you. Open Workspaces to see them.",
+    );
+  });
+
+  it("lists the other workspaces after this one's own rows, under Needs you", () => {
+    const card = rows({ problemsLast7Days: 1, otherWorkspaces: others(2) }, 0);
+    expect(card.title).toBe("Needs you");
+    expect(card.caughtUp).toBe(false);
+    expect(card.rows.map((row) => row.kind)).toEqual(["problems", "other_workspaces", "add_many"]);
+  });
+
+  it("adds no line when no other workspace needs attention, and still names this one", () => {
+    const card = rows({ otherWorkspaces: others(0) }, 0);
+    expect(card.title).toBe("You're all caught up in Client 3");
+    expect(card.rows.map((row) => row.kind)).toEqual(["add_many"]);
+  });
+
+  it("keeps the plain wording for a person with one workspace (or an older server)", () => {
+    expect(rows({ otherWorkspaces: null }, 0).title).toBe("You're all caught up");
+    expect(rows({}, 0).title).toBe("You're all caught up");
+  });
+
+  it("has no caught-up heading while checking, whichever workspace it names", () => {
+    expect(needsYouHeading(rows({ otherWorkspaces: others(1) }, null), "checking")).toBeNull();
+    expect(needsYouHeading(rows({ otherWorkspaces: others(1) }, 0), "card")).toBe("You're all caught up in Client 3");
+  });
+});
+
+// R109-G item 1: the one rule for "this workspace needs you", which the
+// all-workspaces overview applies too.
+describe("needsAttentionRows", () => {
+  it("is the card's rows that ask for action, never the next-post or Add many line", () => {
+    expect(needsAttentionRows(QUIET, 0, "owner")).toEqual([]);
+    const all = needsAttentionRows(
+      { ...QUIET, chooseGoogleLocation: "Acme", problemsLast7Days: 1, awaitingYourApproval: 1, clientChangesRequested: 1 },
+      2,
+      "owner",
+    );
+    expect(all.map((row) => row.kind)).toEqual([...NEEDS_ATTENTION_KINDS]);
   });
 });

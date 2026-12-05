@@ -17,7 +17,12 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { getWorkspacesOverview, type WorkspaceOverviewEntry } from "./workspaceOverview";
+import { NEEDS_ATTENTION_KINDS } from "@/lib/needsYou";
+import {
+  getWorkspacesNeedingAttention,
+  getWorkspacesOverview,
+  type WorkspaceOverviewEntry,
+} from "./workspaceOverview";
 
 const NOW = new Date("2026-11-10T15:00:00.000Z");
 
@@ -510,5 +515,88 @@ describe("getWorkspacesOverview: connections that end", () => {
     ]);
     const calm = (await getWorkspacesOverview("user-1", NOW)).find((entry) => entry.workspaceId === "ws-calm");
     expect(calm).toMatchObject({ endsSoon: [], ended: [], needsAttention: false, connected: 2 });
+  });
+});
+
+// R109-G item 1: the overview marks a workspace by the dashboard's own rule
+// (needsAttentionRows), so every kind of Needs you row counts here too.
+describe("getWorkspacesOverview: every Needs you kind needs attention", () => {
+  type Kind = (typeof NEEDS_ATTENTION_KINDS)[number];
+  // Waiting Google reviews are read live from Google, never stored, so no
+  // database count can carry them yet (reported to the lead as NEEDS_CONTEXT).
+  const NOT_YET: Kind[] = ["reviews"];
+  const SCENARIOS: Record<Exclude<Kind, "reviews">, () => void> = {
+    google_location: () =>
+      db.connectionFindMany.mockResolvedValue([
+        { workspaceId: "ws-calm", platform: "google_business_profile", needsReconnect: false, metadata: {} },
+      ]),
+    problems: () =>
+      serveJobs({ failedPosts: [{ id: "f1", workspaceId: "ws-calm", storyOfPostJobId: null, results: [] }] }),
+    approvals: () => servePostJobGroups({ approval: [count("ws-calm", 1)] }),
+    client_changes: () => servePostJobGroups({ clientChanges: [count("ws-calm", 1)] }),
+  };
+
+  it("has a case for every kind but the stated exception", () => {
+    expect([...Object.keys(SCENARIOS), ...NOT_YET].sort()).toEqual([...NEEDS_ATTENTION_KINDS].sort());
+  });
+
+  it.each(Object.entries(SCENARIOS))("marks an owner's workspace with only %s", async (_kind, arrange) => {
+    arrange();
+    const overview = await getWorkspacesOverview("user-1", NOW);
+    expect(overview.find((entry) => entry.workspaceId === "ws-calm")?.needsAttention).toBe(true);
+  });
+});
+
+// R109-G fix round 1: the dashboard asks only which workspaces need attention,
+// on every load, so it reads only what that rule needs.
+describe("getWorkspacesNeedingAttention", () => {
+  it("makes none of the month, scheduled or pair reads: memberships, two counts, the week's failures, connections", async () => {
+    servePostJobGroups({ approval: [count("ws-calm", 2)] });
+
+    await getWorkspacesNeedingAttention("user-1", NOW);
+
+    expect(db.resultGroupBy).not.toHaveBeenCalled();
+    expect(db.postJobGroupBy.mock.calls.map(([args]) => postJobKind(args)).sort()).toEqual(["approval", "clientChanges"]);
+    expect(db.postJobFindMany.mock.calls.map(([args]) => findKind(args))).toEqual(["failed"]);
+    expect(db.connectionFindMany).toHaveBeenCalledTimes(1);
+    for (const [args] of db.postJobGroupBy.mock.calls) expect(args.where.workspaceId).toEqual({ in: ["ws-calm", "ws-busy"] });
+  });
+
+  it("returns nothing, and reads nothing more, for a user with no workspaces", async () => {
+    db.memberFindMany.mockResolvedValue([]);
+
+    await expect(getWorkspacesNeedingAttention("user-1", NOW)).resolves.toEqual([]);
+    expect(db.postJobGroupBy).not.toHaveBeenCalled();
+  });
+
+  it("agrees with the overview on every workspace", async () => {
+    db.memberFindMany.mockResolvedValue([
+      { role: "owner", workspace: { id: "ws-a", name: "A" } },
+      { role: "member", workspace: { id: "ws-b", name: "B" } },
+      { role: "owner", workspace: { id: "ws-c", name: "C" } },
+      { role: "owner", workspace: { id: "ws-d", name: "D" } },
+      { role: "owner", workspace: { id: "ws-e", name: "E" } },
+    ]);
+    // A: one approval held as a Feed and Story pair; B: a member's approval (not theirs);
+    // C: a client's change; D: a connection to reconnect; E: nothing.
+    servePostJobGroups({
+      approval: [count("ws-a", 2), count("ws-b", 1)],
+      clientChanges: [count("ws-c", 1)],
+    });
+    serveJobs({
+      jobs: [
+        { id: "a1", workspaceId: "ws-a", storyOfPostJobId: null, status: "draft", submittedForApprovalAt: NOW, approvedAt: null },
+        { id: "a2", workspaceId: "ws-a", storyOfPostJobId: "a1", status: "draft", submittedForApprovalAt: NOW, approvedAt: null },
+      ],
+    });
+    db.connectionFindMany.mockResolvedValue([{ workspaceId: "ws-d", platform: "x", needsReconnect: true }]);
+
+    const overview = await getWorkspacesOverview("user-1", NOW);
+    const attention = await getWorkspacesNeedingAttention("user-1", NOW);
+
+    const byId = (rows: { workspaceId: string; needsAttention: boolean }[]) =>
+      Object.fromEntries(rows.map((row) => [row.workspaceId, row.needsAttention]));
+    expect(byId(attention)).toEqual(byId(overview));
+    expect(byId(attention)).toEqual({ "ws-a": true, "ws-b": false, "ws-c": true, "ws-d": true, "ws-e": false });
   });
 });

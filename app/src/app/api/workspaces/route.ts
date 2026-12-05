@@ -14,14 +14,15 @@ import { newWorkspaceBillingData } from "@/server/billing/newWorkspaceTrial";
 import { recordWorkspaceCreated, workspaceCreationRefusal } from "@/server/usage/usageLog";
 import { createWorkspaceWhileBlockedMessage, WORKSPACE_PAUSED_CODE, workspaceBlock } from "@/lib/workspaceStatus";
 import { signedOutResponse } from "@/lib/signedOutResponse";
-import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 
 /** The longest workspace name accepted (it shows in the account menu). */
 export const WORKSPACE_NAME_MAX_LENGTH = 60;
 
 /**
  * How many workspaces one person may own: room for a client roster, and a
- * ceiling on what one account can create while sign-up is open.
+ * ceiling on what one account can create while sign-up is open. R109-G: not
+ * the operator's, who runs a workspace per client (90 planned); nothing can
+ * raise it for anyone else, so the refusal promises no raise.
  */
 export const MAX_OWNED_WORKSPACES = 25;
 
@@ -89,8 +90,8 @@ export async function POST(request: Request) {
   }
 
   // Pause (2026-11-10, fix round 1): an owner of a paused workspace cannot start
-  // another. Every owned workspace (at most MAX_OWNED_WORKSPACES) goes through
-  // workspaceBlock, which reads only the pause here. R5-new-customer M2: an
+  // another. Every owned workspace (at most MAX_OWNED_WORKSPACES, the operator
+  // aside) goes through workspaceBlock, which reads only the pause here. R5-new-customer M2: an
   // ended trial or plan no longer blocks (createWorkspaceWhileBlockedMessage).
   const owned = await prisma.workspaceMember.findMany({
     where: { userId: context.user.id, role: "owner" },
@@ -131,24 +132,27 @@ export async function POST(request: Request) {
     return tooManyTriesResponse(rateLimit);
   }
 
-  const ownedCount = await prisma.workspaceMember.count({
-    where: { userId: context.user.id, role: "owner" },
-  });
-  if (ownedCount >= MAX_OWNED_WORKSPACES) {
-    return NextResponse.json(
-      // R48 pages-a L3: the account menu shows this as it stands, so it gives the steps.
-      {
-        error: `You can own up to ${MAX_OWNED_WORKSPACES} workspaces. To make another, delete one you no longer use in its Settings, or write to ${SUPPORT_EMAIL} to raise the limit.`,
-      },
-      { status: 409 },
-    );
+  // The operator, who makes a workspace per client, is refused by neither limit.
+  const operator = isOperatorUser(context.user);
+  if (!operator) {
+    const ownedCount = await prisma.workspaceMember.count({
+      where: { userId: context.user.id, role: "owner" },
+    });
+    if (ownedCount >= MAX_OWNED_WORKSPACES) {
+      return NextResponse.json(
+        // R48 pages-a L3: the account menu shows this as it stands, so it gives the steps.
+        {
+          error: `You can own up to ${MAX_OWNED_WORKSPACES} workspaces. To make another, delete one you no longer use: open it, then Settings, Team, Delete this workspace.`,
+        },
+        { status: 409 },
+      );
+    }
   }
 
   // R5-security M1: the owned count above falls when a workspace is deleted,
-  // so creations are counted too, deleted workspaces included. The operator,
-  // who makes a workspace per client, is never refused.
+  // so creations are counted too, deleted workspaces included.
   const now = new Date();
-  if (!isOperatorUser(context.user)) {
+  if (!operator) {
     const creationRefusal = await workspaceCreationRefusal(context.user.id, now);
     if (creationRefusal) {
       return NextResponse.json(creationRefusal, { status: 429 });

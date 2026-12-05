@@ -184,10 +184,26 @@ describe("POST /api/workspaces", () => {
     // R48 pages-a L3: the cap gives the steps that work.
     await expect(response.json()).resolves.toEqual({
       error:
-        "You can own up to 25 workspaces. To make another, delete one you no longer use in its Settings, or write to hello@vibesocials.wtf to raise the limit.",
+        "You can own up to 25 workspaces. To make another, delete one you no longer use: open it, then Settings, Team, Delete this workspace.",
     });
     expect(countMock).toHaveBeenCalledWith({ where: { userId: "user-1", role: "owner" } });
     expect(transactionMock).not.toHaveBeenCalled();
+  });
+
+  // R109-G item 3: the operator makes a workspace per client (90 planned), and
+  // nothing can raise the cap, so it never applies to them.
+  it("lets the operator create a workspace past the cap (workspace 26)", async () => {
+    process.env.ADMIN_EMAILS = "ops@example.com";
+    getWorkspaceContextMock.mockResolvedValue({
+      ...makeContext(),
+      user: { id: "ops-1", email: "ops@example.com", emailVerifiedAt: new Date("2026-11-01T00:00:00Z") },
+    });
+    countMock.mockResolvedValue(MAX_OWNED_WORKSPACES);
+
+    const response = await POST(createRequest({ name: "Client twenty-six" }));
+
+    expect(response.status).toBe(201);
+    expect(transactionMock).toHaveBeenCalledTimes(1);
   });
 
   // R5-security M1: deleting a workspace must not give back a creation.

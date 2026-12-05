@@ -149,6 +149,13 @@ export default async function WorkspacesPage() {
         </p>
         {/* Posts this month counts UTC months, as Reports does, and says so in Reports' words. */}
         <p className="mt-1 text-xs text-muted-foreground">{REPORT_UTC_NOTE}</p>
+        {/* R109-G: reviews are read live from Google on each dashboard, never for
+            this page, so neither the all-clear nor a page with marked
+            workspaces may imply the others have none waiting. */}
+        <p className="mt-1 text-xs text-muted-foreground">
+          Waiting Google reviews aren&apos;t counted on this page: open a workspace and see its dashboard or Reviews
+          page.
+        </p>
       </header>
 
       {anyAttention ? null : (

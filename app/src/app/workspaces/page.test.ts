@@ -85,6 +85,22 @@ describe("WorkspacesPage", () => {
     expect(html).not.toContain("Needs attention");
   });
 
+  // R109-G (lead's decision c): waiting Google reviews are read live from
+  // Google on each dashboard, never here, so the all-clear says so.
+  // R109-G fix round 1: on every list, not only under the all-clear, so a page
+  // where one workspace needs attention doesn't imply the others have no reviews.
+  it.each([
+    ["the all-clear", false],
+    ["a workspace needing attention", true],
+  ])("says once that waiting Google reviews aren't counted, and where to see them, with %s", async (_case, attention) => {
+    getWorkspacesOverviewMock.mockResolvedValue([entry({ needsAttention: attention }), entry({ workspaceId: "ws-2" })]);
+
+    const html = await render();
+
+    const line = "Waiting Google reviews aren&#x27;t counted on this page: open a workspace and see its dashboard or Reviews page.";
+    expect(html.split(line)).toHaveLength(2);
+  });
+
   // R77-U 6: "Posts this month" counts UTC months, as Reports does, and says so.
   it("says its months are counted in UTC, in Reports' words", async () => {
     getWorkspacesOverviewMock.mockResolvedValue([entry()]);
