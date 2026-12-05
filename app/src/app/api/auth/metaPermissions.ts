@@ -13,12 +13,17 @@ import { metaDeclinedSuffix } from "@/lib/oauthResult";
  *    instagram_content_publish, with pages_show_list and pages_read_engagement
  *    as Meta's dependencies of instagram_content_publish (lib/oauthScopes.ts).
  * business_management is asked for but optional: it only lists a Page that a
- * business portfolio owns, and a Page outside one posts without it.
+ * business portfolio owns, and a Page outside one posts without it. R106-P:
+ * when no Page came back and it was switched off, that is the cause, so the
+ * callback refuses with {@link PORTFOLIO_DECLINED} instead of "no Page".
  */
 export const META_NEEDED_PERMISSIONS = {
   facebook_page: ["pages_show_list", "pages_manage_posts", "pages_read_engagement"],
   instagram: ["instagram_basic", "instagram_content_publish", "pages_show_list", "pages_read_engagement"],
 } as const satisfies Record<"facebook_page" | "instagram", readonly string[]>;
+
+/** R106-P: the code suffix for business_management switched off and no Page listed. */
+export const PORTFOLIO_DECLINED = metaDeclinedSuffix("business_management");
 
 /**
  * R105-P: the one read of the permissions a Meta sign-in granted, shared by the
@@ -26,8 +31,11 @@ export const META_NEEDED_PERMISSIONS = {
  * list of `{ permission, status }`, where status is "granted" or "declined"
  * (developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow).
  *
- * Returns the error code suffix for the callback's oauthErrorRedirect, or null
- * when every permission in META_NEEDED_PERMISSIONS[platform] was left on:
+ * Returns `refusal`, the error code suffix for the callback's
+ * oauthErrorRedirect, or null when every permission in
+ * META_NEEDED_PERMISSIONS[platform] was left on, and `portfolioDeclined`,
+ * whether business_management was switched off (R106-P: used only when the
+ * Pages list comes back empty). `refusal` is:
  *  - `declined_<permission>` (lib/oauthResult.ts) for the first needed one
  *    switched off. Any other (business_management, or email) never refuses.
  *  - `permissions_unread` when the answer isn't such a list (a refused or
@@ -37,11 +45,11 @@ export const META_NEEDED_PERMISSIONS = {
  *    catch answers with `<platform>_connect_failed`.
  * Only the status is logged, never the token or the body.
  */
-export async function metaPermissionsRefusal(
+export async function readMetaPermissions(
   accessToken: string,
   platform: keyof typeof META_NEEDED_PERMISSIONS,
   logTag: string,
-): Promise<string | null> {
+): Promise<{ refusal: string | null; portfolioDeclined: boolean }> {
   const needed: readonly string[] = META_NEEDED_PERMISSIONS[platform];
   const url = new URL(`${META_GRAPH_BASE_URL}/me/permissions`);
   url.searchParams.set("access_token", accessToken);
@@ -49,7 +57,7 @@ export async function metaPermissionsRefusal(
   const body = response.ok ? ((await response.json().catch(() => null)) as { data?: unknown } | null) : null;
   if (!body || !Array.isArray(body.data)) {
     console.error(`${logTag} Couldn't read the granted permissions`, { status: response.status });
-    return "permissions_unread";
+    return { refusal: "permissions_unread", portfolioDeclined: false };
   }
   const declined = new Set(
     body.data.flatMap((entry: unknown) => {
@@ -57,8 +65,9 @@ export async function metaPermissionsRefusal(
       return typeof permission === "string" && status === "declined" ? [permission] : [];
     }),
   );
+  const portfolioDeclined = declined.has("business_management");
   const first = needed.find((permission) => declined.has(permission));
-  if (first === undefined) return null;
+  if (first === undefined) return { refusal: null, portfolioDeclined };
   console.warn(`${logTag} A needed permission was switched off; nothing saved`, { permission: first });
-  return metaDeclinedSuffix(first);
+  return { refusal: metaDeclinedSuffix(first), portfolioDeclined };
 }

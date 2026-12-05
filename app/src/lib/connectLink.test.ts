@@ -188,6 +188,14 @@ describe("the sentence the visitor reads after a flow", () => {
     );
   });
 
+  it("no Pages with business_management switched off: names it, in the visitor's words", () => {
+    expect(describe_({ error: "instagram_declined_business_management" })).toEqual({
+      variant: "danger",
+      message:
+        "Instagram wasn't connected: the permission to see the Pages your business portfolio owns (business_management) was switched off on Facebook's screen. Press Connect again and leave every permission switched on.",
+    });
+  });
+
   // R28 (new-customer L6, platform-clients L2 and L3, pages L4): the control the row shows.
   it("a missing Google permission names the control the row shows", () => {
     const withShown = (error: string, shown: ShownControl) =>

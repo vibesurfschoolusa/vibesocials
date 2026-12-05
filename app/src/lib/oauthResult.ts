@@ -252,6 +252,8 @@ const META_PERMISSION_USES: Record<string, string> = {
   pages_show_list: "to see the Pages you manage",
   pages_manage_posts: "to post to your Page",
   pages_read_engagement: "to read your Page's posts",
+  // R106-P: refused only when no Page came back (app/api/auth/metaPermissions.ts PORTFOLIO_DECLINED).
+  business_management: "to see the Pages your business portfolio owns",
   instagram_basic: "to see your Instagram account",
   instagram_content_publish: "to post to your Instagram account",
 };

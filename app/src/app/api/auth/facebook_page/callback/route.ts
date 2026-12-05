@@ -11,7 +11,7 @@ import { saveFacebookPageConnection } from "@/server/connections/saveConnection"
 import { Platform } from "@prisma/client";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
-import { metaPermissionsRefusal } from "../../metaPermissions";
+import { PORTFOLIO_DECLINED, readMetaPermissions } from "../../metaPermissions";
 import { CONNECT_CALL_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 
 async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null) {
@@ -115,9 +115,9 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     // R105-P: a permission the connect needs, switched off on Facebook's
     // screen, would fail every post; nothing is saved and Settings (or the
     // link page) names it.
-    const permissionsRefusal = await metaPermissionsRefusal(userAccessToken, "facebook_page", "[FacebookPage OAuth]");
-    if (permissionsRefusal) {
-      return oauthErrorRedirect("facebook_page", permissionsRefusal, request.url);
+    const permissions = await readMetaPermissions(userAccessToken, "facebook_page", "[FacebookPage OAuth]");
+    if (permissions.refusal) {
+      return oauthErrorRedirect("facebook_page", permissions.refusal, request.url);
     }
 
     // 3. Get user's Facebook Pages: every page of the list (R32 platform-clients M1)
@@ -137,6 +137,8 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
 
     if (pagesRead.pages.length === 0) {
       console.error("[FacebookPage OAuth] No Facebook Pages found");
+      // R106-P: a portfolio's Page is listed only with business_management.
+      if (permissions.portfolioDeclined) return oauthErrorRedirect("facebook_page", PORTFOLIO_DECLINED, request.url);
       return oauthErrorRedirect("facebook_page", "no_pages", request.url);
     }
 

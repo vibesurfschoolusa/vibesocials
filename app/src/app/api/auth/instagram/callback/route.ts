@@ -11,7 +11,7 @@ import { fetchInstagramAccountDetails, saveInstagramConnection } from "@/server/
 import { Platform } from "@prisma/client";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
-import { metaPermissionsRefusal } from "../../metaPermissions";
+import { PORTFOLIO_DECLINED, readMetaPermissions } from "../../metaPermissions";
 import { CONNECT_CALL_TIMEOUT_MS, connectReadsBudget, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 
 /**
@@ -135,9 +135,9 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     // R105-P: a permission the connect needs, switched off on Facebook's
     // screen, would fail every post; nothing is saved and Settings (or the
     // link page) names it.
-    const permissionsRefusal = await metaPermissionsRefusal(accessToken, "instagram", "[Instagram OAuth]");
-    if (permissionsRefusal) {
-      return oauthErrorRedirect("instagram", permissionsRefusal, request.url);
+    const permissions = await readMetaPermissions(accessToken, "instagram", "[Instagram OAuth]");
+    if (permissions.refusal) {
+      return oauthErrorRedirect("instagram", permissions.refusal, request.url);
     }
 
     // 3. Get user's Facebook Pages: every page of the list (R32 platform-clients M1)
@@ -165,6 +165,11 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
 
     if (pagesWithInstagram.length === 0) {
       console.error("[Instagram OAuth] No Instagram Business Account found");
+      // R106-P: no Page came back at all, and a portfolio's Page is listed
+      // only with business_management, so that is the cause to name.
+      if (pagesRead.pages.length === 0 && permissions.portfolioDeclined) {
+        return oauthErrorRedirect("instagram", PORTFOLIO_DECLINED, request.url);
+      }
       return oauthErrorRedirect("instagram", "no_instagram_account", request.url);
     }
 
