@@ -80,6 +80,10 @@ describe("planOffers", () => {
     ["planEnded (growth)", WORKSPACES.planEnded, true],
     ["starterEnded", starterEnded, false],
     ["unknownPlan", WORKSPACES.unknownPlan, false],
+    // R94: an operator among the owners makes an ended plan "exempt" (planState),
+    // so the links work (planIncludes) and the reason given must agree.
+    ["starterEnded, operator owner", { ...starterEnded, operatorOwned: true }, true],
+    ["starter active, operator owner", { ...WORKSPACES.starter, operatorOwned: true }, false],
   ];
   for (const [name, workspace, on] of table) {
     it(`${name}: ${on ? "offers" : "doesn't offer"} client links with billing on; offers them with billing off`, () => {

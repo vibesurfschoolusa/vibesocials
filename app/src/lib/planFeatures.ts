@@ -51,10 +51,14 @@ export function planOffers(
   // Every feature follows the same rule today; the name keeps each call site explicit.
   _feature: PlanFeature,
   env: BillingEnv = process.env,
+  now: Date = new Date(),
 ): boolean {
   if (!billingEnabled(env)) return true;
   // Exempt by its flag; or no plan: exempt for predating billing, a trial, or an ended trial.
   if (workspace.billingExempt || !workspace.plan) return true;
+  // R94: an ended plan with an operator among the owners is "exempt" in planState, so
+  // planIncludes lets the links work; the reason a person is given must say the same.
+  if (planState(workspace, now) === "exempt") return true;
   return FEATURE_PLANS.includes(workspace.plan);
 }
 
