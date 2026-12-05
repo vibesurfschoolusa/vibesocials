@@ -12,6 +12,7 @@ const db = vi.hoisted(() => ({
   rateFindMany: vi.fn(),
   connectionFindMany: vi.fn(),
   memberFindMany: vi.fn(),
+  uploadLinkFindMany: vi.fn(),
   usage: vi.fn(),
 }));
 
@@ -24,6 +25,7 @@ vi.mock("@/lib/db", () => ({
     adminAction: { findMany: db.actionFindMany },
     postJobResult: { findMany: db.resultFindMany },
     rateLimitEntry: { findMany: db.rateFindMany },
+    workspaceUploadLink: { findMany: db.uploadLinkFindMany },
     $queryRaw: db.queryRaw,
   },
 }));
@@ -93,6 +95,7 @@ beforeEach(() => {
   db.rateFindMany.mockResolvedValue([]);
   db.connectionFindMany.mockResolvedValue([]);
   db.memberFindMany.mockResolvedValue([]);
+  db.uploadLinkFindMany.mockResolvedValue([]);
 });
 
 describe("listAdminWorkspaces", () => {
@@ -391,6 +394,7 @@ describe("getAdminWorkspaceDetail", () => {
         "overrides",
         "pausedReason",
         "peopleUsage",
+        "uploadLinks",
         "usage",
         "workspace",
       ].sort(),
@@ -414,6 +418,36 @@ describe("getAdminWorkspaceDetail", () => {
 });
 
 // 21a: the stored plan fields and the computed state, billing on or off.
+// R106-L fix round 3: a client upload link's files sit in `ul/<link id>/` in
+// the Blob store; the workspace page names its links' ids so a big folder there
+// can be matched to the workspace. Never a token, sealed or hashed.
+describe("getAdminWorkspaceDetail upload links", () => {
+  it("lists the workspace's upload link ids, newest first, with when each was made and revoked, and nothing of the token", async () => {
+    db.workspaceFindUnique.mockResolvedValue(workspaceRow("ws-a", CREATED_A, ["a@example.com"]));
+    stubCounts();
+    db.usage.mockResolvedValue(null);
+    db.actionFindMany.mockResolvedValue([]);
+    const made = new Date("2026-11-02T10:00:00Z");
+    const revoked = new Date("2026-11-05T10:00:00Z");
+    db.uploadLinkFindMany.mockResolvedValue([
+      { id: "link-new", createdAt: made, revokedAt: null },
+      { id: "link-old", createdAt: CREATED_A, revokedAt: revoked },
+    ]);
+
+    const detail = await getAdminWorkspaceDetail("ws-a", NOW);
+
+    expect(db.uploadLinkFindMany).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-a" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { id: true, createdAt: true, revokedAt: true },
+    });
+    expect(detail!.uploadLinks).toEqual([
+      { id: "link-new", createdAt: made, revokedAt: null },
+      { id: "link-old", createdAt: CREATED_A, revokedAt: revoked },
+    ]);
+  });
+});
+
 describe("getAdminWorkspaceDetail billing", () => {
   function stubDetail(extra: Record<string, unknown>) {
     db.workspaceFindUnique.mockResolvedValue({

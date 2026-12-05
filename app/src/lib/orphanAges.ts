@@ -1,8 +1,8 @@
 /**
  * How old a stored file with no database row must be before the orphan sweep
  * (server/jobs/orphanBlobSweep.ts) deletes it. Kept here, apart from the sweep,
- * so the upload routes and the Add many page can derive their windows from the
- * same numbers without loading the sweep's Inngest function (R105).
+ * so the Add many page can read the signed-in wait without loading the sweep's
+ * Inngest function (R105).
  */
 
 /** A client link file is registered by the page right after its upload. */

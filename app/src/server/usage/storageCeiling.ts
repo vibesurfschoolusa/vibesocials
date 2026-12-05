@@ -91,13 +91,39 @@ function utcMinute(at: Date): string {
 }
 
 /**
- * The sweep's write, only after it listed every source. Never throws: a
- * failed write is logged and the previous measurement stays.
+ * R106-L fix round 3: the sweep lists four places only (files at the root, and
+ * the `ul/`, `covers/` and `logos/` folders); a root listing in folded mode
+ * gives other folders as names, not files. Media stored anywhere else is not
+ * listed, such as Media uploads before 2026-07-11 at `<userId>/<ts>-<name>`
+ * (server/storage/vercelBlobStorage.ts), kept while never posted. Their live
+ * MediaItem rows are added by size, in one SQL sum when the measurement is
+ * recorded (no extra list calls). A stored address with a folder that is not
+ * one of the three listed ones is counted; a root file or one in a listed
+ * folder is not, as the sweep already measured it. Two rows sharing one file
+ * count twice (errs high). Covers and logos elsewhere have no size and are
+ * not counted.
+ */
+async function bytesOutsideMeasuredPlaces(): Promise<number> {
+  const rows = await prisma.$queryRaw<{ bytes: bigint | number | null }[]>`
+    SELECT COALESCE(SUM("sizeBytes"), 0)::bigint AS "bytes" FROM "MediaItem"
+    WHERE "deletedAt" IS NULL
+      AND "storageLocation" LIKE ${"%://%/%/%"}
+      AND "storageLocation" NOT LIKE ${"%://%/ul/%"}
+      AND "storageLocation" NOT LIKE ${"%://%/covers/%"}
+      AND "storageLocation" NOT LIKE ${"%://%/logos/%"}`;
+  return Number(rows[0]?.bytes ?? 0);
+}
+
+/**
+ * The sweep's write, only after it listed every source: the listed total plus
+ * the media rows stored outside the listed places. Never throws: a failed
+ * read or write is logged and the previous measurement stays.
  */
 export async function recordStorageMeasurement(measurement: { totalBytes: number; startedAt: Date }): Promise<void> {
-  const count = Math.min(MAX_INT, Math.ceil(Math.max(0, measurement.totalBytes) / 1024));
   const expiresAt = new Date(measurement.startedAt.getTime() + STORAGE_MEASUREMENT_ROW_KEEP_MS);
   try {
+    const totalBytes = measurement.totalBytes + (await bytesOutsideMeasuredPlaces());
+    const count = Math.min(MAX_INT, Math.ceil(Math.max(0, totalBytes) / 1024));
     await prisma.rateLimitEntry.upsert({
       where: { key: STORAGE_MEASUREMENT_KEY },
       create: { key: STORAGE_MEASUREMENT_KEY, count, expiresAt },

@@ -54,7 +54,7 @@ import { pruneUsageEvents } from "@/server/usage/usageLog";
  * read-only: it never changes what the run deletes or keeps.
  */
 
-// The ages live in lib/orphanAges.ts so the upload routes can read them
+// The ages live in lib/orphanAges.ts so the Add many page can read them
 // without loading this module's Inngest function (R105).
 import { LINK_UPLOAD_MIN_AGE_MS, LOGO_MIN_AGE_MS, SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/lib/orphanAges";
 

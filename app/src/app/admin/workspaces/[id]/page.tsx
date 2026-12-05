@@ -172,6 +172,28 @@ export default async function AdminWorkspacePage({ params }: { params: Promise<{
         </Card>
       </section>
 
+      {/* R106-L: a big ul/<id>/ folder in the Blob browser is one of these links' files. */}
+      <section className="flex flex-col gap-2">
+        <h2 className="text-lg font-semibold text-foreground">Client upload links</h2>
+        <Card className="p-4">
+          {detail.uploadLinks.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No client upload link.</p>
+          ) : (
+            <ul className="flex flex-col gap-1 text-sm">
+              {detail.uploadLinks.map((link) => (
+                <li key={link.id} className="flex flex-wrap gap-x-2">
+                  <span className="break-all text-foreground">{link.id}</span>
+                  <span className="break-all text-muted-foreground">files in ul/{link.id}/</span>
+                  <span className="text-muted-foreground">
+                    made {dateTimeLabel(link.createdAt)}, {link.revokedAt ? `revoked ${dateTimeLabel(link.revokedAt)}` : "in use"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </section>
+
       <section className="flex flex-col gap-2">
         <h2 className="text-lg font-semibold text-foreground">Limits</h2>
         <Card className="overflow-x-auto p-4">

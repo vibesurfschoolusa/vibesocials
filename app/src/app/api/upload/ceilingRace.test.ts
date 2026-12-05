@@ -75,6 +75,8 @@ vi.mock("@/lib/db", () => ({
     },
     $queryRaw: async (strings: readonly string[], ...values: unknown[]) => {
       await turn();
+      // Fix round 3: media rows stored outside the sweep's places (none here).
+      if (strings.join("?").includes('FROM "MediaItem"')) return [{ bytes: BigInt(0) }];
       if (!strings.join("?").includes("RateLimitEntry")) throw new Error("unexpected query");
       h.onCounterRead?.();
       // The counters not yet expired, of the measurement's UTC day or later (the key ends in the day).

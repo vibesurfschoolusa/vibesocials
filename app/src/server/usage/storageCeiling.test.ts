@@ -144,6 +144,49 @@ describe("recordStorageMeasurement (the sweep's write)", () => {
     expect(STORAGE_MEASUREMENT_ROW_KEEP_MS).toBeGreaterThanOrEqual(365 * DAY_MS);
   });
 
+  // Fix round 3: the sweep lists four places; media stored elsewhere (Media
+  // uploads before 2026-07-11 at `<userId>/<ts>-<name>`) is added from its rows.
+  describe("live media rows stored outside the four measured places", () => {
+    const HOST = "https://store1.public.blob.vercel-storage.com";
+    /** SQL LIKE, as Postgres applies it, for the patterns the query is given. */
+    const like = (pattern: string, value: string) =>
+      new RegExp(`^${pattern.split("%").map((part) => part.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join(".*")}$`).test(value);
+    /** Whether the query's patterns take this stored address. */
+    function counted(address: string): boolean {
+      const [call] = m.queryRaw.mock.calls;
+      const [include, ...exclude] = call.slice(1) as string[];
+      return like(include, address) && !exclude.some((pattern) => like(pattern, address));
+    }
+
+    beforeEach(() => {
+      m.queryRaw.mockResolvedValue([{ bytes: BigInt(250 * MB) }]);
+    });
+
+    it("adds their sizes to the listed total, one SQL sum", async () => {
+      await recordStorageMeasurement({ totalBytes: 600 * MB, startedAt: MEASURED_AT });
+      expect(m.queryRaw).toHaveBeenCalledTimes(1);
+      expect(m.upsert.mock.calls[0][0].create.count).toBe(Math.ceil((850 * MB) / 1024));
+    });
+
+    it("counts an old <userId>/ row, never a row in a measured place, never a deleted one", async () => {
+      await recordStorageMeasurement({ totalBytes: 0, startedAt: MEASURED_AT });
+      expect(counted(`${HOST}/user_abc123/1720000000000-photo.jpg`)).toBe(true);
+      // The sweep already listed these: counting the row too would count them twice.
+      expect(counted(`${HOST}/1731600000000-ab12cd34-cat.png`)).toBe(false);
+      expect(counted(`${HOST}/ul/link-1/0123456789abcdef-IMG_1.jpg`)).toBe(false);
+      expect(counted(`${HOST}/covers/ws-1/c.jpg`)).toBe(false);
+      expect(counted(`${HOST}/logos/0123456789abcdef0123456789abcdef.png`)).toBe(false);
+      expect(sqlOf(m.queryRaw.mock.calls[0])).toContain('"deletedAt" IS NULL');
+    });
+
+    it("records nothing when that sum can't be read (the previous measurement stays)", async () => {
+      m.queryRaw.mockRejectedValue(new Error("db down"));
+      await recordStorageMeasurement({ totalBytes: 600 * MB, startedAt: MEASURED_AT });
+      expect(m.upsert).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("never throws: a failed write is logged and the old measurement stays", async () => {
     m.upsert.mockRejectedValue(new Error("db down"));
     await expect(recordStorageMeasurement({ totalBytes: MB, startedAt: MEASURED_AT })).resolves.toBeUndefined();
@@ -373,11 +416,26 @@ describe("docs/OPERATING.md, where the notice sends the operator", () => {
     const start = doc.indexOf("## File storage is filling");
     const section = doc.slice(start, doc.indexOf("\n## ", start + 1));
     expect(section).toContain("measured once a day by the orphan sweep");
-    expect(section).toContain("before the first sweep");
+    expect(section).toContain("Right after this release there is no measurement yet");
     expect(section).toContain("ul/<linkId>/");
     expect(section).toContain("[upload-link] Generating token");
     expect(section).toContain("[Upload] Generating token");
     expect(section).not.toContain("8 days");
+  });
+
+  // Fix round 3: the first day as it happens, logs that last about an hour,
+  // link folders traced through /admin, and what is added from rows.
+  it("says when a release gets storage-unmeasured, how long logs last, and what is added from rows", () => {
+    const start = doc.indexOf("## File storage is filling");
+    const section = doc.slice(start, doc.indexOf("\n## ", start + 1));
+    expect(section).toContain("a release before 06:25 UTC is measured by that morning's sweep, and the 07:35 self-check sends nothing");
+    expect(section).toContain("between 06:25 and 07:35 UTC gets `storage-unmeasured`");
+    expect(section).toContain("without any notice, until the next 06:25 sweep");
+    expect(section).toContain("lists its upload links' ids");
+    expect(section).toContain("only about an hour");
+    expect(section).toContain("can't be traced to a person");
+    expect(section).toContain("added from its rows");
+    expect(doc).toMatch(/`storage-high` notice \(its own email\)[^\n]*`storage-unmeasured` notice/);
   });
 
   it("lists storage-unmeasured among the notices, with what to check", () => {
