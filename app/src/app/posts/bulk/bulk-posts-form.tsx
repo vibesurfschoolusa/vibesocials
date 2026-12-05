@@ -121,8 +121,10 @@ import {
   BULK_WRITE_AGAIN_LOST_TEXT,
   bulkDraftKey,
   bulkDraftOfferText,
+  BULK_COVER_NOT_BACK_TEXT,
+  BULK_TOO_OLD_TEXT,
   bulkDraftRestoredText,
-  bulkDraftTooOldText,
+  type BulkDraftFacts,
   bulkDraftToKeep,
   clearBulkDraft,
   clearBulkDraftIfSavedAt,
@@ -193,6 +195,8 @@ export interface BulkRow {
   thumbnail: string | null;
   /** R105-A: when the upload finished (or the Media item was added); a kept batch ages from it. */
   uploadedAt?: number;
+  /** R107-A: a restored row whose cover was chosen from a file says so, until a cover is chosen again. */
+  coverNote?: string | null;
 }
 
 function newRow(file: Pick<File, "name" | "type">): BulkRow {
@@ -266,6 +270,7 @@ function restoredRow(kept: BulkDraftRow): BulkRow {
     durationSec: kept.durationSec,
     videoWidth: kept.videoWidth,
     cover: kept.cover,
+    coverNote: kept.coverFromFile ? BULK_COVER_NOT_BACK_TEXT : null,
     when: kept.when,
     whenSetByHand: kept.whenSetByHand,
     uncertain: kept.uncertain,
@@ -632,12 +637,16 @@ export function BulkPostsForm({
   });
   const keptBatchRef = useRef<BulkDraftBatch | null>(null);
   const sendingModeRef = useRef<BulkFinishMode | null>(null);
+  // R107-A: the facts of the batch this page restored ("some posts couldn't be
+  // kept", legacy covers), kept on its later saves until the batch goes.
+  const stickyFactsRef = useRef<Partial<BulkDraftFacts>>({});
   function keepBatch() {
     const keep = keepRef.current;
     if (!draftKey || !keep.settled || !keptBatchRef.current) return;
     const draft = bulkDraftToKeep(rowsRef.current, keptBatchRef.current, clockNow(), {
       maxAgeMs: keptUploadMaxAgeMs,
       sendingMode: sendingModeRef.current,
+      sticky: stickyFactsRef.current,
     });
     // An upload's progress changes nothing kept: no write.
     const same = draft ? JSON.stringify({ ...draft, savedAt: 0 }) : "";
@@ -653,6 +662,7 @@ export function BulkPostsForm({
       // Every row sent or removed: this page's batch goes, never one another tab kept since.
       clearBulkDraftIfSavedAt(storage, draftKey, keep.savedAt);
       keep.savedAt = null;
+      stickyFactsRef.current = {};
     }
   }
   function settleKeptBatch() {
@@ -665,6 +675,8 @@ export function BulkPostsForm({
     if (keepRef.current.settled) return;
     setDraftOffer(null);
     keepRef.current.settled = true;
+    // The offered batch is replaced by new work: its facts aren't this batch's.
+    stickyFactsRef.current = {};
   }
   const openKeptBatch = useEffectEvent(() => {
     if (!draftKey || !keptUploadMaxAgeMs || keepRef.current.settled) return;
@@ -672,12 +684,12 @@ export function BulkPostsForm({
     const storage = browserDraftStorage();
     // R106-A: this page's batch first, row by row (a row past the limit goes,
     // the rest are offered); a batch with none left is removed and said once.
-    const { draft, expiredRows, expiredNotKept } = openBulkDraft(storage, draftKey, now, keptUploadMaxAgeMs);
+    const { draft, expired } = openBulkDraft(storage, draftKey, now, keptUploadMaxAgeMs);
     // Other workspaces' and accounts' batches past the limit go too.
     sweepBulkDrafts(storage, now, keptUploadMaxAgeMs);
     if (draft) setDraftOffer({ draft, text: bulkDraftOfferText(draft, new Date()) });
     else {
-      if (expiredRows > 0) setRestoredLine(bulkDraftTooOldText(expiredRows, expiredNotKept));
+      if (expired) setRestoredLine(BULK_TOO_OLD_TEXT);
       settleKeptBatch();
     }
   });
@@ -691,12 +703,14 @@ export function BulkPostsForm({
     if (draftKey) clearBulkDraft(browserDraftStorage(), draftKey);
     keepRef.current.savedAt = null;
     keepRef.current.last = "";
+    stickyFactsRef.current = {};
     settleKeptBatch();
   }
   function restoreKeptBatch(draft: BulkDraft) {
     setDraftOffer(null);
     keepRef.current.savedAt = draft.savedAt;
     keepRef.current.settled = true;
+    stickyFactsRef.current = { someNotKept: draft.someNotKept, legacyCoversLost: draft.legacyCoversLost };
     const { batch } = draft;
     setDeselected(new Set(batch.deselected));
     setYoutubePrivacy(batch.youtubePrivacy);
@@ -722,7 +736,7 @@ export function BulkPostsForm({
     const added = fresh.slice(0, take).map(restoredRow);
     setTooMany(over);
     if (fresh.length < draft.rows.length) setDuplicateNote(draft.rows.length - fresh.length);
-    setRestoredLine(added.length > 0 ? bulkDraftRestoredText(added.length, draft.notKept, draft.coversLost, draft.tooOld) : null);
+    setRestoredLine(added.length > 0 ? bulkDraftRestoredText(draft, added.length) : null);
     respread((current) => [...current, ...added]);
     void runWork();
   }
@@ -1820,7 +1834,7 @@ export function BulkPostsForm({
               onWriteDescription={() => void writeDescription(row.id)}
               onCoverOpenChange={(open) => setCoverOpenId(open ? row.id : null)}
               onCoverChange={(cover) => {
-                updateRow(row.id, { cover, sendError: null });
+                updateRow(row.id, { cover, coverNote: null, sendError: null });
                 releaseTimeHold(row.id);
               }}
               onWhenChange={(when) => {

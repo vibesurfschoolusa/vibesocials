@@ -5,7 +5,8 @@ import {
   bulkDraftOfferText,
   bulkDraftRestoredText,
   bulkDraftToKeep,
-  bulkDraftTooOldText,
+  BULK_SOME_NOT_KEPT_TEXT,
+  BULK_TOO_OLD_TEXT,
   openBulkDraft,
   readBulkDraft,
   removeBulkDrafts,
@@ -17,9 +18,9 @@ import {
 
 /**
  * R106-A L1: the age limit is each row's own: a row past it (its file may be
- * swept) is dropped, the rest come back, and the lines count the dropped ones
- * truthfully, apart from uploads that never finished. A batch whose every row
- * is too old goes, and the page says so once.
+ * swept) is dropped and the rest come back. R107-A: what couldn't be kept is
+ * one sticky fact, said without a number. A batch whose every row is too old
+ * goes, and the page says so once.
  */
 
 const HOUR = 60 * 60 * 1000;
@@ -86,57 +87,41 @@ const monday = NOW - 6 * DAY - HOUR;
 const friday = NOW - 2 * DAY;
 
 describe("a mixed-age batch", () => {
-  it("only the rows past the limit go; the rest come back; they are counted apart", () => {
+  it("only the rows past the limit go; the rest come back; the batch notes that some couldn't be kept", () => {
     const store = memoryStorage();
     const rows = [...Array.from({ length: 4 }, () => row(monday)), ...Array.from({ length: 8 }, () => row(friday))];
     saveBulkDraft(store, KEY, bulkDraftToKeep(rows, batch, friday)!);
     const opened = openBulkDraft(store, KEY, NOW, MAX_AGE);
     expect(opened.draft?.rows).toHaveLength(8);
-    expect(opened.draft?.tooOld).toBe(4);
-    expect(opened.draft?.notKept).toBe(0);
-    expect(opened.expiredRows).toBe(0);
-    // Kept without them, so they are not counted twice.
+    expect(opened.draft?.someNotKept).toBe(true);
+    expect(opened.expired).toBe(false);
+    // Kept without them.
     expect(readBulkDraft(store, KEY, NOW, MAX_AGE)?.rows).toHaveLength(8);
-    expect(readBulkDraft(store, KEY, NOW, MAX_AGE)?.tooOld).toBe(4);
   });
 
-  it("the offer and restore lines say they are too old, not that they didn't finish uploading", () => {
+  it("the offer and restore lines say some posts couldn't be kept, without a number", () => {
     const store = memoryStorage();
     saveBulkDraft(store, KEY, bulkDraftToKeep([row(monday), row(friday), row(friday, { upload: "working", blob: null })], batch, friday)!);
     const draft = readBulkDraft(store, KEY, NOW, MAX_AGE)!;
-    const offer = bulkDraftOfferText(draft, new Date(NOW));
-    expect(offer).toContain("1 file hadn't finished uploading and must be added again.");
-    expect(offer).toContain("1 file is too old to restore and must be added again.");
-    expect(bulkDraftRestoredText(1, draft.notKept, draft.coversLost, draft.tooOld)).toBe(
-      "Your unsent post is back. 1 file hadn't finished uploading, so it isn't: choose it again. 1 file is too old to restore and must be added again.",
-    );
-    expect(bulkDraftRestoredText(5, 0, 0, 3)).toBe("Your 5 unsent posts are back. 3 files are too old to restore and must be added again.");
+    expect(bulkDraftOfferText(draft, new Date(NOW))).toContain(BULK_SOME_NOT_KEPT_TEXT);
+    expect(bulkDraftRestoredText(draft)).toBe(`Your unsent post is back. ${BULK_SOME_NOT_KEPT_TEXT}`);
   });
 
-  it("a finished upload past the limit while the page is open is counted as too old, not unfinished", () => {
+  it("a finished upload past the limit while the page is open is left out and noted", () => {
     const kept = bulkDraftToKeep([row(NOW - MAX_AGE - 1), row(NOW)], batch, NOW, { maxAgeMs: MAX_AGE })!;
-    expect(kept.tooOld).toBe(1);
-    expect(kept.notKept).toBe(0);
-  });
-
-  it("the unfinished upload sentence is unchanged", () => {
-    const kept = bulkDraftToKeep([row(NOW), row(NOW, { upload: "working", blob: null }), row(NOW, { upload: "failed", blob: null })], batch, NOW)!;
-    expect(kept.notKept).toBe(2);
-    expect(bulkDraftRestoredText(1, 2)).toBe(
-      "Your unsent post is back. 2 files hadn't finished uploading, so they aren't: choose them again.",
-    );
+    expect(kept.rows).toHaveLength(1);
+    expect(kept.someNotKept).toBe(true);
   });
 });
 
 describe("a batch whose every row is too old", () => {
-  it("is removed, and the page is told how many posts it held", () => {
+  it("is removed, and the page is told to say so once", () => {
     const store = memoryStorage();
     saveBulkDraft(store, KEY, bulkDraftToKeep([row(monday), row(monday), row(monday)], batch, monday)!);
-    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 3, expiredNotKept: 0 });
+    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expired: true });
     expect(store.map.has(KEY)).toBe(false);
-    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 0, expiredNotKept: 0 });
-    expect(bulkDraftTooOldText(3)).toBe("The 3 unsent posts kept from Add many are too old to restore. Add their files again.");
-    expect(bulkDraftTooOldText(1)).toBe("The unsent post kept from Add many is too old to restore. Add its file again.");
+    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expired: false });
+    expect(BULK_TOO_OLD_TEXT).not.toMatch(/\d/);
   });
 });
 
@@ -179,45 +164,39 @@ describe("removeBulkDrafts", () => {
 });
 
 // R106-A fix round 2.
+// R106-A fix round 2: markers per workspace and person.
 describe("an all-too-old batch swept from another workspace's page", () => {
   const OTHER = bulkDraftKey("ws-2", "user-1");
 
-  it("leaves a marker with only the counts and time, which its own page says once and removes", () => {
+  it("leaves a marker with only the fact and its time, which its own page says once and removes", () => {
     const store = memoryStorage();
-    saveBulkDraft(
-      store,
-      OTHER,
-      bulkDraftToKeep([row(monday), row(monday), row(monday, { upload: "working", blob: null })], batch, monday)!,
-    );
+    saveBulkDraft(store, OTHER, bulkDraftToKeep([row(monday), row(monday, { upload: "working", blob: null })], batch, monday)!);
     sweepBulkDrafts(store, NOW, MAX_AGE);
-    const marker = JSON.parse(store.map.get(OTHER)!) as Record<string, unknown>;
-    expect(marker).toEqual({ tooOld: true, posts: 2, notKept: 1, at: NOW });
-    expect(store.map.get(OTHER)).not.toContain("blob.example");
-    expect(store.map.get(OTHER)).not.toContain("Caption");
-    expect(openBulkDraft(store, OTHER, NOW + HOUR, MAX_AGE)).toEqual({ draft: null, expiredRows: 2, expiredNotKept: 1 });
+    expect(JSON.parse(store.map.get(OTHER)!)).toEqual({ tooOld: true, at: NOW });
+    expect(openBulkDraft(store, OTHER, NOW + HOUR, MAX_AGE)).toEqual({ draft: null, expired: true });
     expect(store.map.has(OTHER)).toBe(false);
   });
 
   it("a marker past the age limit goes without a word", () => {
     const store = memoryStorage();
-    store.setItem(OTHER, JSON.stringify({ tooOld: true, posts: 2, notKept: 0, at: NOW - MAX_AGE - 1 }));
-    expect(openBulkDraft(store, OTHER, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 0, expiredNotKept: 0 });
+    store.setItem(OTHER, JSON.stringify({ tooOld: true, at: NOW - MAX_AGE - 1 }));
+    expect(openBulkDraft(store, OTHER, NOW, MAX_AGE)).toEqual({ draft: null, expired: false });
     expect(store.map.has(OTHER)).toBe(false);
-    store.setItem(OTHER, JSON.stringify({ tooOld: true, posts: 2, notKept: 0, at: NOW - MAX_AGE - 1 }));
+    store.setItem(OTHER, JSON.stringify({ tooOld: true, at: NOW - MAX_AGE - 1 }));
     sweepBulkDrafts(store, NOW, MAX_AGE);
     expect(store.map.has(OTHER)).toBe(false);
   });
 
   it("a marker is kept by the sweep while it is young", () => {
     const store = memoryStorage();
-    store.setItem(OTHER, JSON.stringify({ tooOld: true, posts: 2, notKept: 0, at: NOW - HOUR }));
+    store.setItem(OTHER, JSON.stringify({ tooOld: true, at: NOW - HOUR }));
     sweepBulkDrafts(store, NOW, MAX_AGE);
     expect(store.map.has(OTHER)).toBe(true);
   });
 });
 
-describe("covers chosen from a file are counted on the rows that come back", () => {
-  it("a dropped row's file cover is not announced", () => {
+describe("covers chosen from a file", () => {
+  it("are kept on their rows: a dropped row's cover is not announced", () => {
     const store = memoryStorage();
     const file = { name: "c.jpg" } as unknown as File;
     const video = { mimeType: "video/mp4" };
@@ -227,53 +206,7 @@ describe("covers chosen from a file are counted on the rows that come back", () 
       bulkDraftToKeep([row(monday, { ...video, cover: { kind: "upload", file } }), row(friday, video)], batch, friday)!,
     );
     const draft = readBulkDraft(store, KEY, NOW, MAX_AGE)!;
-    expect(draft.rows).toHaveLength(1);
-    expect(draft.coversLost).toBe(0);
+    expect(draft.rows.map((one) => one.coverFromFile)).toEqual([false]);
     expect(bulkDraftOfferText(draft, new Date(NOW))).not.toContain("cover");
   });
-
-  // Fix round 3: a batch kept by the version before rows carried the fact keeps its stored count.
-  it("a batch from before per-row covers, with rows dropped for age, keeps its stored cover count", () => {
-    const store = memoryStorage();
-    const kept = bulkDraftToKeep([row(monday), row(friday), row(friday)], batch, friday)!;
-    const legacy = {
-      ...kept,
-      coversLost: 1,
-      rows: kept.rows.map((one) => {
-        const rest: Record<string, unknown> = { ...one };
-        delete rest.coverFromFile;
-        return rest;
-      }),
-    };
-    store.setItem(KEY, JSON.stringify(legacy));
-    const draft = readBulkDraft(store, KEY, NOW, MAX_AGE)!;
-    expect(draft.rows).toHaveLength(2);
-    expect(draft.coversLost).toBe(1);
-    expect(bulkDraftOfferText(draft, new Date(NOW))).toContain("1 cover chosen from a file must be chosen again.");
-  });
-
-  it("a kept row's file cover is still counted", () => {
-    const store = memoryStorage();
-    const file = { name: "c.jpg" } as unknown as File;
-    saveBulkDraft(store, KEY, bulkDraftToKeep([row(friday, { mimeType: "video/mp4", cover: { kind: "upload", file } })], batch, friday)!);
-    expect(readBulkDraft(store, KEY, NOW, MAX_AGE)?.coversLost).toBe(1);
-  });
 });
-
-describe("every row too old: both counts are said", () => {
-  it("with uploads that never finished", () => {
-    expect(bulkDraftTooOldText(3, 2)).toBe(
-      "The 3 unsent posts kept from Add many are too old to restore. Add their files again. 2 files hadn't finished uploading and must be added again.",
-    );
-    expect(bulkDraftTooOldText(1, 1)).toBe(
-      "The unsent post kept from Add many is too old to restore. Add its file again. 1 file hadn't finished uploading and must be added again.",
-    );
-  });
-
-  it("the page's own all-old batch passes its unfinished count", () => {
-    const store = memoryStorage();
-    saveBulkDraft(store, KEY, bulkDraftToKeep([row(monday), row(monday, { upload: "failed", blob: null })], batch, monday)!);
-    expect(openBulkDraft(store, KEY, NOW, MAX_AGE)).toEqual({ draft: null, expiredRows: 1, expiredNotKept: 1 });
-  });
-});
-

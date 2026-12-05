@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  BULK_LEGACY_COVERS_TEXT,
+  BULK_SOME_NOT_KEPT_TEXT,
   BULK_DRAFT_SAFE_MARGIN_MS,
   bulkDraftKey,
   bulkDraftMaxAgeMs,
@@ -125,17 +127,18 @@ describe("bulkDraft", () => {
       whenSetByHand: true,
     });
     expect(back?.batch).toEqual(batch);
-    expect(back?.notKept).toBe(0);
+    expect(back?.someNotKept).toBe(false);
   });
 
-  it("a row still uploading or failed is not kept, and is counted", () => {
+  // R107-A: noted as one fact, not counted.
+  it("a row still uploading or failed is not kept, and the batch notes it", () => {
     const draft = bulkDraftToKeep(
       [row(), row({ upload: "working", blob: null, uploadedAt: undefined }), row({ upload: "failed", blob: null }), row({ upload: "queued", blob: null })],
       batch,
       NOW,
     );
     expect(draft?.rows).toHaveLength(1);
-    expect(draft?.notKept).toBe(3);
+    expect(draft?.someNotKept).toBe(true);
   });
 
   it("a created row is not kept; a row being sent is kept as one whose answer was unclear", () => {
@@ -148,7 +151,7 @@ describe("bulkDraft", () => {
     expect(draft?.rows).toHaveLength(2);
     expect(draft?.rows[0]).toMatchObject({ uncertain: true, uncertainMode: "schedule" });
     expect(draft?.rows[1]).toMatchObject({ uncertain: false, caption: "Still to send" });
-    expect(draft?.notKept).toBe(0);
+    expect(draft?.someNotKept).toBe(false);
   });
 
   it("nothing to keep when every row is created, or none finished uploading", () => {
@@ -164,8 +167,8 @@ describe("bulkDraft", () => {
 
   // Fix round 1: a cover chosen from a file is uploaded only when its post is
   // sent (uploadCoverImage in the form), so a kept row never has its address.
-  // The row comes back with the default cover, and the cover is counted.
-  it("a cover chosen from a file goes back to the default and is counted, never silently", () => {
+  // The row comes back with the default cover, and (R107-A) says so on the row.
+  it("a cover chosen from a file goes back to the default and is marked on its row, never silently", () => {
     const file = { name: "c.jpg" } as unknown as File;
     const video = { mimeType: "video/mp4" };
     const draft = bulkDraftToKeep(
@@ -174,21 +177,20 @@ describe("bulkDraft", () => {
       NOW,
     );
     expect(draft?.rows.map((one) => one.cover)).toEqual([{ kind: "default" }, { kind: "default" }, { kind: "default" }]);
-    expect(draft?.coversLost).toBe(2);
-    expect(bulkDraftToKeep([row(video)], batch, NOW)?.coversLost).toBe(0);
+    expect(draft?.rows.map((one) => one.coverFromFile)).toEqual([true, true, false]);
   });
 
   it("a cover picked from the video's frames is kept as that frame", () => {
     const draft = bulkDraftToKeep([row({ mimeType: "video/mp4", cover: { kind: "frame", timeMs: 2500 } })], batch, NOW);
     expect(draft?.rows[0].cover).toEqual({ kind: "frame", timeMs: 2500 });
-    expect(draft?.coversLost).toBe(0);
+    expect(draft?.rows[0].coverFromFile).toBe(false);
   });
 
-  it("the file cover count survives storage", () => {
+  it("the row's file cover fact survives storage", () => {
     const store = memoryStorage();
     const file = { name: "c.jpg" } as unknown as File;
     saveBulkDraft(store, key, bulkDraftToKeep([row({ mimeType: "video/mp4", cover: { kind: "upload", file } })], batch, NOW)!);
-    expect(readBulkDraft(store, key, NOW, MAX_AGE)?.coversLost).toBe(1);
+    expect(readBulkDraft(store, key, NOW, MAX_AGE)?.rows[0].coverFromFile).toBe(true);
   });
 
   it("another workspace or person reads nothing", () => {
@@ -204,7 +206,7 @@ describe("bulkDraft", () => {
     const store = memoryStorage();
     const mixed = bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 }), row({ uploadedAt: NOW })], batch, NOW);
     saveBulkDraft(store, key, mixed!);
-    expect(readBulkDraft(store, key, NOW, MAX_AGE)).toMatchObject({ rows: [{ uploadedAt: NOW }], tooOld: 1 });
+    expect(readBulkDraft(store, key, NOW, MAX_AGE)).toMatchObject({ rows: [{ uploadedAt: NOW }], someNotKept: true });
     const old = bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 })], batch, NOW);
     saveBulkDraft(store, key, old!);
     expect(readBulkDraft(store, key, NOW, MAX_AGE)).toBeNull();
@@ -217,9 +219,8 @@ describe("bulkDraft", () => {
   it("a row past the limit is never kept, even on a page left open", () => {
     const draft = bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 }), row()], batch, NOW, { maxAgeMs: MAX_AGE });
     expect(draft?.rows).toHaveLength(1);
-    // R106-A: counted as too old, not as an upload that never finished.
-    expect(draft?.notKept).toBe(0);
-    expect(draft?.tooOld).toBe(1);
+    // R107-A: noted, not counted.
+    expect(draft?.someNotKept).toBe(true);
   });
 
   it("Add many opening removes other workspaces' batches past the limit, and keeps fresh ones", () => {
@@ -228,8 +229,8 @@ describe("bulkDraft", () => {
     saveBulkDraft(store, other, bulkDraftToKeep([row({ uploadedAt: NOW - MAX_AGE - 1 })], batch, NOW)!);
     saveBulkDraft(store, key, bulkDraftToKeep([row()], batch, NOW)!);
     sweepBulkDrafts(store, NOW, MAX_AGE);
-    // R106-A fix round 2: its content goes; a marker of counts stays for its own page to say once.
-    expect(JSON.parse(store.map.get(other)!)).toEqual({ tooOld: true, posts: 1, notKept: 0, at: NOW });
+    // R106-A fix round 2, R107-A: its content goes; a marker of the fact alone stays for its own page to say once.
+    expect(JSON.parse(store.map.get(other)!)).toEqual({ tooOld: true, at: NOW });
     expect(store.map.has(key)).toBe(true);
   });
 
@@ -260,38 +261,25 @@ describe("bulkDraft", () => {
     const at = new Date(NOW - HOUR);
     const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const one = bulkDraftToKeep([row()], batch, NOW - HOUR)!;
-    expect(bulkDraftOfferText(one, now)).toBe(`You have 1 unsent post from Add many, kept at ${time}. Restore it or discard it.`);
+    expect(bulkDraftOfferText(one, now)).toBe(`You have an unsent post from Add many, kept at ${time}. Restore it or discard it.`);
     const two = bulkDraftToKeep([row(), row(), row({ upload: "working", blob: null })], batch, NOW - HOUR)!;
+    // R107-A: what couldn't be kept is said without a number.
     expect(bulkDraftOfferText(two, now)).toBe(
-      `You have 2 unsent posts from Add many, kept at ${time}. 1 file hadn't finished uploading and must be added again. Restore them or discard them.`,
-    );
-    const file = { name: "c.jpg" } as unknown as File;
-    const cover = bulkDraftToKeep(
-      [row({ mimeType: "video/mp4", cover: { kind: "upload", file } }), row({ upload: "failed", blob: null })],
-      batch,
-      NOW - HOUR,
-    )!;
-    expect(bulkDraftOfferText(cover, now)).toBe(
-      `You have 1 unsent post from Add many, kept at ${time}. 1 file hadn't finished uploading and must be added again. 1 cover chosen from a file must be chosen again. Restore it or discard it.`,
+      `You have unsent posts from Add many, kept at ${time}. ${BULK_SOME_NOT_KEPT_TEXT} Restore them or discard them.`,
     );
     const older = bulkDraftToKeep([row()], batch, NOW - 3 * 24 * HOUR)!;
     expect(bulkDraftOfferText(older, now)).toContain(`kept on ${new Date(NOW - 3 * 24 * HOUR).toLocaleDateString()}.`);
   });
 
-  it("after Restore: the posts are back, and the files to add again are named by count", () => {
-    expect(bulkDraftRestoredText(2, 0)).toBe("Your 2 unsent posts are back.");
-    expect(bulkDraftRestoredText(1, 0)).toBe("Your unsent post is back.");
-    expect(bulkDraftRestoredText(3, 2)).toBe(
-      "Your 3 unsent posts are back. 2 files hadn't finished uploading, so they aren't: choose them again.",
+  it("after Restore: the posts are back, and what couldn't be kept is said without a number", () => {
+    const facts = { someNotKept: false, legacyCoversLost: false };
+    expect(bulkDraftRestoredText({ ...facts, rows: [1, 2] })).toBe("Your unsent posts are back.");
+    expect(bulkDraftRestoredText({ ...facts, rows: [1] })).toBe("Your unsent post is back.");
+    expect(bulkDraftRestoredText({ ...facts, someNotKept: true, rows: [1, 2, 3] })).toBe(
+      `Your unsent posts are back. ${BULK_SOME_NOT_KEPT_TEXT}`,
     );
-    expect(bulkDraftRestoredText(2, 0, 1)).toBe(
-      "Your 2 unsent posts are back. 1 cover chosen from a file isn't back: choose it again on its post.",
-    );
-    expect(bulkDraftRestoredText(2, 1, 2)).toBe(
-      "Your 2 unsent posts are back. 1 file hadn't finished uploading, so it isn't: choose it again. 2 covers chosen from a file aren't back: choose them again on their posts.",
-    );
-    expect(bulkDraftRestoredText(1, 1)).toBe(
-      "Your unsent post is back. 1 file hadn't finished uploading, so it isn't: choose it again.",
+    expect(bulkDraftRestoredText({ ...facts, legacyCoversLost: true, rows: [1, 2] }, 1)).toBe(
+      `Your unsent post is back. ${BULK_LEGACY_COVERS_TEXT}`,
     );
   });
 });

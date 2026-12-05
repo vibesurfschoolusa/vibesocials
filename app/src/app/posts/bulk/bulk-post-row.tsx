@@ -385,6 +385,8 @@ export function BulkPostRow({
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm text-foreground">{coverSummary(row.cover)}</p>
+              {/* R107-A: a restored row whose cover came from a file says so on the row. */}
+              {row.coverNote ? <p className="w-full text-sm text-muted-foreground">{row.coverNote}</p> : null}
               {editable ? (
                 <Button
                   variant="outline"

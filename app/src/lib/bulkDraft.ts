@@ -22,8 +22,8 @@ import type { GoogleBusinessPostMetadata } from "@/server/platforms/types";
  * one whose answer was unclear, so a reload mid-send can't send a post twice.
  *
  * A stored address that nothing registered is deleted by the orphan sweep
- * after its window (server/jobs/orphanBlobSweep.ts), so a batch is kept for
- * that window less a margin, counted from its oldest upload: a restored row
+ * after its window (server/jobs/orphanBlobSweep.ts), so a row is kept for
+ * that window less a margin, counted from its own upload: a restored row
  * never points at a deleted file. The page gets the window from the server.
  */
 
@@ -57,6 +57,12 @@ export interface BulkDraftRowInput {
   durationSec: number | null | undefined;
   videoWidth?: number | null;
   cover: CoverChoice;
+  /**
+   * R107-A fix round 1: a restored row's note that its file cover isn't back.
+   * Its cover is then the default, so the note is what keeps the fact on the
+   * next save; choosing a cover on the row clears it.
+   */
+  coverNote?: string | null;
   when: string;
   whenSetByHand: boolean;
   postId: string | null;
@@ -81,8 +87,7 @@ export interface BulkDraftRow {
   writeAgainLost: boolean;
   /**
    * R106-A: its cover was chosen from a file, which can't be kept (the row
-   * comes back with the default). Per row, so a row dropped for its age is
-   * never counted among the covers to choose again.
+   * comes back with the default). R107-A: said on that row when it comes back.
    */
   coverFromFile: boolean;
   altText: string;
@@ -109,19 +114,22 @@ export interface BulkDraftBatch {
   useSlots: boolean;
 }
 
-export interface BulkDraft {
+/**
+ * R107-A: no counts. Four review rounds each found a count of left-out rows or
+ * covers carried wrongly across trims, saves, markers and the previous
+ * format, so the batch keeps two sticky facts instead, each set once and
+ * cleared only with the batch.
+ */
+export interface BulkDraftFacts {
+  /** Some post of this batch couldn't be kept: an upload unfinished, or a file too old. */
+  someNotKept: boolean;
+  /** A batch of the release before per-row covers said some covers came from a file. */
+  legacyCoversLost: boolean;
+}
+
+export interface BulkDraft extends BulkDraftFacts {
   savedAt: number;
   rows: BulkDraftRow[];
-  /** Rows not yet uploaded (or failed) when it was kept: they must be added again. */
-  notKept: number;
-  /** Kept rows whose cover was chosen from a file: it must be chosen again. */
-  coversLost: number;
-  /**
-   * R106-A: finished uploads left out because they passed the age limit (the
-   * sweep may delete their files): they must be added again. Not `notKept`,
-   * which is for uploads that never finished.
-   */
-  tooOld: number;
   batch: BulkDraftBatch;
 }
 
@@ -164,10 +172,9 @@ function keptRow(
     durationSec: row.durationSec,
     videoWidth: row.videoWidth ?? null,
     // A cover chosen from a file is uploaded only when its post is sent, so it
-    // has no stored address yet: the row goes back to the default, and
-    // bulkDraftToKeep counts it so the person is told.
+    // has no stored address yet: the row goes back to the default and says so.
     cover: row.cover.kind === "frame" ? { kind: "frame", timeMs: row.cover.timeMs } : { kind: "default" },
-    coverFromFile: row.cover.kind === "upload",
+    coverFromFile: row.cover.kind === "upload" || Boolean(row.coverNote),
     when: row.when,
     whenSetByHand: row.whenSetByHand,
     // Its post may exist already: never sent again on its own.
@@ -179,7 +186,8 @@ function keptRow(
 /**
  * The batch to keep, or null when no unsent row finished uploading. `maxAgeMs`
  * leaves out a row the sweep may delete before it is sent; `sendingMode` is
- * the press under way, which a row being sent keeps as its unclear send's.
+ * the press under way, which a row being sent keeps as its unclear send's;
+ * `sticky` carries the facts of the batch this page restored.
  */
 export function bulkDraftToKeep(
   rows: readonly BulkDraftRowInput[],
@@ -188,24 +196,25 @@ export function bulkDraftToKeep(
   {
     maxAgeMs = Number.POSITIVE_INFINITY,
     sendingMode = null,
-  }: { maxAgeMs?: number; sendingMode?: BulkFinishMode | null } = {},
+    sticky,
+  }: { maxAgeMs?: number; sendingMode?: BulkFinishMode | null; sticky?: Partial<BulkDraftFacts> } = {},
 ): BulkDraft | null {
   const kept: BulkDraftRow[] = [];
-  let notKept = 0;
-  let coversLost = 0;
-  let tooOld = 0;
+  let someNotKept = sticky?.someNotKept === true;
   for (const row of rows) {
     if (row.postId !== null) continue;
     const one = keptRow(row, now, maxAgeMs, sendingMode);
-    if (one === "unfinished") notKept += 1;
-    else if (one === "too-old") tooOld += 1;
-    else {
-      kept.push(one);
-      if (row.cover.kind === "upload") coversLost += 1;
-    }
+    if (typeof one === "string") someNotKept = true;
+    else kept.push(one);
   }
   if (kept.length === 0) return null;
-  return { savedAt: now, rows: kept, notKept, coversLost, tooOld, batch: { ...batch, deselected: [...batch.deselected] } };
+  return {
+    savedAt: now,
+    rows: kept,
+    someNotKept,
+    legacyCoversLost: sticky?.legacyCoversLost === true,
+    batch: { ...batch, deselected: [...batch.deselected] },
+  };
 }
 
 /**
@@ -280,9 +289,9 @@ export function clearBulkDraft(storage: DraftStorage | null, key: string): void 
 
 /**
  * The kept batch, with each row judged by its own upload time (R106-A): a row
- * past `maxAgeMs` is left out and counted in `tooOld`, and the batch is kept
- * again without it. A batch with no row left is removed; `expiredRows` is how
- * many posts it held, for the page to say so once.
+ * past `maxAgeMs` is left out, the batch notes that some posts couldn't be
+ * kept, and it is kept again without it. A batch with no row left, or a
+ * marker a sweep left for it, is removed: `expired` tells the page to say so once.
  */
 export function openBulkDraft(
   storage: DraftStorage | null,
@@ -291,40 +300,33 @@ export function openBulkDraft(
   maxAgeMs: number,
 ): OpenedBulkDraft {
   const opened = inspectBulkDraft(storage, key, now, maxAgeMs);
-  if (opened.kind === "none") return NOTHING_OPENED;
-  if (opened.kind === "draft") return { draft: opened.draft, expiredRows: 0, expiredNotKept: 0 };
+  if (opened.kind === "none") return { draft: null, expired: false };
+  if (opened.kind === "draft") return { draft: opened.draft, expired: false };
   clearBulkDraft(storage, key);
-  return opened.kind === "expired"
-    ? { draft: null, expiredRows: opened.posts, expiredNotKept: opened.notKept }
-    : NOTHING_OPENED;
+  return { draft: null, expired: opened.kind === "expired" };
 }
 
 export interface OpenedBulkDraft {
   draft: BulkDraft | null;
-  /** Posts of a batch removed because every row was too old: said once by the page. */
-  expiredRows: number;
-  /** That batch's uploads that never finished, said with it. */
-  expiredNotKept: number;
+  /** The batch was removed because every row was too old: said once by the page. */
+  expired: boolean;
 }
 
-const NOTHING_OPENED: OpenedBulkDraft = { draft: null, expiredRows: 0, expiredNotKept: 0 };
-
 /**
- * R106-A fix round 2: what a sweep from another page leaves in place of a
- * batch whose every row was too old: only the counts and when, no captions,
- * addresses or other content, so that batch's own page can still say so once.
+ * R106-A fix round 2, R107-A: what a sweep from another page leaves in place
+ * of a batch whose every row was too old: only that fact and when, no
+ * captions, addresses, counts or other content, so that batch's own page can
+ * still say so once.
  */
 interface TooOldMarker {
   tooOld: true;
-  posts: number;
-  notKept: number;
   at: number;
 }
 
+/** The previous release's markers also held counts, which are not read. */
 function parseMarker(value: unknown): TooOldMarker | null {
   if (!isObject(value) || value.tooOld !== true || !isNumber(value.at)) return null;
-  const count = (field: unknown) => (Number.isInteger(field) && (field as number) > 0 ? (field as number) : 0);
-  return { tooOld: true, posts: count(value.posts), notKept: count(value.notKept), at: value.at };
+  return { tooOld: true, at: value.at };
 }
 
 /**
@@ -337,11 +339,7 @@ function inspectBulkDraft(
   key: string,
   now: number,
   maxAgeMs: number,
-):
-  | { kind: "none" }
-  | { kind: "draft"; draft: BulkDraft }
-  | { kind: "expired"; posts: number; notKept: number; marker: boolean }
-  | { kind: "stale" } {
+): { kind: "none" } | { kind: "draft"; draft: BulkDraft } | { kind: "expired"; marker: boolean } | { kind: "stale" } {
   let raw: string | null;
   try {
     raw = storage?.getItem(key) ?? null;
@@ -356,24 +354,13 @@ function inspectBulkDraft(
     return { kind: "stale" };
   }
   const marker = parseMarker(value);
-  if (marker) {
-    return now - marker.at > maxAgeMs || marker.posts === 0
-      ? { kind: "stale" }
-      : { kind: "expired", posts: marker.posts, notKept: marker.notKept, marker: true };
-  }
+  if (marker) return now - marker.at > maxAgeMs ? { kind: "stale" } : { kind: "expired", marker: true };
   const draft = parseDraft(value);
   if (!draft) return { kind: "stale" };
-  // Fix round 3: a batch kept before rows carried the fact keeps its stored cover count.
-  const perRowCovers = rowsCarryCoverFact(value);
   const rows = draft.rows.filter((row) => now - row.uploadedAt <= maxAgeMs);
-  if (rows.length === 0) return { kind: "expired", posts: draft.rows.length, notKept: draft.notKept, marker: false };
+  if (rows.length === 0) return { kind: "expired", marker: false };
   if (rows.length === draft.rows.length) return { kind: "draft", draft };
-  const trimmed = {
-    ...draft,
-    rows,
-    tooOld: draft.tooOld + (draft.rows.length - rows.length),
-    coversLost: perRowCovers ? rows.filter((one) => one.coverFromFile).length : Math.min(draft.coversLost, rows.length),
-  };
+  const trimmed = { ...draft, rows, someNotKept: true };
   saveBulkDraft(storage, key, trimmed);
   return { kind: "draft", draft: trimmed };
 }
@@ -401,9 +388,9 @@ export function sweepBulkDrafts(storage: DraftStorage | null, now: number, maxAg
   for (const key of keys) {
     const found = inspectBulkDraft(storage, key, now, maxAgeMs);
     if (found.kind === "stale") clearBulkDraft(storage, key);
-    // Fix round 2: an all-old batch of another page becomes a marker that page says once.
+    // R106-A: an all-old batch of another page becomes a marker that page says once.
     else if (found.kind === "expired" && !found.marker) {
-      const marker: TooOldMarker = { tooOld: true, posts: found.posts, notKept: found.notKept, at: now };
+      const marker: TooOldMarker = { tooOld: true, at: now };
       try {
         storage?.setItem(key, JSON.stringify(marker));
       } catch {
@@ -521,82 +508,59 @@ function parseBatch(value: unknown): BulkDraftBatch | null {
   };
 }
 
-/** Only the known fields, each of its own type; anything else is no batch. */
 /** Whether a stored batch's rows say each one's cover came from a file (R106-A), or it predates that. */
 function rowsCarryCoverFact(value: unknown): boolean {
   return isObject(value) && Array.isArray(value.rows) && value.rows.some((one) => isObject(one) && "coverFromFile" in one);
 }
 
+/**
+ * Only the known fields, each of its own type; anything else is no batch.
+ * R107-A: the previous releases' counts are read only to set the facts, and
+ * never written again.
+ */
 function parseDraft(value: unknown): BulkDraft | null {
   if (!isObject(value) || !isNumber(value.savedAt) || !Array.isArray(value.rows)) return null;
   const rows = value.rows.map(parseRow);
   if (rows.length === 0 || rows.some((row) => row === null)) return null;
   const batch = parseBatch(value.batch);
   if (!batch) return null;
-  const count = (field: unknown) => (Number.isInteger(field) && (field as number) > 0 ? (field as number) : 0);
-  // R106-A: counted on the rows themselves; a batch kept before rows carried it keeps its stored count.
-  const perRow = rowsCarryCoverFact(value);
+  const counted = (field: unknown) => Number.isInteger(field) && (field as number) > 0;
   return {
     savedAt: value.savedAt,
     rows: rows as BulkDraftRow[],
-    notKept: count(value.notKept),
-    coversLost: perRow ? (rows as BulkDraftRow[]).filter((one) => one.coverFromFile).length : count(value.coversLost),
-    tooOld: count(value.tooOld),
+    someNotKept: value.someNotKept === true || counted(value.notKept) || counted(value.tooOld),
+    legacyCoversLost: value.legacyCoversLost === true || (!rowsCarryCoverFact(value) && counted(value.coversLost)),
     batch,
   };
 }
 
-function filesToAddAgain(count: number): string {
-  return `${count === 1 ? "1 file" : `${count} files`} hadn't finished uploading`;
-}
+/** Said once a batch is offered or restored without some of its posts; no number, so none can be wrong. */
+export const BULK_SOME_NOT_KEPT_TEXT =
+  "Some posts from this batch couldn't be kept (too old, or not finished uploading). Add those again.";
 
-/** R106-A: finished uploads left out for their age, said apart from unfinished ones. */
-function tooOldToRestore(count: number): string {
-  return count === 1
-    ? "1 file is too old to restore and must be added again."
-    : `${count} files are too old to restore and must be added again.`;
-}
+/** A legacy batch's covers chosen from a file, which no row can name. */
+export const BULK_LEGACY_COVERS_TEXT = "Some covers aren't back: choose them again on their posts.";
 
 /** Said once when every row of the kept batch was too old to restore and it was removed. */
-export function bulkDraftTooOldText(posts: number, notKept = 0): string {
-  const old =
-    posts === 1
-      ? "The unsent post kept from Add many is too old to restore. Add its file again."
-      : `The ${posts} unsent posts kept from Add many are too old to restore. Add their files again.`;
-  // Fix round 2: uploads that never finished are said too, as the offer says them.
-  return notKept > 0 ? `${old} ${filesToAddAgain(notKept)} and must be added again.` : old;
+export const BULK_TOO_OLD_TEXT = "Posts you kept in Add many here were too old to restore. Add them again.";
+
+/** On a restored row whose cover was chosen from a file. */
+export const BULK_COVER_NOT_BACK_TEXT = "This post's cover was chosen from a file and isn't back. Choose it again.";
+
+function factsText(facts: BulkDraftFacts): string {
+  return (facts.someNotKept ? ` ${BULK_SOME_NOT_KEPT_TEXT}` : "") + (facts.legacyCoversLost ? ` ${BULK_LEGACY_COVERS_TEXT}` : "");
 }
 
-/** The offer's line: how many, when they were kept (the time today, else the date), and what is lost. */
+/** The offer's line: how many there are, when they were kept (the time today, else the date), and what couldn't be. */
 export function bulkDraftOfferText(draft: BulkDraft, now: Date): string {
   const at = new Date(draft.savedAt);
   const today = at.toDateString() === now.toDateString();
   const when = today ? `at ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : `on ${at.toLocaleDateString()}`;
-  const count = draft.rows.length;
-  const posts = count === 1 ? "1 unsent post" : `${count} unsent posts`;
-  const covers = draft.coversLost;
-  const lost =
-    (draft.notKept > 0 ? ` ${filesToAddAgain(draft.notKept)} and must be added again.` : "") +
-    (draft.tooOld > 0 ? ` ${tooOldToRestore(draft.tooOld)}` : "") +
-    (covers > 0 ? ` ${coversFromFile(covers)} must be chosen again.` : "");
-  return `You have ${posts} from Add many, kept ${when}.${lost} Restore ${count === 1 ? "it" : "them"} or discard ${count === 1 ? "it" : "them"}.`;
+  const one = draft.rows.length === 1;
+  return `You have ${one ? "an unsent post" : "unsent posts"} from Add many, kept ${when}.${factsText(draft)} Restore ${one ? "it" : "them"} or discard ${one ? "it" : "them"}.`;
 }
 
-function coversFromFile(count: number): string {
-  return `${count === 1 ? "1 cover" : `${count} covers`} chosen from a file`;
-}
-
-/** The line after Restore. */
-export function bulkDraftRestoredText(restored: number, notKept: number, coversLost = 0, tooOld = 0): string {
-  const back = restored === 1 ? "Your unsent post is back." : `Your ${restored} unsent posts are back.`;
-  const files =
-    notKept > 0
-      ? ` ${filesToAddAgain(notKept)}, so ${notKept === 1 ? "it isn't: choose it" : "they aren't: choose them"} again.`
-      : "";
-  const covers =
-    coversLost > 0
-      ? ` ${coversFromFile(coversLost)} ${coversLost === 1 ? "isn't back: choose it again on its post" : "aren't back: choose them again on their posts"}.`
-      : "";
-  const old = tooOld > 0 ? ` ${tooOldToRestore(tooOld)}` : "";
-  return `${back}${files}${old}${covers}`;
+/** The line after Restore: `restored` rows came back. */
+export function bulkDraftRestoredText(draft: BulkDraftFacts & { rows: readonly unknown[] }, restored = draft.rows.length): string {
+  return `${restored === 1 ? "Your unsent post is back." : "Your unsent posts are back."}${factsText(draft)}`;
 }
