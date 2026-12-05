@@ -229,7 +229,7 @@ export function MonthlyReportView({
         <div className="flex items-center gap-3">
           {report.logoUrl ? (
             // eslint-disable-next-line @next/next/no-img-element -- the logo's public storage address, as media-thumb.tsx; alt is empty because the name is beside it
-            <img data-report-logo src={report.logoUrl} alt="" className={`max-h-12 w-auto max-w-[12rem] shrink-0 object-contain${logoPrintOnly ? " hidden print:block" : ""}`} />
+            <img data-report-logo src={report.logoUrl} alt="" className={`max-h-12 w-auto max-w-[12rem] shrink-0 rounded-md bg-white p-1 object-contain print:p-0${logoPrintOnly ? " hidden print:block" : ""}`} />
           ) : null}
           <Title className="min-w-0 break-words text-2xl font-bold tracking-tight">
             {`${report.workspaceName}: ${monthLabel(report.month)}`}

@@ -99,7 +99,7 @@ export function WorkspaceLogoControl({
       <div className="flex flex-wrap items-center gap-3">
         {current ? (
           // eslint-disable-next-line @next/next/no-img-element -- the logo's public storage address, as media-thumb.tsx
-          <img src={current} alt="Workspace logo" className="max-h-12 w-auto max-w-[12rem] object-contain" />
+          <img src={current} alt="Workspace logo" className="max-h-12 w-auto max-w-[12rem] rounded-md bg-white p-1 object-contain" />
         ) : (
           <p className="text-sm text-muted-foreground">No logo yet.</p>
         )}

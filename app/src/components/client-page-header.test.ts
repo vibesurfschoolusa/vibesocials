@@ -22,6 +22,14 @@ describe("ClientPageShell", () => {
     expect(html).toContain("body");
   });
 
+  // R109 screens L2: a dark logo with a transparent background vanished on the dark theme.
+  it("shows the logo on a light backing", () => {
+    const html = render({ workspace: { name: "Surf & Co", logoUrl: "https://x.example/logos/ws-1/a.png" }, title: "T" });
+    const img = html.match(/<img[^>]*src="https:\/\/x\.example[^>]*>/)?.[0] ?? "";
+    expect(img).toMatch(/class="[^"]*\bbg-white\b[^"]*"/);
+    expect(img).toMatch(/class="[^"]*\bp-1\b[^"]*"/);
+  });
+
   it("uses a tile with the initials when there is no logo", () => {
     const html = render({ workspace: { name: "surf co", logoUrl: null }, title: "T" });
     expect(html).not.toContain("<img src=\"https://");

@@ -38,7 +38,7 @@ export function ClientPageShell({
                 <img
                   src={workspace.logoUrl}
                   alt=""
-                  className="h-12 w-12 shrink-0 rounded-xl border border-border bg-card object-contain"
+                  className="h-12 w-12 shrink-0 rounded-xl border border-border bg-white p-1 object-contain"
                 />
               ) : (
                 <span

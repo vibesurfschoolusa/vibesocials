@@ -28,6 +28,13 @@ describe("WorkspaceLogoControl", () => {
     expect(html).toContain('accept="image/png,image/jpeg"');
   });
 
+  // R109 screens L2: a dark logo with a transparent background vanished on the dark theme.
+  it("shows the logo on a light backing", () => {
+    const img = render(LOGO, true).match(/<img[^>]*>/)?.[0] ?? "";
+    expect(img).toMatch(/class="[^"]*\bbg-white\b[^"]*"/);
+    expect(img).toMatch(/class="[^"]*\bp-1\b[^"]*"/);
+  });
+
   it("offers an owner with no logo only Upload", () => {
     const html = render(null, true);
     expect(html).toContain(">Upload<");
