@@ -44,7 +44,7 @@ describe("Data deletion: what a disconnect does at the platform", () => {
       "For YouTube, Google Business Profile and TikTok it also withdraws Vibe Socials' access at the platform. It does not when another connection in Vibe Socials may still use the same account: for Google, a YouTube or Business Profile connection in the same workspace, one of the same channel or Business Profile account, or one the same person connected in another workspace; for TikTok, the same TikTok account in any workspace.",
     );
     expect(page).toContain(
-      "An account connected through a link a business sent you counts as yours, not the business owner's, so the owner's own Google connections do not keep its access. One connected that way before Vibe Socials began noting this (December 2026) may still count as the owner's.",
+      "An account connected through a link a business sent you counts as yours, not the business owner's, so the owner's own Google connections in other workspaces do not keep its access. One connected that way before Vibe Socials began noting this (December 2026) may still count as the owner's.",
     );
     expect(page).toContain(
       "When the access stays, it stays until that other connection is disconnected too, or until you remove Vibe Socials yourself: for Google, in your Google Account under Security, Your connections to third-party apps and services (myaccount.google.com/permissions); for the other platforms, see step 5.",

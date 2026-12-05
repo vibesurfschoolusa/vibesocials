@@ -53,10 +53,10 @@ export default function DataDeletionPage() {
               Business Profile account, or one the same person connected in another workspace; for
               TikTok, the same TikTok account in any workspace. An account connected through a link
               a business sent you counts as yours, not the business owner&apos;s, so the
-              owner&apos;s own Google connections do not keep its access. One connected that way
-              before Vibe Socials began noting this (December 2026) may still count as the
-              owner&apos;s. When the access stays, it stays until that other connection is
-              disconnected too, or until you remove Vibe Socials yourself: for Google, in your
+              owner&apos;s own Google connections in other workspaces do not keep its access. One
+              connected that way before Vibe Socials began noting this (December 2026) may still
+              count as the owner&apos;s. When the access stays, it stays until that other
+              connection is disconnected too, or until you remove Vibe Socials yourself: for Google, in your
               Google Account under <strong>Security</strong>,{" "}
               <strong>Your connections to third-party apps and services</strong>{" "}
               (myaccount.google.com/permissions); for the other platforms, see step 5. It also deletes the post numbers read from that

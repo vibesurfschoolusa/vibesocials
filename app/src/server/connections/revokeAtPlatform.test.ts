@@ -361,6 +361,21 @@ describe("revokesAfterRemoval: connections made through a connect link", () => {
     expect(await revokesAfterRemoval(liveTx([sameWorkspace]) as never, [clientYouTube({ viaConnectLink: true })])).toEqual([]);
   });
 
+  // R101 fix round: two clients of one agency person, each through a link, in different workspaces.
+  it("two clients' YouTube made through the same person's links in different workspaces: the removed one is revoked", async () => {
+    const otherClient = row({ id: "conn-client2-yt", platform: "youtube", userId: "user-1", workspaceId: "ws-client-2", metadata: { channelId: "UC-client-2", viaConnectLink: true } });
+
+    const targets = await revokesAfterRemoval(liveTx([otherClient]) as never, [clientYouTube({ viaConnectLink: true })]);
+
+    expect(targets.map((t) => t.connectionId)).toEqual(["conn-client-yt"]);
+  });
+
+  it("two clients' YouTube made through the same person's links, of the same channel: skipped", async () => {
+    const sameChannel = row({ id: "conn-client2-yt", platform: "youtube", userId: "user-1", workspaceId: "ws-client-2", metadata: { channelId: "UC-client", viaConnectLink: true } });
+
+    expect(await revokesAfterRemoval(liveTx([sameChannel]) as never, [clientYouTube({ viaConnectLink: true })])).toEqual([]);
+  });
+
   it("made through the link, with the same channel connected elsewhere: skipped", async () => {
     const sameChannel = row({ id: "conn-yt-2", platform: "youtube", userId: "user-9", workspaceId: "ws-9", metadata: { channelId: "UC-client" } });
 
