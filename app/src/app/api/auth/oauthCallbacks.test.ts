@@ -70,7 +70,7 @@ vi.mock("@/lib/logger", () => ({
 }));
 
 import { CONNECT_CALL_TIMEOUT_MS } from "@/lib/fetchWithTimeout";
-import { describeOAuthResult } from "@/lib/oauthResult";
+import { describeOAuthResult, providerErrorSuffix } from "@/lib/oauthResult";
 import { FACEBOOK_PAGE_SCOPES, INSTAGRAM_SCOPES } from "@/lib/oauthScopes";
 import { createOAuthState } from "@/lib/oauthState";
 import { abortSignalTimeoutOnFakeClock, bodyNeverEnds, headersNeverCome } from "@/lib/stallingFetch.testkit";
@@ -1947,6 +1947,40 @@ describe("Meta callbacks: the granted permissions", () => {
     json({ data: Object.entries(entries).map(([permission, status]) => ({ permission, status })) });
   const permissionReads = () =>
     (fetchMock.mock.calls as Array<[string | URL]>).map((c) => String(c[0])).filter((u) => u.includes("/me/permissions"));
+
+  // R106-P L1: a Page a business portfolio owns is listed only with
+  // business_management (lib/oauthScopes.ts, checked live 9 Nov), so an empty
+  // list with it switched off names that permission, not "no Page".
+  const EMPTY = [
+    { platform: "facebook_page" as const, GET: facebookPageGET, base: facebookProvider([]), today: "facebook_page_no_pages" },
+    { platform: "instagram" as const, GET: instagramGET, base: instagramProvider([], {}), today: "instagram_no_instagram_account" },
+  ];
+
+  it.each(EMPTY)("$platform: no Pages and business_management declined -> refused, the sentence names it", async ({ platform, GET, base }) => {
+    useProvider(answering(base, listing({ business_management: "declined", pages_show_list: "granted" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    const error = location(res).searchParams.get("error");
+    expect(error).toBe(`${platform}_declined_business_management`);
+    expectNoConnectionWrites();
+    expect(describeOAuthResult({ error, success: null })?.message).toBe(
+      `${platform === "facebook_page" ? "Facebook Page" : "Instagram"} wasn't connected: the permission to see the Pages your business portfolio owns (business_management) was switched off on Facebook's screen. Click Connect again and leave every permission switched on.`,
+    );
+  });
+
+  it.each(EMPTY)("$platform: no Pages and business_management granted -> today's code", async ({ platform, GET, base, today }) => {
+    useProvider(answering(base, listing({ business_management: "granted", pages_show_list: "granted" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    expect(location(res).searchParams.get("error")).toBe(today);
+    expectNoConnectionWrites();
+  });
+
+  it("the code fits providerErrorSuffix unchanged", () => {
+    expect(providerErrorSuffix("declined_business_management")).toBe("declined_business_management");
+  });
 
   it.each(META)("$platform: all granted -> saved as today, after one read with the user token", async ({ platform, GET, base, needed }) => {
     useProvider(answering(base, listing({ [needed]: "granted", public_profile: "granted" })));

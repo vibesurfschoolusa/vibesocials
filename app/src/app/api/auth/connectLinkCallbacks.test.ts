@@ -260,6 +260,24 @@ describe("a Meta link flow with a needed permission switched off", () => {
   });
 });
 
+// R106-P L1: no Pages listed and business_management switched off: the
+// visitor's page names that permission.
+describe("a Meta link flow with no Pages and business_management switched off", () => {
+  it.each(["facebook_page", "instagram"] as const)("%s: nothing saved, the visitor's page gets its code", async (platform) => {
+    h.fetch.mockImplementation(async (input: string | URL) => {
+      const url = String(input);
+      return url.includes("/me/permissions")
+        ? json({ data: [{ permission: "business_management", status: "declined" }] })
+        : provider(url, 0);
+    });
+
+    const res = await CALLBACKS[platform](linkRequest(platform));
+
+    expect(res.headers.get("location")).toBe(`${ORIGIN}/c/${TOKEN}?error=${platform}_declined_business_management`);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+});
+
 describe("a link flow without its cookie, in a browser signed in as the creator", () => {
   it.each(ALL.filter((p) => p !== "x"))("%s: refused, never the signed-in path", async (platform) => {
     h.getCurrentUser.mockResolvedValue({ id: CREATOR });
