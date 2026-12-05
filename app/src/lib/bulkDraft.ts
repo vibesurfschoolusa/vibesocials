@@ -1,0 +1,343 @@
+import type { Platform } from "@prisma/client";
+
+import type { BulkCaptionStatus, BulkFinishMode, BulkUploadStatus } from "@/lib/bulkPosts";
+import type { DraftStorage } from "@/lib/createDraft";
+import type { UploadedBlob } from "@/lib/createPostRequest";
+import { GOOGLE_BUTTON_TYPES } from "@/lib/googlePostOptions";
+import { PLATFORM_ORDER } from "@/lib/platforms";
+import type { PlacementChoice } from "@/lib/storyPlacement";
+import type { CoverChoice } from "@/lib/videoCover";
+import { isYouTubePrivacy, type YouTubePrivacy } from "@/lib/youtubePrivacy";
+import type { GoogleBusinessPostMetadata } from "@/server/platforms/types";
+
+/**
+ * R105-A: Add many's rows lived only in memory, so a tab iOS reloaded in the
+ * background came back empty and every file had to be uploaded again. The
+ * unsent batch is kept in this browser, as Create keeps its draft
+ * (lib/createDraft.ts): per workspace and per person, offered back with
+ * Restore or Discard, and gone once sent or discarded.
+ *
+ * Only rows whose upload finished are kept: a file can't be stored, only its
+ * stored address. A created row is never kept, and a row being sent is kept as
+ * one whose answer was unclear, so a reload mid-send can't send a post twice.
+ *
+ * A stored address that nothing registered is deleted by the orphan sweep
+ * after its window (server/jobs/orphanBlobSweep.ts), so a batch is kept for
+ * that window less a margin, counted from its oldest upload: a restored row
+ * never points at a deleted file. The page gets the window from the server.
+ */
+
+/** Room for a browser clock behind the store's, and a sweep that runs early in its day. */
+export const BULK_DRAFT_SAFE_MARGIN_MS = 24 * 60 * 60 * 1000;
+
+/** How long a kept upload may wait, from the sweep's own window. */
+export function bulkDraftMaxAgeMs(sweepWindowMs: number): number {
+  return sweepWindowMs - BULK_DRAFT_SAFE_MARGIN_MS;
+}
+
+/** What the page's row holds that the kept batch reads. */
+export interface BulkDraftRowInput {
+  fileName: string;
+  mimeType: string;
+  upload: BulkUploadStatus;
+  blob: UploadedBlob | null;
+  /** When the upload finished (or the Media item was added), by this browser's clock. */
+  uploadedAt?: number;
+  mediaItemId: string | null;
+  caption: string;
+  captionStatus: BulkCaptionStatus;
+  captionError: string | null;
+  altText: string;
+  altTextAsked: boolean;
+  altTextWriting: boolean;
+  durationSec: number | null | undefined;
+  videoWidth?: number | null;
+  cover: CoverChoice;
+  when: string;
+  whenSetByHand: boolean;
+  postId: string | null;
+  uncertain: boolean;
+  uncertainMode: BulkFinishMode | null;
+  sending: boolean;
+}
+
+export type BulkDraftCover = Extract<CoverChoice, { kind: "default" | "frame" }>;
+
+export interface BulkDraftRow {
+  fileName: string;
+  mimeType: string;
+  blob: UploadedBlob;
+  uploadedAt: number;
+  mediaItemId: string | null;
+  caption: string;
+  captionStatus: "waiting" | "done" | "failed";
+  captionError: string | null;
+  altText: string;
+  altTextAsked: boolean;
+  durationSec: number | null | undefined;
+  videoWidth: number | null;
+  cover: BulkDraftCover;
+  when: string;
+  whenSetByHand: boolean;
+  uncertain: boolean;
+  uncertainMode: BulkFinishMode | null;
+}
+
+/** The batch's own choices. `firstDay` is "" unless the person chose one. */
+export interface BulkDraftBatch {
+  deselected: Platform[];
+  youtubePrivacy: YouTubePrivacy;
+  googleMetadata: GoogleBusinessPostMetadata;
+  instagramPlacement: PlacementChoice;
+  facebookPlacement: PlacementChoice;
+  timeOfDay: string;
+  everyDays: number;
+  firstDay: string;
+  useSlots: boolean;
+}
+
+export interface BulkDraft {
+  savedAt: number;
+  rows: BulkDraftRow[];
+  /** Rows not yet uploaded (or failed) when it was kept: they must be added again. */
+  notKept: number;
+  batch: BulkDraftBatch;
+}
+
+const KEY_PREFIX = "vs:bulk-draft:";
+
+/** Per workspace and per signed-in user, so another account on this browser never sees it. */
+export function bulkDraftKey(workspaceId: string, userId: string): string {
+  return `${KEY_PREFIX}v1:${workspaceId}:${userId}`;
+}
+
+function keptRow(
+  row: BulkDraftRowInput,
+  now: number,
+  maxAgeMs: number,
+  sendingMode: BulkFinishMode | null,
+): BulkDraftRow | null {
+  if (row.upload !== "done" || !row.blob || typeof row.uploadedAt !== "number") return null;
+  if (now - row.uploadedAt > maxAgeMs) return null;
+  return {
+    fileName: row.fileName,
+    mimeType: row.mimeType,
+    blob: { url: row.blob.url, filename: row.blob.filename, mimeType: row.blob.mimeType, sizeBytes: row.blob.sizeBytes },
+    uploadedAt: row.uploadedAt,
+    mediaItemId: row.mediaItemId,
+    caption: row.caption,
+    // A caption still being written is written again after Restore.
+    captionStatus: row.captionStatus === "done" || row.captionStatus === "failed" ? row.captionStatus : "waiting",
+    captionError: row.captionStatus === "failed" ? row.captionError : null,
+    altText: row.altText,
+    altTextAsked: row.altTextAsked && !row.altTextWriting,
+    durationSec: row.durationSec,
+    videoWidth: row.videoWidth ?? null,
+    // A cover chosen from a file can't be stored; the row goes back to the default.
+    cover: row.cover.kind === "frame" ? { kind: "frame", timeMs: row.cover.timeMs } : { kind: "default" },
+    when: row.when,
+    whenSetByHand: row.whenSetByHand,
+    // Its post may exist already: never sent again on its own.
+    uncertain: row.uncertain || row.sending,
+    uncertainMode: row.uncertain ? row.uncertainMode : row.sending ? sendingMode : null,
+  };
+}
+
+/**
+ * The batch to keep, or null when no unsent row finished uploading. `maxAgeMs`
+ * leaves out a row the sweep may delete before it is sent; `sendingMode` is
+ * the press under way, which a row being sent keeps as its unclear send's.
+ */
+export function bulkDraftToKeep(
+  rows: readonly BulkDraftRowInput[],
+  batch: BulkDraftBatch,
+  now: number,
+  { maxAgeMs = Number.POSITIVE_INFINITY, sendingMode = null }: { maxAgeMs?: number; sendingMode?: BulkFinishMode | null } = {},
+): BulkDraft | null {
+  const kept: BulkDraftRow[] = [];
+  let notKept = 0;
+  for (const row of rows) {
+    if (row.postId !== null) continue;
+    const one = keptRow(row, now, maxAgeMs, sendingMode);
+    if (one) kept.push(one);
+    else notKept += 1;
+  }
+  if (kept.length === 0) return null;
+  return { savedAt: now, rows: kept, notKept, batch: { ...batch, deselected: [...batch.deselected] } };
+}
+
+export function saveBulkDraft(storage: DraftStorage | null, key: string, draft: BulkDraft): void {
+  try {
+    storage?.setItem(key, JSON.stringify(draft));
+  } catch {
+    // Full or blocked storage: the batch simply isn't kept.
+  }
+}
+
+export function clearBulkDraft(storage: DraftStorage | null, key: string): void {
+  try {
+    storage?.removeItem(key);
+  } catch {
+    // Nothing more can be done; a stale batch expires on its own.
+  }
+}
+
+/** The kept batch, or null. One whose oldest upload is past `maxAgeMs` is removed. */
+export function readBulkDraft(storage: DraftStorage | null, key: string, now: number, maxAgeMs: number): BulkDraft | null {
+  let raw: string | null;
+  try {
+    raw = storage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  let draft: BulkDraft | null;
+  try {
+    draft = parseDraft(JSON.parse(raw));
+  } catch {
+    draft = null;
+  }
+  if (!draft) {
+    clearBulkDraft(storage, key);
+    return null;
+  }
+  const oldest = Math.min(...draft.rows.map((row) => row.uploadedAt));
+  if (now - oldest > maxAgeMs) {
+    clearBulkDraft(storage, key);
+    return null;
+  }
+  return draft;
+}
+
+/**
+ * Kept batches of other workspaces and accounts on this browser, past the
+ * limit, go when Add many opens, as Create's drafts do.
+ */
+export function sweepBulkDrafts(storage: DraftStorage | null, now: number, maxAgeMs: number): void {
+  const keys: string[] = [];
+  try {
+    if (!storage || typeof storage.key !== "function" || typeof storage.length !== "number") return;
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(KEY_PREFIX)) keys.push(key);
+    }
+  } catch {
+    return;
+  }
+  for (const key of keys) readBulkDraft(storage, key, now, maxAgeMs);
+}
+
+const isString = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object";
+
+function parseBlob(value: unknown): UploadedBlob | null {
+  if (!isObject(value)) return null;
+  const { url, filename, mimeType, sizeBytes } = value;
+  if (!isString(url) || !url.startsWith("https://") || !isString(filename) || !isString(mimeType) || !isNumber(sizeBytes)) {
+    return null;
+  }
+  return { url, filename, mimeType, sizeBytes };
+}
+
+function parseMode(value: unknown): BulkFinishMode | null {
+  return value === "schedule" || value === "draft" ? value : null;
+}
+
+function parseRow(value: unknown): BulkDraftRow | null {
+  if (!isObject(value)) return null;
+  const blob = parseBlob(value.blob);
+  const strings = [value.fileName, value.mimeType, value.caption, value.altText, value.when];
+  if (!blob || !strings.every(isString) || !isNumber(value.uploadedAt)) return null;
+  const captionStatus = value.captionStatus;
+  if (captionStatus !== "waiting" && captionStatus !== "done" && captionStatus !== "failed") return null;
+  const cover: BulkDraftCover =
+    isObject(value.cover) && value.cover.kind === "frame" && isNumber(value.cover.timeMs)
+      ? { kind: "frame", timeMs: value.cover.timeMs }
+      : { kind: "default" };
+  return {
+    fileName: value.fileName as string,
+    mimeType: value.mimeType as string,
+    blob,
+    uploadedAt: value.uploadedAt,
+    mediaItemId: isString(value.mediaItemId) && value.mediaItemId !== "" ? value.mediaItemId : null,
+    caption: value.caption as string,
+    captionStatus,
+    captionError: isString(value.captionError) ? value.captionError : null,
+    altText: value.altText as string,
+    altTextAsked: value.altTextAsked === true,
+    durationSec: isNumber(value.durationSec) ? value.durationSec : value.durationSec === null ? null : undefined,
+    videoWidth: isNumber(value.videoWidth) ? value.videoWidth : null,
+    cover,
+    when: value.when as string,
+    whenSetByHand: value.whenSetByHand === true,
+    uncertain: value.uncertain === true,
+    uncertainMode: parseMode(value.uncertainMode),
+  };
+}
+
+function parsePlacement(value: unknown): PlacementChoice {
+  if (isObject(value) && (value.placement === "feed" || value.placement === "story" || value.placement === "both")) {
+    return { placement: value.placement, returnedToFeed: value.returnedToFeed === true };
+  }
+  return { placement: "feed", returnedToFeed: false };
+}
+
+function parseGoogle(value: unknown): GoogleBusinessPostMetadata {
+  if (!isObject(value) || !isObject(value.button)) return { postType: "update" };
+  const type = value.button.type;
+  if (!(GOOGLE_BUTTON_TYPES as readonly unknown[]).includes(type)) return { postType: "update" };
+  const button = type === "CALL" ? { type } : { type, url: isString(value.button.url) ? value.button.url : "" };
+  return { postType: "update", button: button as GoogleBusinessPostMetadata["button"] };
+}
+
+function parseBatch(value: unknown): BulkDraftBatch | null {
+  if (!isObject(value)) return null;
+  const deselected = Array.isArray(value.deselected)
+    ? PLATFORM_ORDER.filter((platform) => (value.deselected as unknown[]).includes(platform))
+    : [];
+  return {
+    deselected,
+    youtubePrivacy: isYouTubePrivacy(value.youtubePrivacy) ? value.youtubePrivacy : "public",
+    googleMetadata: parseGoogle(value.googleMetadata),
+    instagramPlacement: parsePlacement(value.instagramPlacement),
+    facebookPlacement: parsePlacement(value.facebookPlacement),
+    timeOfDay: isString(value.timeOfDay) && /^\d{2}:\d{2}$/.test(value.timeOfDay) ? value.timeOfDay : "18:00",
+    everyDays: Number.isInteger(value.everyDays) && (value.everyDays as number) >= 1 ? (value.everyDays as number) : 1,
+    firstDay: isString(value.firstDay) && /^\d{4}-\d{2}-\d{2}$/.test(value.firstDay) ? value.firstDay : "",
+    useSlots: value.useSlots === true,
+  };
+}
+
+/** Only the known fields, each of its own type; anything else is no batch. */
+function parseDraft(value: unknown): BulkDraft | null {
+  if (!isObject(value) || !isNumber(value.savedAt) || !Array.isArray(value.rows)) return null;
+  const rows = value.rows.map(parseRow);
+  if (rows.length === 0 || rows.some((row) => row === null)) return null;
+  const batch = parseBatch(value.batch);
+  if (!batch) return null;
+  const notKept = Number.isInteger(value.notKept) && (value.notKept as number) > 0 ? (value.notKept as number) : 0;
+  return { savedAt: value.savedAt, rows: rows as BulkDraftRow[], notKept, batch };
+}
+
+function filesToAddAgain(count: number): string {
+  return `${count === 1 ? "1 file" : `${count} files`} hadn't finished uploading`;
+}
+
+/** The offer's line: how many, when they were kept (the time today, else the date), and what is lost. */
+export function bulkDraftOfferText(draft: BulkDraft, now: Date): string {
+  const at = new Date(draft.savedAt);
+  const today = at.toDateString() === now.toDateString();
+  const when = today ? `at ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : `on ${at.toLocaleDateString()}`;
+  const count = draft.rows.length;
+  const posts = count === 1 ? "1 unsent post" : `${count} unsent posts`;
+  const lost = draft.notKept > 0 ? ` ${filesToAddAgain(draft.notKept)} and must be added again.` : "";
+  return `You have ${posts} from Add many, kept ${when}.${lost} Restore ${count === 1 ? "it" : "them"} or discard ${count === 1 ? "it" : "them"}.`;
+}
+
+/** The line after Restore. */
+export function bulkDraftRestoredText(restored: number, notKept: number): string {
+  const back = restored === 1 ? "Your unsent post is back." : `Your ${restored} unsent posts are back.`;
+  if (notKept === 0) return back;
+  return `${back} ${filesToAddAgain(notKept)}, so ${notKept === 1 ? "it isn't: choose it" : "they aren't: choose them"} again.`;
+}
