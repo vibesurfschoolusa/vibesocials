@@ -14,15 +14,19 @@ import { pruneUsageEvents } from "@/server/usage/usageLog";
  * Uploads nobody registered (F5, review R1 M3). A browser gets an upload token,
  * writes the file, then registers it as a MediaItem; when the last step never
  * happens (the tab closed, the link's day was full) the file stays in storage,
- * uncounted and never deleted. Once a day this lists the three upload places and
- * deletes the old files that no MediaItem, video cover or report logo refers to.
+ * uncounted and never deleted. Once a day this lists the upload places and the
+ * logos and deletes the old files that no MediaItem, video cover or report logo
+ * refers to.
  *
  * The places: client upload links write `ul/<link id>/<16 hex>-<name>`
  * (lib/uploadLink.ts); signed-in uploads write `<ms>-<random>-<name>` at the
  * root (lib/blobKey.ts); video covers go to `covers/<workspace>/<name>`
  * (lib/coverBlobPath.ts). /api/upload signs no other pathname (R2 M1). Logos
- * (`logos/`) are the server's own and never listed; the shape checks below
- * leave any other file alone. Each day the run starts at the next place, so a
+ * are the server's own, `logos/<32 hex>.png` (server/workspaceLogo.ts; at
+ * first `logos/<workspace>/<16 hex>.png`); R100-I:
+ * one whose Workspace row was never written, or whose replaced file's delete
+ * failed, goes after a day. The shape checks below leave any other file alone.
+ * Each day the run starts at the next place, so a
  * place too large for one run's time cannot keep the others from being swept.
  *
  * Never deletes a referenced file (a soft-deleted row counts too). A page's
@@ -45,6 +49,8 @@ import { pruneUsageEvents } from "@/server/usage/usageLog";
 export const LINK_UPLOAD_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 /** A signed-in upload may sit in an open Create page before it is posted. */
 export const SIGNED_IN_UPLOAD_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** A logo's Workspace row is written right after its upload (server/workspaceLogo.ts). */
+export const LOGO_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 /** One listing call; a hung call ends the run, and tomorrow's starts again. */
 export const ORPHAN_LIST_TIMEOUT_MS = 20_000;
 /** How long one run may spend, well inside an Inngest step's limit. */
@@ -54,6 +60,8 @@ const LINK_FILE = /^ul\/[A-Za-z0-9_-]+\/[0-9a-f]{16}-[A-Za-z0-9._-]+$/;
 const SIGNED_IN_FILE = /^\d{13}-[a-z0-9]*-[^/]+$/;
 /** One plain file name in one workspace's folder, as isWorkspaceCoverAddress allows. */
 const COVER_FILE = /^covers\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+/** server/workspaceLogo.ts logoBlobPath, and its first form, `logos/<workspace>/<16 hex>.png`. */
+const LOGO_FILE = /^logos\/(?:[0-9a-f]{32}|[A-Za-z0-9_-]+\/[0-9a-f]{16})\.png$/;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -63,6 +71,7 @@ const SOURCES = [
   // A cover is uploaded on Create or Add many before the post is sent, so it
   // waits as long as a signed-in upload.
   { prefix: "covers/", mode: "expanded" as const, shape: COVER_FILE, minAgeMs: SIGNED_IN_UPLOAD_MIN_AGE_MS },
+  { prefix: "logos/", mode: "expanded" as const, shape: LOGO_FILE, minAgeMs: LOGO_MIN_AGE_MS },
 ];
 
 type ListedBlob = { url: string; pathname: string; uploadedAt: Date };

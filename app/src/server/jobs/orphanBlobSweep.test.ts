@@ -8,6 +8,7 @@ import { logger } from "@/lib/logger";
 import { inngestFunctions } from "./inngest-functions";
 import {
   LINK_UPLOAD_MIN_AGE_MS,
+  LOGO_MIN_AGE_MS,
   SIGNED_IN_UPLOAD_MIN_AGE_MS,
   orphanBlobSweep,
   sweepOrphanBlobs,
@@ -71,15 +72,17 @@ function fakeDb(
   };
 }
 
-/** A store listing: `ul/` and `covers/` (expanded) and the root (folded), each in pages of the given blobs. */
-function fakeList(sources: { ul?: Blob[][]; covers?: Blob[][]; root?: Blob[][] }) {
+/** A store listing: `ul/`, `covers/` and `logos/` (expanded) and the root (folded), each in pages of the given blobs. */
+function fakeList(sources: { ul?: Blob[][]; covers?: Blob[][]; logos?: Blob[][]; root?: Blob[][] }) {
   return vi.fn(async (options: { prefix?: string; mode?: string; cursor?: string }) => {
     const pages =
       options.prefix === "ul/"
         ? (sources.ul ?? [[]])
         : options.prefix === "covers/"
           ? (sources.covers ?? [[]])
-          : (sources.root ?? [[]]);
+          : options.prefix === "logos/"
+            ? (sources.logos ?? [[]])
+            : (sources.root ?? [[]]);
     const index = options.cursor ? Number(options.cursor) : 0;
     const hasMore = index + 1 < pages.length;
     return { blobs: pages[index] ?? [], hasMore, cursor: hasMore ? String(index + 1) : undefined, folders: [] };
@@ -344,22 +347,82 @@ describe("sweepOrphanBlobs — cheap reference checks", () => {
   });
 });
 
+// R100-I item 6: a logo whose workspace row was never written (or was replaced
+// while the old file's delete failed) stays in storage for good otherwise.
+describe("sweepOrphanBlobs — workspace logos", () => {
+  const LOGO = "logos/0123456789abcdef0123456789abcdef.png";
+
+  it("lists logos/ and deletes a logo older than a day that no workspace refers to", async () => {
+    expect(LOGO_MIN_AGE_MS).toBe(DAY);
+    const list = fakeList({ logos: [[blob(LOGO, new Date(NOW - 25 * HOUR))]] });
+    const { del, result } = run({ list, db: fakeDb() });
+
+    await expect(result).resolves.toMatchObject({ deleted: 1, finished: true });
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ prefix: "logos/", mode: "expanded" }));
+    expect(del).toHaveBeenCalledWith(`${HOST}/${LOGO}`, expect.anything());
+  });
+
+  it("an unreferenced logo in the first release's shape (logos/<workspace>/<16 hex>.png) goes too", async () => {
+    const OLD_SHAPE = "logos/ws-1/0123456789abcdef.png";
+    const list = fakeList({ logos: [[blob(OLD_SHAPE)]] });
+    const { del, result } = run({ list, db: fakeDb() });
+
+    await expect(result).resolves.toMatchObject({ deleted: 1 });
+    expect(del).toHaveBeenCalledWith(`${HOST}/${OLD_SHAPE}`, expect.anything());
+  });
+
+  it("keeps a logo a workspace refers to, however old", async () => {
+    const list = fakeList({ logos: [[blob(LOGO)]] });
+    const { del, result } = run({ list, db: fakeDb({ logos: [`${HOST}/${LOGO}`] }) });
+
+    await expect(result).resolves.toMatchObject({ deleted: 0, kept: 1 });
+    expect(del).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unreferenced logo less than a day old: its workspace row may be being written", async () => {
+    const list = fakeList({ logos: [[blob(LOGO, YOUNG)]] });
+    const { del, result } = run({ list, db: fakeDb() });
+
+    await expect(result).resolves.toMatchObject({ deleted: 0 });
+    expect(del).not.toHaveBeenCalled();
+  });
+
+  it("leaves alone a file in logos/ that is not the server's logo shape", async () => {
+    const list = fakeList({
+      logos: [[blob("logos/ws-1/x.png"), blob("logos/0123456789abcdef0123456789abcdef.jpg"), blob("logos/short.png")]],
+    });
+    const { del, result } = run({ list, db: fakeDb() });
+
+    await expect(result).resolves.toMatchObject({ deleted: 0 });
+    expect(del).not.toHaveBeenCalled();
+  });
+
+  it("a workspace that sets the logo while the sweep runs keeps it (checked again under the file's lock)", async () => {
+    const list = fakeList({ logos: [[blob(LOGO)]] });
+    const db = fakeDb({}, (stored) => stored.logos.push(`${HOST}/${LOGO}`));
+    const { del, result } = run({ list, db });
+
+    await expect(result).resolves.toMatchObject({ deleted: 0, kept: 1 });
+    expect(del).not.toHaveBeenCalled();
+  });
+});
+
 // R2 M1: a large ul/ must not keep the root and covers/ from ever being swept.
 describe("sweepOrphanBlobs — every place gets its turn", () => {
-  it("starts from a different place each day, so over three days each one is listed first", async () => {
+  it("starts from a different place each day, so over four days each one is listed first", async () => {
     const firsts = new Set<string>();
-    for (let day = 0; day < 3; day += 1) {
+    for (let day = 0; day < 4; day += 1) {
       const list = fakeList({});
       await run({ list, db: fakeDb(), now: () => NOW + day * DAY }).result;
       firsts.add(String(list.mock.calls[0][0].prefix));
     }
-    expect(firsts).toEqual(new Set(["ul/", "covers/", "undefined"]));
+    expect(firsts).toEqual(new Set(["ul/", "covers/", "logos/", "undefined"]));
   });
 
   it("still lists every place in one run when there is time", async () => {
     const list = fakeList({});
     await expect(run({ list, db: fakeDb() }).result).resolves.toMatchObject({ finished: true });
-    expect(list).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenCalledTimes(4);
   });
 });
 
