@@ -1600,6 +1600,30 @@ describe("tiktokClient.publishVideo", () => {
     expect(updateMock).not.toHaveBeenCalled(); // not a reconnect problem
   });
 
+  // R105-P item 4: after the creator check passed, video/init can still refuse
+  // the account (posting limit, banned from posting). It reads the creator
+  // check's own sentence for that case, not the rules sentence.
+  it.each([
+    [
+      "spam_risk_too_many_posts",
+      "TikTok says this account has reached its posting limit for now. Try again later. Nothing was posted; you can post it in the TikTok app.",
+    ],
+    ["spam_risk_user_banned_from_posting", "TikTok says this account can't post right now. Nothing was posted."],
+  ])("a 403 %s at video/init says so and that nothing was posted", async (code, sentence) => {
+    stubFetch({
+      "creator_info/query": creatorInfoOk,
+      "blob.example.com": videoBlob,
+      "video/init": () => jsonResponse({ error: { code, message: "refused" } }, 403),
+    });
+
+    const error = await caught(tiktokClient.publishVideo(makeCtx()));
+
+    expect(error?.code).toBe("TIKTOK_CREATOR_CANNOT_POST");
+    expect(error?.message).toBe(sentence);
+    expect(publishErrorMessage("tiktok", error!)).toBe(sentence);
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
   // Task 4 item 10 — step budget.
   it("refuses to start once the step budget is spent (no TikTok call, nothing posted)", async () => {
     const fetchMock = stubFetch({});

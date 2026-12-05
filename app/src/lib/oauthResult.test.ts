@@ -852,3 +852,44 @@ describe("describeOAuthResult: the connect limit", () => {
     );
   });
 });
+
+// R105-P item 1c: a Meta permission switched off on Facebook's screen. The
+// callback saves nothing and sends <platform>_declined_<permission>.
+describe("describeOAuthResult — a Meta permission switched off", () => {
+  const message = (error: string, shown?: ShownControl) =>
+    describeOAuthResult({ error, success: null }, shown ? { shown: () => shown } : {})?.message;
+
+  it("names the permission and says to connect again with every permission on", () => {
+    expect(describeOAuthResult({ error: "facebook_page_declined_pages_manage_posts", success: null })).toEqual({
+      variant: "danger",
+      platform: "facebook_page",
+      message:
+        "Facebook Page wasn't connected: the permission to post to your Page (pages_manage_posts) was switched off on Facebook's screen. Click Connect again and leave every permission switched on.",
+    });
+    expect(message("instagram_declined_instagram_content_publish")).toBe(
+      "Instagram wasn't connected: the permission to post to your Instagram account (instagram_content_publish) was switched off on Facebook's screen. Click Connect again and leave every permission switched on.",
+    );
+  });
+
+  it("names the button the row shows", () => {
+    expect(message("instagram_declined_pages_read_engagement", "reconnect")).toBe(
+      "Instagram wasn't reconnected: the permission to read your Page's posts (pages_read_engagement) was switched off on Facebook's screen. Click Reconnect and leave every permission switched on.",
+    );
+    expect(message("facebook_page_declined_pages_show_list", "connected")).toBe(
+      "Nothing changed: the permission to see the Pages you manage (pages_show_list) was switched off on Facebook's screen, and Facebook Page stays connected as before.",
+    );
+  });
+
+  it("has a sentence for every permission a Meta connect refuses without", async () => {
+    const { META_NEEDED_PERMISSIONS } = await import("@/app/api/auth/metaPermissions");
+    for (const platform of ["facebook_page", "instagram"] as const) {
+      for (const scope of META_NEEDED_PERMISSIONS[platform]) {
+        expect(message(`${platform}_declined_${scope}`), scope).toContain(`(${scope}) was switched off`);
+      }
+    }
+  });
+
+  it("a code for a permission it doesn't know reads as a failed connect", () => {
+    expect(message("facebook_page_declined_email")).toBe("Facebook Page couldn't be connected. Please try again.");
+  });
+});

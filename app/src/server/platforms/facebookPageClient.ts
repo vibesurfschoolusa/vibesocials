@@ -5,7 +5,8 @@ import { altTextOf } from "@/lib/altText";
 import { blobLogRef } from "@/lib/blobKey";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { MAX_POST_MEDIA, MULTI_PHOTO_MIME_TYPES } from "@/lib/postMedia";
-import { connectionTokenChangedError, flagRejectedToken } from "./connectionHealth";
+import { metaPermissionRemovedMessage } from "@/lib/publishFailureText";
+import { connectionTokenChangedError, flagRejectedToken, type TokenSnapshot } from "./connectionHealth";
 import { commitRequest, readCommitBody, requireCommitId } from "./commitCall";
 import { META_GRAPH_BASE_URL, META_GRAPH_VIDEO_BASE_URL } from "@/lib/metaGraph";
 import { mediaKindOf } from "@/lib/platformLimits";
@@ -43,23 +44,61 @@ function facebookPageReconnectRequiredError(): Error & { code: string } {
 }
 
 /**
- * True when a Graph API error body is an auth failure that only a reconnect
- * can fix: an `OAuthException` with code 190 (invalid/expired access token).
- * Facebook frequently returns these with HTTP 400, so status alone is not
- * enough. Shared with instagramClient.ts (same Graph API, same dead-token
- * signal); exported for tests.
+ * R105-P: the one classification of a Graph API refusal that is about the
+ * account, not the post, shared by both Meta clients and every call they make
+ * (instagramClient.ts too). Meta's error pages, read 2026-12-05:
+ *  - token: HTTP 401, or an `OAuthException` with code 190, "Access token has
+ *    expired" (often sent with HTTP 400, so the status alone is not enough).
+ *  - permission: code 10 or 200-299 with no subcode, "Permission is either not
+ *    granted or has been removed" (developers.facebook.com/docs/graph-api/guides/error-handling).
+ *  - restricted: Instagram code 25 / subcode 2207050, "The Instagram account is
+ *    restricted": the person finishes what the Instagram app asks
+ *    (developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/error-codes).
+ * Null for anything else, which is a refusal of the post itself. Throttles are
+ * classified before this is asked (rateLimited.ts).
  */
-export function isFacebookAuthErrorBody(body: string): boolean {
+export type MetaRefusal = "token" | "permission" | "restricted";
+
+export function metaRefusalOf(status: number, body: string): MetaRefusal | null {
+  if (status === 401) return "token";
+  let error: { type?: unknown; code?: unknown; error_subcode?: unknown } | null | undefined;
   try {
-    const parsed = JSON.parse(body) as {
-      error?: { type?: string; code?: number };
-    };
-    return (
-      parsed.error?.type === "OAuthException" && parsed.error?.code === 190
-    );
+    error = (JSON.parse(body) as { error?: typeof error } | null)?.error;
   } catch {
-    return false;
+    return null;
   }
+  if (!error || typeof error !== "object" || typeof error.code !== "number") return null;
+  const { type, code, error_subcode: subcode } = error;
+  if (type === "OAuthException" && code === 190) return "token";
+  // Fix round 2: only without a subcode. A subcode names something narrower
+  // than the grant (Instagram's 10/9053, a feature not released; a #200 for a
+  // lost Page role), which a reconnect doesn't fix, so flagging would loop.
+  if ((code === 10 || (code >= 200 && code <= 299)) && (subcode === undefined || subcode === null)) return "permission";
+  if (code === 25 && subcode === 2207050) return "restricted";
+  return null;
+}
+
+/** An `OAuthException` 190 body (a dead token), whatever the status; exported for tests. */
+export function isFacebookAuthErrorBody(body: string): boolean {
+  return metaRefusalOf(0, body) === "token";
+}
+
+/**
+ * R105-P: a Meta permission refusal. Flagged exactly as a dead token is (the
+ * same code, guarded by the tokens the call sent), so Settings, the Needs you
+ * card and the reconnect email show Reconnect; the post reads why. If the
+ * stored tokens changed since (the user reconnected), nothing is flagged and
+ * the retryable CONNECTION_TOKEN_CHANGED is thrown.
+ */
+export async function throwMetaPermissionRemoved(
+  platform: "facebook_page" | "instagram",
+  connection: TokenSnapshot,
+  reconnectCode: string,
+): Promise<never> {
+  if ((await flagRejectedToken(connection, reconnectCode)) === "superseded") throw connectionTokenChangedError();
+  throw Object.assign(new Error(metaPermissionRemovedMessage(platform)), {
+    code: platform === "facebook_page" ? "FACEBOOK_PAGE_PERMISSION_REMOVED" : "INSTAGRAM_PERMISSION_REMOVED",
+  });
 }
 
 function publishFailedError(message: string, status?: number): Error & { code: string; status?: number } {
@@ -99,7 +138,16 @@ async function throwRejected(
   // token refresh): if the stored tokens changed since this publish read the
   // row (the user reconnected), nothing is flagged and the plain, retryable
   // CONNECTION_TOKEN_CHANGED is thrown.
-  if (response.status === 401 || isFacebookAuthErrorBody(errorBody)) {
+  await throwIfAccountRefused(metaRefusalOf(response.status, errorBody), socialConnection);
+  throw publishFailedError(message, status);
+}
+
+/**
+ * A dead token or a permission no longer granted (metaRefusalOf): flagged and
+ * thrown with its own error. Resolves for anything else, which is the post's.
+ */
+async function throwIfAccountRefused(refusal: MetaRefusal | null, socialConnection: SocialConnection): Promise<void> {
+  if (refusal === "token") {
     const flagged = await flagRejectedToken(
       socialConnection,
       FACEBOOK_PAGE_RECONNECT_CODE,
@@ -107,7 +155,7 @@ async function throwRejected(
     if (flagged === "superseded") throw connectionTokenChangedError();
     throw facebookPageReconnectRequiredError();
   }
-  throw publishFailedError(message, status);
+  if (refusal === "permission") await throwMetaPermissionRemoved("facebook_page", socialConnection, FACEBOOK_PAGE_RECONNECT_CODE);
 }
 
 /**
@@ -129,7 +177,7 @@ function withAltText(body: URLSearchParams, item: PublishContext["mediaItem"]): 
  * 07d: whether a photo upload that carried `alt_text_custom` should be sent once more
  * without it. Neither Facebook's length limit nor the parameter on an unpublished photo is
  * confirmed, so a description must never cost the post: any 4xx refusal that is not about
- * the token qualifies. Rate limits are classified (and thrown) before this is asked. A 4xx
+ * the account (metaRefusalOf: token, permission) qualifies. Rate limits are classified (and thrown) before this is asked. A 4xx
  * means Facebook made nothing, so the second send cannot duplicate a photo or a post. The
  * body is read from a clone, so the caller can still read it.
  */
@@ -137,7 +185,7 @@ async function refusedForDescription(body: URLSearchParams, response: Response):
   if (!body.has("alt_text_custom")) return false;
   if (response.status < 400 || response.status >= 500 || response.status === 401) return false;
   const text = await response.clone().text().catch(() => "");
-  return !isFacebookAuthErrorBody(text);
+  return metaRefusalOf(response.status, text) === null;
 }
 
 export const FACEBOOK_COVER_REFUSED_NOTE =
@@ -161,11 +209,11 @@ function withThumb(body: URLSearchParams, thumb: Buffer): FormData {
   return form;
 }
 
-/** A 4xx that is not the token's: nothing was published, so the video can go once more without its thumb. */
+/** A 4xx that is not about the account (metaRefusalOf): nothing was published, so the video can go once more without its thumb. */
 async function refusedForThumb(response: Response): Promise<boolean> {
   if (response.status < 400 || response.status >= 500 || response.status === 401) return false;
   const text = await response.clone().text().catch(() => "");
-  return !isFacebookAuthErrorBody(text);
+  return metaRefusalOf(response.status, text) === null;
 }
 
 /** The same body without the description, logged without its text. */
@@ -429,6 +477,9 @@ async function publishStory(
         code: typeof graphError.code === "number" ? graphError.code : undefined,
         type: typeof graphError.type === "string" ? graphError.type : undefined,
       });
+      // Fix round 2: classified as every other Graph refusal (a dead token, a
+      // permission no longer granted); anything else fails the transfer as before.
+      await throwIfAccountRefused(metaRefusalOf(transfer.status, JSON.stringify({ error: transferred.error })), socialConnection);
       throw publishFailedError(
         "Facebook Page could not fetch the video for the Story. No Story was made. Try again; if it fails again, upload the video again.",
       );

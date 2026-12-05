@@ -71,6 +71,7 @@ vi.mock("@/lib/logger", () => ({
 
 import { CONNECT_CALL_TIMEOUT_MS } from "@/lib/fetchWithTimeout";
 import { describeOAuthResult } from "@/lib/oauthResult";
+import { FACEBOOK_PAGE_SCOPES, INSTAGRAM_SCOPES } from "@/lib/oauthScopes";
 import { createOAuthState } from "@/lib/oauthState";
 import { abortSignalTimeoutOnFakeClock, bodyNeverEnds, headersNeverCome } from "@/lib/stallingFetch.testkit";
 import { openSecret } from "@/lib/tokenCrypto";
@@ -93,6 +94,12 @@ function json(body: unknown, status = 200): Response {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+/** R105-P: GET /me/permissions with every permission either Meta connect asks for granted. */
+function allGranted(): Response {
+  const names = new Set<string>([...FACEBOOK_PAGE_SCOPES, ...INSTAGRAM_SCOPES, "public_profile"]);
+  return json({ data: [...names].map((permission) => ({ permission, status: "granted" })) });
 }
 
 /**
@@ -131,6 +138,7 @@ const CASES: CallbackCase[] = [
     platform: "instagram",
     GET: instagramGET,
     provider: (url) => {
+      if (url.includes("/me/permissions")) return allGranted();
       if (url.includes("/me/accounts")) {
         return json({
           data: [
@@ -146,7 +154,9 @@ const CASES: CallbackCase[] = [
     platform: "facebook_page",
     GET: facebookPageGET,
     provider: (url) =>
-      url.includes("/me/accounts")
+      url.includes("/me/permissions")
+        ? allGranted()
+        : url.includes("/me/accounts")
         ? json({ data: [{ id: "page-1", name: "Page", access_token: "page-token" }] })
         : json({ access_token: "fb-user-token", expires_in: 5184000 }),
   },
@@ -500,7 +510,9 @@ const HEALTHY = { needsReconnect: false, lastRefreshErrorCode: null, refreshFail
 
 function facebookProvider(pages: Array<Record<string, unknown>>): FakeProvider {
   return (url) =>
-    url.includes("/me/accounts")
+    url.includes("/me/permissions")
+      ? allGranted()
+      : url.includes("/me/accounts")
       ? json({ data: pages })
       : json({ access_token: "fb-user-token", expires_in: 5184000 });
 }
@@ -511,6 +523,7 @@ function instagramProvider(
   usernames: Record<string, string>,
 ): FakeProvider {
   return (url) => {
+    if (url.includes("/me/permissions")) return allGranted();
     if (url.includes("/me/accounts")) return json({ data: pages });
     const igId = Object.keys(usernames).find((id) => url.includes(`/${id}?`));
     if (igId) return json({ username: usernames[igId] });
@@ -1893,6 +1906,115 @@ describe("pinterest test mode (API Sandbox)", () => {
     expect(location(res).searchParams.get("error")).toBe("pinterest_no_boards");
     expect(boardCreates()).toHaveLength(0);
     expect(calls().every(([url]) => String(url).startsWith("https://api.pinterest.com/v5/"))).toBe(true);
+    expectNoConnectionWrites();
+  });
+});
+
+// R105-P item 1c: after the token exchange, each Meta callback reads the
+// granted permissions once (GET /me/permissions,
+// developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow).
+// A permission the connect needs, switched off on Facebook's screen, saves
+// nothing and names it; a failed read is refused as a failed Graph read is.
+describe("Meta callbacks: the granted permissions", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    vi.stubEnv("TOKEN_ENCRYPTION_KEY", TEST_TOKEN_KEY);
+    getCurrentUserMock.mockResolvedValue({ id: STATE_USER });
+  });
+
+  const META = [
+    {
+      platform: "facebook_page" as const,
+      GET: facebookPageGET,
+      base: facebookProvider([{ id: "page-1", name: "Page", access_token: "page-token" }]),
+      needed: "pages_manage_posts",
+    },
+    {
+      platform: "instagram" as const,
+      GET: instagramGET,
+      base: instagramProvider(
+        [{ id: "page-1", name: "Page", access_token: "page-token", instagram_business_account: { id: "ig-1" } }],
+        { "ig-1": "brand" },
+      ),
+      needed: "instagram_content_publish",
+    },
+  ];
+
+  const answering = (base: FakeProvider, permissions: () => Response): FakeProvider => (url) =>
+    url.includes("/me/permissions") ? permissions() : base(url);
+  const listing = (entries: Record<string, string>) => () =>
+    json({ data: Object.entries(entries).map(([permission, status]) => ({ permission, status })) });
+  const permissionReads = () =>
+    (fetchMock.mock.calls as Array<[string | URL]>).map((c) => String(c[0])).filter((u) => u.includes("/me/permissions"));
+
+  it.each(META)("$platform: all granted -> saved as today, after one read with the user token", async ({ platform, GET, base, needed }) => {
+    useProvider(answering(base, listing({ [needed]: "granted", public_profile: "granted" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    expect(location(res).searchParams.get("success")).toBe(`${platform}_connected`);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(permissionReads()).toHaveLength(1);
+    expect(new URL(permissionReads()[0]).searchParams.get("access_token")).toBe("fb-user-token");
+  });
+
+  it.each(META)("$platform: a needed permission declined -> nothing saved, the sentence names it", async ({ platform, GET, base, needed }) => {
+    useProvider(answering(base, listing({ [needed]: "declined", public_profile: "granted" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    const error = location(res).searchParams.get("error");
+    expect(error).toBe(`${platform}_declined_${needed}`);
+    expectNoConnectionWrites();
+    expect(describeOAuthResult({ error, success: null })?.message).toContain(`(${needed}) was switched off on Facebook's screen`);
+  });
+
+  it.each(META)("$platform: a permission the app doesn't need declined -> saved", async ({ platform, GET, base, needed }) => {
+    useProvider(answering(base, listing({ [needed]: "granted", email: "declined", user_photos: "declined" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    expect(location(res).searchParams.get("success")).toBe(`${platform}_connected`);
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  // Fix round 2: a Page outside a business portfolio posts without business_management.
+  it.each(META)("$platform: business_management declined -> saved as before", async ({ platform, GET, base, needed }) => {
+    useProvider(answering(base, listing({ [needed]: "granted", business_management: "declined" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    expect(location(res).searchParams.get("success")).toBe(`${platform}_connected`);
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(META)("$platform: pages_read_engagement declined -> refused (posting needs it)", async ({ platform, GET, base }) => {
+    useProvider(answering(base, listing({ pages_read_engagement: "declined" })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    expect(location(res).searchParams.get("error")).toBe(`${platform}_declined_pages_read_engagement`);
+    expectNoConnectionWrites();
+  });
+
+  it.each(META)("$platform: the read failing -> nothing saved, the failed-connect sentence", async ({ platform, GET, base }) => {
+    useProvider(answering(base, () => json({ error: { message: "An unexpected error has occurred.", code: 2 } }, 500)));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    const error = location(res).searchParams.get("error");
+    expect(error).toBe(`${platform}_permissions_unread`);
+    expectNoConnectionWrites();
+    expect(describeOAuthResult({ error, success: null })?.message).toMatch(/couldn't be connected\. Please try again\.$/);
+  });
+
+  it.each(META)("$platform: an answer without a list -> the same", async ({ platform, GET, base }) => {
+    useProvider(answering(base, () => json({ unexpected: true })));
+
+    const res = await GET(callbackRequest(platform, signedState()));
+
+    expect(location(res).searchParams.get("error")).toBe(`${platform}_permissions_unread`);
     expectNoConnectionWrites();
   });
 });

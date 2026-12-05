@@ -1,7 +1,12 @@
 import type { SocialConnection } from "@prisma/client";
 
 import { assertOk } from "@/lib/assertOk";
-import { GBP_ACCESS_REFUSED_TEXT, asStorageReadFailure, googleSetupRefusedMessage } from "@/lib/publishFailureText";
+import {
+  GBP_ACCESS_REFUSED_TEXT,
+  GBP_LOCATION_GONE_TEXT,
+  asStorageReadFailure,
+  googleSetupRefusedMessage,
+} from "@/lib/publishFailureText";
 import { googleFailureKind, googlePublish403, isExpiredTokenRejection, withGoogleTokenRetry } from "@/server/googleFailure";
 import { prisma } from "@/lib/db";
 import { resolveGooglePostMetadata } from "@/lib/googlePostOptions";
@@ -163,15 +168,41 @@ async function sendWithFreshTokenOn(
  * as the media create's, any other 4xx is the video refusal. assertOk logs
  * Google's error body, which is how the 2 Dec cause was found.
  */
-async function assertUploadStepOk(response: Response, failure: { code: string; prefix: string }): Promise<void> {
+async function assertUploadStepOk(
+  response: Response,
+  failure: { code: string; prefix: string },
+  onLocation = false,
+): Promise<void> {
   const limited = await classifyRateLimit("google_business_profile", response);
   if (limited) throw limited;
   const forbidden = await forbiddenText(response);
+  const gone = onLocation && (await locationGone(response));
   await assertOk(response, failure).catch((error: Error & { status?: number }) => {
     if (error.status !== undefined && error.status >= 400 && error.status < 500) error.message = GBP_VIDEO_REFUSED_TEXT;
     if (forbidden) error.message = forbidden;
+    if (gone) error.message = GBP_LOCATION_GONE_TEXT;
     throw error;
   });
+}
+
+/**
+ * R105-P: a 404 on a call made on the chosen location itself means Google
+ * can't find the location any more, as googleFailure.ts reads a 404 on the
+ * location's review calls. Fix round 2: only the calls whose path names the
+ * location first (localPosts, and the video's media:startUpload); a 404 on the
+ * media create, after startUpload worked on the same location, is more likely
+ * the uploaded file. Only Google's own JSON error (`{"error": {...}}`), read
+ * from a clone: an HTML 404 page from a proxy says nothing about the location.
+ */
+async function locationGone(response: Response): Promise<boolean> {
+  if (response.status !== 404) return false;
+  const text = await response.clone().text().catch(() => "");
+  try {
+    const parsed = JSON.parse(text) as { error?: unknown } | null;
+    return typeof parsed?.error === "object" && parsed.error !== null;
+  } catch {
+    return false;
+  }
 }
 
 function videoTooLargeError(bytes: number): Error & { code: string } {
@@ -222,10 +253,11 @@ async function uploadVideo(
       budgetedTimeout(DEFAULT_FETCH_TIMEOUT_MS, deadline),
     ),
   );
-  await assertUploadStepOk(started.response, {
-    code: "GBP_START_UPLOAD_FAILED",
-    prefix: "Failed to start the video upload to Google Business Profile",
-  });
+  await assertUploadStepOk(
+    started.response,
+    { code: "GBP_START_UPLOAD_FAILED", prefix: "Failed to start the video upload to Google Business Profile" },
+    true,
+  );
   const ref = (await started.response.json().catch(() => null)) as { resourceName?: unknown } | null;
   const resourceName = ref?.resourceName;
   if (typeof resourceName !== "string" || !resourceName) {
@@ -352,12 +384,15 @@ export const googleBusinessProfileClient: PlatformClient = {
     const limited = await classifyRateLimit("google_business_profile", createRes);
     if (limited) throw limited;
     const forbidden = await forbiddenText(createRes);
+    // localPosts only: a video's media create is not mapped (locationGone).
+    const gone = isPhoto && (await locationGone(createRes));
 
     // A 400 (INVALID_ARGUMENT) is Google refusing what was sent: say what it
     // accepts. Code and status are kept, so retrying stays exactly as before.
     await assertOk(createRes, request.failure).catch((error: Error & { status?: number }) => {
       if (error.status === 400) error.message = request.refused;
       if (forbidden) error.message = forbidden;
+      if (gone) error.message = GBP_LOCATION_GONE_TEXT;
       throw error;
     });
 
@@ -441,6 +476,7 @@ export const googleBusinessProfileClient: PlatformClient = {
     const limited = await classifyRateLimit("google_business_profile", createRes);
     if (limited) throw limited;
     const forbidden = await forbiddenText(createRes);
+    const gone = await locationGone(createRes);
 
     // As the photo post: a 400 names what to check; code and status are kept.
     await assertOk(createRes, {
@@ -449,6 +485,7 @@ export const googleBusinessProfileClient: PlatformClient = {
     }).catch((error: Error & { status?: number }) => {
       if (error.status === 400) error.message = GBP_TEXT_REFUSED_TEXT;
       if (forbidden) error.message = forbidden;
+      if (gone) error.message = GBP_LOCATION_GONE_TEXT;
       throw error;
     });
 

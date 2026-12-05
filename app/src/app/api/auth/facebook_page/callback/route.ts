@@ -11,6 +11,7 @@ import { saveFacebookPageConnection } from "@/server/connections/saveConnection"
 import { Platform } from "@prisma/client";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
+import { metaPermissionsRefusal } from "../../metaPermissions";
 import { CONNECT_CALL_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 
 async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null) {
@@ -110,6 +111,14 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
 
     const userAccessToken = longLivedData.access_token;
     const expiresIn = longLivedData.expires_in || 5184000; // 60 days default
+
+    // R105-P: a permission the connect needs, switched off on Facebook's
+    // screen, would fail every post; nothing is saved and Settings (or the
+    // link page) names it.
+    const permissionsRefusal = await metaPermissionsRefusal(userAccessToken, "facebook_page", "[FacebookPage OAuth]");
+    if (permissionsRefusal) {
+      return oauthErrorRedirect("facebook_page", permissionsRefusal, request.url);
+    }
 
     // 3. Get user's Facebook Pages: every page of the list (R32 platform-clients M1)
     const pagesRead = await listMetaPages<{ id: string; name: string; access_token: string }>(

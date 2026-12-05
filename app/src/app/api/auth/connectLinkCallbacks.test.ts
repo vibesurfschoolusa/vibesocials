@@ -70,6 +70,8 @@ function json(body: unknown, status = 200): Response {
 }
 
 function provider(url: string, pages = 1): Response {
+  // R105-P: the Meta callbacks read the granted permissions; none declined.
+  if (url.includes("/me/permissions")) return json({ data: [{ permission: "pages_show_list", status: "granted" }] });
   if (url.includes("/me/accounts")) {
     return json({
       data: Array.from({ length: pages }, (_, i) => ({
@@ -233,6 +235,28 @@ describe.each(ALL)("%s: a visitor's flow through the real callback", (platform) 
     expect(res.headers.get("location")).toBe(`${ORIGIN}/c/${TOKEN}?error=${platform}_already_connected`);
     expect(h.fetch).not.toHaveBeenCalled();
     expect(h.create).not.toHaveBeenCalled();
+  });
+});
+
+// R105-P item 1c: the client switched a needed permission off on Facebook's
+// screen; nothing is saved and their page names it (lib/connectLink.ts).
+describe("a Meta link flow with a needed permission switched off", () => {
+  it.each([
+    ["facebook_page", "pages_manage_posts"],
+    ["instagram", "instagram_content_publish"],
+  ] as const)("%s: nothing saved, the visitor's page gets the permission's code", async (platform, permission) => {
+    h.fetch.mockImplementation(async (input: string | URL) => {
+      const url = String(input);
+      return url.includes("/me/permissions")
+        ? json({ data: [{ permission, status: "declined" }, { permission: "pages_show_list", status: "granted" }] })
+        : provider(url);
+    });
+
+    const res = await CALLBACKS[platform](linkRequest(platform));
+
+    expect(res.headers.get("location")).toBe(`${ORIGIN}/c/${TOKEN}?error=${platform}_declined_${permission}`);
+    expect(h.create).not.toHaveBeenCalled();
+    expect(h.pendingCreate).not.toHaveBeenCalled();
   });
 });
 

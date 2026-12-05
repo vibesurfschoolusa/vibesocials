@@ -62,6 +62,10 @@ function memberVariants(platform: Platform): ReadonlyMap<string, string> {
     ],
     // R19 publishing L6: the Business Profile location is chosen on an owner-only page.
     [GBP_NO_LOCATION, "Google Business Profile location is not configured. The workspace owner can choose the Business Profile location; then retry."],
+    [GBP_LOCATION_GONE_TEXT, GBP_LOCATION_GONE_MEMBER],
+    ...(platform === "facebook_page" || platform === "instagram"
+      ? [[metaPermissionRemovedMessage(platform), metaPermissionRemovedMessage(platform, "member")] as [string, string]]
+      : []),
     [
       "The Pinterest board this connection posts to no longer exists. Reconnect Pinterest in Settings and choose a board.",
       `The Pinterest board this connection posts to no longer exists. ${chooseBoard}`,
@@ -142,6 +146,41 @@ export function youtubeFieldRefusedText(reasons: readonly string[]): string | nu
   }
   return null;
 }
+
+/**
+ * R105-P: Meta answered code 10 or 200-299, "Permission is either not granted
+ * or has been removed" (developers.facebook.com/docs/graph-api/guides/error-handling).
+ * The clients flag the row as for a dead token, so Settings shows Reconnect;
+ * the permission is asked for on Facebook's screen for both platforms.
+ */
+export function metaPermissionRemovedMessage(platform: "facebook_page" | "instagram", role: "owner" | "member" = "owner"): string {
+  const name = platform === "facebook_page" ? "Facebook" : "Instagram";
+  const what = platform === "facebook_page" ? "Page" : "account";
+  const reason = `${name} says Vibe Socials no longer has permission to post to this ${what}, so nothing was posted.`;
+  const step = connectionStepSentence({ form: "row", platform, step: "reconnect" }, role);
+  if (role === "member") return `${reason} ${step}`;
+  // Fix round 2: true for both causes Meta gives it: a role lost on the Page, a permission switched off.
+  const manage = platform === "facebook_page" ? "this Page" : "this Instagram account and its Page";
+  return `${reason} Check on Facebook that you still manage ${manage}, and leave every permission switched on when Facebook asks. ${step}`;
+}
+
+/**
+ * R105-P: Instagram code 25 / subcode 2207050, "The Instagram account is
+ * restricted" (Instagram Graph API error codes): fixed in the Instagram app,
+ * not by a reconnect, so nothing is flagged.
+ */
+export const INSTAGRAM_RESTRICTED_TEXT =
+  "Instagram says this account is restricted, so nothing was posted. Open the Instagram app, sign in to this account and finish what Instagram asks there, then retry.";
+
+/**
+ * R105-P: a 404 on the chosen location's own calls (localPosts, media): the
+ * location is gone from Google Business Profile, so choosing it again is the
+ * step, as the Reviews page's notFound says (server/googleFailure.ts).
+ */
+export const GBP_LOCATION_GONE_TEXT =
+  "Google Business Profile can't find the chosen location any more, so nothing was posted. Choose the location again in Settings, then retry.";
+const GBP_LOCATION_GONE_MEMBER =
+  "Google Business Profile can't find the chosen location any more, so nothing was posted. The workspace owner can choose the location again; then retry.";
 
 /** googleBusinessProfileClient's sentence for a connection with no location chosen. */
 const GBP_NO_LOCATION = "Google Business Profile location is not configured. Choose the Business Profile location in Settings, then retry.";

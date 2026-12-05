@@ -102,6 +102,8 @@ const PROVIDERS: Record<Platform, (url: string) => Response> = {
       : json({ access_token: "yt-access", expires_in: 3600, token_type: "Bearer" }),
   google_business_profile: () => json({ access_token: "gbp-access", token_type: "Bearer" }),
   instagram: (url) => {
+    // R105-P: the granted permissions, none declined.
+    if (url.includes("/me/permissions")) return json({ data: [{ permission: "instagram_basic", status: "granted" }] });
     if (url.includes("/me/accounts")) {
       return json({
         data: [{ id: "page-1", name: "Page", access_token: "page-token", instagram_business_account: { id: "ig-1" } }],
@@ -111,7 +113,9 @@ const PROVIDERS: Record<Platform, (url: string) => Response> = {
     return json({ access_token: "fb-user-token", expires_in: 5184000 });
   },
   facebook_page: (url) =>
-    url.includes("/me/accounts")
+    url.includes("/me/permissions")
+      ? json({ data: [{ permission: "pages_show_list", status: "granted" }] })
+      : url.includes("/me/accounts")
       ? json({ data: [{ id: "page-1", name: "Page", access_token: "page-token" }] })
       : json({ access_token: "fb-user-token", expires_in: 5184000 }),
   linkedin: (url) => {

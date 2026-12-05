@@ -11,6 +11,7 @@ import { fetchInstagramAccountDetails, saveInstagramConnection } from "@/server/
 import { Platform } from "@prisma/client";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
+import { metaPermissionsRefusal } from "../../metaPermissions";
 import { CONNECT_CALL_TIMEOUT_MS, connectReadsBudget, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 
 /**
@@ -130,6 +131,14 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
     // Facebook long-lived tokens last 60 days (5184000 seconds)
     // Default to 60 days if expires_in is not provided
     const expiresIn = longLivedData.expires_in || 5184000; // 60 days in seconds
+
+    // R105-P: a permission the connect needs, switched off on Facebook's
+    // screen, would fail every post; nothing is saved and Settings (or the
+    // link page) names it.
+    const permissionsRefusal = await metaPermissionsRefusal(accessToken, "instagram", "[Instagram OAuth]");
+    if (permissionsRefusal) {
+      return oauthErrorRedirect("instagram", permissionsRefusal, request.url);
+    }
 
     // 3. Get user's Facebook Pages: every page of the list (R32 platform-clients M1)
     const pagesRead = await listMetaPages<{

@@ -4,6 +4,7 @@ import {
   causeMessage,
   googlePermissionMessage,
   isGooglePermissionCode,
+  metaPermissionDeclinedMessage,
   pressAgain,
   reconnectFailedText,
   signInButton,
@@ -251,6 +252,9 @@ export function describeConnectLinkResult(
       const fallback: ShownControl = platform === "youtube" ? "connect" : "reconnect";
       return { variant: "danger", message: googlePermissionMessage(error, shown ? shown(platform) : fallback, "link") };
     }
+    // R105-P: a Meta permission switched off on Facebook's screen names it and the row's button.
+    const declined = platform ? metaPermissionDeclinedMessage(error, rowShown, "link") : null;
+    if (declined) return { variant: "danger", message: declined };
     // R29 OO1 lead follow-up: the page shows Reconnect on a flagged or
     // ending-soon row, so the cause names the row's own button.
     const cause = platform && VISITOR_CAUSES.has(error) ? causeMessage(error, shown ? shown(platform) : "connect", "press") : null;

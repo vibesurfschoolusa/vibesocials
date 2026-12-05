@@ -93,6 +93,11 @@ exports[`'facebook_page' callback, signed in: unchanged > success 1`] = `
     [
       "fetch",
       "GET",
+      "https://graph.facebook.com/v26.0/me/permissions?access_token=fb-user-token",
+    ],
+    [
+      "fetch",
+      "GET",
       "https://graph.facebook.com/v26.0/me/accounts?access_token=fb-user-token&fields=id%2Cname%2Caccess_token&limit=100",
     ],
     [
@@ -420,6 +425,11 @@ exports[`'instagram' callback, signed in: unchanged > success 1`] = `
       "fetch",
       "GET",
       "https://graph.facebook.com/v26.0/oauth/access_token?grant_type=fb_exchange_token&client_id=fb-id&client_secret=fb-secret&fb_exchange_token=fb-user-token",
+    ],
+    [
+      "fetch",
+      "GET",
+      "https://graph.facebook.com/v26.0/me/permissions?access_token=fb-user-token",
     ],
     [
       "fetch",

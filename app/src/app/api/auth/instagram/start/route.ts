@@ -41,6 +41,10 @@ export async function GET(request: NextRequest) {
   );
   authUrl.searchParams.set("response_type", "code");
   authUrl.searchParams.set("state", encodedState);
+  // R105-P: Facebook asks again for a permission the person declined only
+  // with this, so a Reconnect after a removed permission can restore it
+  // (developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow).
+  authUrl.searchParams.set("auth_type", "rerequest");
 
   return NextResponse.redirect(authUrl.toString());
 }
