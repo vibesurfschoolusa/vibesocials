@@ -4,6 +4,7 @@ const { upsertMock, deleteManyMock } = vi.hoisted(() => ({ upsertMock: vi.fn(), 
 
 vi.mock("./db", () => ({ prisma: { rateLimitEntry: { upsert: upsertMock, deleteMany: deleteManyMock } } }));
 
+import { emailLimitKey } from "./emailLimitKey";
 import { clearLoginLimitForNetwork, LOGIN_EMAIL_IP_LIMIT, loginEmailIpUserId } from "./loginLimit";
 import { checkRateLimit } from "./rateLimit";
 
@@ -35,6 +36,13 @@ describe("clearLoginLimitForNetwork", () => {
   });
 
   it("the address is normalised the way Log in normalises it", () => {
-    expect(loginEmailIpUserId(" Owner@Example.TEST", "1.2.3.4")).toBe("email-ip:owner@example.test|1.2.3.4");
+    expect(loginEmailIpUserId(" Owner@Example.TEST", "1.2.3.4")).toBe(loginEmailIpUserId("owner@example.test", "1.2.3.4"));
+  });
+
+  // R109-C fix round 1: the row holds a keyed hash of the address, never the address.
+  it("the key holds a keyed hash of the address, never the address", () => {
+    const userId = loginEmailIpUserId("Owner@Example.TEST", "1.2.3.4");
+    expect(userId).toBe(`email-ip:${emailLimitKey("owner@example.test")}|1.2.3.4`);
+    expect(userId).not.toMatch(/owner|example/i);
   });
 });

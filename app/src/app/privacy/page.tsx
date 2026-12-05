@@ -101,7 +101,10 @@ export default function PrivacyPage() {
             attempts to sign in, create an account, reset a password, verify or change an email
             address (including confirming or undoing that change), and use a client link; each
             counter expires after an hour at most and is deleted soon after, in a cleanup that runs as
-            the Service is used.
+            the Service is used. Counters for an email address, which limit sign-in attempts, password
+            reset requests and the emails sent to that address, hold a code made from the address with
+            a secret key, never the address itself; each expires by the end of the day (UTC) at the
+            latest and is deleted the same way.
           </li>
           <li>
             <strong className="text-foreground">Cookies and browser storage:</strong> we set only the

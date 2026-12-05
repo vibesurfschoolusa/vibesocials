@@ -20,7 +20,16 @@ import { normalizeEmail } from "@/lib/email";
  * without it.
  */
 export function emailLimitKey(email: string): string {
+  return limitKeyHash(normalizeEmail(email));
+}
+
+/**
+ * The same keyed hash of any value, as given (no normalising): for a stored
+ * mark whose identity can carry an address, such as a held email's
+ * (server/notifications/emailAllowance.ts).
+ */
+export function limitKeyHash(value: string): string {
   const secret = process.env.NEXTAUTH_SECRET ?? "";
   const key = crypto.createHmac("sha256", secret).update("vibesocials email rate-limit key v1").digest();
-  return crypto.createHmac("sha256", key).update(normalizeEmail(email)).digest("hex");
+  return crypto.createHmac("sha256", key).update(value).digest("hex");
 }

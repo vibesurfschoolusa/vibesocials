@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { emailLimitKey } from "./emailLimitKey";
 import type { CheckRateLimitOptions, RateLimitResult } from "./rateLimit";
 
 const {
@@ -167,6 +168,17 @@ describe("authorizeCredentials — no account-existence timing oracle", () => {
 });
 
 describe("authorizeCredentials — rate limits", () => {
+  // R109-C fix round 1: no sign-in limit row holds the address.
+  it("no sign-in limit key holds the address", async () => {
+    findUniqueMock.mockResolvedValue(null);
+
+    await authorizeCredentials({ email: "Someone.Unique@Example.com", password: "x" }, reqFrom("203.0.113.7"));
+
+    const keys = checkRateLimitMock.mock.calls.map((c) => (c[0] as CheckRateLimitOptions).userId);
+    expect(keys).toHaveLength(3);
+    for (const key of keys) expect(key).not.toMatch(/someone|example/i);
+  });
+
   it("checks per-(email, IP) 10/15min, per-IP 30/15min and a per-email 100/hour backstop, all fail-closed", async () => {
     findUniqueMock.mockResolvedValue(null);
 
@@ -178,7 +190,7 @@ describe("authorizeCredentials — rate limits", () => {
     const calls = checkRateLimitMock.mock.calls.map((c) => c[0] as CheckRateLimitOptions);
     expect(calls).toEqual([
       {
-        userId: "email-ip:victim@example.com|203.0.113.7",
+        userId: `email-ip:${emailLimitKey("victim@example.com")}|203.0.113.7`,
         route: "auth/login",
         limit: 10,
         windowMs: FIFTEEN_MINUTES,
@@ -192,7 +204,7 @@ describe("authorizeCredentials — rate limits", () => {
         failClosed: true,
       },
       {
-        userId: "email:victim@example.com",
+        userId: `email:${emailLimitKey("victim@example.com")}`,
         route: "auth/login-email",
         limit: 100,
         windowMs: ONE_HOUR,
@@ -251,7 +263,7 @@ describe("authorizeCredentials — rate limits", () => {
     expect(checkRateLimitMock).toHaveBeenCalledTimes(1);
     expect(peekRateLimitMock.mock.calls.map(([opts]) => (opts as { userId: string }).userId)).toEqual([
       "ip:1.1.1.1",
-      "email:victim@example.com",
+      `email:${emailLimitKey("victim@example.com")}`,
     ]);
   });
 

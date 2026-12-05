@@ -9,7 +9,7 @@ import { prisma } from "./db";
 import { normalizeEmail } from "./email";
 import { findOrCreateGoogleSsoUser, googleSsoConfig } from "./googleSso";
 import { logger } from "./logger";
-import { LOGIN_EMAIL_IP_LIMIT, loginEmailIpUserId } from "./loginLimit";
+import { LOGIN_EMAIL_IP_LIMIT, loginEmailIpUserId, loginEmailUserId } from "./loginLimit";
 import { GOOGLE_ADDRESS_HELD_ERROR, GOOGLE_PASSWORD_ACCOUNT_ERROR } from "./loginOAuthError";
 import { checkRateLimit, peekRateLimit } from "./rateLimit";
 import { SIGN_IN_UNCHECKED, signInLimitedCode } from "./signInErrorCodes";
@@ -110,7 +110,7 @@ export async function authorizeCredentials(
   const limits = [
     { userId: loginEmailIpUserId(email, ip), ...LOGIN_EMAIL_IP_LIMIT },
     { userId: `ip:${ip}`, ...LOGIN_IP_LIMIT },
-    { userId: `email:${email}`, ...LOGIN_EMAIL_LIMIT },
+    { userId: loginEmailUserId(email), ...LOGIN_EMAIL_LIMIT },
   ];
   for (const limit of limits) {
     const result = await checkRateLimit({ ...limit, failClosed: true });

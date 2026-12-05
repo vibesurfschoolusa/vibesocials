@@ -377,6 +377,13 @@ describe("Privacy: copies and how long they last (R109-C)", () => {
     );
   });
 
+  // Fix round 1: every limit keyed by an email address holds a keyed hash.
+  it("says counters for an email address hold no address, and how long they last", () => {
+    expect(text()).toContain(
+      "Counters for an email address, which limit sign-in attempts, password reset requests and the emails sent to that address, hold a code made from the address with a secret key, never the address itself; each expires by the end of the day (UTC) at the latest and is deleted the same way.",
+    );
+  });
+
   it("server logs: about an hour on the current hosting plan; error reports only while reporting is on", () => {
     const six = section(text(), "6. How long we keep it", "7. Your choices and deletion");
     expect(six).toContain("Server logs are kept for about an hour on our current hosting plan.");

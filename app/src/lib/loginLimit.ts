@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-import { normalizeEmail } from "./email";
+import { emailLimitKey } from "./emailLimitKey";
 import { rateLimitWindow } from "./rateLimit";
 
 /**
@@ -13,9 +13,18 @@ export const LOGIN_EMAIL_IP_LIMIT = {
   windowMs: 15 * 60 * 1000,
 } as const;
 
-/** The limiter's userId for an (address, network) pair. */
+/**
+ * The limiter's userId for an (address, network) pair. R109-C: the address
+ * as its keyed hash (lib/emailLimitKey.ts, normalised first), so the row
+ * holds no address.
+ */
 export function loginEmailIpUserId(email: string, ip: string): string {
-  return `email-ip:${normalizeEmail(email)}|${ip}`;
+  return `email-ip:${emailLimitKey(email)}|${ip}`;
+}
+
+/** Log in's per-address backstop's userId, the address as its keyed hash too. */
+export function loginEmailUserId(email: string): string {
+  return `email:${emailLimitKey(email)}`;
 }
 
 /**

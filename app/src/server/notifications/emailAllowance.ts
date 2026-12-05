@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
-
 import { prisma } from "@/lib/db";
+import { limitKeyHash } from "@/lib/emailLimitKey";
 import { logger } from "@/lib/logger";
 import { countWord } from "@/lib/plural";
 import { emailDailyLimit, routineEmailCeiling, utcDayKey, utcDayRange } from "@/lib/usageLimits";
@@ -78,10 +77,10 @@ const keyMark = (idempotencyKey: string) => `email-key:${idempotencyKey}`;
 const KEY_MARK_MS = 24 * 60 * 60 * 1000;
 /**
  * R93-F: a held email's mark for its UTC day. The identity is its idempotency
- * key, else its kind and recipient, hashed so the store holds no address.
+ * key, else its kind and recipient, hashed so the store holds no address
+ * (R109-C: keyed, lib/emailLimitKey.ts, so a guessed address can't be checked).
  */
-const heldOnceKey = (day: string, identity: string) =>
-  `email-held-once:${day}:${createHash("sha256").update(identity).digest("hex")}`;
+const heldOnceKey = (day: string, identity: string) => `email-held-once:${day}:${limitKeyHash(identity)}`;
 
 /** What tells one held email from another: sendEmailOutcome passes both. */
 export type HeldEmailIdentity = { idempotencyKey?: string; to?: string };
