@@ -326,6 +326,7 @@ describe("connectionHealthSweep (cron) — pages ids, fans out events", () => {
         lastRefreshErrorCode: true,
         refreshFailedAt: true,
         reconnectEmailedAt: true,
+        metadata: true,
       },
     });
     expect(sendEmailMock).toHaveBeenCalledTimes(1);

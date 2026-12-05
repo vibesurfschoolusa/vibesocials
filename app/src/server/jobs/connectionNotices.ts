@@ -9,7 +9,7 @@ import { clientLinkPanelStatus } from "@/server/clientLinkPanelStatus";
 import { isRetryableEmailError, sendEmailOutcome, type SendEmailOutcome } from "@/server/notifications/email";
 import { sendOncePer } from "@/server/notifications/onceADay";
 import { flagPinterestApiEnvMismatches } from "@/server/platforms/connectionHealth";
-import { buildExpiryWarningEmail, buildReconnectEmail } from "@/server/notifications/reconnectEmail";
+import { boardNameOf, boardReasonOf, buildExpiryWarningEmail, buildReconnectEmail } from "@/server/notifications/reconnectEmail";
 import {
   STORED_REFRESH_TOKEN,
   connectionEndsAt,
@@ -153,6 +153,8 @@ export async function notifyOwnersToReconnect(
       lastRefreshErrorCode: true,
       refreshFailedAt: true,
       reconnectEmailedAt: true,
+      // R96-O: a Pinterest board flag names the board in its email.
+      metadata: true,
     },
   });
   if (!connection?.needsReconnect || reconnectAlreadyEmailed(connection)) return { emailed: 0 };
@@ -172,7 +174,11 @@ export async function notifyOwnersToReconnect(
     workspaceId: connection.workspaceId,
     workspaceName: workspace?.name ?? "your workspace",
     appBaseUrl: process.env.NEXTAUTH_URL || null,
-    reason: connection.lastRefreshErrorCode === CONNECTION_EXPIRED_CODE ? "expired" : "rejected",
+    // R96-O: a Pinterest board flag is not a sign-in problem; its email says what is wrong.
+    reason:
+      boardReasonOf(connection.lastRefreshErrorCode) ??
+      (connection.lastRefreshErrorCode === CONNECTION_EXPIRED_CODE ? "expired" : "rejected"),
+    boardName: boardNameOf(connection.metadata),
     // R93-F: billed by hand (an operator among the owners) is never ended.
     clientLinks: workspace ? clientLinkPanelStatus(await withOperatorOwnership(connection.workspaceId, workspace)) : {},
   });

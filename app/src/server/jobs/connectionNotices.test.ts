@@ -210,6 +210,37 @@ describe("notifyOwnersToReconnect", () => {
     expect(time(table.get("conn-1")!.reconnectEmailedAt)).toBe(NOW.getTime());
   });
 
+  // R96-O item 4: a Pinterest board flag gets the board email, by the board's name.
+  it("a Pinterest connection flagged for its board: the board email, naming the board", async () => {
+    row("conn-1", {
+      platform: "pinterest" as Platform,
+      needsReconnect: true,
+      lastRefreshErrorCode: "PINTEREST_BOARD_NOT_FOUND",
+      refreshFailedAt: new Date(NOW.getTime() - DAY_MS),
+      metadata: { username: "vibesurfschool", boardId: "555", boardName: "Surf lessons" },
+    });
+
+    expect(await notifyOwnersToReconnect("conn-1", DAY)).toEqual({ emailed: 2 });
+
+    const html = sendEmailMock.mock.calls[0][0].html as string;
+    expect(html).toContain("Your Pinterest board “Surf lessons” in <strong>Acme</strong> no longer exists, so posts can't go to it.");
+    expect(html).not.toContain("no longer accepts its sign-in");
+  });
+
+  it("a Pinterest connection flagged for no board chosen: the no-board email", async () => {
+    row("conn-1", {
+      platform: "pinterest" as Platform,
+      needsReconnect: true,
+      lastRefreshErrorCode: "PINTEREST_NO_BOARD",
+      refreshFailedAt: new Date(NOW.getTime() - DAY_MS),
+      metadata: { username: "vibesurfschool" },
+    });
+
+    await notifyOwnersToReconnect("conn-1", DAY);
+
+    expect(sendEmailMock.mock.calls[0][0].html).toContain("No Pinterest board is chosen for the Pinterest connection");
+  });
+
   it("sends nothing for a connection that is not flagged (reconnected meanwhile) or gone", async () => {
     row("conn-1");
     expect(await notifyOwnersToReconnect("conn-1", DAY)).toEqual({ emailed: 0 });
