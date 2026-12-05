@@ -17,6 +17,8 @@ const m = vi.hoisted(() => {
     executeRaw: fn(),
     workspaceFindMany: fn(),
     connectionFindMany: fn(),
+    connectionFindUnique: fn(),
+    connectionFindFirst: fn(),
     mediaFindMany: fn(),
     postJobFindMany: fn(),
     metricFindMany: fn(),
@@ -58,7 +60,12 @@ vi.mock("@/lib/db", () => {
     $queryRaw: async () => [],
     workspaceMember: { findMany: m.memberFindMany, count: m.memberCount },
     workspace: { findMany: m.workspaceFindMany, deleteMany: m.workspaceDeleteMany },
-    socialConnection: { findMany: m.connectionFindMany, updateMany: m.connectionUpdateMany },
+    socialConnection: {
+      findMany: m.connectionFindMany,
+      findUnique: m.connectionFindUnique,
+      findFirst: m.connectionFindFirst,
+      updateMany: m.connectionUpdateMany,
+    },
     mediaItem: { findMany: m.mediaFindMany, updateMany: m.mediaUpdateMany },
     postJob: { findMany: m.postJobFindMany, findFirst: m.postJobFindFirst, updateMany: m.postJobUpdateMany },
     postMetric: { findMany: m.metricFindMany, updateMany: m.metricUpdateMany },
@@ -117,6 +124,7 @@ vi.mock("next/server", async (importOriginal) => ({
 }));
 
 import { DELETE } from "./route";
+import { matchesConnectionWhere, type ConnectionRow } from "@/server/connections/connectionWhere.testkit";
 
 const USER_ID = "user-1";
 const FILE = (name: string) => `https://abc123.public.blob.vercel-storage.com/${name}.png`;
@@ -173,11 +181,11 @@ beforeEach(() => {
   rv.steps = [];
   rv.afterCallbacks = [];
   rv.connectionsBeingRemoved.mockReset().mockImplementation(async () => {
-    rv.steps.push(`read tokens, after ${m.callLog.at(-1)}`);
+    rv.steps.push(`read tokens at ${m.callLog.length}`);
     return REMOVED;
   });
   rv.revokesAfterRemoval.mockReset().mockImplementation(async () => {
-    rv.steps.push(`check shared grant, after ${m.callLog.at(-1)}`);
+    rv.steps.push(`check shared grant at ${m.callLog.length}`);
     return TARGETS;
   });
   rv.revokeAtPlatform.mockReset().mockResolvedValue(undefined);
@@ -446,8 +454,10 @@ describe("DELETE /api/auth/account", () => {
   });
 
   // R100-V: the connections that go with the account (its workspaces', and any
-  // left in its name after the handover) are revoked at the platform.
-  it("reads the connections that go after the handover, checks for a shared grant after the user is deleted, and revokes after the commit", async () => {
+  // left in its name that no heir takes) are revoked at the platform. Reviewer
+  // fix round 2: read and decided BEFORE the handover, while the connections
+  // that pass to an heir are still in the leaver's name.
+  it("reads the connections that go and decides the revokes before the handover, in the transaction; revokes after the commit", async () => {
     memberships = [
       { role: "owner", workspace: { id: "ws-personal", name: "Personal", members: [] } },
       {
@@ -455,24 +465,115 @@ describe("DELETE /api/auth/account", () => {
         workspace: { id: "ws-joined", name: "Joined", members: [{ userId: "u-boss", role: "owner", createdAt: day(1) }] },
       },
     ];
+    m.connectionFindMany.mockImplementation(async (args: { where: Record<string, unknown>; distinct?: unknown }) =>
+      args.distinct ? [] : args.where.workspaceId ? [{ id: "conn-handed" }] : [],
+    );
 
     const response = await DELETE(request({ password: "right-password" }));
 
     expect(response.status).toBe(200);
     const tx = rv.connectionsBeingRemoved.mock.calls[0]?.[0];
     expect(rv.connectionsBeingRemoved).toHaveBeenCalledWith(tx, {
-      OR: [{ workspaceId: { in: ["ws-personal"] } }, { userId: USER_ID }],
+      OR: [{ workspaceId: { in: ["ws-personal"] } }, { userId: USER_ID, workspaceId: { notIn: ["ws-joined"] } }],
     });
-    expect(rv.revokesAfterRemoval).toHaveBeenCalledWith(tx, REMOVED);
-    expect(rv.steps).toEqual([
-      expect.stringMatching(/^read tokens, after reassign postMetric /),
-      `check shared grant, after delete user ${JSON.stringify({ where: { id: USER_ID } })}`,
-      expect.stringMatching(/^after registered, after (commit|del |unqueue )/),
-    ]);
+    expect(rv.revokesAfterRemoval).toHaveBeenCalledWith(tx, REMOVED, { sameAccountIds: ["conn-handed"] });
+    const firstHandover = m.callLog.findIndex((entry) => entry.startsWith("reassign socialConnection"));
+    expect(firstHandover).toBeGreaterThan(0);
+    expect(rv.steps.slice(0, 2)).toEqual([`read tokens at ${firstHandover}`, `check shared grant at ${firstHandover}`]);
+    expect(rv.steps[2]).toMatch(/^after registered, after (commit|del |unqueue )/);
     expect(rv.revokeAtPlatform).not.toHaveBeenCalled();
     for (const callback of rv.afterCallbacks) await callback();
     expect(rv.revokeAtPlatform).toHaveBeenCalledTimes(1);
     expect(rv.revokeAtPlatform).toHaveBeenCalledWith(TARGETS);
+  });
+
+  describe("revokes decided with the real rules (reviewer fix round 2)", () => {
+    /** Every connection there is, in whose name before the handover. */
+    let conns: (ConnectionRow & { token: string | Error })[];
+
+    beforeEach(async () => {
+      const actual = await vi.importActual<typeof import("@/server/connections/revokeAtPlatform")>(
+        "@/server/connections/revokeAtPlatform",
+      );
+      rv.connectionsBeingRemoved.mockImplementation(actual.connectionsBeingRemoved);
+      rv.revokesAfterRemoval.mockImplementation(actual.revokesAfterRemoval);
+      const project = (row: ConnectionRow, select: Record<string, boolean>) =>
+        Object.fromEntries(Object.keys(select).map((key) => [key, (row as Record<string, unknown>)[key]]));
+      m.connectionFindMany.mockImplementation(
+        async (args: { where: Record<string, unknown>; select: Record<string, boolean>; distinct?: unknown }) => {
+          const hits = conns.filter((row) => matchesConnectionWhere(row, args.where));
+          return args.distinct ? [...new Set(hits.map((row) => row.workspaceId))].map((workspaceId) => ({ workspaceId })) : hits.map((row) => project(row, args.select));
+        },
+      );
+      m.connectionFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => {
+        const found = conns.find((row) => row.id === where.id);
+        if (found?.token instanceof Error) throw found.token;
+        return found ? { accessToken: found.token, refreshToken: found.token } : null;
+      });
+      m.connectionFindFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
+        const hit = conns.find((row) => matchesConnectionWhere(row, where));
+        return hit ? { id: hit.id } : null;
+      });
+      // U owns W1 alone and co-owns W2 with u-co, who inherits U's rows there.
+      memberships = [
+        { role: "owner", workspace: { id: "ws-1", name: "W1", members: [] } },
+        {
+          role: "owner",
+          workspace: { id: "ws-2", name: "W2", members: [{ userId: "u-co", role: "owner", createdAt: day(1) }] },
+        },
+      ];
+    });
+
+    const conn = (overrides: Partial<ConnectionRow & { token: string | Error }>) => ({
+      id: "conn-w1-yt",
+      platform: "youtube",
+      userId: USER_ID,
+      workspaceId: "ws-1",
+      accountIdentifier: "Surf Channel",
+      metadata: { channelId: "UC-1" },
+      token: "old-refresh",
+      ...overrides,
+    });
+
+    it("W1's YouTube goes, W2's Business Profile (connected by U) passes to the co-owner: no revoke, W2's connection kept", async () => {
+      conns = [
+        conn({}),
+        conn({ id: "conn-w2-gbp", platform: "google_business_profile", workspaceId: "ws-2", accountIdentifier: "google_business_profile", metadata: { locationName: "accounts/9/locations/1" } }),
+      ];
+
+      const response = await DELETE(request({ password: "right-password" }));
+
+      expect(response.status).toBe(200);
+      const removed = await rv.connectionsBeingRemoved.mock.results[0].value;
+      expect(removed.map((row: { id: string }) => row.id)).toEqual(["conn-w1-yt"]);
+      expect(m.connectionUpdateMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-2", userId: USER_ID }, data: { userId: "u-co" } });
+      for (const callback of rv.afterCallbacks) await callback();
+      expect(rv.revokeAtPlatform).toHaveBeenCalledWith([]);
+    });
+
+    it("a leaver with no other Google connection anywhere: W1's YouTube is revoked", async () => {
+      conns = [conn({}), conn({ id: "conn-w2-tt", platform: "tiktok", workspaceId: "ws-2", accountIdentifier: "open-9", metadata: null })];
+
+      const response = await DELETE(request({ password: "right-password" }));
+
+      expect(response.status).toBe(200);
+      for (const callback of rv.afterCallbacks) await callback();
+      expect(rv.revokeAtPlatform).toHaveBeenCalledWith([
+        expect.objectContaining({ connectionId: "conn-w1-yt", platform: "youtube", token: "old-refresh" }),
+      ]);
+    });
+
+    it("a token that cannot be opened: the account is still deleted, with no revoke for that connection", async () => {
+      conns = [conn({ token: new Error("Sealed secret is truncated or corrupt") })];
+
+      const response = await DELETE(request({ password: "right-password" }));
+
+      expect(response.status).toBe(200);
+      expect(m.userDelete).toHaveBeenCalledTimes(1);
+      expect(m.callLog).toContain("commit");
+      for (const callback of rv.afterCallbacks) await callback();
+      expect(rv.revokeAtPlatform).toHaveBeenCalledWith([]);
+    });
   });
 
   it("locks, checks, queues and deletes in one transaction, deletes the user last, then the files", async () => {

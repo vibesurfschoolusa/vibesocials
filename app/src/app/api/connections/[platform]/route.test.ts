@@ -120,7 +120,13 @@ beforeEach(() => {
 });
 
 const TX = {
-  socialConnection: { deleteMany: connectionDeleteManyMock, findFirst: connectionFindFirstMock },
+  socialConnection: {
+    deleteMany: connectionDeleteManyMock,
+    findFirst: connectionFindFirstMock,
+    // Read only when a test runs the real revoke rules.
+    findMany: vi.fn(),
+    findUnique: vi.fn(),
+  },
   postMetric: { deleteMany: metricDeleteManyMock },
   locationMetricDaily: { deleteMany: listingMetricDeleteManyMock },
   pendingConnection: { deleteMany: pendingDeleteManyMock },
@@ -365,6 +371,28 @@ describe("DELETE /api/connections/[platform]: revoking at the platform", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  // Reviewer fix round 2: a stored token that cannot be opened never blocks a Disconnect.
+  it("a token that cannot be opened: the disconnect is done, with no revoke for it", async () => {
+    const actual = await vi.importActual<typeof import("@/server/connections/revokeAtPlatform")>(
+      "@/server/connections/revokeAtPlatform",
+    );
+    rv.connectionsBeingRemoved.mockImplementation(actual.connectionsBeingRemoved);
+    rv.revokesAfterRemoval.mockImplementation(actual.revokesAfterRemoval);
+    TX.socialConnection.findMany.mockResolvedValue([
+      { id: "conn-a", platform: "tiktok", userId: "user-1", workspaceId: "ws-1", accountIdentifier: "open-1", metadata: null },
+    ]);
+    TX.socialConnection.findUnique.mockRejectedValue(new Error("Sealed secret is truncated or corrupt"));
+    connectionFindFirstMock.mockResolvedValue(null);
+
+    const response = await disconnect("tiktok", { workspaceId: "ws-1", connectionId: "conn-a" });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, deletedCount: 1 });
+    expect(connectionDeleteManyMock).toHaveBeenCalledWith({ where: { id: "conn-a", workspaceId: "ws-1", platform: "tiktok" } });
+    await runAfterCallbacks();
+    expect(rv.revokeAtPlatform).toHaveBeenCalledWith([]);
   });
 
   it("a delete that fails revokes nothing", async () => {

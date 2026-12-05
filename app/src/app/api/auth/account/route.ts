@@ -230,6 +230,24 @@ async function deleteInTransaction(
         queued = await queueWorkspaceFiles(tx, plan.deleteWorkspaceIds);
       }
 
+      // R100-V: the connections that go are the deleted workspaces' and any in
+      // this user's name that no heir takes (User cascades them). Read, and the
+      // revokes decided, BEFORE the handover: the connections passing to an
+      // heir are still in this user's name, so they count as sharing the grant
+      // (and are named for the look again right before each call).
+      const handedOverWorkspaceIds = plan.reassign.map((r) => r.workspaceId);
+      const removing = await connectionsBeingRemoved(tx, {
+        OR: [
+          { workspaceId: { in: plan.deleteWorkspaceIds } },
+          { userId, workspaceId: { notIn: handedOverWorkspaceIds } },
+        ],
+      });
+      const handedOver = await tx.socialConnection.findMany({
+        where: { userId, workspaceId: { in: handedOverWorkspaceIds } },
+        select: { id: true },
+      });
+      const revokes = await revokesAfterRemoval(tx, removing, { sameAccountIds: handedOver.map((c) => c.id) });
+
       // These four tables cascade from User: without this the surviving
       // workspaces would lose this user's connections, media and posts.
       for (const { workspaceId, toUserId } of plan.reassign) {
@@ -243,12 +261,6 @@ async function deleteInTransaction(
         await tx.$executeRaw`UPDATE "PostJob" SET "userId" = ${toUserId} WHERE "workspaceId" = ${workspaceId} AND "userId" = ${userId}`;
         await tx.postMetric.updateMany(args);
       }
-
-      // R100-V: what goes now is the deleted workspaces' connections and any
-      // still in this user's name (User cascades them), read after the handover.
-      const removing = await connectionsBeingRemoved(tx, {
-        OR: [{ workspaceId: { in: plan.deleteWorkspaceIds } }, { userId }],
-      });
 
       // R5-security M1: what still counts toward the limits outlives the rows.
       await copyUsageBeforeDeletion(tx, { workspaceIds: plan.deleteWorkspaceIds, userId, now: new Date() });
@@ -277,7 +289,6 @@ async function deleteInTransaction(
       });
 
       await tx.user.delete({ where: { id: userId } });
-      const revokes = await revokesAfterRemoval(tx, removing);
       return { queued, joinLinksRevoked, revokes };
     },
     { timeout: 15_000 },

@@ -8,6 +8,8 @@ const db = vi.hoisted(() => ({
   transaction: vi.fn(),
   connectionDeleteMany: vi.fn(),
   connectionFindFirst: vi.fn(),
+  connectionFindMany: vi.fn(),
+  connectionFindUnique: vi.fn(),
   metricDeleteMany: vi.fn(),
   pendingDeleteMany: vi.fn(),
   listingDeleteMany: vi.fn(),
@@ -18,7 +20,12 @@ vi.mock("@/lib/db", () => {
     $executeRaw: db.executeRaw,
     workspace: { findUnique: db.workspaceFindUnique, update: db.workspaceUpdate },
     adminAction: { create: db.actionCreate },
-    socialConnection: { deleteMany: db.connectionDeleteMany, findFirst: db.connectionFindFirst },
+    socialConnection: {
+      deleteMany: db.connectionDeleteMany,
+      findFirst: db.connectionFindFirst,
+      findMany: db.connectionFindMany,
+      findUnique: db.connectionFindUnique,
+    },
     postMetric: { deleteMany: db.metricDeleteMany },
     pendingConnection: { deleteMany: db.pendingDeleteMany },
     locationMetricDaily: { deleteMany: db.listingDeleteMany },
@@ -361,6 +368,21 @@ describe("disconnectWorkspacePlatform", () => {
     expect(rv.connectionsBeingRemoved).toHaveBeenCalledWith(tx, { id: "conn-1", workspaceId: "ws-1", platform: "youtube" });
     expect(rv.revokesAfterRemoval).toHaveBeenCalledWith(tx, [REMOVED]);
     expect(rv.steps).toEqual(["read tokens", "delete", "check shared grant"]);
+  });
+
+  it("R100-V: a token that cannot be opened: the disconnect is done and recorded, with no revoke for it", async () => {
+    const actual = await vi.importActual<typeof import("@/server/connections/revokeAtPlatform")>(
+      "@/server/connections/revokeAtPlatform",
+    );
+    rv.connectionsBeingRemoved.mockImplementation(actual.connectionsBeingRemoved);
+    rv.revokesAfterRemoval.mockImplementation(actual.revokesAfterRemoval);
+    db.connectionFindMany.mockResolvedValue([
+      { id: "conn-1", platform: "tiktok", userId: "user-1", workspaceId: "ws-1", accountIdentifier: "open-1", metadata: null },
+    ]);
+    db.connectionFindUnique.mockRejectedValue(new Error("Sealed secret is truncated or corrupt"));
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "tiktok", connectionId: "conn-1" });
+    expect(result).toEqual({ status: "changed", actionId: "act-1", workspaceName: "Surf Co", revokes: [] });
+    expect(db.actionCreate).toHaveBeenCalledTimes(1);
   });
 
   it("R100-V: an account connected since is not revoked", async () => {

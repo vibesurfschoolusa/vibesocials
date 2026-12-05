@@ -30,6 +30,9 @@ const m = vi.hoisted(() => ({
   queueCreate: vi.fn(),
   queueDeleteMany: vi.fn(),
   copyUsage: vi.fn(),
+  connectionFindMany: vi.fn(),
+  connectionFindUnique: vi.fn(),
+  connectionFindFirst: vi.fn(),
   callLog: [] as string[],
 }));
 const updateMock = m.update;
@@ -48,6 +51,8 @@ vi.mock("@/lib/db", () => {
     postJob: { findFirst: m.postJobFindFirst, findMany: async () => [] },
     mediaItem: { findMany: m.mediaFindMany },
     pendingBlobDeletion: { createManyAndReturn: m.queueCreate, deleteMany: m.queueDeleteMany },
+    // R100-V: read only when a test runs the real revoke rules.
+    socialConnection: { findMany: m.connectionFindMany, findUnique: m.connectionFindUnique, findFirst: m.connectionFindFirst },
     $transaction: async (cb: (tx: unknown) => unknown) => {
       m.callLog.push("transaction");
       try {
@@ -403,6 +408,27 @@ describe("DELETE /api/workspaces/active", () => {
     for (const callback of rv.afterCallbacks) await callback();
     expect(rv.revokeAtPlatform).toHaveBeenCalledTimes(1);
     expect(rv.revokeAtPlatform).toHaveBeenCalledWith(TARGETS);
+  });
+
+  it("a token that cannot be opened: the workspace is still deleted, with no revoke for it", async () => {
+    const actual = await vi.importActual<typeof import("@/server/connections/revokeAtPlatform")>(
+      "@/server/connections/revokeAtPlatform",
+    );
+    rv.connectionsBeingRemoved.mockImplementation(actual.connectionsBeingRemoved);
+    rv.revokesAfterRemoval.mockImplementation(actual.revokesAfterRemoval);
+    m.connectionFindMany.mockResolvedValue([
+      { id: "conn-tt", platform: "tiktok", userId: "user-1", workspaceId: "ws-1", accountIdentifier: "open-1", metadata: null },
+    ]);
+    m.connectionFindUnique.mockRejectedValue(new Error("Sealed secret is truncated or corrupt"));
+    m.connectionFindFirst.mockResolvedValue(null);
+
+    const response = await DELETE(deleteRequest({ confirmName: "Old name" }));
+
+    expect(response.status).toBe(200);
+    expect(m.callLog).toContain("delete-workspace");
+    expect(m.callLog).toContain("commit");
+    for (const callback of rv.afterCallbacks) await callback();
+    expect(rv.revokeAtPlatform).toHaveBeenCalledWith([]);
   });
 
   it("a refused deletion revokes nothing", async () => {

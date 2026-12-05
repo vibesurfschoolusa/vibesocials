@@ -47,11 +47,13 @@ const REMOVED_SELECT = {
   workspaceId: true,
   accountIdentifier: true,
   metadata: true,
-  accessToken: true,
-  refreshToken: true,
 } satisfies Prisma.SocialConnectionSelect;
 
-export type RemovedConnection = Prisma.SocialConnectionGetPayload<{ select: typeof REMOVED_SELECT }>;
+/** A connection being removed; its tokens are null where none is kept or it could not be opened. */
+export type RemovedConnection = Prisma.SocialConnectionGetPayload<{ select: typeof REMOVED_SELECT }> & {
+  accessToken: string | null;
+  refreshToken: string | null;
+};
 
 export interface RevokeTarget {
   connectionId: string;
@@ -63,30 +65,51 @@ export interface RevokeTarget {
 }
 
 type ReadClient = {
-  socialConnection: Pick<Prisma.TransactionClient["socialConnection"], "findMany">;
+  socialConnection: Pick<Prisma.TransactionClient["socialConnection"], "findMany" | "findUnique">;
   $executeRaw: Prisma.TransactionClient["$executeRaw"];
 };
 type CheckClient = { socialConnection: Pick<Prisma.TransactionClient["socialConnection"], "findFirst"> };
 
+const revokes = (platform: Platform) => GOOGLE_PLATFORMS.includes(platform) || platform === Platform.tiktok;
+
 /**
  * Inside the deleting transaction, before the delete: the connections `where`
- * matches, tokens opened (lib/db.ts). A YouTube one's post results lose the
- * video id and link (policy III.D.2.c: the data stored under that consent
- * goes), and so do the workspace's YouTube results whose connection was
- * removed before; the result itself stays, so Activity and reports still show
- * it as published on its date, without a link. A raw UPDATE, so @updatedAt
- * (publish-health's "when it finished") stays as it was.
+ * matches. A revocable one's tokens are opened on their own (lib/db.ts), so a
+ * token that cannot be opened drops only that revoke (logged, ids only) and
+ * never blocks the removal. A YouTube one's post results lose the video id and
+ * link (policy III.D.2.c: the data stored under that consent goes), and so do
+ * the workspace's YouTube results whose connection was removed before; the
+ * result itself stays, so Activity and reports still show it as published on
+ * its date, without a link. A raw UPDATE, so @updatedAt (publish-health's
+ * "when it finished") stays as it was.
  */
 export async function connectionsBeingRemoved(
   tx: ReadClient,
   where: Prisma.SocialConnectionWhereInput,
 ): Promise<RemovedConnection[]> {
   const rows = await tx.socialConnection.findMany({ where, select: REMOVED_SELECT });
+  const removed: RemovedConnection[] = [];
   for (const row of rows) {
-    if (row.platform !== Platform.youtube) continue;
-    await tx.$executeRaw`UPDATE "PostJobResult" SET "externalPostId" = NULL, "externalPostUrl" = NULL WHERE "platform" = 'youtube' AND ("externalPostId" IS NOT NULL OR "externalPostUrl" IS NOT NULL) AND ("socialConnectionId" = ${row.id} OR ("socialConnectionId" IS NULL AND "postJobId" IN (SELECT "id" FROM "PostJob" WHERE "workspaceId" = ${row.workspaceId})))`;
+    if (row.platform === Platform.youtube) {
+      await tx.$executeRaw`UPDATE "PostJobResult" SET "externalPostId" = NULL, "externalPostUrl" = NULL WHERE "platform" = 'youtube' AND ("externalPostId" IS NOT NULL OR "externalPostUrl" IS NOT NULL) AND ("socialConnectionId" = ${row.id} OR ("socialConnectionId" IS NULL AND "postJobId" IN (SELECT "id" FROM "PostJob" WHERE "workspaceId" = ${row.workspaceId})))`;
+    }
+    let tokens: { accessToken: string | null; refreshToken: string | null } = { accessToken: null, refreshToken: null };
+    if (revokes(row.platform)) {
+      try {
+        tokens =
+          (await tx.socialConnection.findUnique({ where: { id: row.id }, select: { accessToken: true, refreshToken: true } })) ??
+          tokens;
+      } catch {
+        logger.warn("[revokeAtPlatform] revoke dropped: the stored token could not be opened", {
+          platform: row.platform,
+          connectionId: row.id,
+          workspaceId: row.workspaceId,
+        });
+      }
+    }
+    removed.push({ ...row, ...tokens });
   }
-  return rows;
+  return removed;
 }
 
 /** The token a revoke sends, or null where the app sends none. */
@@ -114,7 +137,7 @@ function businessProfileAccount(metadata: unknown): string | null {
  * Profile token names no Google account, so this is as near as we can tell).
  * TikTok: the same TikTok account (open_id) anywhere.
  */
-function sharedGrantWhere(row: RemovedConnection): Prisma.SocialConnectionWhereInput {
+function sharedGrantWhere(row: RemovedConnection, sameAccountIds: readonly string[]): Prisma.SocialConnectionWhereInput {
   if (row.platform === Platform.tiktok) {
     return { platform: Platform.tiktok, accountIdentifier: row.accountIdentifier };
   }
@@ -130,6 +153,8 @@ function sharedGrantWhere(row: RemovedConnection): Prisma.SocialConnectionWhereI
       metadata: { path: ["locationName"], string_starts_with: `${account}/` },
     });
   }
+  // Connected by this person and handed over to someone else since (account deletion).
+  if (sameAccountIds.length > 0) sameAccount.push({ id: { in: [...sameAccountIds] } });
   return {
     platform: { in: GOOGLE_PLATFORMS },
     OR: [{ workspaceId: row.workspaceId }, { userId: row.userId }, ...sameAccount],
@@ -143,16 +168,27 @@ function logSkipped(ids: RevokeIds): void {
 }
 
 /**
- * Inside the deleting transaction, after every delete: the revokes to send
- * once it commits. One whose grant another live connection may share is
- * skipped and logged (ids only).
+ * Inside the deleting transaction, once what goes is known (after the delete,
+ * or before it, as account deletion decides before its handover): the revokes
+ * to send once it commits. The rows being removed never count; one whose grant
+ * another live connection may share is skipped and logged (ids only).
+ * `sameAccountIds`: connections this person connected that pass to another
+ * owner in the same transaction; they count as the same person's, here and in
+ * the look right before the call.
  */
-export async function revokesAfterRemoval(tx: CheckClient, removed: RemovedConnection[]): Promise<RevokeTarget[]> {
+export async function revokesAfterRemoval(
+  tx: CheckClient,
+  removed: RemovedConnection[],
+  options: { sameAccountIds?: readonly string[] } = {},
+): Promise<RevokeTarget[]> {
+  const removedIds = removed.map((row) => row.id);
   const targets: RevokeTarget[] = [];
   for (const row of removed) {
     const token = revokeToken(row);
     if (!token) continue;
-    const sharedWhere = sharedGrantWhere(row);
+    const sharedWhere: Prisma.SocialConnectionWhereInput = {
+      AND: [sharedGrantWhere(row, options.sameAccountIds ?? []), { id: { notIn: removedIds } }],
+    };
     const shared = await tx.socialConnection.findFirst({ where: sharedWhere, select: { id: true } });
     if (shared) {
       logSkipped({ platform: row.platform, connectionId: row.id, workspaceId: row.workspaceId });

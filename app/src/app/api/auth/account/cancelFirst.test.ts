@@ -21,6 +21,8 @@ vi.mock("@/lib/db", () => {
     oAuthHandshake: { deleteMany: async () => ({ count: 0 }) },
     workspaceInvite: { updateMany: async () => ({ count: 0 }) },
     user: { delete: async () => ({}) },
+    // R100-V: the connections handed to an heir, read for the revoke decision.
+    socialConnection: { findMany: async () => [] },
   };
   return {
     prisma: {

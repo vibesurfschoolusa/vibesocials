@@ -18,6 +18,7 @@ import {
   type RemovedConnection,
   type RevokeTarget,
 } from "./revokeAtPlatform";
+import { matchesConnectionWhere, type ConnectionRow } from "./connectionWhere.testkit";
 
 /**
  * R100-V: a Disconnect (and every other removal) revokes the token at the
@@ -43,25 +44,8 @@ function removed(overrides: Partial<RemovedConnection> = {}): RemovedConnection 
   } as RemovedConnection;
 }
 
-type Row = { id: string; platform: string; userId: string; workspaceId: string; accountIdentifier: string; metadata: Record<string, unknown> | null };
-
-/** Evaluates the subset of a Prisma where clause the module uses, over live rows. */
-function matches(row: Row, where: Record<string, unknown>): boolean {
-  return Object.entries(where).every(([key, value]) => {
-    if (key === "OR") return (value as Record<string, unknown>[]).some((w) => matches(row, w));
-    if (key === "metadata") {
-      const filter = value as { path: string[]; equals?: string; string_starts_with?: string };
-      const found = row.metadata?.[filter.path[0]];
-      if (typeof found !== "string") return false;
-      if (filter.equals !== undefined) return found === filter.equals;
-      if (filter.string_starts_with !== undefined) return found.startsWith(filter.string_starts_with);
-      return false;
-    }
-    const actual = (row as Record<string, unknown>)[key];
-    if (value && typeof value === "object" && "in" in (value as object)) return (value as { in: unknown[] }).in.includes(actual);
-    return actual === value;
-  });
-}
+type Row = ConnectionRow;
+const matches = matchesConnectionWhere;
 
 /** A transaction client whose live connections are `rows` (the removed ones already gone). */
 function liveTx(rows: Row[]) {
@@ -173,27 +157,76 @@ describe("revokesAfterRemoval: when the grant may be shared", () => {
 });
 
 describe("connectionsBeingRemoved", () => {
-  function readTx(rows: RemovedConnection[]) {
+  const META: Omit<RemovedConnection, "accessToken" | "refreshToken"> = {
+    id: "conn-yt",
+    platform: "youtube",
+    userId: "user-1",
+    workspaceId: "ws-1",
+    accountIdentifier: "Surf Channel",
+    metadata: { channelId: "UC-channel-1" },
+  };
+  function readTx(rows: Omit<RemovedConnection, "accessToken" | "refreshToken">[], tokens: Record<string, () => unknown> = {}) {
     return {
-      socialConnection: { findMany: vi.fn(async () => rows) },
+      socialConnection: {
+        findMany: vi.fn(async () => rows),
+        findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+          (tokens[where.id] ?? (() => ({ accessToken: OLD_ACCESS, refreshToken: OLD_REFRESH })))(),
+        ),
+      },
       $executeRaw: vi.fn(async () => 0),
     };
   }
 
-  it("reads the connections the delete will remove, with their tokens", async () => {
-    const tx = readTx([removed()]);
+  it("reads the connections the delete will remove, each revocable one's tokens on their own", async () => {
+    const tx = readTx([META]);
 
     const rows = await connectionsBeingRemoved(tx as never, { workspaceId: "ws-1", platform: "youtube" });
 
     expect(rows).toEqual([removed()]);
     expect(tx.socialConnection.findMany).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1", platform: "youtube" },
-      select: expect.objectContaining({ id: true, accessToken: true, refreshToken: true, userId: true, accountIdentifier: true, metadata: true }),
+      select: { id: true, platform: true, userId: true, workspaceId: true, accountIdentifier: true, metadata: true },
+    });
+    expect(tx.socialConnection.findUnique).toHaveBeenCalledWith({
+      where: { id: "conn-yt" },
+      select: { accessToken: true, refreshToken: true },
     });
   });
 
+  // Reviewer fix round 2: a token that cannot be opened never blocks the removal.
+  it("a token that cannot be opened: that row's revoke is dropped (logged with ids only), the others are read", async () => {
+    const tiktok = { ...META, id: "conn-tt", platform: "tiktok" as const, accountIdentifier: "open-1" };
+    const tx = readTx([META, tiktok], {
+      "conn-yt": () => {
+        throw new Error("Sealed secret is truncated or corrupt");
+      },
+    });
+
+    const rows = await connectionsBeingRemoved(tx as never, { workspaceId: "ws-1" });
+
+    expect(rows.map((r) => [r.id, r.accessToken, r.refreshToken])).toEqual([
+      ["conn-yt", null, null],
+      ["conn-tt", OLD_ACCESS, OLD_REFRESH],
+    ]);
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("could not be opened"), {
+      platform: "youtube",
+      connectionId: "conn-yt",
+      workspaceId: "ws-1",
+    });
+    const targets = await revokesAfterRemoval(liveTx([]) as never, rows);
+    expect(targets.map((t) => t.connectionId)).toEqual(["conn-tt"]);
+  });
+
+  it("platforms with no revoke: no token is read", async () => {
+    const tx = readTx([{ ...META, platform: "facebook_page" }, { ...META, platform: "x" }]);
+
+    await connectionsBeingRemoved(tx as never, { workspaceId: "ws-1" });
+
+    expect(tx.socialConnection.findUnique).not.toHaveBeenCalled();
+  });
+
   it("a YouTube connection: its results lose the video id and link, and nothing else changes on them", async () => {
-    const tx = readTx([removed()]);
+    const tx = readTx([META]);
 
     await connectionsBeingRemoved(tx as never, { workspaceId: "ws-1", platform: "youtube" });
 
@@ -209,11 +242,44 @@ describe("connectionsBeingRemoved", () => {
   });
 
   it("other platforms: no result is changed", async () => {
-    const tx = readTx([removed({ platform: "tiktok" }), removed({ platform: "google_business_profile" })]);
+    const tx = readTx([{ ...META, platform: "tiktok" }, { ...META, platform: "google_business_profile" }]);
 
     await connectionsBeingRemoved(tx as never, { workspaceId: "ws-1" });
 
     expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+});
+
+// Reviewer fix round 2: account deletion decides before the handover, so the
+// rows being removed are still there and must never count as sharing, and the
+// connections handed over to an heir count as the same person's.
+describe("revokesAfterRemoval: decided before the delete", () => {
+  it("the rows being removed never count as sharing their own grant", async () => {
+    const yt = removed();
+    const gbp = removed({ id: "conn-gbp", platform: "google_business_profile", metadata: { locationName: "accounts/1/locations/2" } });
+    const stillThere = [yt, gbp].map((r) => row({ id: r.id, platform: r.platform, userId: r.userId, workspaceId: r.workspaceId, metadata: r.metadata as Record<string, unknown> }));
+
+    const targets = await revokesAfterRemoval(liveTx(stillThere) as never, [yt, gbp]);
+
+    expect(targets.map((t) => t.connectionId)).toEqual(["conn-yt", "conn-gbp"]);
+  });
+
+  it("a Google connection handed over from this person counts as sharing, also in the re-check after the commit", async () => {
+    // Before the handover: still in the leaver's name, so the decision skips.
+    const handedOver = row({ id: "conn-w2-gbp", userId: "user-1", workspaceId: "ws-2" });
+    expect(await revokesAfterRemoval(liveTx([handedOver]) as never, [removed()], { sameAccountIds: ["conn-w2-gbp"] })).toEqual([]);
+
+    // Were it decided with nothing live then, the re-check still finds it under the heir's name.
+    const [target] = await revokesAfterRemoval(liveTx([]) as never, [removed()], { sameAccountIds: ["conn-w2-gbp"] });
+    const afterHandover = { ...handedOver, userId: "heir-1" };
+    expect(matches(afterHandover, target.sharedWhere as Record<string, unknown>)).toBe(true);
+  });
+
+  it("a handed-over TikTok connection of another TikTok account does not stop a TikTok revoke", async () => {
+    const tiktok = removed({ id: "conn-tt", platform: "tiktok", accountIdentifier: "open-1" });
+    const [target] = await revokesAfterRemoval(liveTx([]) as never, [tiktok], { sameAccountIds: ["conn-w2-tt"] });
+
+    expect(matches(row({ id: "conn-w2-tt", platform: "tiktok", accountIdentifier: "open-2", userId: "heir-1" }), target.sharedWhere as Record<string, unknown>)).toBe(false);
   });
 });
 
