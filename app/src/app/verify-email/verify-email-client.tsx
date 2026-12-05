@@ -42,7 +42,7 @@ function CardShell({
  *
  * R109 bots L1: the POST waits for the person's press, as on the new-address
  * and undo pages: a mail scanner that opens the link (Safe Links) must not
- * confirm the address, which also guards who becomes operator. Try again
+ * verify the address, which also guards who becomes operator. Try again
  * repeats it only when the link was not used up (no network, server failure).
  * What the page says is decided in ./verifyOutcome.ts.
  */
@@ -55,7 +55,7 @@ export function VerifyEmailClient() {
   });
   // R43 pages-a L2: Try again swaps the whole card, so focus fell to the logo
   // link. It goes to the loading line while the link is checked, then to the
-  // answer's heading, as on /c, /v and Join. The pressed Confirm button stays,
+  // answer's heading, as on /c, /v and Join. The pressed Verify button stays,
   // busy, and keeps focus (components/ui/button.tsx).
   const statusRef = useRef<HTMLParagraphElement>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -99,12 +99,12 @@ export function VerifyEmailClient() {
           headingRef={resultHeadingRef}
         />
       ) : (
-        <CardShell title="Confirm your email">
+        <CardShell title="Verify your email">
           <p className="text-sm text-muted-foreground">
-            Press the button to confirm this is your email address.
+            Press the button to verify this is your email address.
           </p>
           <Button className="mt-4" loading={busy} onClick={() => void verify()}>
-            Confirm my email
+            Verify my email
           </Button>
         </CardShell>
       )}

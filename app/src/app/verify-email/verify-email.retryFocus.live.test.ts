@@ -122,14 +122,14 @@ describe("Verify email: nothing is confirmed until the person presses the button
   it("opening the page posts nothing and shows the button", async () => {
     await open();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(button("Confirm my email")).toBeTruthy();
-    expect(find(container, (n) => n.nodeName === "H1")?.textContent).toBe("Confirm your email");
+    expect(button("Verify my email")).toBeTruthy();
+    expect(find(container, (n) => n.nodeName === "H1")?.textContent).toBe("Verify your email");
   });
 
   it("the press posts the link's token and shows the answer", async () => {
     fetchMock.mockReturnValueOnce(Promise.resolve(Response.json({ ok: true })));
     await open();
-    await press("Confirm my email");
+    await press("Verify my email");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("/api/auth/verify-email");
@@ -144,7 +144,7 @@ describe("Verify email: nothing is confirmed until the person presses the button
       .mockReturnValueOnce(Promise.resolve(Response.json({ error: "Invalid" }, { status: 400 })))
       .mockReturnValueOnce(Promise.resolve(Response.json({ error: "Unauthorized" }, { status: 401 })));
     await open();
-    await press("Confirm my email");
+    await press("Verify my email");
     expect(active().nodeName).toBe("H1");
     expect(active().textContent).toBe("This link isn't valid");
     expect(container.textContent).toContain("log in to see whether your address is verified");
@@ -153,12 +153,12 @@ describe("Verify email: nothing is confirmed until the person presses the button
   it("a reload shows the button again and posts nothing", async () => {
     fetchMock.mockReturnValueOnce(Promise.resolve(Response.json({ ok: true })));
     await open();
-    await press("Confirm my email");
+    await press("Verify my email");
     await act(async () => root.unmount());
     root = createRoot(container as unknown as HTMLElement);
     await open();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(button("Confirm my email")).toBeTruthy();
+    expect(button("Verify my email")).toBeTruthy();
   });
 });
 
@@ -174,7 +174,7 @@ describe("Verify email: focus after Try again", () => {
       root.render(createElement(VerifyEmailClient));
     });
     await settle();
-    await press("Confirm my email");
+    await press("Verify my email");
 
     await press("Try again");
     expect(active().attributes.role).toBe("status");
@@ -196,7 +196,7 @@ describe("Verify email: focus after Try again", () => {
       root.render(createElement(VerifyEmailClient));
     });
     await settle();
-    await press("Confirm my email");
+    await press("Verify my email");
 
     await press("Try again");
     expect(active().attributes.role).toBe("status");
