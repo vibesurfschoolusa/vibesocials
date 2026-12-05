@@ -13,6 +13,9 @@ const m = vi.hoisted(() => ({
   linkFindFirst: vi.fn(),
   workspaceUpdateMany: vi.fn(),
   log: [] as string[],
+  // R105-B: the per-owner "this month's report went" marks (RateLimitEntry rows).
+  marks: new Map<string, Date>(),
+  marksDown: false,
 }));
 
 type Where = {
@@ -55,6 +58,17 @@ vi.mock("@/lib/db", () => ({
     },
     workspaceMember: { findMany: (...args: unknown[]) => m.memberFindMany(...args) },
     workspaceReviewLink: { findFirst: (...args: unknown[]) => m.linkFindFirst(...args) },
+    rateLimitEntry: {
+      findMany: async ({ where }: { where: { key: { in: string[] } } }) => {
+        if (m.marksDown) throw new Error("db down");
+        return where.key.in.filter((key) => m.marks.has(key)).map((key) => ({ key }));
+      },
+      upsert: async ({ where, create }: { where: { key: string }; create: { expiresAt: Date } }) => {
+        m.log.push(`sent-mark ${where.key}`);
+        m.marks.set(where.key, create.expiresAt);
+        return {};
+      },
+    },
   },
 }));
 vi.mock("@/server/reports/monthlyReport", () => ({ buildMonthlyReport: m.buildMonthlyReport }));
@@ -115,6 +129,8 @@ beforeEach(() => {
   m.owners = {};
   m.links.clear();
   m.log.length = 0;
+  m.marks.clear();
+  m.marksDown = false;
   for (const fn of [m.buildMonthlyReport, m.sendEmail, m.memberFindMany, m.linkFindFirst, m.workspaceUpdateMany, sleep]) {
     fn.mockReset();
   }
@@ -132,6 +148,7 @@ beforeEach(() => {
   );
   m.sendEmail.mockImplementation(async ({ to }: { to: string }) => {
     m.log.push(`send ${to}`);
+    return true;
   });
   m.workspaceUpdateMany.mockImplementation(
     async ({ where, data }: { where: { id: string }; data: { monthlyReportSentFor: string } }) => {
@@ -201,7 +218,11 @@ describe("runMonthlyReportEmails", () => {
     });
     expect(sentKeys()).toEqual(["monthly-report/ws-1/2026-10/user-ws-1-0", "monthly-report/ws-1/2026-10/user-ws-1-1"]);
     for (const call of m.sendEmail.mock.calls) expect(call[1].throwOnRetryable).toBe(true);
-    expect(m.log).toEqual(["send owner0@ws-1.example.com", "send owner1@ws-1.example.com", "mark ws-1 2026-10"]);
+    expect(m.log.filter((line) => !line.startsWith("sent-mark"))).toEqual([
+      "send owner0@ws-1.example.com",
+      "send owner1@ws-1.example.com",
+      "mark ws-1 2026-10",
+    ]);
     expect(m.sendEmail.mock.calls[0][0].subject).toBe("Name of ws-1: your report for October 2026");
     expect(m.sendEmail.mock.calls[0][0].html).toContain("https://app.example.com/go?w=ws-1&amp;to=%2Freports%3Fmonth%3D2026-10");
     expect(result).toMatchObject({ handled: 1, emailed: 2, failed: 0 });
@@ -270,11 +291,12 @@ describe("runMonthlyReportEmails", () => {
     m.sendEmail.mockImplementation(async ({ to }: { to: string }) => {
       m.log.push(`send ${to}`);
       if (to.includes("ws-1")) throw new EmailRetryableError("down");
+      return true;
     });
 
     const result = await run();
 
-    expect(m.log).toEqual([
+    expect(m.log.filter((line) => !line.startsWith("sent-mark"))).toEqual([
       "send owner0@ws-1.example.com",
       "send owner0@ws-1.example.com",
       "mark ws-1 2026-10",
@@ -287,7 +309,7 @@ describe("runMonthlyReportEmails", () => {
   it("waits no longer than 2 s before the retry, whatever delay a rate limit asks for", async () => {
     addWorkspace("ws-1", 1);
     addOwners("ws-1", 1);
-    m.sendEmail.mockRejectedValueOnce(new RetryAfterError("slow down", 60_000)).mockResolvedValueOnce(undefined);
+    m.sendEmail.mockRejectedValueOnce(new RetryAfterError("slow down", 60_000)).mockResolvedValueOnce(true);
 
     const result = await run();
 
@@ -371,5 +393,84 @@ describe("runMonthlyReportEmails", () => {
 
     expect(Object.values(result).every((value) => typeof value === "number")).toBe(true);
     expect(JSON.stringify(result)).not.toMatch(/ws-1|example\.com|user-/);
+  });
+});
+
+// R105-B item 2: about 40 workspaces' reports use the whole email day; a held
+// report (sendEmail answered false) must be tried again on the next run day,
+// and an owner who got it must never get it twice.
+describe("runMonthlyReportEmails and a held report", () => {
+  const holdFor = (address: string) =>
+    m.sendEmail.mockImplementation(async ({ to }: { to: string }) => {
+      m.log.push(`send ${to}`);
+      return to !== address;
+    });
+
+  it("marks a workspace done when every owner's report went, and remembers each owner", async () => {
+    addWorkspace("ws-1", 1);
+    addOwners("ws-1", 2);
+
+    const result = await run();
+
+    expect(m.workspaces[0].monthlyReportSentFor).toBe("2026-10");
+    expect([...m.marks.keys()]).toEqual([
+      "monthly-report-sent:ws-1:2026-10:user-ws-1-0",
+      "monthly-report-sent:ws-1:2026-10:user-ws-1-1",
+    ]);
+    expect(result).toMatchObject({ handled: 1, emailed: 2, held: 0, failed: 0 });
+  });
+
+  it("counts a held report as held, not emailed, and leaves the workspace for the next run", async () => {
+    addWorkspace("ws-1", 1);
+    addOwners("ws-1", 2);
+    holdFor("owner1@ws-1.example.com");
+
+    const result = await run();
+
+    expect(m.workspaces[0].monthlyReportSentFor).toBeNull();
+    expect(result).toMatchObject({ handled: 0, emailed: 1, held: 1, failed: 0 });
+  });
+
+  it("the next run day sends only to the owner who was held, then marks the workspace done", async () => {
+    addWorkspace("ws-1", 1);
+    addOwners("ws-1", 2);
+    holdFor("owner1@ws-1.example.com");
+    await run();
+    m.sendEmail.mockClear();
+    m.sendEmail.mockImplementation(async ({ to }: { to: string }) => {
+      m.log.push(`send ${to}`);
+      return true;
+    });
+
+    const second = await run(new Date("2026-11-02T15:00:00Z"));
+
+    expect(m.sendEmail.mock.calls.map((call) => call[0].to)).toEqual(["owner1@ws-1.example.com"]);
+    expect(m.workspaces[0].monthlyReportSentFor).toBe("2026-10");
+    expect(second).toMatchObject({ handled: 1, emailed: 1, held: 0 });
+  });
+
+  it("sends nothing and leaves the workspace for the next run when the owners' marks can't be read", async () => {
+    addWorkspace("ws-1", 1);
+    addOwners("ws-1", 1);
+    m.marksDown = true;
+
+    const result = await run();
+
+    expect(m.sendEmail).not.toHaveBeenCalled();
+    expect(m.workspaces[0].monthlyReportSentFor).toBeNull();
+    expect(result).toMatchObject({ handled: 0, errors: 1, emailed: 0 });
+  });
+
+  it("logs the run's emailed, held and failed counts", async () => {
+    addWorkspace("ws-1", 1);
+    addOwners("ws-1", 2);
+    holdFor("owner0@ws-1.example.com");
+
+    await run();
+
+    expect(logger.info).toHaveBeenCalledWith(
+      "[monthly-report] Run complete",
+      expect.objectContaining({ emailed: 1, held: 1, failed: 0 }),
+    );
   });
 });

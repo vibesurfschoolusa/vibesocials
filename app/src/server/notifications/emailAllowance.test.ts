@@ -128,10 +128,12 @@ afterEach(() => {
 });
 
 describe("emailPriority", () => {
-  it("post successes, new review alerts and client-upload notices are routine; every other kind is essential", () => {
+  it("post successes, new review alerts, client-upload notices and monthly reports are routine; every other kind is essential", () => {
     expect(emailPriority(POST_SUCCESS_EMAIL_LABEL)).toBe("routine");
     expect(emailPriority("reviews")).toBe("routine");
     expect(emailPriority("client-upload")).toBe("routine");
+    // R105-B: the 1st's reports must not use the room password resets need.
+    expect(emailPriority("monthly-report")).toBe("routine");
     for (const kind of [
       "post-outcome",
       "post-outcome-pair",
@@ -140,7 +142,6 @@ describe("emailPriority", () => {
       "approval-requested",
       "digest",
       "reconnect",
-      "monthly-report",
       "operator-notice",
       "unlabelled",
     ]) {
@@ -167,6 +168,15 @@ describe("the day's email allowance, through sendEmail", () => {
     await expect(sendEmail(message, { idempotencyKey: "client-upload/l1/h/u1", throwOnRetryable: true })).resolves.toBe(false);
     expect(sendMock).not.toHaveBeenCalled();
     expect(count(`emails-held:${DAY}`)).toBe(2);
+  });
+
+  it("a monthly report is held at 60 too (R105-B)", async () => {
+    sentToday(60);
+    await expect(
+      sendEmail(message, { idempotencyKey: "monthly-report/ws-1/2026-11/u1", throwOnRetryable: true }),
+    ).resolves.toBe(false);
+    expect(sendMock).not.toHaveBeenCalled();
+    expect(count(`emails-held:${DAY}`)).toBe(1);
   });
 
   it("an essential email is sent at 99 of 100 and not at 100", async () => {
@@ -421,7 +431,7 @@ describe("emailAllowanceSelfCheckLine", () => {
     rows.set("emails-held:2026-12-05", { key: "emails-held:2026-12-05", count: 99, expiresAt: new Date("2026-12-08T00:00:00Z") });
 
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 12 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, 4 important emails were held because the day's limit was reached, and 3 emails were refused by Resend." +
+      "Yesterday 12 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 4 important emails were held because the day's limit was reached, and 3 emails were refused by Resend." +
         TAIL,
     );
   });
@@ -429,7 +439,7 @@ describe("emailAllowanceSelfCheckLine", () => {
   it("leaves out the parts that are zero", async () => {
     put("emails-held", 1);
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 1 routine email (post successes, review alerts, upload notices) was held to keep room for important ones." + TAIL,
+      "Yesterday 1 routine email (post successes, review alerts, upload notices, monthly reports) was held to keep room for important ones." + TAIL,
     );
     rows.clear();
     put("emails-held-essential", 1);
@@ -443,7 +453,7 @@ describe("emailAllowanceSelfCheckLine", () => {
     put("emails-held", 5);
     put("emails-refused", 1);
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 5 routine emails (post successes, review alerts, upload notices) were held to keep room for important ones, and 1 email was refused by Resend." +
+      "Yesterday 5 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, and 1 email was refused by Resend." +
         TAIL,
     );
   });

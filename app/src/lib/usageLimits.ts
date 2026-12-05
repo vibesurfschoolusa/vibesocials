@@ -82,7 +82,7 @@ export function emailDailyLimit(env: Record<string, string | undefined> = proces
 }
 
 /**
- * R92-E: routine emails (post successes, review alerts, upload notices) stop
+ * R92-E: routine emails (post successes, review alerts, upload notices and, R105-B, monthly reports) stop
  * at 60% of the day, so a busy morning of successes leaves the rest for
  * resets, failures and the operator's notices.
  */

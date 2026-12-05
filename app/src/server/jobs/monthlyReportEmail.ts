@@ -27,6 +27,12 @@ import { buildMonthlyReport } from "@/server/reports/monthlyReport";
  * key is what stops the duplicate. The job only reads and emails, so a paused
  * workspace still gets its report.
  *
+ * R105-B: the report is a routine email (emailAllowance.ts), held once the
+ * day's email is 60% used. A held send is counted as held and the workspace is
+ * not marked, so the next run day tries again; each owner whose report went
+ * is marked (rememberSent) and never sent it again that month. A send held on
+ * the third day is not retried: that month's report stays on the Reports page.
+ *
  * P1: a workspace whose plan does not include the email (Starter, with billing
  * on) is marked for the month without building its report, so the next runs
  * pass it by. The plan columns come in the page query, only with billing on.
@@ -53,6 +59,8 @@ export interface MonthlyReportRunResult {
   /** Of those, the ones with nothing published in the month: no email. */
   nothingToReport: number;
   emailed: number;
+  /** R105-B: sends that did not go (sendEmail answered false: the day's email allowance held them); the workspace is left for the next run. */
+  held: number;
   /** Sends that failed twice: counted, and the workspace marked anyway. */
   failed: number;
   /** Workspaces whose report could not be built: left unmarked for the next run. */
@@ -83,6 +91,39 @@ function retryDelayMs(error: unknown): number {
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * R105-B: one owner's "this month's report went" mark, a RateLimitEntry row
+ * (no schema change). Resend keeps an idempotency key only about 24 hours,
+ * and the next run day comes about 24 hours later, so the key alone could let
+ * a second copy through. Kept for a week: past the third run day.
+ */
+const SENT_MARK_MS = 7 * 24 * 60 * 60 * 1000;
+const sentMarkKey = (workspaceId: string, month: string, userId: string) =>
+  `monthly-report-sent:${workspaceId}:${month}:${userId}`;
+
+/** The owners of `userIds` already marked as sent this month. Throws when the marks can't be read. */
+async function ownersAlreadySent(workspaceId: string, month: string, userIds: string[]): Promise<Set<string>> {
+  if (userIds.length === 0) return new Set();
+  const byKey = new Map(userIds.map((userId) => [sentMarkKey(workspaceId, month, userId), userId]));
+  const rows = await prisma.rateLimitEntry.findMany({ where: { key: { in: [...byKey.keys()] } }, select: { key: true } });
+  return new Set(rows.map((row) => byKey.get(row.key)).filter((userId): userId is string => userId !== undefined));
+}
+
+/**
+ * Mark one owner's report as sent. A failed write is logged, not thrown: the
+ * report went. That owner can then get a second copy only if another owner's
+ * report was held and the workspace runs again after Resend forgot the key.
+ */
+async function rememberSent(workspaceId: string, month: string, userId: string, now: Date): Promise<void> {
+  const key = sentMarkKey(workspaceId, month, userId);
+  const expiresAt = new Date(now.getTime() + SENT_MARK_MS);
+  try {
+    await prisma.rateLimitEntry.upsert({ where: { key }, create: { key, count: 1, expiresAt }, update: { expiresAt } });
+  } catch (error) {
+    logger.error("[monthly-report] Couldn't remember that an owner got the report", { workspaceId, userId, error });
+  }
+}
+
 export async function runMonthlyReportEmails(
   opts: { now?: Date; clock?: () => number; sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<MonthlyReportRunResult> {
@@ -99,6 +140,7 @@ export async function runMonthlyReportEmails(
     handled: 0,
     nothingToReport: 0,
     emailed: 0,
+    held: 0,
     failed: 0,
     errors: 0,
     left: 0,
@@ -168,7 +210,24 @@ export async function runMonthlyReportEmails(
         ]);
         const email = buildMonthlyReportEmail({ report, workspaceId, appBaseUrl, hasClientLink: link !== null });
 
+        // R105-B: the owners who already got this month's report (an earlier
+        // run day, before another owner's was held). Unreadable: nobody is
+        // sent anything and the workspace waits for the next run.
+        let alreadySent: Set<string>;
+        try {
+          alreadySent = await ownersAlreadySent(workspaceId, month, owners.map((owner) => owner.userId));
+        } catch (error) {
+          result.errors++;
+          logger.error("[monthly-report] Couldn't read which owners already got the report; the next run tries again", {
+            workspaceId,
+            error,
+          });
+          continue;
+        }
+
+        let heldHere = 0;
         for (const owner of owners) {
+          if (alreadySent.has(owner.userId)) continue;
           if (sentAny) await sleep(MONTHLY_REPORT_SEND_INTERVAL_MS);
           sentAny = true;
           const send = () =>
@@ -177,14 +236,22 @@ export async function runMonthlyReportEmails(
               { idempotencyKey: `monthly-report/${workspaceId}/${month}/${owner.userId}`, throwOnRetryable: true },
             );
           try {
+            let went: boolean;
             try {
-              await send();
+              went = await send();
             } catch (error) {
               if (!isRetryableEmailError(error)) throw error;
               await sleep(retryDelayMs(error));
-              await send();
+              went = await send();
             }
-            result.emailed++;
+            if (went) {
+              result.emailed++;
+              await rememberSent(workspaceId, month, owner.userId, now);
+            } else {
+              // Held for the day's email allowance (or not taken): the next run day tries again.
+              result.held++;
+              heldHere++;
+            }
           } catch (error) {
             // Not worth holding the other workspaces for: counted and passed.
             result.failed++;
@@ -195,6 +262,7 @@ export async function runMonthlyReportEmails(
             });
           }
         }
+        if (heldHere > 0) continue;
       } else {
         result.nothingToReport++;
       }

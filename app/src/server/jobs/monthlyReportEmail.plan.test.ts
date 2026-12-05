@@ -34,6 +34,8 @@ vi.mock("@/lib/db", () => ({
       ],
     },
     workspaceReviewLink: { findFirst: async () => null },
+    // R105-B: no owner has had this month's report yet.
+    rateLimitEntry: { findMany: async () => [], upsert: async () => ({}) },
   },
 }));
 vi.mock("@/server/reports/monthlyReport", () => ({ buildMonthlyReport: m.buildMonthlyReport }));
@@ -69,7 +71,7 @@ function report(workspaceId: string) {
 beforeEach(() => {
   for (const fn of [m.findMany, m.buildMonthlyReport, m.sendEmail, m.updateMany]) fn.mockReset();
   m.buildMonthlyReport.mockImplementation(async (workspaceId: string) => report(workspaceId));
-  m.sendEmail.mockResolvedValue(undefined);
+  m.sendEmail.mockResolvedValue(true);
   m.updateMany.mockResolvedValue({ count: 1 });
   m.rows = [
     row("ws-starter", STARTER),
