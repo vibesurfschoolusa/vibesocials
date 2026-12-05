@@ -55,6 +55,10 @@ export const KEEP_CAPTION_LANGUAGE_RULE =
 export const OTHER_REPLIES_MAX = 3;
 export const OTHER_REPLY_MAX_LENGTH = 300;
 
+// Control characters (tabs and line breaks among them) and the Unicode line
+// and paragraph separators, as in lib/captionVariety.ts.
+const BREAKS_AND_CONTROLS = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
+
 /**
  * The `otherReplies` of a draft request: text only, trimmed, at most
  * {@link OTHER_REPLIES_MAX}, each cut to {@link OTHER_REPLY_MAX_LENGTH}. They
@@ -66,8 +70,12 @@ export function cleanOtherReplies(value: unknown): string[] {
   const out: string[] = [];
   for (const item of value) {
     if (out.length === OTHER_REPLIES_MAX) break;
-    if (typeof item !== "string" || !item.trim()) continue;
-    out.push(truncateGraphemesWithinCodePoints(item.trim(), OTHER_REPLY_MAX_LENGTH));
+    if (typeof item !== "string") continue;
+    // On one line, as lib/captionVariety.ts cleans a listed caption: a reply
+    // with line breaks cannot look like a new section of the prompt.
+    const oneLine = item.replace(BREAKS_AND_CONTROLS, " ").replace(/ {2,}/g, " ").trim();
+    if (!oneLine) continue;
+    out.push(truncateGraphemesWithinCodePoints(oneLine, OTHER_REPLY_MAX_LENGTH).trim());
   }
   return out;
 }
