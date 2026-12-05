@@ -256,9 +256,11 @@ export const DialogTitle = forwardRef<HTMLHeadingElement, ComponentPropsWithoutR
     const { titleId, registerTitle } = useDialogContext("DialogTitle");
     useEffect(() => registerTitle(), [registerTitle]);
     return (
+      // R96-K 3: the focus keeper's landing when a dialog's focused control goes.
       <h2
         ref={ref}
         id={titleId}
+        tabIndex={-1}
         className={cn("text-lg font-semibold leading-none tracking-tight", className)}
         {...props}
       />

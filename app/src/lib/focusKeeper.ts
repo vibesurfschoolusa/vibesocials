@@ -22,12 +22,15 @@ import {
  * - It acts only on a DOM change that touches that control (removed, moved, or
  *   it or a section around it disabled, hidden or made inert), only while focus
  *   is on the body, and never while a dialog is open.
+ * - R96-K 3: a control inside an open dialog is followed too. When it goes
+ *   while the dialog stays, focus moves to the dialog's title (DialogTitle,
+ *   tabIndex -1), else its first control. A dialog that closed puts focus back
+ *   itself.
  * - Still on the page and usable (a keyed item React moved): focus it again.
  *   Otherwise: the first fallback still usable. Never with a scroll.
  * - It stands aside for a control a focusAfterPress or Dialog watch, or
- *   useRetryFocus (keeperStandAside), looks after (their target wins), for
- *   a control inside a dialog (the dialog's own restore), and for a control
- *   outside main (a toast, the sidebar).
+ *   useRetryFocus (keeperStandAside), looks after (their target wins), and
+ *   for a control outside main and outside a dialog (a toast, the sidebar).
  * - A pointerdown outside the control (a click into the page on purpose) ends
  *   the watch until another control takes focus.
  * - Lead review: never on a navigation (the address changed since the
@@ -78,6 +81,35 @@ function isDialog(element: Element): boolean {
 function selfOrAncestor(element: Element, matches: (element: Element) => boolean): boolean {
   for (let at: Element | null = element; at; at = at.parentElement) if (matches(at)) return true;
   return false;
+}
+
+/** The dialog around `element`, if any. */
+function dialogOf(element: Element): Element | null {
+  for (let at: Element | null = element; at; at = at.parentElement) if (isDialog(at)) return at;
+  return null;
+}
+
+/** What the Dialog's focus trap counts as a control, read from attributes (no layout needed). */
+function isControl(element: Element): boolean {
+  const tabindex = element.getAttribute("tabindex");
+  if (tabindex !== null) return tabindex !== "-1";
+  if (["BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(element.tagName)) return !element.hasAttribute("disabled");
+  return element.tagName === "A" && element.hasAttribute("href");
+}
+
+/** Where focus lands in a dialog that lost its focused control: its title, then its controls in order. */
+function dialogLandings(dialog: Element): HTMLElement[] {
+  const titleId = dialog.getAttribute("aria-labelledby");
+  const title: HTMLElement[] = [];
+  const controls: HTMLElement[] = [];
+  const walk = (element: Element) => {
+    if (isHiddenElement(element)) return;
+    if (titleId && element.getAttribute("id") === titleId) title.push(element as HTMLElement);
+    else if (isControl(element)) controls.push(element as HTMLElement);
+    for (const child of Array.from(element.children)) walk(child);
+  };
+  for (const child of Array.from(dialog.children)) walk(child);
+  return [...title, ...controls];
 }
 
 /** A surrounding <fieldset disabled> disables its controls (Add many's batch settings). */
@@ -139,20 +171,30 @@ function touches(record: MutationRecord, element: HTMLElement): boolean {
 }
 
 function start({ doc, MutationObserver: Observer }: KeeperEnv): () => void {
-  type Tracked = { element: HTMLElement; fallbacks: HTMLElement[]; root: Element | null; pathname?: string };
+  type Tracked = {
+    element: HTMLElement;
+    fallbacks: HTMLElement[];
+    root: Element | null;
+    dialog: Element | null;
+    pathname?: string;
+  };
   let tracked: Tracked | null = null;
   const pathname = () => doc.location?.pathname;
-  const record = (element: HTMLElement): Tracked => ({
-    element,
-    fallbacks: focusFallbacks(element),
-    root: pageRootOf(element),
-    pathname: pathname(),
-  });
+  const record = (element: HTMLElement): Tracked => {
+    const dialog = dialogOf(element);
+    return {
+      element,
+      fallbacks: dialog ? [] : focusFallbacks(element),
+      root: dialog ? null : pageRootOf(element),
+      dialog,
+      pathname: pathname(),
+    };
+  };
 
   const onFocusIn = (event: Event) => {
     const target = event.target;
     tracked =
-      isElement(target) && selfOrAncestor(target, isMainLandmark) && !selfOrAncestor(target, isDialog)
+      isElement(target) && (selfOrAncestor(target, isDialog) || selfOrAncestor(target, isMainLandmark))
         ? record(target)
         : null;
   };
@@ -174,7 +216,7 @@ function start({ doc, MutationObserver: Observer }: KeeperEnv): () => void {
 
   const observer = new Observer((records) => {
     if (!tracked) return;
-    const { element, fallbacks, root } = tracked;
+    const { element, fallbacks, root, dialog } = tracked;
     if (!records.some((change) => touches(change, element))) return;
     // A navigation took the page away: the new page sets its own focus.
     if (pathname() !== tracked.pathname || records.some((change) => removesPage(change, root))) {
@@ -183,13 +225,15 @@ function start({ doc, MutationObserver: Observer }: KeeperEnv): () => void {
     }
     const active = doc.activeElement;
     if (active && active !== doc.body) return;
-    if (doc.querySelector(OPEN_DIALOG)) return;
+    // A dialog that closed restores focus itself; one still open keeps it inside.
+    if (dialog && !dialog.isConnected) return;
+    if (!dialog && doc.querySelector(OPEN_DIALOG)) return;
     if (isUsable(element)) {
       element.focus({ preventScroll: true });
       return;
     }
     if (isWatchedForFocus(element) || standingAside.has(element)) return;
-    focusFirstOf(fallbacks, isUsable, doc);
+    focusFirstOf(dialog ? dialogLandings(dialog) : fallbacks, isUsable, doc);
   });
 
   doc.addEventListener("focusin", onFocusIn, true);

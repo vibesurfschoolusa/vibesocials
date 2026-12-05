@@ -318,6 +318,50 @@ describe("the focus keeper", () => {
     expect(doc.activeElement).toBe(doc.body);
   });
 
+  // R96-K 3: inside an open dialog focus fell to the body when the focused
+  // control went (the account chooser's Close replaced by the list when it
+  // loads; Choose from Media's Load more on the last page). It now goes to the
+  // dialog's title, else its first control.
+  function openDialog(world: ReturnType<typeof setup>, withTitle: boolean) {
+    const { el, body } = world;
+    const title = el("H2", [], { id: "dialog-title", tabindex: "-1" });
+    const loadMore = el("BUTTON");
+    const list = el("UL", [el("LI", [el("INPUT", [], { type: "checkbox" })])]);
+    const cancel = el("BUTTON");
+    const panelAttrs: Record<string, string> = { role: "dialog", "aria-modal": "true" };
+    if (withTitle) panelAttrs["aria-labelledby"] = "dialog-title";
+    const dialog = el("DIV", [...(withTitle ? [el("DIV", [title])] : []), list, el("DIV", [loadMore]), el("DIV", [cancel])], panelAttrs);
+    const portal = el("DIV", [dialog]);
+    portal.parentElement = body;
+    body.children.push(portal);
+    return { title, loadMore, list, cancel, dialog, portal };
+  }
+
+  it("a control removed inside an open dialog: the dialog's title takes focus, without scrolling", () => {
+    const world = setup();
+    const { title, loadMore } = openDialog(world, true);
+    world.focusOn(loadMore);
+    world.remove(loadMore);
+    expect(title.focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(world.doc.activeElement).toBe(title);
+  });
+
+  it("a dialog with no title: its first control takes focus", () => {
+    const world = setup();
+    const { list, loadMore } = openDialog(world, false);
+    world.focusOn(loadMore);
+    world.remove(loadMore);
+    expect(world.doc.activeElement).toBe(list.children[0].children[0]);
+  });
+
+  it("a control inside a dialog disabled by its press: the title", () => {
+    const world = setup();
+    const { title, cancel } = openDialog(world, true);
+    world.focusOn(cancel);
+    world.setAttr(cancel, "disabled");
+    expect(world.doc.activeElement).toBe(title);
+  });
+
   it("never acts when focus has moved anywhere other than the body", () => {
     const { buttons, rows, focusOn, remove, doc } = setup();
     focusOn(buttons[1]);

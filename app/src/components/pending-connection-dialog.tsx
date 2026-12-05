@@ -14,6 +14,7 @@ import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
 import { useResetOnReturnFromCache } from "@/components/returnFromCache";
 import { Alert } from "@/components/ui/alert";
+import { useAnnounceOnShow } from "@/components/ui/announcer";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -110,6 +111,11 @@ export function pendingCancelOutcome(
   if ((status >= 200 && status < 300) || status === 404) return { leave: true };
   if (typeof data?.error === "string" && data.error) return { error: data.error };
   return { error: cancelFailedText("settings", null, platform ? PLATFORM_LABELS[platform] : null) };
+}
+
+/** R96-K 3: said when the list replaces the loading line. */
+export function pendingLoadedText(count: number): string {
+  return `The list has loaded: ${count} to choose from. Choose one, then press Connect.`;
 }
 
 /** What a refused or unreadable Connect answer says. */
@@ -260,6 +266,10 @@ function PendingConnectionChoice({ pendingId, workspaceId }: { pendingId: string
       void handleCancel();
     }
   };
+
+  // R96-K 3: the list replaces the loading line and the Close that had focus;
+  // focus goes to the new title (lib/focusKeeper.ts), and this says what came.
+  useAnnounceOnShow(() => (load.status === "ready" ? pendingLoadedText(load.candidates.length) : ""), load.status === "ready");
 
   const copy = load.status === "ready" ? COPY[load.platform] : null;
   const title = copy?.title ?? "Choose an account to connect";

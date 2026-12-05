@@ -284,3 +284,12 @@ describe("Dialog focus on close", () => {
     expect(source).not.toMatch(/function (focusFallbacks|restoreFocus|watchFocusAfterClose|headingsIn|firstFocusableIn)\(/);
   });
 });
+
+// R96-K 3: when the focused control inside a dialog goes, the focus keeper
+// moves focus to the dialog's title, which can take it from script only.
+describe("DialogTitle", () => {
+  it("can take focus from script, and is not a Tab stop", () => {
+    const title = source.slice(source.indexOf("function DialogTitle"), source.indexOf("export const DialogDescription"));
+    expect(title).toContain("tabIndex={-1}");
+  });
+});
