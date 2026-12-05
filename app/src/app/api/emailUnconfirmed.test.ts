@@ -91,7 +91,7 @@ type RouteCase = {
 };
 
 const GATED: RouteCase[] = [
-  { file: "posts/route.ts", name: "POST /api/posts (create, any intent)", load: () => import("./posts/route"), method: "POST", body: { intent: "draft" } },
+  { file: "posts/route.ts", name: "POST /api/posts (create, any intent)", load: () => import("./posts/route"), method: "POST", body: { intent: "draft", workspaceId: "ws-1" } },
   { file: "posts/[postJobId]/publish/route.ts", name: "POST /api/posts/[id]/publish (schedule or publish a draft)", load: () => import("./posts/[postJobId]/publish/route"), method: "POST", params: { postJobId: "job-1" }, body: { workspaceId: "ws-1" } },
   { file: "posts/[postJobId]/approval/route.ts", name: "POST /api/posts/[id]/approval", load: () => import("./posts/[postJobId]/approval/route"), method: "POST", params: { postJobId: "job-1" }, body: { decision: "approve", workspaceId: "ws-1" } },
   { file: "posts/[postJobId]/retry/route.ts", name: "POST /api/posts/[id]/retry", load: () => import("./posts/[postJobId]/retry/route"), method: "POST", params: { postJobId: "job-1" }, body: { workspaceId: "ws-1" } },

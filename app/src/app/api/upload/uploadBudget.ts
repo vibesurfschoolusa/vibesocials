@@ -4,7 +4,7 @@ import { logger } from "@/lib/logger";
 import { MAX_MEDIA_BYTES } from "@/lib/mediaInput";
 import { isOperatorUser } from "@/lib/operator";
 import type { RateLimitResult } from "@/lib/rateLimit";
-import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/server/jobs/orphanBlobSweep";
+import { SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/lib/orphanAges";
 import { serviceCapApplies } from "@/server/usage/usageLog";
 
 import { UPLOAD_DAY_LIMIT_MESSAGE, UPLOAD_PAGE_OUT_OF_DATE_MESSAGE, type UploadRefusalReason } from "./uploadRefusal";

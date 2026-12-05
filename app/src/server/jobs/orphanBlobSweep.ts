@@ -45,12 +45,11 @@ import { pruneUsageEvents } from "@/server/usage/usageLog";
  * post later, so their files wait a week instead of a day.
  */
 
-/** A client link file is registered by the page right after its upload. */
-export const LINK_UPLOAD_MIN_AGE_MS = 24 * 60 * 60 * 1000;
-/** A signed-in upload may sit in an open Create page before it is posted. */
-export const SIGNED_IN_UPLOAD_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-/** A logo's Workspace row is written right after its upload (server/workspaceLogo.ts). */
-export const LOGO_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+// The ages live in lib/orphanAges.ts so the upload routes can read them
+// without loading this module's Inngest function (R105).
+import { LINK_UPLOAD_MIN_AGE_MS, LOGO_MIN_AGE_MS, SIGNED_IN_UPLOAD_MIN_AGE_MS } from "@/lib/orphanAges";
+
+export { LINK_UPLOAD_MIN_AGE_MS, LOGO_MIN_AGE_MS, SIGNED_IN_UPLOAD_MIN_AGE_MS };
 /** One listing call; a hung call ends the run, and tomorrow's starts again. */
 export const ORPHAN_LIST_TIMEOUT_MS = 20_000;
 /** How long one run may spend, well inside an Inngest step's limit. */
