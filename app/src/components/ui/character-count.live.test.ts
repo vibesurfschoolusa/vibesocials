@@ -85,7 +85,8 @@ describe("CharacterCount", () => {
     const settings = readFileSync(join(__dirname, "../settings-form.tsx"), "utf8");
     expect(settings).not.toContain("function FooterFieldCount");
     expect(settings).not.toContain("over the limit");
-    expect(settings.match(/<CharacterCount /g)).toHaveLength(2);
+    // R96-L: the Website line is the third field using the shared counter.
+    expect(settings.match(/<CharacterCount /g)).toHaveLength(3);
   });
 
   it("an opening already over is not announced", async () => {

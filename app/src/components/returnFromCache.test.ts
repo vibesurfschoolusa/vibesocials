@@ -32,6 +32,8 @@ vi.mock("react", async (importOriginal) => {
     useRef: (current: unknown) => ({ current }),
     useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
     useCallback: (callback: unknown) => callback,
+    // R96-K: the account choice announces its loaded state; a context reads its default here.
+    useContext: (context: { _currentValue?: unknown }) => context._currentValue,
   };
 });
 vi.mock("next-auth/react", () => ({ getProviders: h.getProviders }));

@@ -1034,6 +1034,8 @@ describe("choosing which account to connect", () => {
         accessToken: "li-access",
         refreshToken: null,
         expiresAt: new Date(NOW.getTime() + 3600 * 1000),
+        // R96-T: LinkedIn sent no refresh token, so no refresh end date.
+        refreshExpiresAt: null,
         scopes: "w_organization_social",
         // No member profile (no profile scope): the connection is named after the page.
         metadata: {
@@ -1093,6 +1095,7 @@ describe("choosing which account to connect", () => {
           accessToken: "li-access",
           refreshToken: null,
           expiresAt: new Date(NOW.getTime() + 3600 * 1000).toISOString(),
+          refreshExpiresAt: null,
           scope: "w_organization_social",
         },
         profile: { sub: `linkedin_${NOW.getTime()}`, name: "LinkedIn User", email: null, picture: null },

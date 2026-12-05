@@ -112,6 +112,7 @@ exports[`'facebook_page' callback, signed in: unchanged > success 1`] = `
           "metadata": true,
           "needsReconnect": true,
           "platform": true,
+          "refreshExpiresAt": true,
           "updatedAt": true,
         },
         "where": {
@@ -268,6 +269,7 @@ exports[`'google_business_profile' callback, signed in: unchanged > success 1`] 
           "metadata": true,
           "needsReconnect": true,
           "platform": true,
+          "refreshExpiresAt": true,
           "updatedAt": true,
         },
         "where": {
@@ -446,6 +448,7 @@ exports[`'instagram' callback, signed in: unchanged > success 1`] = `
           "metadata": true,
           "needsReconnect": true,
           "platform": true,
+          "refreshExpiresAt": true,
           "updatedAt": true,
         },
         "where": {
@@ -672,6 +675,7 @@ exports[`'linkedin' callback, signed in: unchanged > success 1`] = `
           "metadata": true,
           "needsReconnect": true,
           "platform": true,
+          "refreshExpiresAt": true,
           "updatedAt": true,
         },
         "where": {
@@ -705,6 +709,7 @@ exports[`'linkedin' callback, signed in: unchanged > success 1`] = `
           },
           "needsReconnect": false,
           "platform": "linkedin",
+          "refreshExpiresAt": null,
           "refreshFailedAt": null,
           "refreshToken": null,
           "scopes": "w_organization_social",
@@ -849,6 +854,7 @@ exports[`'pinterest' callback, signed in: unchanged > success 1`] = `
           "metadata": true,
           "needsReconnect": true,
           "platform": true,
+          "refreshExpiresAt": true,
           "updatedAt": true,
         },
         "where": {
@@ -1025,6 +1031,7 @@ exports[`'tiktok' callback, signed in: unchanged > success 1`] = `
           "metadata": true,
           "needsReconnect": true,
           "platform": true,
+          "refreshExpiresAt": true,
           "updatedAt": true,
         },
         "where": {
@@ -1048,6 +1055,7 @@ exports[`'tiktok' callback, signed in: unchanged > success 1`] = `
           },
           "needsReconnect": false,
           "platform": "tiktok",
+          "refreshExpiresAt": null,
           "refreshFailedAt": null,
           "refreshToken": null,
           "scopes": [
@@ -1255,6 +1263,7 @@ exports[`'x' callback, signed in: unchanged > success 1`] = `
           "metadata": true,
           "needsReconnect": true,
           "platform": true,
+          "refreshExpiresAt": true,
           "updatedAt": true,
         },
         "where": {
@@ -1446,6 +1455,7 @@ exports[`'youtube' callback, signed in: unchanged > success 1`] = `
           "metadata": true,
           "needsReconnect": true,
           "platform": true,
+          "refreshExpiresAt": true,
           "updatedAt": true,
         },
         "where": {
