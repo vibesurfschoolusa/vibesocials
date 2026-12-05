@@ -47,42 +47,51 @@ function unlockBodyScroll() {
 }
 
 /**
- * R96-K 1: what an open Dialog makes inert: every child of <body> but its own
- * layer and the live layers (the toast stack and the announcer region, marked
- * data-live-layer). The dialog has no aria-modal: VoiceOver hides all outside
- * an aria-modal dialog, the toasts and the announcer region too, so a message
- * raised while a dialog was open was never spoken. Inert keeps the page out of
- * reach instead, and each toast or announcement is said by its own element. A
- * dialog under a confirm is a child of <body> too, so it is inert while the
- * confirm is open. Counted, so nested dialogs release only what they hold, and
- * an element made inert by someone else is left alone.
+ * R96-K 1: what open Dialogs make inert. The dialog has no aria-modal:
+ * VoiceOver hides all outside an aria-modal dialog, the toast stack and the
+ * announcer region too, so a message raised while a dialog was open was never
+ * spoken. Instead, while any dialog is open, the app's own content root
+ * (data-app-root, components/shell/app-shell.tsx) and every open dialog's
+ * layer below the topmost are inert. Nothing else under <body> is touched:
+ * the toasts, the announcer, a browser extension's nodes (a password manager,
+ * Grammarly), Next's route announcer. One stack of open layers in mount order,
+ * so two dialogs opened in one commit cannot lock each other out: the later is
+ * on top (its focus call ran last). An element made inert by someone else is
+ * left alone, before and after.
  */
-const inertHolds = new Map<Element, number>();
+const openLayers: Element[] = [];
+/** The elements this module made inert. */
+const madeInert = new Set<Element>();
 
-function inertOutside(own: Element | null): () => void {
-  const held: Element[] = [];
-  for (const node of Array.from(document.body.childNodes)) {
-    if (node.nodeType !== 1) continue;
-    const element = node as Element;
-    if (element === own || element.hasAttribute("data-live-layer")) continue;
-    const holds = inertHolds.get(element);
-    if (holds === undefined) {
-      if (element.hasAttribute("inert")) continue;
-      element.setAttribute("inert", "");
+function applyInert(): void {
+  const wanted = new Set<Element>();
+  if (openLayers.length > 0) {
+    for (const node of Array.from(document.body.childNodes)) {
+      if (node.nodeType === 1 && (node as Element).hasAttribute("data-app-root")) wanted.add(node as Element);
     }
-    inertHolds.set(element, (holds ?? 0) + 1);
-    held.push(element);
+    for (const layer of openLayers.slice(0, -1)) wanted.add(layer);
   }
+  for (const element of Array.from(madeInert)) {
+    if (wanted.has(element)) continue;
+    element.removeAttribute("inert");
+    madeInert.delete(element);
+  }
+  for (const element of wanted) {
+    if (madeInert.has(element) || element.hasAttribute("inert")) continue;
+    element.setAttribute("inert", "");
+    madeInert.add(element);
+  }
+}
+
+/** Puts `layer` on top of the open dialogs; the returned function takes it off, on every close path. */
+function openLayer(layer: Element | null): () => void {
+  if (!layer) return () => {};
+  openLayers.push(layer);
+  applyInert();
   return () => {
-    for (const element of held) {
-      const left = (inertHolds.get(element) ?? 1) - 1;
-      if (left > 0) {
-        inertHolds.set(element, left);
-      } else {
-        inertHolds.delete(element);
-        element.removeAttribute("inert");
-      }
-    }
+    const at = openLayers.lastIndexOf(layer);
+    if (at >= 0) openLayers.splice(at, 1);
+    applyInert();
   };
 }
 
@@ -115,8 +124,8 @@ export interface DialogProps {
 }
 
 /**
- * Accessible modal dialog: `role="dialog"`, the rest of the page inert (not
- * aria-modal: inertOutside says why), focus trap, Esc to
+ * Accessible modal dialog: `role="dialog"`, the page behind it inert (not
+ * aria-modal: openLayers says why), focus trap, Esc to
  * close, backdrop-click to close, body scroll lock, and focus restored to the
  * trigger on close (or, when the trigger is gone or disabled, to its neighbour
  * or the nearest heading above it: lib/focusAfter). Controlled via `open` / `onOpenChange`.
@@ -167,7 +176,7 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
     const panel = panelRef.current;
     const first = panel?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
     (first ?? panel)?.focus();
-    const releaseInert = inertOutside(layerRef.current);
+    const releaseInert = openLayer(layerRef.current);
 
     return () => {
       unlockBodyScroll();

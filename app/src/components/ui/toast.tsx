@@ -152,13 +152,11 @@ function Toaster({
   onResume: (id: number, variant: ToastVariant) => void;
 }) {
   return (
-    // R96-K 1: a child of <body> beside the app (AppShell), marked so an open
-    // Dialog leaves it out of what it makes inert: a toast is heard, and said
-    // once by its own element, while a dialog is open.
+    // R96-K 1: outside the app's content root (AppShell), so an open Dialog
+    // leaves it usable: a toast is heard, and said once by its own element.
     <div
       aria-live="polite"
       aria-atomic="false"
-      data-live-layer=""
       className="pointer-events-none fixed bottom-[calc(1rem+var(--publish-bar-offset,0px))] left-4 right-4 sm:left-auto sm:w-full sm:max-w-sm z-[60] flex flex-col gap-2"
     >
       {toasts.map((toast) => {

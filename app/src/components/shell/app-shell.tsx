@@ -74,11 +74,15 @@ export function AppShell({ children, pricingPublic }: { children: ReactNode; pri
   // R42 new-customer L1: a theme chosen in another tab is applied here too.
   useEffect(() => installThemeSync(), []);
 
-  // R96-K: ToastProvider stays the outermost element, so the toast stack is a
-  // child of <body> that an open Dialog leaves out of what it makes inert.
+  // R96-K: the app's own content root, which an open Dialog makes inert
+  // (dialog.tsx openLayers). The toast stack stays outside it, a child of
+  // <body>, so toasts are heard while a dialog is open. display: contents
+  // keeps the layout as it was.
   return (
     <ToastProvider>
-      {showShell ? <AuthenticatedShell signedOut={signedOut}>{children}</AuthenticatedShell> : children}
+      <div data-app-root="" className="contents">
+        {showShell ? <AuthenticatedShell signedOut={signedOut}>{children}</AuthenticatedShell> : children}
+      </div>
     </ToastProvider>
   );
 }

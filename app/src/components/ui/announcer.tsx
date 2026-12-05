@@ -17,9 +17,8 @@ const AnnouncerContext = createContext<Announcer | null>(null);
  * R30 PP2 (lead): one polite live region on every page (the root layout), on
  * the page from the first render. Alerts of a status variant and labelled
  * Spinners announce their text through it, so one that is added already
- * filled is still read out. R96-K 1: it is a child of <body> beside the app,
- * marked data-live-layer, so an open Dialog leaves it out of what it makes
- * inert and it is heard while a dialog is open.
+ * filled is still read out. R96-K 1: it is outside the app's content root
+ * (AppShell), so an open Dialog leaves it usable and it is heard then.
  */
 export function AnnouncerProvider({ children }: { children: ReactNode }) {
   const [text, setText] = useState("");
@@ -43,7 +42,7 @@ export function AnnouncerProvider({ children }: { children: ReactNode }) {
   return (
     <AnnouncerContext.Provider value={announcer}>
       {children}
-      <div aria-live="polite" aria-atomic="true" className="sr-only" data-live-layer="">
+      <div aria-live="polite" aria-atomic="true" className="sr-only">
         {text}
       </div>
     </AnnouncerContext.Provider>

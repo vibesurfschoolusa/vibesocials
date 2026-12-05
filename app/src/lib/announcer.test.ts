@@ -117,8 +117,7 @@ describe("the announcer's wiring", () => {
 
   it("the provider renders one always-present, visually hidden polite region", () => {
     const provider = read("components/ui/announcer.tsx");
-    // R96-K: marked as a live layer, so an open Dialog leaves it out of what it makes inert.
-    expect(provider).toMatch(/<div aria-live="polite" aria-atomic="true" className="sr-only" data-live-layer="">\s*\{text\}\s*<\/div>/);
+    expect(provider).toMatch(/<div aria-live="polite" aria-atomic="true" className="sr-only">\s*\{text\}\s*<\/div>/);
     // Before the first render is committed and after every page change, nothing is read out.
     expect(provider).toMatch(/useEffect\(\(\) => \{\s+ready\.current = true;\s+return \(\) => \{\s+ready\.current = false;\s+\};\s+\}, \[pathname\]\);/);
     // Without a provider (unit tests) announcing does nothing.

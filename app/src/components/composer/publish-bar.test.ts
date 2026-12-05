@@ -249,7 +249,7 @@ describe("the room left under the form", () => {
 describe("PublishBar: hidden while any dialog is open", () => {
   it("hides itself whenever the page holds an open modal dialog", () => {
     const bar = render(submitControl({ ...base, buttonLabel: "Publish post" })).match(/^<div[^>]*class="([^"]*)"/)?.[1] ?? "";
-    // R96-K: the shared Dialog's own marker (it has no aria-modal: dialog.tsx inertOutside).
+    // R96-K: the shared Dialog's own marker (it has no aria-modal: dialog.tsx openLayers).
     expect(bar.replaceAll("&amp;", "&").split(" ")).toContain("[body:has([data-modal-dialog])_&]:hidden");
   });
 
