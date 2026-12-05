@@ -14,6 +14,7 @@ import { answerLostText } from "@/lib/answerLost";
 import { cn } from "@/lib/cn";
 import { gbpSignInUrl } from "@/lib/gbpSignIn";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
+import { browserLanguage, otherReplyTexts } from "@/lib/aiLanguage";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
 import { asksReload, canRetry, readApiError, shownError, signInHref, type ShownError } from "@/components/reviews/api-error";
 import { ErrorState } from "@/components/reviews/error-state";
@@ -531,6 +532,10 @@ export function ReviewsView({
           comment: review.comment || "",
           businessName: "", // Can be configured later
           workspaceId,
+          // R96-L: for a review with no text, the reply follows the business's
+          // other replies on this page, or else the browser's language.
+          language: browserLanguage(),
+          otherReplies: otherReplyTexts(reviews, review.reviewId),
         }),
       });
 

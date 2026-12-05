@@ -583,3 +583,43 @@ describe("POST /api/reviews/draft-response - the provider refuses us", () => {
     expect(notifyOperatorMock).not.toHaveBeenCalled();
   });
 });
+
+// R96-L: the reply is in the review's language; a review with no text gets the
+// language of the business's other replies, else the browser's.
+describe("POST /api/reviews/draft-response - the language of the reply (R96-L)", () => {
+  function userMessage(): string {
+    const body = sentBody() as { messages: Array<{ role: string; content: string }> };
+    return body.messages.find((m) => m.role === "user")!.content;
+  }
+
+  it("a review with text: its own language, the original's when Google translated it", async () => {
+    await post({ ...validBody, comment: "(Translated by Google) Great class\n\n(Original)\nGran clase", language: "en-US" });
+    expect(userMessage()).toContain(
+      'Reply in the language the review is written in. If the review contains "(Translated by Google)" and "(Original)", reply in the language of the text after "(Original)".',
+    );
+  });
+
+  it("no text: the language of the business's other replies, at most 3", async () => {
+    await post({
+      ...validBody,
+      comment: "",
+      language: "en-US",
+      otherReplies: ["¡Gracias, Ana!", "Nos vemos pronto.", "Un abrazo.", "Cuarta respuesta"],
+    });
+    const message = userMessage();
+    expect(message).toContain("The review has no text. Reply in the language of this business's replies to other reviews");
+    expect(message).toContain('- "Un abrazo."');
+    expect(message).not.toContain("Cuarta respuesta");
+  });
+
+  it("no text and no other replies: the browser's language", async () => {
+    await post({ ...validBody, comment: "", language: "es-US" });
+    expect(userMessage()).toContain("The review has no text. Reply in Spanish.");
+  });
+
+  it("refuses an over-long language before spending anything", async () => {
+    const response = await post({ ...validBody, language: "x".repeat(41) });
+    expect(response.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

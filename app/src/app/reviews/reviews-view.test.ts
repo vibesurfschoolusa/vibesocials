@@ -449,7 +449,10 @@ describe("ReviewsView when the page was drawn for another workspace", () => {
     // R79-O: and what the card showed (reply-pin.ts), so a reply posted since is never overwritten.
     expect(perform).toMatch(/body: JSON\.stringify\(\{\s*comment,\s*reviewName: review\.name,[^}]*workspaceId,\s*\/\/[^\n]*\n\s*\.\.\.replyPinFields\(review, sentBefore\.current\[review\.reviewId\] \?\? \[\]\),\s*\}\)/);
     const draft = source.slice(at("const handleDraftAI"), at("const needsReplyReviews"));
-    expect(draft).toMatch(/body: JSON\.stringify\(\{[^}]*workspaceId,\s*\}\)/);
+    // R96-L: then the browser's language and the other replies, for the reply's language.
+    expect(draft).toMatch(
+      /body: JSON\.stringify\(\{[^}]*workspaceId,\s*\/\/[^}]*language: browserLanguage\(\),\s*otherReplies: otherReplyTexts\(reviews, review\.reviewId\),\s*\}\)/,
+    );
   });
 
   it("a 409 WORKSPACE_CHANGED reply: the Reload sentence, final, so the dialog closes", () => {
@@ -563,5 +566,16 @@ describe("ReviewsView and the location it opens on", () => {
 describe("ReviewsView names Google's link", () => {
   it("the empty Needs reply card says Google review link", () => {
     expect(source).toContain("To get more, send customers your Google review link from Get more reviews below.");
+  });
+});
+
+// R96-L: a draft reply is asked for in the business's language: the browser's
+// language and up to 3 of the replies this page already loaded go with it.
+describe("ReviewsView: Draft with AI sends the language and other replies", () => {
+  it("adds them to the draft-response body", () => {
+    const draft = source.slice(at("const handleDraftAI"), at("const needsReplyReviews"));
+    expect(draft).toContain("language: browserLanguage(),");
+    expect(draft).toContain("otherReplies: otherReplyTexts(reviews, review.reviewId),");
+    expect(source).toContain('import { browserLanguage, otherReplyTexts } from "@/lib/aiLanguage";');
   });
 });
