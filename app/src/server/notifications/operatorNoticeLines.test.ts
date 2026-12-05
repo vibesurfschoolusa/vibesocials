@@ -1,0 +1,142 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * R107-L: notifyOperator cuts each line (and the subject) at OPERATOR_LINE_MAX
+ * characters (scrubOperatorLine), so a longer line loses its end, often the
+ * part that says what to do. Every line every notice kind is built with must
+ * fit, at its largest: the builders with their largest inputs, the daily
+ * self-check's lines with large counts, and the lines written inline at each
+ * call site (a 25-character placeholder stands for each interpolated value).
+ */
+
+const db = vi.hoisted(() => ({
+  aggregate: vi.fn(),
+  count: vi.fn(),
+  resultGroupBy: vi.fn(),
+  connectionGroupBy: vi.fn(),
+  rateFindMany: vi.fn(),
+}));
+vi.mock("@/lib/db", () => ({
+  prisma: {
+    postJob: { aggregate: db.aggregate, count: db.count },
+    postJobResult: { groupBy: db.resultGroupBy },
+    socialConnection: { groupBy: db.connectionGroupBy },
+    rateLimitEntry: { findMany: db.rateFindMany },
+  },
+}));
+
+import { selfCheckLines } from "@/server/jobs/selfCheck";
+import { storageHighNotice, storageUnmeasuredNotice } from "@/server/usage/storageCeiling";
+
+import { OPERATOR_LINE_MAX, aiProviderNotice, platformCredentialsNotice } from "./operatorNotice";
+
+const NOW = new Date("2026-12-07T07:35:00Z");
+const BIG = 99_999;
+
+function expectEachFits(lines: readonly string[], what: string) {
+  for (const line of lines) {
+    expect(line.length, `${what}: ${line}`).toBeLessThanOrEqual(OPERATOR_LINE_MAX);
+  }
+}
+
+describe("every operator notice line fits OPERATOR_LINE_MAX", () => {
+  it("storage-high, at its largest numbers", () => {
+    const [subject, lines] = storageHighNotice({
+      storedBytes: 999_999_999_999_999,
+      limitBytes: 1_000_000_000_000_000,
+      measuredAt: NOW,
+    });
+    expectEachFits([subject, ...lines], "storage-high");
+  });
+
+  it("storage-unmeasured, with and without a last measurement", () => {
+    for (const last of [NOW, null]) {
+      const [subject, lines] = storageUnmeasuredNotice(last);
+      expectEachFits([subject, ...lines], "storage-unmeasured");
+    }
+  });
+
+  it("ai-provider, for the longest route and provider", () => {
+    const [subject, lines] = aiProviderNotice("/api/posts/auto-caption (alt text)", "SpaceXAI", 403);
+    expectEachFits([subject, ...lines], "ai-provider");
+  });
+
+  it("platform-credentials, for both platforms that send it", () => {
+    for (const [provider, platform, variables] of [
+      ["Google", "google_business_profile", "GOOGLE_GBP_CLIENT_ID and GOOGLE_GBP_CLIENT_SECRET"],
+      ["LinkedIn", "linkedin", "LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET"],
+    ]) {
+      const [subject, lines] = platformCredentialsNotice(provider, platform, variables);
+      expectEachFits([subject, ...lines], "platform-credentials");
+    }
+  });
+
+  describe("self-check, every line crossed with large counts", () => {
+    beforeEach(() => {
+      db.aggregate.mockResolvedValue({ _count: { _all: BIG }, _min: { scheduledFor: new Date("2026-12-06T23:00:00Z") } });
+      db.count.mockResolvedValue(BIG);
+      db.resultGroupBy.mockResolvedValue(
+        ["instagram", "facebook", "linkedin", "x", "youtube", "tiktok", "pinterest", "google_business_profile"].flatMap((platform) => [
+          { platform, status: "success", errorCode: null, _count: { _all: 1 } },
+          ...Array.from({ length: 12 }, (_, i) => ({
+            platform,
+            status: "failed",
+            errorCode: `SOME_LONG_PLATFORM_ERROR_CODE_${i}`,
+            _count: { _all: BIG },
+          })),
+          { platform, status: "failed", errorCode: "SERVICE_DAILY_POST_LIMIT", _count: { _all: BIG } },
+        ]),
+      );
+      db.connectionGroupBy.mockResolvedValue(
+        ["instagram", "facebook", "linkedin", "x", "youtube", "tiktok", "pinterest", "google_business_profile"].map((platform) => ({
+          platform,
+          _count: { _all: BIG },
+        })),
+      );
+      // Yesterday's held, held-important and refused email counts, all large.
+      db.rateFindMany.mockImplementation(async ({ where }: { where: { key: { in: string[] } } }) =>
+        where.key.in.map((key) => ({ key, count: BIG })),
+      );
+    });
+
+    it("each line", async () => {
+      const lines = await selfCheckLines(NOW);
+      expect(lines.length).toBeGreaterThanOrEqual(6);
+      expectEachFits(lines, "self-check");
+    });
+  });
+
+  it("every line written inline at a call site", () => {
+    const src = fileURLToPath(new URL("../../", import.meta.url));
+    const files = readdirSync(src, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.(ts|tsx)$/.test(file) && !/\.test\.tsx?$/.test(file))
+      .map((file) => join(src, file));
+    const call = /notifyOperator(?:AfterResponse)?\(/g;
+    let checked = 0;
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      for (const match of text.matchAll(call)) {
+        // The call's arguments: up to its closing parenthesis.
+        let depth = 0;
+        let end = match.index! + match[0].length - 1;
+        for (; end < text.length; end += 1) {
+          if (text[end] === "(") depth += 1;
+          if (text[end] === ")" && --depth === 0) break;
+        }
+        const args = text.slice(match.index! + match[0].length, end);
+        for (const literal of args.match(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g) ?? []) {
+          // Each interpolated value counted as 25 characters, a cuid's length
+          // (ids, counts, platform names); longer values are bounded where made.
+          const shown = literal.slice(1, -1).replace(/\$\{[^}]*\}/g, "x".repeat(25));
+          expect(shown.length, `${file}: ${shown}`).toBeLessThanOrEqual(OPERATOR_LINE_MAX);
+          checked += 1;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(20);
+  });
+});

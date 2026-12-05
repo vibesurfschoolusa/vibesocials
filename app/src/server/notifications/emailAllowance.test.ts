@@ -431,7 +431,7 @@ describe("emailAllowanceSelfCheckLine", () => {
     rows.set("emails-held:2026-12-05", { key: "emails-held:2026-12-05", count: 99, expiresAt: new Date("2026-12-08T00:00:00Z") });
 
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 12 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 4 important emails were held because the day's limit was reached, and 3 emails were refused by Resend." +
+      "Yesterday 12 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 4 important emails were held at the day's limit, and 3 emails were refused by Resend." +
         TAIL,
     );
   });
@@ -444,7 +444,7 @@ describe("emailAllowanceSelfCheckLine", () => {
     rows.clear();
     put("emails-held-essential", 1);
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 1 important email was held because the day's limit was reached." + TAIL,
+      "Yesterday 1 important email was held at the day's limit." + TAIL,
     );
     rows.clear();
     put("emails-refused", 2);

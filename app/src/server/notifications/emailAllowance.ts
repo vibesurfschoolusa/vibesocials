@@ -230,7 +230,7 @@ export async function emailAllowanceSelfCheckLine(now: Date): Promise<string | n
       ? `${held} routine ${countWord(held, "email", "emails")} (post successes, review alerts, upload notices, monthly reports) ${was(held)} held to keep room for important ones`
       : null,
     heldEssential > 0
-      ? `${heldEssential} important ${countWord(heldEssential, "email", "emails")} ${was(heldEssential)} held because the day's limit was reached`
+      ? `${heldEssential} important ${countWord(heldEssential, "email", "emails")} ${was(heldEssential)} held at the day's limit`
       : null,
     refused > 0 ? `${refused} ${countWord(refused, "email", "emails")} ${was(refused)} refused by Resend` : null,
   ].filter((part): part is string => part !== null);

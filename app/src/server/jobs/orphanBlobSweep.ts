@@ -286,8 +286,16 @@ export async function sweepOrphanBlobs(
 }
 
 /**
- * Daily at 06:25 UTC, a free slot in the cadence map (inngest-functions.ts),
- * one step: one execution a day. SEC: the step output is counts only.
+ * Daily at 00:01 UTC, one step: one execution a day. SEC: the step output is
+ * counts only. R107-L: just after midnight UTC (it was 06:25), because its
+ * listing is the storage ceiling's measurement and the ceiling adds the
+ * measurement day's upload counters whole: those overlap the listing only for
+ * the minute between 00:00 and the run. 00:01 is the first minute after
+ * midnight that no other scheduled function uses (the scanner runs every 10
+ * minutes, the hourly jobs at :00, :15 and :30; a test keeps it so).
+ * Nothing here depends on the hour: the files' ages
+ * and the day's place order are counted from the run's own time, and the
+ * self-check (07:35 UTC) still reads the morning's measurement.
  */
 export const orphanBlobSweep = inngest.createFunction(
   {
@@ -295,7 +303,7 @@ export const orphanBlobSweep = inngest.createFunction(
     name: "Orphan Blob Sweep",
     singleton: { mode: "skip" },
   },
-  { cron: "25 6 * * *" },
+  { cron: "1 0 * * *" },
   async ({ step }) => {
     // Review of R5-security M1: the usage log's old rows go in this same step,
     // so they cost no new function and no new execution. R6-pages L6, R7-pages
