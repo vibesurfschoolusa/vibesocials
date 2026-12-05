@@ -12,12 +12,16 @@ import {
 } from "react";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
 
+import { sayInOpenDialog } from "@/components/ui/announcer";
+
 type ToastVariant = "success" | "error" | "info";
 
 interface ToastItem {
   id: number;
   message: string;
   variant: ToastVariant;
+  /** Said in an open dialog's live region; the stack only shows it. */
+  saidInDialog: boolean;
 }
 
 interface ToastContextValue {
@@ -86,7 +90,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (message: string, variant: ToastVariant) => {
       idRef.current += 1;
       const id = idRef.current;
-      setToasts((prev) => [...prev, { id, message, variant }]);
+      // R96-K 1: outside an open aria-modal dialog the stack is not heard, so the dialog says it.
+      const saidInDialog = sayInOpenDialog(message, variant === "error" ? "assertive" : "polite");
+      setToasts((prev) => [...prev, { id, message, variant, saidInDialog }]);
       armDismiss(id, variant);
     },
     [armDismiss]
@@ -151,9 +157,10 @@ function Toaster({
   onPause: (id: number) => void;
   onResume: (id: number, variant: ToastVariant) => void;
 }) {
+  // A toast the dialog already said is not said again from here.
   return (
     <div
-      aria-live="polite"
+      aria-live={toasts.some((toast) => toast.saidInDialog) ? "off" : "polite"}
       aria-atomic="false"
       className="pointer-events-none fixed bottom-[calc(1rem+var(--publish-bar-offset,0px))] left-4 right-4 sm:left-auto sm:w-full sm:max-w-sm z-[60] flex flex-col gap-2"
     >
@@ -162,7 +169,7 @@ function Toaster({
         return (
           <div
             key={toast.id}
-            role={toast.variant === "error" ? "alert" : "status"}
+            role={toast.saidInDialog ? undefined : toast.variant === "error" ? "alert" : "status"}
             onMouseEnter={() => onPause(toast.id)}
             onMouseLeave={() => onResume(toast.id, toast.variant)}
             className={`pointer-events-auto relative isolate flex items-start gap-3 overflow-hidden rounded-lg border bg-card px-4 py-3 text-foreground shadow-lg ${styles.border}`}

@@ -13,20 +13,77 @@ interface Announcer {
 
 const AnnouncerContext = createContext<Announcer | null>(null);
 
+const later = (run: () => void) => window.setTimeout(run, 100);
+const cancel = (handle: number) => window.clearTimeout(handle);
+
+export type LiveUrgency = "polite" | "assertive";
+type DialogVoice = (text: string, urgency: LiveUrgency) => void;
+
+/** The open dialogs' live regions, the topmost last. */
+const dialogVoices: DialogVoice[] = [];
+
+/**
+ * R96-K 1: every dialog is aria-modal, and a screen reader (VoiceOver) treats
+ * what is outside it as hidden, so the page's region and the toasts are not
+ * heard while one is open. Says `text` in the topmost open dialog's own region
+ * instead; false when no dialog is open (the caller says it as before).
+ */
+export function sayInOpenDialog(text: string, urgency: LiveUrgency): boolean {
+  const voice = dialogVoices[dialogVoices.length - 1];
+  if (!voice) return false;
+  voice(text, urgency);
+  return true;
+}
+
+/**
+ * The Dialog's polite and assertive live regions, rendered first in its panel
+ * while it is open: a dialog opened from inside another registers after it, so
+ * it is the topmost.
+ */
+export function DialogLiveRegions() {
+  const [polite, setPolite] = useState("");
+  const [assertive, setAssertive] = useState("");
+  useEffect(() => {
+    const say = { polite: createAnnouncer(setPolite, later, cancel), assertive: createAnnouncer(setAssertive, later, cancel) };
+    const voice: DialogVoice = (text, urgency) => say[urgency](text);
+    dialogVoices.push(voice);
+    return () => {
+      const at = dialogVoices.lastIndexOf(voice);
+      if (at >= 0) dialogVoices.splice(at, 1);
+    };
+  }, []);
+  return (
+    <>
+      <div aria-live="polite" aria-atomic="true" className="sr-only">
+        {polite}
+      </div>
+      <div aria-live="assertive" aria-atomic="true" className="sr-only">
+        {assertive}
+      </div>
+    </>
+  );
+}
+
 /**
  * R30 PP2 (lead): one polite live region on every page (the root layout), on
  * the page from the first render. Alerts of a status variant and labelled
  * Spinners announce their text through it, so one that is added already
- * filled is still read out.
+ * filled is still read out. While a dialog is open, the dialog says it instead
+ * (sayInOpenDialog).
  */
 export function AnnouncerProvider({ children }: { children: ReactNode }) {
   const [text, setText] = useState("");
   const ready = useRef(false);
   const pathname = usePathname();
-  const [announcer] = useState<Announcer>(() => ({
-    announce: createAnnouncer(setText, (run) => window.setTimeout(run, 100), (handle) => window.clearTimeout(handle)),
-    pageReady: () => ready.current,
-  }));
+  const [announcer] = useState<Announcer>(() => {
+    const onPage = createAnnouncer(setText, later, cancel);
+    return {
+      announce: (text) => {
+        if (!sayInOpenDialog(text, "polite")) onPage(text);
+      },
+      pageReady: () => ready.current,
+    };
+  });
 
   // Children's effects run before this one, and every cleanup before any of
   // them, so what a page renders first (on load or after a page change) is

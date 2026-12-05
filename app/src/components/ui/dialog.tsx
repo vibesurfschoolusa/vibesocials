@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { DialogLiveRegions } from "@/components/ui/announcer";
 import { Button, type ButtonVariant } from "@/components/ui/button";
 import { focusFallbacks, restoreFocus, watchFocusAfterClose } from "@/lib/focusAfter";
 import { answerLostText } from "@/lib/answerLost";
@@ -228,6 +229,8 @@ export function Dialog({ open, onOpenChange, children, label, className }: Dialo
             className
           )}
         >
+          {/* R96-K 1: toasts and announcements raised while it is open are said here. */}
+          <DialogLiveRegions />
           {children}
         </div>
       </div>
