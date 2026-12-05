@@ -11,6 +11,7 @@ import {
   type FacebookPostKind,
   type PostMetricsBatch,
 } from "@/server/platforms/facebookMetrics";
+import { flagRejectedToken } from "@/server/platforms/connectionHealth";
 import { ensureFreshInstagramToken } from "@/server/platforms/instagramClient";
 import { INSTAGRAM_METRICS_IDS_PER_BATCH, fetchInstagramMediaMetricsBatch } from "@/server/platforms/instagramMetrics";
 import { ensureFreshLinkedInToken } from "@/server/platforms/linkedinClient";
@@ -176,6 +177,33 @@ async function usableToken(connection: SocialConnection): Promise<string | null>
       // A Facebook Page token has no refresh (facebookPageClient.ts).
       return connection.accessToken || null;
   }
+}
+
+/**
+ * The codes the publish clients flag a dead Page token with
+ * (facebookPageClient.ts, instagramClient.ts), so Settings and the reconnect
+ * email read a flag from here as they read theirs.
+ */
+const PAGE_TOKEN_RECONNECT_CODES: Partial<Record<Platform, string>> = {
+  facebook_page: "FACEBOOK_PAGE_RECONNECT_REQUIRED",
+  instagram: "INSTAGRAM_RECONNECT_REQUIRED",
+};
+
+/**
+ * R96: Meta answered that the Page token is dead (OAuthException 190). The
+ * connection is flagged as a failed post would flag it (flagRejectedToken:
+ * only while it still holds the token this read used), and the daily notices
+ * email its owners once. Never throws; the outcome is logged.
+ */
+async function flagRejectedPageToken(connection: SocialConnection): Promise<void> {
+  const code = PAGE_TOKEN_RECONNECT_CODES[connection.platform];
+  if (!code) return;
+  const outcome = await flagRejectedToken(connection, code);
+  logger.warn("[post-metrics] Meta refused the Page token; the connection is marked for Reconnect", {
+    connectionId: connection.id,
+    platform: connection.platform,
+    outcome,
+  });
 }
 
 function linkedinOrganizationUrn(connection: SocialConnection): string | null {
@@ -397,12 +425,15 @@ export async function syncSocialPostMetrics(
 
     const live = connection;
     const accessToken = token;
+    // R96: once Meta says the token is dead, nothing more is asked of this
+    // connection; the rest is left unstamped and skipped tomorrow, when the flag stands.
+    let tokenRejected = false;
     /** One request (or, for Pinterest, one run of requests) for `chunk`, unless time or the platform's limit is up. */
     const read = async <B extends PostMetricsBatch>(
       chunk: SocialMetricEligibleResult[],
       fetch: () => Promise<B>,
     ): Promise<B | null> => {
-      if (timeUp() || limited.has(platform)) {
+      if (timeUp() || limited.has(platform) || tokenRejected) {
         result.left += chunk.length;
         return null;
       }
@@ -423,6 +454,10 @@ export async function syncSocialPostMetrics(
         return null;
       }
       await record(chunk, batch, live);
+      if (batch.tokenRejected && !tokenRejected) {
+        tokenRejected = true;
+        await flagRejectedPageToken(live);
+      }
       return batch;
     };
 

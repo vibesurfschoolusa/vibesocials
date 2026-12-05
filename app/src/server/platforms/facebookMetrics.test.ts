@@ -276,6 +276,48 @@ describe("fetchFacebookPostMetricsBatch", () => {
     expect(out.byId.get("v1")?.asked).toEqual(["likes"]);
   });
 
+  // R96: a dead Page token is Meta's OAuthException 190, for the whole batch or
+  // per read. The fetcher says so (tokenRejected) and keeps the code and subcode
+  // in its refusals; any other refusal does not say so.
+  it("an OAuthException 190 for the whole batch: tokenRejected, counted under its code and subcode", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { type: "OAuthException", code: 190, error_subcode: 460, message: "Session invalid" } }), {
+        status: 400,
+      }),
+    );
+    const out = await fetchFacebookPostMetricsBatch(
+      [
+        { id: "1_a", kind: "post" },
+        { id: "1_b", kind: "post" },
+      ],
+      "t",
+    );
+    expect(out.tokenRejected).toBe(true);
+    expect(out.refusals).toEqual({ "190/460": 2 });
+    expect([...out.failed]).toEqual(["1_a", "1_b"]);
+  });
+
+  it("an OAuthException 190 for one read: tokenRejected", async () => {
+    fetchMock.mockResolvedValueOnce(
+      batchAnswer([{ code: 400, body: { error: { type: "OAuthException", code: 190, message: "expired" } } }]),
+    );
+    const out = await fetchFacebookPostMetricsBatch([{ id: "1_a", kind: "post" }], "t");
+    expect(out.tokenRejected).toBe(true);
+  });
+
+  it("a permission error or another code, for the batch or one read: not a dead token", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { type: "OAuthException", code: 10, message: "permission" } }), { status: 403 }),
+      )
+      .mockResolvedValueOnce(batchAnswer([{ code: 400, body: { error: { type: "OAuthException", code: 2, message: "temporary" } } }]));
+    const batchWide = await fetchFacebookPostMetricsBatch([{ id: "1_a", kind: "video" }], "t", { withComments: false });
+    expect(batchWide.tokenRejected).toBeFalsy();
+    expect(batchWide.refusals).toEqual({ "10": 1 });
+    const one = await fetchFacebookPostMetricsBatch([{ id: "1_a", kind: "post" }], "t", { withComments: false });
+    expect(one.tokenRejected).toBeFalsy();
+  });
+
   it("a whole-batch refusal is counted under its status", async () => {
     fetchMock.mockResolvedValueOnce(new Response("{}", { status: 500 }));
     const out = await fetchFacebookPostMetricsBatch(

@@ -82,6 +82,11 @@ export interface PostMetricsBatch {
   unchecked: Set<string>;
   /** The platform refused for rate or quota: ask it nothing more this run. */
   rateLimited: boolean;
+  /**
+   * R96 (Facebook and Instagram): Meta answered that the token is dead
+   * ({@link isRejectedToken}), so only a reconnect helps.
+   */
+  tokenRejected?: boolean;
 }
 
 export function emptyBatch(): PostMetricsBatch {
@@ -125,13 +130,26 @@ export function hasAnyCount(counts: SocialPostCounts): boolean {
 /**
  * One answer of a Graph batch. A refusal carries `reason`, a label safe to log
  * (the Graph error code, or what went wrong): never a message, an id or a name.
- * `denied` marks a permission error.
+ * `denied` marks a permission error, `tokenRejected` a dead token.
  */
 type BatchEntry =
   | { kind: "ok"; body: unknown }
   | { kind: "gone"; reason: string }
-  | { kind: "failed"; reason: string; denied: boolean }
+  | { kind: "failed"; reason: string; denied: boolean; tokenRejected: boolean }
   | { kind: "limited" };
+
+/** The `error` of a Graph answer, as far as it is read here. */
+type GraphError = { type?: unknown; code?: unknown; error_subcode?: unknown };
+
+/**
+ * R96: Meta's answer for a dead token, read as the publish clients read it
+ * (facebookPageClient.ts isFacebookAuthErrorBody, shared with
+ * instagramClient.ts): an OAuthException with code 190. Every other refusal,
+ * a permission error or a rate limit among them, is not one.
+ */
+function isRejectedToken(error: GraphError | undefined): boolean {
+  return error?.type === "OAuthException" && error.code === 190;
+}
 
 /**
  * Graph `error.code` 100 is read as "does not exist / cannot be loaded": a
@@ -146,7 +164,12 @@ function isPermissionCode(code: number): boolean {
   return code === 10 || (code >= 200 && code < 300);
 }
 
-const failedEntry = (reason: string, denied = false): BatchEntry => ({ kind: "failed", reason, denied });
+const failedEntry = (reason: string, denied = false, tokenRejected = false): BatchEntry => ({
+  kind: "failed",
+  reason,
+  denied,
+  tokenRejected,
+});
 
 async function readEntry(platform: Platform, entry: unknown): Promise<BatchEntry> {
   const item = entry as { code?: unknown; body?: unknown } | null;
@@ -166,14 +189,14 @@ async function readEntry(platform: Platform, entry: unknown): Promise<BatchEntry
   // classifyRateLimit reads a Response; one is built from the entry's own code and body.
   const limited = await classifyRateLimit(platform, new Response(JSON.stringify(body ?? {}), { status: item.code }));
   if (limited) return { kind: "limited" };
-  const error = (body as { error?: { code?: unknown; error_subcode?: unknown } } | null)?.error;
+  const error = (body as { error?: GraphError } | null)?.error;
   const code = error?.code;
   if (typeof code !== "number" || !Number.isInteger(code)) return failedEntry("unreadable");
   if (code === GRAPH_NOT_FOUND_CODE) {
     const subcode = error?.error_subcode;
     return { kind: "gone", reason: Number.isInteger(subcode) ? `${code}/${subcode}` : String(code) };
   }
-  return failedEntry(String(code), isPermissionCode(code));
+  return failedEntry(String(code), isPermissionCode(code), isRejectedToken(error));
 }
 
 /**
@@ -206,9 +229,18 @@ export async function graphBatch(
     );
     if (await classifyRateLimit(platform, response)) return all({ kind: "limited" });
     if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      console.error("[PostMetrics] Graph batch refused", { platform, status: response.status });
-      return all(failedEntry(`http_${response.status}`));
+      // R96: Meta's code and subcode are kept, so a dead token (190) is told
+      // from any other refusal. Numbers only: never the message.
+      const error = await response.json().then(
+        (body: unknown) => (body as { error?: GraphError } | null)?.error,
+        () => undefined,
+      );
+      const code = Number.isInteger(error?.code) ? (error!.code as number) : undefined;
+      const subcode = Number.isInteger(error?.error_subcode) ? (error!.error_subcode as number) : undefined;
+      console.error("[PostMetrics] Graph batch refused", { platform, status: response.status, code, subcode });
+      const reason =
+        code === undefined ? `http_${response.status}` : subcode === undefined ? String(code) : `${code}/${subcode}`;
+      return all(failedEntry(reason, false, isRejectedToken(error)));
     }
     const entries = (await response.json()) as unknown;
     if (!Array.isArray(entries)) return all(failedEntry("unreadable"));
@@ -225,8 +257,10 @@ export async function graphBatch(
 
 /** Sort one id by what its entry said; "ok" is handled by the caller. */
 function settle(batch: PostMetricsBatch, id: string, entry: BatchEntry): void {
-  if (entry.kind === "failed") batch.failed.add(id);
-  else if (entry.kind === "limited") {
+  if (entry.kind === "failed") {
+    batch.failed.add(id);
+    if (entry.tokenRejected) batch.tokenRejected = true;
+  } else if (entry.kind === "limited") {
     batch.rateLimited = true;
     batch.unchecked.add(id);
   }

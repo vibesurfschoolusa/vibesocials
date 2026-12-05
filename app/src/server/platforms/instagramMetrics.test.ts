@@ -87,6 +87,19 @@ describe("fetchInstagramMediaMetricsBatch", () => {
     expect([...timedOut.failed]).toEqual(["m1"]);
   });
 
+  // R96: a dead Page token (OAuthException 190) is reported, so the sync can flag the connection.
+  it("an OAuthException 190, for the whole batch or one read: tokenRejected; a permission error: not", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { type: "OAuthException", code: 190, error_subcode: 463 } }), { status: 400 }),
+      )
+      .mockResolvedValueOnce(batchAnswer([{ code: 400, body: { error: { type: "OAuthException", code: 190 } } }]))
+      .mockResolvedValueOnce(batchAnswer([{ code: 403, body: { error: { type: "OAuthException", code: 10 } } }]));
+    expect((await fetchInstagramMediaMetricsBatch(["m1"], "t")).tokenRejected).toBe(true);
+    expect((await fetchInstagramMediaMetricsBatch(["m1"], "t")).tokenRejected).toBe(true);
+    expect((await fetchInstagramMediaMetricsBatch(["m1"], "t")).tokenRejected).toBeFalsy();
+  });
+
   it("an Instagram throttle (code 80002) stops the platform and leaves the item unchecked", async () => {
     fetchMock.mockResolvedValueOnce(batchAnswer([{ code: 400, body: { error: { code: 80002 } } }]));
     const out = await fetchInstagramMediaMetricsBatch(["m1"], "t");
