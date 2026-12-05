@@ -15,6 +15,8 @@ Resend's daily sending quota is shared with every customer email (password reset
 | `SUPPORT_EMAIL` | no | Not an env var: `SUPPORT_EMAIL` in `app/src/lib/siteInfo.ts` (hello@vibesocials.wtf). Notices go there when `ADMIN_EMAILS` is empty. |
 | `SENTRY_DSN` | no | Optional. With it, server errors also go to Sentry with their stack trace. Nothing depends on it. |
 
+Workspace limits: an operator (an `ADMIN_EMAILS` address, verified) can own and create any number of workspaces; everyone else can own at most 25 (`MAX_OWNED_WORKSPACES` in `app/src/app/api/workspaces/route.ts`) and create at most 30 in 30 days, deleted ones included, and no setting, column or /admin control raises either: the first refusal tells them to delete a workspace they no longer use, the second when they can create again.
+
 ## The notices
 
 | Kind | When | What to do |
