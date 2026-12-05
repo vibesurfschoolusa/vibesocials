@@ -224,6 +224,7 @@ beforeEach(() => {
     actions: [],
     failures: [],
     peopleUsage: [],
+    uploadLinks: [],
     connections: [],
     members: [],
   });
