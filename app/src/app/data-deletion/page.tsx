@@ -72,7 +72,7 @@ export default function DataDeletionPage() {
               2. Delete a workspace or your entire account in Settings
             </h2>
             <p className="mb-2">
-              Sign in and open <strong>Settings</strong>. Deleting there removes the data at once.
+              Sign in and open <strong>Settings</strong>. Deleting there removes the data from Vibe Socials at once.
               The stored files go right after, or within the hour if the file storage is slow to
               respond. As with Disconnect (step 1), it also withdraws Vibe Socials&apos; access at
               YouTube, Google Business Profile and TikTok when no other connection may still need it.
@@ -106,9 +106,16 @@ export default function DataDeletionPage() {
               </li>
             </ul>
             <p className="mt-2">
-              An unsent post that Create kept in your browser is removed from the browser you delete
-              in. In any other browser it can no longer be opened, and it is removed there once it is
-              7 days old and Create is opened.
+              Copies held by our service providers are removed by them within their own periods:
+              sent emails after 30 days at our email provider, background-job history after 24
+              hours, and our database provider&apos;s restore history after up to 7 days.
+            </p>
+            <p className="mt-2">
+              An unsent post that Create kept in your browser, and the posts Add many kept there, are
+              removed from the browser you delete in. In any other browser they can no longer be
+              opened, and they are removed there when Create or Add many is opened: Create&apos;s post
+              once it is 7 days old, Add many&apos;s posts once their files were uploaded more than 6
+              days ago.
             </p>
             <p className="mt-2">
               A count of posts per person and per X account, and of workspaces each person created,
