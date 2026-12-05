@@ -41,6 +41,9 @@ import { bulkDraftKey } from "@/lib/bulkDraft";
 import { BulkPostsForm } from "./bulk-posts-form";
 
 const DAY = 24 * 60 * 60 * 1000;
+const TOO_OLD = "Posts you kept in Add many here were too old to restore. Add them again.";
+const SOME_NOT_KEPT = "Some posts from this batch couldn't be kept (too old, or not finished uploading). Add those again.";
+const LEGACY_COVERS = "Some covers aren't back: choose them again on their posts.";
 const MAX_AGE = 6 * DAY;
 const KEY = bulkDraftKey("ws-1", "user-1");
 
@@ -211,27 +214,28 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     expect(kept()?.rows.map((row) => row.caption)).toEqual(["Caption 0", "Caption 1"]);
     await reload();
     expect(captions()).toEqual([]);
-    expect(text()).toContain("You have 2 unsent posts from Add many, kept at");
+    expect(text()).toContain("You have unsent posts from Add many, kept at");
     await run(() => props(button("Restore")).onClick());
     expect(captions()).toEqual(["Caption 0", "Caption 1"]);
-    expect(text()).toContain("Your 2 unsent posts are back.");
+    expect(text()).toContain("Your unsent posts are back.");
     expect(buttons("Restore")).toHaveLength(0);
     // The leave warning is as before: restored rows are unsent rows.
     expect(winListeners.has("beforeunload")).toBe(true);
   }, 20_000);
 
-  it("a row still uploading is not brought back, and the count is said", async () => {
+  // R107-A: said as one fact, without a number.
+  it("a row still uploading is not brought back, and the page says some posts couldn't be kept", async () => {
     uploads.hang.add("b.jpg");
     await mount();
     await aiOff();
     await addPhotos(["a", "b"]);
-    expect(kept()).toMatchObject({ notKept: 1 });
+    expect(kept()).toMatchObject({ someNotKept: true });
     await reload();
-    expect(text()).toContain("You have 1 unsent post from Add many");
-    expect(text()).toContain("1 file hadn't finished uploading and must be added again.");
+    expect(text()).toContain("You have an unsent post from Add many");
+    expect(text()).toContain(SOME_NOT_KEPT);
     await run(() => props(button("Restore")).onClick());
     expect(captions()).toEqual(["Caption 0"]);
-    expect(text()).toContain("Your unsent post is back. 1 file hadn't finished uploading, so it isn't: choose it again.");
+    expect(text()).toContain(`Your unsent post is back. ${SOME_NOT_KEPT}`);
   }, 20_000);
 
   it("sent rows leave the kept batch as they go; a reload after 3 of 5 sent brings back only the 2", async () => {
@@ -298,10 +302,10 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     await reload();
     expect(buttons("Restore")).toHaveLength(0);
     expect(store.has(KEY)).toBe(false);
-    expect(text()).toContain("The 2 unsent posts kept from Add many are too old to restore. Add their files again.");
+    expect(text()).toContain(TOO_OLD);
   }, 20_000);
 
-  // R106-A: only the rows past the limit go; the rest come back, and the line counts them apart.
+  // R106-A: only the rows past the limit go; the rest come back. R107-A: said without a number.
   it("a mixed-age batch: the newer rows come back, the old ones are said to be too old", async () => {
     await mount();
     await aiOff();
@@ -310,11 +314,10 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     raw.rows[0].uploadedAt = Date.now() - MAX_AGE - 60_000;
     store.set(KEY, JSON.stringify(raw));
     await reload();
-    expect(text()).toContain("1 file is too old to restore and must be added again.");
-    expect(text()).not.toContain("hadn't finished uploading");
+    expect(text()).toContain(SOME_NOT_KEPT);
     await run(() => props(button("Restore")).onClick());
     expect(captions()).toEqual(["Caption 1"]);
-    expect(text()).toContain("Your unsent post is back. 1 file is too old to restore and must be added again.");
+    expect(text()).toContain(`Your unsent post is back. ${SOME_NOT_KEPT}`);
   }, 20_000);
 
   it("storage that can't be reached: the page works and nothing is kept", async () => {
@@ -352,6 +355,7 @@ describe("Add many: the unsent batch is kept in this browser", () => {
       uncertainMode: null,
     };
   }
+  /** A batch in the format of the release before per-row covers: counts on the batch. */
   const keptBatchOf = (rows: unknown[], coversLost: number) =>
     JSON.stringify({
       savedAt: Date.now() - 60_000,
@@ -361,12 +365,12 @@ describe("Add many: the unsent batch is kept in this browser", () => {
       batch: { deselected: [], youtubePrivacy: "public", googleMetadata: { postType: "update" }, timeOfDay: "18:00", everyDays: 1, firstDay: "", useSlots: false },
     });
 
-  it("a cover chosen from a file (not uploaded until the send) comes back as the default, and the restore line says so", async () => {
+  it("a legacy batch's file cover (not uploaded until the send) comes back as the default, and the lines say so", async () => {
     store.set(KEY, keptBatchOf([keptVideo({ kind: "default" })], 1));
     await mount();
-    expect(text()).toContain("1 cover chosen from a file must be chosen again.");
+    expect(text()).toContain(LEGACY_COVERS);
     await run(() => props(button("Restore")).onClick());
-    expect(text()).toContain("Your unsent post is back. 1 cover chosen from a file isn't back: choose it again on its post.");
+    expect(text()).toContain(`Your unsent post is back. ${LEGACY_COVERS}`);
     await run(() => props(button("Save all as drafts")).onClick({ currentTarget: null }));
     expect(posts).toBe(1);
     expect(sentBodies[0]).not.toHaveProperty("cover");
@@ -377,7 +381,7 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     await mount();
     await run(() => props(button("Restore")).onClick());
     expect(text()).toContain("Your unsent post is back.");
-    expect(text()).not.toContain("cover chosen from a file");
+    expect(text()).not.toContain("chosen from a file");
     await run(() => props(button("Save all as drafts")).onClick({ currentTarget: null }));
     expect(posts).toBe(1);
     expect(sentBodies[0].cover).toMatchObject({ timeMs: 2500, imageUrl: expect.stringContaining("https://blob.example/") });
@@ -430,10 +434,30 @@ describe("Add many: the unsent batch is kept in this browser", () => {
     await reload("ws-2", "user-1");
     expect(store.get(KEY)).not.toContain("blob.example");
     await reload("ws-1", "user-1");
-    expect(text()).toContain("The 2 unsent posts kept from Add many are too old to restore. Add their files again.");
+    expect(text()).toContain(TOO_OLD);
     expect(store.has(KEY)).toBe(false);
     await reload("ws-1", "user-1");
     expect(text()).not.toContain("too old to restore");
+  }, 20_000);
+
+  // R107-A: a row whose cover came from a file says so on that row; no batch line counts covers.
+  it("a restored row whose cover came from a file shows its own note, until a cover is chosen", async () => {
+    store.set(
+      KEY,
+      JSON.stringify({
+        savedAt: Date.now() - 60_000,
+        someNotKept: false,
+        legacyCoversLost: false,
+        rows: [{ ...keptVideo({ kind: "default" }), coverFromFile: true }],
+        batch: { deselected: [], youtubePrivacy: "public", googleMetadata: { postType: "update" }, timeOfDay: "18:00", everyDays: 1, firstDay: "", useSlots: false },
+      }),
+    );
+    await mount();
+    expect(text()).not.toContain("cover");
+    await run(() => props(button("Restore")).onClick());
+    expect(text()).toContain("This post's cover was chosen from a file and isn't back. Choose it again.");
+    expect(text()).toContain("Your unsent post is back.");
+    expect(text()).not.toContain(LEGACY_COVERS);
   }, 20_000);
 });
 
