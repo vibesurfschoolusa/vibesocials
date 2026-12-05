@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildCaptionWithFooter } from "./captionFooter";
+import { buildCaptionWithFooter, DEFAULT_WEBSITE_LINE, footerSettingsOf } from "./captionFooter";
 import { buildPlatformPreview } from "./platformPreview";
 import { computeTikTokCaption } from "@/server/platforms/tiktokClient";
 
@@ -325,5 +325,82 @@ describe("buildCaptionWithFooter on TikTok counts UTF-16 units", () => {
     expect(buildCaptionWithFooter(wave.repeat(1446), plain, "google_business_profile")).toBe(keep(1446));
     expect(buildCaptionWithFooter(wave.repeat(746), plain, "pinterest")).toBe(keep(746));
     expect(buildCaptionWithFooter(wave.repeat(115), plain, "x")).toBe(`${wave.repeat(115)}\n\n${website}`);
+  });
+});
+
+// R96-L: the Website line, the text before the website. Null (never saved) is
+// the old wording, so posts made before the setting existed are unchanged.
+describe("buildCaptionWithFooter: the Website line", () => {
+  const site = { companyWebsite: "surfco.example", defaultHashtags: "#surf" };
+
+  it("null or missing gives today's wording", () => {
+    const today = "Waves\n\nFor more info visit surfco.example\n\n#surf";
+    expect(buildCaptionWithFooter("Waves", site)).toBe(today);
+    expect(buildCaptionWithFooter("Waves", { ...site, websiteLine: null })).toBe(today);
+    expect(DEFAULT_WEBSITE_LINE).toBe("For more info visit");
+  });
+
+  it("a custom text goes before the website", () => {
+    expect(buildCaptionWithFooter("Olas", { ...site, websiteLine: "Más información en" })).toBe(
+      "Olas\n\nMás información en surfco.example\n\n#surf",
+    );
+  });
+
+  it("is trimmed", () => {
+    expect(buildCaptionWithFooter("Olas", { ...site, websiteLine: "  Visítanos:  " })).toBe(
+      "Olas\n\nVisítanos: surfco.example\n\n#surf",
+    );
+  });
+
+  it("an empty text leaves the website alone on its line", () => {
+    for (const websiteLine of ["", "   "]) {
+      expect(buildCaptionWithFooter("Olas", { ...site, websiteLine })).toBe("Olas\n\nsurfco.example\n\n#surf");
+    }
+  });
+
+  it("without a website there is no line, whatever the text", () => {
+    expect(buildCaptionWithFooter("Olas", { websiteLine: "Más información en", defaultHashtags: "#surf" })).toBe(
+      "Olas\n\n#surf",
+    );
+  });
+
+  it("goes before a tagged link too, per platform", () => {
+    expect(
+      buildCaptionWithFooter("Olas", { ...site, trackWebsiteLinks: true, websiteLine: "Más info:" }, "facebook_page"),
+    ).toBe(
+      "Olas\n\nMás info: surfco.example/?utm_source=facebook&utm_medium=social&utm_campaign=vibesocials\n\n#surf",
+    );
+  });
+
+  it("counts toward the platform's limit: a longer line drops the hashtags sooner", () => {
+    // X: "\n\n" 2 + line + " " 1 + link 23 + "\n\n#surf" 7.
+    const line = "Para más información visita";
+    const room = 280 - (2 + line.length + 1 + 23 + 7);
+    const fits = "a".repeat(room);
+    expect(buildCaptionWithFooter(fits, { ...site, websiteLine: line }, "x")).toBe(
+      `${fits}\n\n${line} surfco.example\n\n#surf`,
+    );
+    expect(buildCaptionWithFooter(`${fits}a`, { ...site, websiteLine: line }, "x")).toBe(
+      `${fits}a\n\n${line} surfco.example`,
+    );
+  });
+});
+
+describe("footerSettingsOf", () => {
+  it("takes the four footer fields of a workspace, and nothing else", () => {
+    const workspace = {
+      id: "ws-1",
+      companyWebsite: "surfco.example",
+      defaultHashtags: "#surf",
+      trackWebsiteLinks: true,
+      websiteLine: "Más información en",
+      brandVoice: "Friendly",
+    };
+    expect(footerSettingsOf(workspace)).toEqual({
+      companyWebsite: "surfco.example",
+      defaultHashtags: "#surf",
+      trackWebsiteLinks: true,
+      websiteLine: "Más información en",
+    });
   });
 });

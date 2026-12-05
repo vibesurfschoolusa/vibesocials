@@ -107,9 +107,10 @@ export default async function SettingsPage({
 
   // SEC-1: project only browser-safe fields so passwordHash/email never reach
   // the client component payload. See lib/userSettings.ts.
-  const settings: UserSettings & { youtubePrivacyDefault: string | null } = {
+  const settings: UserSettings & { youtubePrivacyDefault: string | null; websiteLine: string | null } = {
     companyWebsite: context.workspace.companyWebsite,
     defaultHashtags: context.workspace.defaultHashtags,
+    websiteLine: context.workspace.websiteLine,
     notifyOnPostComplete: context.user.notifyOnPostComplete,
     notifyDailyDigest: context.user.notifyDailyDigest,
     notifyNewReviews: context.user.notifyNewReviews,

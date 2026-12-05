@@ -117,6 +117,7 @@ function makeMembership(
       brandVoice: "Friendly and short.",
       brandVoiceExamples: "Waves are up",
       trackWebsiteLinks: true,
+      websiteLine: "Más información en",
       limitPostsPerDay: null,
       limitXPostsPerMonth: null,
       limitYoutubeUploadsPerDay: null,
@@ -551,6 +552,8 @@ describe("getWorkspaceContext", () => {
         brandVoiceExamples: "Waves are up",
         // Tracking tags: the Create and Queue footers read it with the website.
         trackWebsiteLinks: true,
+        // R96-L: the text before the website in the footer, for Settings and the previews.
+        websiteLine: "Más información en",
         // Pause (2026-11-10): the routes' block check and the banner read these.
         pausedAt: null,
         pausedReason: null,

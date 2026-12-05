@@ -51,6 +51,7 @@ export function makeWorkspaceContext(
       brandVoice: null,
       brandVoiceExamples: null,
       trackWebsiteLinks: false,
+      websiteLine: null,
       pausedAt: overrides.pausedAt ?? null,
       pausedReason: overrides.pausedReason ?? null,
     },

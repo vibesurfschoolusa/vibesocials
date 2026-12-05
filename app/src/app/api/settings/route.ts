@@ -10,6 +10,7 @@ import { normalizePostingSlots, readPostingSlots, type PostingSlot } from "@/lib
 import { Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { isYouTubePrivacy, type YouTubePrivacy } from "@/lib/youtubePrivacy";
+import { WEBSITE_LINE_MAX_LENGTH } from "@/lib/captionFooter";
 
 export const COMPANY_WEBSITE_MAX_LENGTH = 2048;
 export const DEFAULT_HASHTAGS_MAX_LENGTH = 1024;
@@ -37,6 +38,12 @@ export const OWNER_ONLY_FOOTER_ERROR = ROLE_CHANGED_MESSAGE;
 export interface ParsedSettingsInput {
   companyWebsite?: string | null;
   defaultHashtags?: string | null;
+  /**
+   * R96-L: the text before the website in the footer. Workspace-level and
+   * OWNER-ONLY, like the website. Trimmed; "" = the website alone; null = the
+   * default wording (lib/captionFooter.ts).
+   */
+  websiteLine?: string | null;
   notifyOnPostComplete?: boolean;
   /** The daily problems email (2026-11-10). Per-user, like notifyOnPostComplete. */
   notifyDailyDigest?: boolean;
@@ -204,6 +211,16 @@ export function parseSettingsInput(body: unknown): SettingsValidationResult {
     data.defaultHashtags = result.value;
   }
 
+  if (hasKey(record, "websiteLine")) {
+    // R96-L: unlike the website, an emptied box is kept as "" (the website alone
+    // on its line); only null means the default wording.
+    const result = validateOptionalString(record.websiteLine, "Website line", WEBSITE_LINE_MAX_LENGTH);
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+    data.websiteLine = result.value ?? (record.websiteLine === null ? null : "");
+  }
+
   if (hasKey(record, "notifyOnPostComplete")) {
     const result = validateBoolean(record.notifyOnPostComplete, "Email me when a post finishes");
     if (!result.ok) {
@@ -315,12 +332,12 @@ export function parseSettingsInput(body: unknown): SettingsValidationResult {
 }
 
 /**
- * True when the parsed body attempts to touch either caption-footer field —
+ * True when the parsed body attempts to touch any caption-footer field —
  * PRESENCE-based (a key in the request, even set to `null` to clear it), not
  * value-based. Gates the owner-only branch in `POST` below.
  */
 export function touchesWorkspaceFooter(data: ParsedSettingsInput): boolean {
-  return "companyWebsite" in data || "defaultHashtags" in data;
+  return "companyWebsite" in data || "defaultHashtags" in data || "websiteLine" in data;
 }
 
 /**
@@ -413,6 +430,7 @@ export async function POST(request: Request) {
       const workspaceData: {
         companyWebsite?: string | null;
         defaultHashtags?: string | null;
+        websiteLine?: string | null;
         requireApproval?: boolean;
         googleButtonType?: string | null;
         googleButtonUrl?: string | null;
@@ -427,6 +445,9 @@ export async function POST(request: Request) {
       }
       if ("defaultHashtags" in data) {
         workspaceData.defaultHashtags = data.defaultHashtags;
+      }
+      if ("websiteLine" in data) {
+        workspaceData.websiteLine = data.websiteLine;
       }
       if ("requireApproval" in data) {
         workspaceData.requireApproval = data.requireApproval;

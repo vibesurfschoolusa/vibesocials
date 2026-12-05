@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 
 import { getCurrentUser } from "@/lib/auth";
-import type { CaptionFooterUser } from "@/lib/captionFooter";
+import { footerSettingsOf, type CaptionFooterUser } from "@/lib/captionFooter";
 import { planIncludes } from "@/lib/planFeatures";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { QueueView } from "./queue-view";
@@ -18,17 +18,11 @@ export default async function QueuePage() {
     redirect(`/login?callbackUrl=${encodeURIComponent("/queue")}`);
   }
 
-  // The workspace footer appended at publish time, projected to the same two
-  // fields the Create page passes (app/posts/new/page.tsx), so the edit
+  // The workspace footer appended at publish time, projected to the same
+  // footer fields the Create page passes (app/posts/new/page.tsx), so the edit
   // dialog's per-platform counters and "Adapt" length leave room for it.
   const context = await getWorkspaceContext();
-  const footerSettings: CaptionFooterUser | undefined = context
-    ? {
-        companyWebsite: context.workspace.companyWebsite,
-        defaultHashtags: context.workspace.defaultHashtags,
-        trackWebsiteLinks: context.workspace.trackWebsiteLinks,
-      }
-    : undefined;
+  const footerSettings: CaptionFooterUser | undefined = context ? footerSettingsOf(context.workspace) : undefined;
 
   // R5-new-customer L6: the empty Queue offers Add many only where the plan includes it.
   // R32: the workspace the page was drawn for, which the Queue's reads and actions send.

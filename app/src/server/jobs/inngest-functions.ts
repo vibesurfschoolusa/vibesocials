@@ -1133,6 +1133,7 @@ export const publishToAllPlatforms = inngest.createFunction(
             companyWebsite: true,
             defaultHashtags: true,
             trackWebsiteLinks: true,
+            websiteLine: true,
             pausedAt: true,
             pausedReason: true,
             // 21a: the plan columns, only with billing on; never memoized either.
@@ -1640,6 +1641,7 @@ export const retryPlatforms = inngest.createFunction(
             companyWebsite: true,
             defaultHashtags: true,
             trackWebsiteLinks: true,
+            websiteLine: true,
             pausedAt: true,
             pausedReason: true,
             // 21a: the plan columns, only with billing on; never memoized either.
