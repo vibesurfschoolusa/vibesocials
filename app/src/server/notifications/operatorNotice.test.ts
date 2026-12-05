@@ -305,6 +305,17 @@ describe("notifyOperator: at most 4 of a kind a UTC day", () => {
     expect(sendEmailMock).toHaveBeenCalledTimes(5);
   });
 
+  // R102: with two addresses, one refused every time and one reached, the notice
+  // went: it keeps the hour and its day's place, so the four-a-day cap holds.
+  it("one address reached and one refused: counted as sent, four a day still the cap", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "ops@example.com, broken@example");
+    sendEmailMock.mockImplementation(async (message: { to: string }) => message.to === "ops@example.com");
+    vi.useFakeTimers({ now: new Date("2026-12-04T00:00:00Z") });
+    await expect(hourly("pool-refused", [1, 2, 3, 4, 5, 6], true)).resolves.toEqual([true, true, true, true, false, false]);
+    // Four notices, each to both addresses; none after the day's four.
+    expect(sendEmailMock).toHaveBeenCalledTimes(8);
+  });
+
   // R100-I fix round: a quick notice (onRequestError's, 1 s in all) makes no
   // second database call for the day; its process's own four decide.
   it("a quick notice with a slow store (250 ms): the send starts right after the claim, the day's count stays in memory", async () => {

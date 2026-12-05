@@ -199,7 +199,10 @@ export async function notifyOperator(
     const sendAll = (): Promise<string> =>
       Promise.all(recipients().map((to) => sendEmail({ to, ...email }, { label: "operator-notice" })))
         .then(
-          (outcomes) => (outcomes.every(Boolean) ? "sent" : "not sent"),
+          // R102: the notice went when any address got it; then it keeps the hour and
+          // its day's place, so one address the email service keeps refusing (a typo
+          // in ADMIN_EMAILS) cannot turn every try into "not sent" and lift the cap.
+          (outcomes) => (outcomes.some(Boolean) ? "sent" : "not sent"),
           // Settled here, so a send that fails after the bound is never an
           // unhandled rejection; the error is not logged (it could hold an address).
           () => "threw",
