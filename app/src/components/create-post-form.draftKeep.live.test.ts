@@ -813,3 +813,60 @@ describe("Create: the same post sent while its kept copy is offered", () => {
     expect(offerShown()).toBe(true);
   }, 15_000);
 });
+
+// R112-N: Create drops ?shared= once the shared file is taken, and the router
+// then reads the address without it. The file is still the address's doing, so
+// the kept post stays offered and is not saved over until the person chooses.
+describe("Create: a shared file arriving after ?shared= left the address (R112-N)", () => {
+  let replaced: string[];
+  beforeEach(() => {
+    replaced = [];
+    Object.assign(window as object, {
+      history: {
+        state: null,
+        // As Next's router does with a null state: the page reads the new address.
+        replaceState: (_state: unknown, _title: string, next: string) => {
+          replaced.push(next);
+          query.search = new URL(next, "http://localhost").search.replace(/^\?/, "");
+        },
+      },
+    });
+    const entries = new Map<string, Response>([
+      [
+        "/shared-file",
+        new Response("photo", {
+          headers: { "Content-Type": "image/jpeg", "X-File-Name": "wave.jpg", "X-Shared-At": String(Date.now() - 1000) },
+        }),
+      ],
+    ]);
+    vi.stubGlobal("caches", {
+      open: async () => ({
+        match: async (key: string) => entries.get(key),
+        delete: async (key: string) => entries.delete(key),
+      }),
+    });
+  });
+
+  it("the file arrives and ?shared= is dropped: the offer still shows and the kept post is not replaced", async () => {
+    keep({ caption: "Old post" });
+    query.search = "shared=1";
+    await mount();
+    expect(replaced).toEqual(["/posts/new"]);
+    expect(query.search).toBe("");
+    expect(pageSays("wave.jpg")).toBe(true);
+    expect(offerShown()).toBe(true);
+    await afterSaveWait();
+    expect(kept()?.caption).toBe("Old post");
+    expect(kept()?.media).toBeNull();
+    expect(offerShown()).toBe(true);
+  });
+
+  it("Restore then brings back the kept text and keeps the shared file", async () => {
+    keep({ caption: "Old post" });
+    query.search = "shared=1";
+    await mount();
+    await run(() => props(button("Restore")).onClick());
+    expect(captionValue()).toBe("Old post");
+    expect(pageSays("wave.jpg")).toBe(true);
+  });
+});

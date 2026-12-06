@@ -1364,6 +1364,14 @@ function CreatePostFormInner({
   if (mediaItemIdNowInAddress !== null && mediaItemIdNowInAddress !== mediaItemIdInAddress) {
     setMediaItemIdInAddress(mediaItemIdNowInAddress);
   }
+  // R112-N: the same for a file shared into the app (?shared=1): dropped once
+  // taken, it is still the address's doing, so the person's kept post stays
+  // offered and is not saved over. Only the take itself reads the live value.
+  const sharedNowInAddress = searchParams.get("shared");
+  const [sharedInAddress, setSharedInAddress] = useState(sharedNowInAddress);
+  if (sharedNowInAddress !== null && sharedNowInAddress !== sharedInAddress) {
+    setSharedInAddress(sharedNowInAddress);
+  }
   // 2026-12-01: a kept draft's Media item, on Restore, takes the same path as
   // the one in the address (Restore keeps the address's own item instead).
   const [restoredMediaItemId, setRestoredMediaItemId] = useState<string | null>(null);
@@ -1560,7 +1568,7 @@ function CreatePostFormInner({
   // A file shared into the app (?shared=1) is a file until its take finishes
   // (sharedFileOnItsWay). Copied into a plain boolean: passing the expression
   // itself made the React compiler skip this component (lint).
-  const sharedFilePending = TEXT_POSTS_ON && sharedFileOnItsWay(searchParams.get("shared"), sharedSettled);
+  const sharedFilePending = TEXT_POSTS_ON && sharedFileOnItsWay(sharedInAddress, sharedSettled);
   const sharedPendingNow = sharedFilePending === true;
   const photoKeyRef = useRef(0);
   // Chains every set upload so the photos upload one after another, retries too.
@@ -1919,7 +1927,7 @@ function CreatePostFormInner({
   const draftKey = draftUserId ? createDraftKey(workspaceId, draftUserId) : null;
   // R72 RA-2: opened with a Media item or a shared file, the kept draft is
   // offered too; Restore brings back its text and keeps what the address brought.
-  const draftFromAddress = Boolean(mediaItemIdInAddress) || Boolean(searchParams.get("shared"));
+  const draftFromAddress = Boolean(mediaItemIdInAddress) || Boolean(sharedInAddress);
   // R111-N: the post's key (lib/createDraft.ts newCreateClientKey). The same for
   // every try of this draft and kept with it, so a send repeated after a lost
   // answer or a reload is answered with the post the server already made.
