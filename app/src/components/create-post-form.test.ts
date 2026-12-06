@@ -1637,7 +1637,7 @@ describe("a refused press shows its reason where the person is", () => {
     expect(bar).toContain("sticky top-0 z-20 flex h-16");
     expect(raw).toContain('<Alert ref={uploadErrorRef} tabIndex={-1} variant="danger" className="scroll-mt-24">');
     const banners = raw.match(/<div ref=\{successRef\}[^>]*>/g) ?? [];
-    expect(banners).toHaveLength(3);
+    expect(banners).toHaveLength(4);
     for (const banner of banners) expect(banner).toBe('<div ref={successRef} className="scroll-mt-24">');
   });
 

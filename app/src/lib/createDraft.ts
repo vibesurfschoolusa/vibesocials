@@ -32,7 +32,26 @@ export type CreateDraft = {
   overrides: PlatformOverrides | null;
   deselected: Platform[];
   media: DraftMedia | null;
+  /**
+   * R111-N: the post's key, sent with it (POST /api/posts clientKey). Kept with
+   * the draft, so a draft restored after a reload during its send sends the
+   * same key and the server answers with the post it made instead of making
+   * a second one.
+   */
+  clientKey?: string;
 };
+
+/** The server's form for a post's key (server/jobs/postClientKey.ts). */
+const CLIENT_KEY = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A new post's key: one per draft, new after a successful send or a discard. */
+export function newCreateClientKey(): string {
+  return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function cleanClientKey(value: unknown): { clientKey?: string } {
+  return typeof value === "string" && CLIENT_KEY.test(value) ? { clientKey: value } : {};
+}
 
 /** `length` and `key` only for the sweep, which lists every key. */
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem"> & Partial<Pick<Storage, "length" | "key">>;
@@ -61,6 +80,7 @@ export function draftToKeep(state: {
   media: DraftMedia | null;
   sending: boolean;
   savedAt: number;
+  clientKey?: string;
 }): CreateDraft | null {
   const unsent = createHasUnsentWork({
     hasFile: state.media !== null,
@@ -75,6 +95,7 @@ export function draftToKeep(state: {
     overrides: cleanOverrides(state.overrides),
     deselected: PLATFORM_ORDER.filter((platform) => state.deselected.includes(platform)),
     media: cleanMedia(state.media),
+    ...cleanClientKey(state.clientKey),
   };
 }
 
@@ -262,6 +283,7 @@ function parseDraft(value: unknown): CreateDraft | null {
     overrides: cleanOverrides(draft.overrides),
     deselected,
     media: cleanMedia(draft.media),
+    ...cleanClientKey(draft.clientKey),
   };
 }
 

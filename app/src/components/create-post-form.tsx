@@ -66,6 +66,7 @@ import {
   draftMatchesSent,
   draftOfferText,
   draftToKeep,
+  newCreateClientKey,
   readCreateDraft,
   saveCreateDraft,
   sweepCreateDrafts,
@@ -200,6 +201,59 @@ type PublishMode = "now" | "schedule" | "draft";
  */
 export function automaticCaptionRefusedText(routeSentence: string): string {
   return `No caption was written. ${routeSentence}`;
+}
+
+/** R111-N: the banner when the post's key had made a post already (Add many says it the same way). */
+export type AlreadyCreatedView = {
+  title: string;
+  text: string;
+  /** Where to follow the post; null for a cancelled post, which won't publish. */
+  href: "/queue" | "/activity" | null;
+  problem: boolean;
+};
+
+const ALREADY_CREATED_LEAD = "This post was already created, from another tab or an earlier try, so nothing new was made.";
+
+/**
+ * R111-N: POST /api/posts answered `alreadyCreated` (server/jobs/postClientKey.ts):
+ * the post as it is stored (its status, its time, held for approval), never
+ * the kind of the press that asked again. Null for any other answer.
+ */
+export function alreadyCreatedView(body: unknown): AlreadyCreatedView | null {
+  if (typeof body !== "object" || body === null || (body as { alreadyCreated?: unknown }).alreadyCreated !== true) return null;
+  const existing = (body as { existing?: { status?: unknown; scheduledFor?: unknown; awaitingApproval?: unknown } }).existing;
+  const at = typeof existing?.scheduledFor === "string" ? new Date(existing.scheduledFor) : null;
+  const when = at && !Number.isNaN(at.getTime()) ? postTimeText(at) : null;
+  const view = (title: string, text: string, href: AlreadyCreatedView["href"], problem = false) => ({
+    title,
+    text: `${ALREADY_CREATED_LEAD} ${text}`,
+    href,
+    problem,
+  });
+  if (existing?.awaitingApproval === true) {
+    return view("Sent for approval", "It is waiting for an owner's approval. Follow it in the Queue.", "/queue");
+  }
+  switch (existing?.status) {
+    case "draft":
+      return view("Saved as a draft", "It is saved as a draft. Publish or schedule it from the Queue.", "/queue");
+    case "scheduled":
+      return view(
+        "Scheduled",
+        `${when ? `It is scheduled for ${when}.` : "It is scheduled."} Edit or cancel it from the Queue until then.`,
+        "/queue",
+      );
+    case "pending":
+    case "in_progress":
+      return view("Publishing", "It is being published now. Per-platform results appear in Activity.", "/activity");
+    case "completed":
+      return view("Published", "It was published. See the results in Activity.", "/activity");
+    case "failed":
+      return view("Had a problem", "It had a problem. Open Activity to see why and what to do next.", "/activity", true);
+    case "cancelled":
+      return view("Cancelled", "It was cancelled, so it won't publish. To post it, write it again as a new post.", null);
+    default:
+      return view("Already created", "Find it in the Queue or in Activity.", "/queue");
+  }
 }
 
 /**
@@ -808,7 +862,12 @@ export function notSentBanner(
 export function scheduleWhenText(scheduledForLocal: string): string | null {
   const iso = localDateTimeToUtcIso(scheduledForLocal);
   if (!iso) return null;
-  return new Date(iso).toLocaleString(undefined, {
+  return postTimeText(new Date(iso));
+}
+
+/** A post's time as Create says it. */
+function postTimeText(at: Date): string {
+  return at.toLocaleString(undefined, {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -1296,7 +1355,14 @@ function CreatePostFormInner({
   // presence of the query param) is the source of truth for whether the
   // reuse UI renders, so a failed fetch or an explicit "use a different file"
   // cleanly falls back to the normal upload flow below.
-  const mediaItemIdInAddress = searchParams.get("mediaItemId");
+  // R111-N: the item the address brought. Once attached it is dropped from the
+  // address (the reuse effect), and that must not read as no item: the draft
+  // rules below still treat it as brought by the address. A new one replaces it.
+  const mediaItemIdNowInAddress = searchParams.get("mediaItemId");
+  const [mediaItemIdInAddress, setMediaItemIdInAddress] = useState(mediaItemIdNowInAddress);
+  if (mediaItemIdNowInAddress !== null && mediaItemIdNowInAddress !== mediaItemIdInAddress) {
+    setMediaItemIdInAddress(mediaItemIdNowInAddress);
+  }
   // 2026-12-01: a kept draft's Media item, on Restore, takes the same path as
   // the one in the address (Restore keeps the address's own item instead).
   const [restoredMediaItemId, setRestoredMediaItemId] = useState<string | null>(null);
@@ -1398,6 +1464,8 @@ function CreatePostFormInner({
   // (503 DISPATCH_FAILED): the banner points at Activity to retry it, in the
   // outcome's own sentence, so it matches the toast (KK4). Null otherwise.
   const [dispatchFailed, setDispatchFailed] = useState<string | null>(null);
+  // R111-N: the post this press's key had already made, as it is stored. Null otherwise.
+  const [alreadyCreated, setAlreadyCreated] = useState<AlreadyCreatedView | null>(null);
   // G1 review: chosen platforms the post could not be sent to (notSentBanner).
   const [notSent, setNotSent] = useState<{ allFailed: boolean; text: string } | null>(null);
   // Task 7 — publish-now confirmation dialog. Immediate publishes can't be
@@ -1851,6 +1919,10 @@ function CreatePostFormInner({
   // R72 RA-2: opened with a Media item or a shared file, the kept draft is
   // offered too; Restore brings back its text and keeps what the address brought.
   const draftFromAddress = Boolean(mediaItemIdInAddress) || Boolean(searchParams.get("shared"));
+  // R111-N: the post's key (lib/createDraft.ts newCreateClientKey). The same for
+  // every try of this draft and kept with it, so a send repeated after a lost
+  // answer or a reload is answered with the post the server already made.
+  const [clientKey, setClientKey] = useState(newCreateClientKey);
   const [draftOffer, setDraftOffer] = useState<{ draft: CreateDraft; text: string } | null>(null);
   // Set once the kept draft can no longer be lost unseen: there was none, it was
   // restored or discarded, or new work set it aside. Until then nothing is saved,
@@ -1914,6 +1986,7 @@ function CreatePostFormInner({
     media: draftMedia,
     sending: uploadLoading,
     savedAt: 0,
+    clientKey,
   });
   // What the person did here sets the offer aside, and the new work is kept
   // instead. Opened from the address, the item, its own captions, the shared
@@ -1996,8 +2069,12 @@ function CreatePostFormInner({
     if (!draftFromAddress || hasOverrides) setPlatformOverrides(hasOverrides ? overrides : null);
     // R72 RA-1: the person's own unticks, for the platforms still connected.
     setDeselected(new Set(draft.deselected.filter((platform) => connectedPlatforms.includes(platform))));
-    // The item or the shared file the address brought stays attached.
+    // The item or the shared file the address brought stays attached. That is a
+    // new post with the kept text, so it keeps this form's own key.
     if (draftFromAddress) return;
+    // R111-N: the kept post whole, so its own key: a send that landed before a
+    // reload is then answered with that post, not made again.
+    if (draft.clientKey) setClientKey(draft.clientKey);
     if (draft.media?.kind === "library") {
       setReuseLoading(true);
       setRestoredMediaItemId(draft.media.id);
@@ -2008,6 +2085,7 @@ function CreatePostFormInner({
   function discardDraft() {
     setDraftOffer(null);
     setDraftSettled(true);
+    setClientKey(newCreateClientKey());
     draftWrittenAtRef.current = null;
     if (draftKey) clearCreateDraft(browserDraftStorage(), draftKey);
   }
@@ -2080,6 +2158,14 @@ function CreatePostFormInner({
         setPlatformOverrides((current) => captionsAfterReuseLoaded(item, "", current).overrides);
         // R31 publishing L7: a press while it loaded may have left a line about the file.
         setUploadError((current) => uploadErrorAfterLibraryLoad(current, "loaded"));
+        // R111-N: attached, ?mediaItemId= leaves the address (as ?shared= does),
+        // so Back, a reload or a restored tab after the send don't bring the
+        // post back filled and looking unsent.
+        const url = new URL(window.location.href);
+        if (url.searchParams.has("mediaItemId")) {
+          url.searchParams.delete("mediaItemId");
+          window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+        }
         // R37 pages L1: no automatic caption here. The item can arrive before
         // "Generate a caption when media is added" is on screen, or while Create
         // shows only "Connect a platform"; Caption from media captions it.
@@ -2146,10 +2232,9 @@ function CreatePostFormInner({
   }, [pressCount]);
 
   // Roadmap Phase 2 — leave reuse mode and fall back to the normal upload
-  // flow. The `?mediaItemId` query param stays in the URL (harmless; the
-  // fetch effect above only re-runs if that param's VALUE changes), but
-  // clearing `reuseItem` is what actually drives the UI back to the file
-  // input.
+  // flow. The `?mediaItemId` query param already left the address once the
+  // item was attached; clearing `reuseItem` is what drives the UI back to
+  // the file input.
   // R29 publishing L3: only captions still the item's own are cleared, and
   // (R37) an unedited AI caption, by the media-changed rule.
   function handleDismissReuse() {
@@ -3057,11 +3142,13 @@ function CreatePostFormInner({
       }
 
       // A rejected fetch throws PostConnectionLostError (lib/postSubmitFailure.ts).
+      // R111-N: the draft's key; the server makes one post per key.
       const response = await sendPostRequest(
-        JSON.stringify({ ...postData, ...storyRequestFields, ...repeatFields, ...coverFields }),
+        JSON.stringify({ ...postData, ...storyRequestFields, ...repeatFields, ...coverFields, clientKey }),
       );
 
       const data: unknown = await response.json().catch(() => null);
+      const existingPost = response.ok ? alreadyCreatedView(data) : null;
 
       // Response → what the composer does (lib/composerSubmitOutcome.ts).
       const outcome = composerSubmitOutcome({ ok: response.ok, body: data, mode: publishMode });
@@ -3098,11 +3185,18 @@ function CreatePostFormInner({
       // again would create a second job, and retrying the first later would
       // publish it twice.
       const postNotSent = outcome.kind === "success" ? (outcome.notSent ?? null) : null;
-      if (outcome.kind === "dispatch_failed" || postNotSent?.allFailed) {
+      // R111-N: an existing post says what it is, not what this press would have made.
+      if (existingPost) {
+        if (existingPost.problem) toast.error(existingPost.text);
+        else toast.success(existingPost.text);
+      } else if (outcome.kind === "dispatch_failed" || postNotSent?.allFailed) {
         toast.error(outcome.toast);
       } else {
         toast.success(typeof seriesMessage === "string" && seriesMessage ? seriesMessage : outcome.toast);
       }
+      setAlreadyCreated(existingPost);
+      // The next post is a new one.
+      setClientKey(newCreateClientKey());
       setNotSent(postNotSent);
       setDispatchFailed(outcome.kind === "dispatch_failed" ? outcome.toast : null);
       setAwaitingApproval(outcome.kind === "success" && outcome.heldForApproval);
@@ -3560,7 +3654,22 @@ function CreatePostFormInner({
           </div>
         )}
 
-        {showSuccess && !dispatchFailed && banner?.kind !== "warning" && (
+        {showSuccess && alreadyCreated && (
+          <div ref={successRef} className="scroll-mt-24">
+            <Alert variant={alreadyCreated.problem ? "warning" : "success"} title={alreadyCreated.title}>
+              <div className="flex flex-col items-start gap-2">
+                <p>{alreadyCreated.text}</p>
+                {alreadyCreated.href ? (
+                  <Link href={alreadyCreated.href} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                    {alreadyCreated.href === "/activity" ? "View activity" : "View queue"}
+                  </Link>
+                ) : null}
+              </div>
+            </Alert>
+          </div>
+        )}
+
+        {showSuccess && !alreadyCreated && !dispatchFailed && banner?.kind !== "warning" && (
           <div ref={successRef} className="scroll-mt-24">
             <Alert variant="success" title={submittedText.title}>
               <div className="flex flex-col items-start gap-2">

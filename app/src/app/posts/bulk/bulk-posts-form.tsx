@@ -1179,7 +1179,16 @@ export function BulkPostsForm({
   }
 
   // Items handed over from the Media page become rows once the page is up.
-  const startWithMedia = useEffectEvent(() => addMediaItems(initialMedia));
+  // R111-N: then ?media= leaves the address (as Create drops ?shared=), so Back,
+  // a reload or a restored tab don't make the rows again with new keys the
+  // server can't match, which posted them twice.
+  const startWithMedia = useEffectEvent(() => {
+    addMediaItems(initialMedia);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("media")) return;
+    url.searchParams.delete("media");
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  });
   useEffect(() => {
     if (initialMedia.length === 0) return;
     const timer = setTimeout(() => startWithMedia(), 0);
