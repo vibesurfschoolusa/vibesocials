@@ -12,12 +12,11 @@ import { signedOutResponse } from "@/lib/signedOutResponse";
 import { isYouTubePrivacy, type YouTubePrivacy } from "@/lib/youtubePrivacy";
 import { WEBSITE_LINE_MAX_LENGTH, type CaptionFooterUser } from "@/lib/captionFooter";
 import {
-  CLIENT_APPROVAL_WITHDRAWN,
-  CLIENT_APPROVED_SCHEDULED,
   footerChangesPublishedText,
   heldPostCount,
   holdMembersScheduledPosts,
   notifyOwnersOfHeldPosts,
+  withdrawClientApprovalsShowingFooter,
   type HeldPost,
 } from "@/lib/approval";
 import { countWord } from "@/lib/plural";
@@ -519,7 +518,8 @@ export async function POST(request: Request) {
 
       // R111-A: approval turned on holds the posts members already scheduled,
       // and a footer that publishes differently takes back the client's
-      // approval of scheduled posts (the same withdrawal as the Queue's edit).
+      // approval of the scheduled posts whose review card shows the footer
+      // (the same withdrawal as the Queue's edit).
       // Both in the settings' own transaction: the setting is never saved
       // without them.
       const workspaceId = context.workspace.id;
@@ -556,12 +556,7 @@ export async function POST(request: Request) {
           });
         }
         const held = switchesApprovalOn ? await holdMembersScheduledPosts(tx, { workspaceId, now }) : [];
-        const withdrawn = changesFooter
-          ? (await tx.postJob.updateMany({
-              where: { workspaceId, ...CLIENT_APPROVED_SCHEDULED },
-              data: CLIENT_APPROVAL_WITHDRAWN,
-            })).count
-          : 0;
+        const withdrawn = changesFooter ? await withdrawClientApprovalsShowingFooter(tx, workspaceId) : 0;
         return { held, withdrawn };
       });
       if (!written) return postingSlotsChangedResponse();

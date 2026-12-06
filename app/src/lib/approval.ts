@@ -4,8 +4,10 @@ import type { notifyOwnersOfApprovalRequest } from "@/server/notifications/appro
 import type { resolvePlatformCaptions } from "@/server/jobs/posting";
 
 import { buildCaptionWithFooter, type CaptionFooterUser } from "./captionFooter";
+import { platformAcceptsTextOnly } from "./platformLimits";
+import { PLATFORM_ORDER } from "./platforms";
 import type { PostJobIntent } from "./scheduling";
-import { storyPlatformsOf, withStoryCaptions } from "./storyPlacement";
+import { storyOnlyCaptionNote, storyPlatformsOf, withStoryCaptions } from "./storyPlacement";
 
 /**
  * Approval workflow (2026-07-26 plan). A held post is an ordinary `draft`
@@ -423,6 +425,66 @@ export const CLIENT_APPROVED_SCHEDULED: Prisma.PostJobWhereInput = {
   status: "scheduled",
   clientApprovedAt: { not: null },
 };
+
+/** The platforms a post chose (its `publishMetadata.targetPlatforms`), in display order; null when none. */
+function chosenTargets(publishMetadata: unknown): Platform[] | null {
+  const targets = (publishMetadata as { targetPlatforms?: unknown } | null)?.targetPlatforms;
+  if (!Array.isArray(targets)) return null;
+  const known = PLATFORM_ORDER.filter((platform) => targets.includes(platform));
+  return known.length ? known : null;
+}
+
+/**
+ * Does the client's review card show this post's caption with the footer?
+ * The card's own rule (server/reviewLink.ts): its platforms are the chosen
+ * ones, else the connected ones (only those that take text alone for a post
+ * without a file), and a post whose every platform is a Story shows "Story,
+ * no caption" instead of a caption.
+ */
+export function reviewCardShowsFooter(
+  row: { publishMetadata: unknown; mediaItemId: string | null },
+  connected: readonly Platform[],
+): boolean {
+  const targets =
+    chosenTargets(row.publishMetadata) ??
+    (row.mediaItemId === null ? connected.filter(platformAcceptsTextOnly) : [...connected]);
+  const stories: Platform[] = storyPlatformsOf(row.publishMetadata).filter((platform) => targets.includes(platform));
+  return storyOnlyCaptionNote(targets, stories) === null;
+}
+
+type WithdrawDb = {
+  postJob: Pick<Prisma.TransactionClient["postJob"], "findMany" | "updateMany">;
+  socialConnection: Pick<Prisma.TransactionClient["socialConnection"], "findMany">;
+};
+
+/**
+ * A footer change: withdraws the client's approval of the workspace's
+ * scheduled posts whose review card shows the footer (reviewCardShowsFooter),
+ * with the Queue edit's withdrawal. A Story-only post keeps its approval: its
+ * card shows no caption, so nothing the client approved changed. The
+ * connections are read only for a post that chose no platforms. Returns how
+ * many approvals were withdrawn.
+ */
+export async function withdrawClientApprovalsShowingFooter(db: WithdrawDb, workspaceId: string): Promise<number> {
+  const approved = await db.postJob.findMany({
+    where: { workspaceId, ...CLIENT_APPROVED_SCHEDULED },
+    select: { id: true, publishMetadata: true, mediaItemId: true },
+  });
+  if (approved.length === 0) return 0;
+  let connected: Platform[] = [];
+  if (approved.some((row) => chosenTargets(row.publishMetadata) === null)) {
+    const connections = await db.socialConnection.findMany({ where: { workspaceId }, select: { platform: true } });
+    const present = new Set(connections.map((connection) => connection.platform));
+    connected = PLATFORM_ORDER.filter((platform) => present.has(platform));
+  }
+  const ids = approved.filter((row) => reviewCardShowsFooter(row, connected)).map((row) => row.id);
+  if (ids.length === 0) return 0;
+  const { count } = await db.postJob.updateMany({
+    where: { id: { in: ids }, workspaceId, ...CLIENT_APPROVED_SCHEDULED },
+    data: CLIENT_APPROVAL_WITHDRAWN,
+  });
+  return count;
+}
 
 /**
  * Does this footer change what every caption publishes with? The publisher

@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  CLIENT_APPROVAL_WITHDRAWN,
+  CLIENT_APPROVED_SCHEDULED,
   footerChangesPublishedText,
   heldPostCount,
   holdForApprovalData,
   holdMembersScheduledPosts,
   notifyOwnersOfHeldPosts,
+  reviewCardShowsFooter,
+  withdrawClientApprovalsShowingFooter,
   type HeldPost,
 } from "./approval";
 
@@ -281,5 +285,85 @@ describe("footerChangesPublishedText", () => {
     expect(
       footerChangesPublishedText({ ...BEFORE, companyWebsite: null }, { ...BEFORE, companyWebsite: null, websiteLine: "Book at" }),
     ).toBe(false);
+  });
+});
+
+// R111-A fix round 1: a footer change withdraws a client's approval only where
+// the review card shows the footer; a Story-only post shows none.
+describe("reviewCardShowsFooter", () => {
+  const story = (platform: "instagram" | "facebook") => ({ [platform]: { placement: "story" } });
+
+  it("a post with feed platforms shows the footer", () => {
+    expect(reviewCardShowsFooter({ publishMetadata: { targetPlatforms: ["instagram", "x"] }, mediaItemId: "m" }, [])).toBe(true);
+    expect(reviewCardShowsFooter({ publishMetadata: null, mediaItemId: "m" }, ["instagram", "x"])).toBe(true);
+  });
+
+  it("a Story-only post shows none", () => {
+    expect(
+      reviewCardShowsFooter({ publishMetadata: { targetPlatforms: ["instagram"], ...story("instagram") }, mediaItemId: "m" }, []),
+    ).toBe(false);
+  });
+
+  it("a Story beside a feed platform still shows the footer", () => {
+    expect(
+      reviewCardShowsFooter(
+        { publishMetadata: { targetPlatforms: ["instagram", "facebook_page"], ...story("instagram") }, mediaItemId: "m" },
+        [],
+      ),
+    ).toBe(true);
+  });
+
+  it("without chosen platforms, reads the connected ones as the review card does", () => {
+    expect(reviewCardShowsFooter({ publishMetadata: story("instagram"), mediaItemId: "m" }, ["instagram"])).toBe(false);
+    expect(reviewCardShowsFooter({ publishMetadata: story("instagram"), mediaItemId: "m" }, ["instagram", "x"])).toBe(true);
+  });
+});
+
+describe("withdrawClientApprovalsShowingFooter", () => {
+  function db(rows: Array<{ id: string; publishMetadata: unknown; mediaItemId: string | null }>, connected: string[] = []) {
+    return {
+      postJob: {
+        findMany: vi.fn(async () => rows),
+        updateMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => ({ count: where.id.in.length })),
+      },
+      socialConnection: { findMany: vi.fn(async () => connected.map((platform) => ({ platform }))) },
+    };
+  }
+
+  it("withdraws a feed post's approval and keeps a Story-only post's", async () => {
+    const fake = db([
+      { id: "feed", publishMetadata: { targetPlatforms: ["instagram"] }, mediaItemId: "m" },
+      { id: "story", publishMetadata: { targetPlatforms: ["instagram"], instagram: { placement: "story" } }, mediaItemId: "m" },
+    ]);
+
+    const count = await withdrawClientApprovalsShowingFooter(fake as never, "ws-1");
+
+    expect(count).toBe(1);
+    expect(fake.postJob.findMany).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-1", ...CLIENT_APPROVED_SCHEDULED },
+      select: { id: true, publishMetadata: true, mediaItemId: true },
+    });
+    expect(fake.postJob.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["feed"] }, workspaceId: "ws-1", ...CLIENT_APPROVED_SCHEDULED },
+      data: CLIENT_APPROVAL_WITHDRAWN,
+    });
+    // Every post chose its platforms: the connections are not read.
+    expect(fake.socialConnection.findMany).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when only Story-only posts were approved", async () => {
+    const fake = db([
+      { id: "story", publishMetadata: { targetPlatforms: ["instagram"], instagram: { placement: "story" } }, mediaItemId: "m" },
+    ]);
+
+    expect(await withdrawClientApprovalsShowingFooter(fake as never, "ws-1")).toBe(0);
+    expect(fake.postJob.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("reads the connections for a post without chosen platforms", async () => {
+    const fake = db([{ id: "p1", publishMetadata: null, mediaItemId: "m" }], ["instagram"]);
+
+    expect(await withdrawClientApprovalsShowingFooter(fake as never, "ws-1")).toBe(1);
+    expect(fake.socialConnection.findMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1" }, select: { platform: true } });
   });
 });

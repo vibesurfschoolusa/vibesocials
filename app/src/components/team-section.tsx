@@ -426,6 +426,24 @@ export function demotionOutcome(body: unknown): MemberRemovalOutcome {
   return memberRemovalOutcome({ invitesRevoked: revoked });
 }
 
+/**
+ * R111-A: a demotion while approval is on holds the person's scheduled posts
+ * nobody approved (PATCH answers `postsHeld`). The sentence that tells the
+ * owner, naming the person (`who`) or, after demoting yourself (null), "your".
+ * Null when none were held or the answer can't be read.
+ */
+export function postsHeldNotice(body: unknown, who: string | null): string | null {
+  const held =
+    typeof body === "object" && body !== null && !Array.isArray(body)
+      ? (body as { postsHeld?: unknown }).postsHeld
+      : undefined;
+  if (typeof held !== "number" || !Number.isInteger(held) || held < 1) return null;
+  const wait = held === 1 ? "waits" : "wait";
+  return who === null
+    ? `${held} of your scheduled ${held === 1 ? "post" : "posts"} now ${wait} for an owner's approval in the Queue.`
+    : `${held} scheduled ${held === 1 ? "post" : "posts"} by ${who} now ${wait} for an owner's approval in the Queue.`;
+}
+
 export function demotedMessage(links: ClientLinksState | null, self = false): string {
   if (self || !links) return "Role updated.";
   // HH1 review: on a plan without client links the plan is the lasting reason, so its wording wins.
@@ -1199,15 +1217,22 @@ function OwnerView({
       if (memberRoleChanged(response.status, data)) return;
       throw new ConfirmFailureShown("DEMOTE_FAILED");
     }
+    const answer: unknown = await response.json().catch(() => null);
+    // R111-A: their scheduled posts approval now holds, if any.
+    const heldNotice = postsHeldNotice(
+      answer,
+      demoteTarget.userId === currentUserId ? null : personLabel(demoteTarget, true),
+    );
     if (demoteTarget.userId === currentUserId) {
       toast.success(demotedMessage(null, true));
+      if (heldNotice) toast.info(heldNotice);
       router.refresh();
       // R16 L2: the banner reads its status again, so the owner-only trial and
       // plan line goes; the menu reads the new role.
       announceWorkspaceChange();
       return;
     }
-    const revoked = demotionOutcome(await response.json().catch(() => null));
+    const revoked = demotionOutcome(answer);
     if (revoked.clearInvite) {
       setInvite(null);
       setFreshUrl(null);
@@ -1223,6 +1248,7 @@ function OwnerView({
     if (links) setClientLinks(links);
     toast.success(demotedMessage(links));
     if (revoked.notice) toast.info(revoked.notice);
+    if (heldNotice) toast.info(heldNotice);
     changeMembers((prev) =>
       prev
         ? prev.map((m): Member => (m.userId === demoteTarget.userId ? { ...m, role: "member" } : m))

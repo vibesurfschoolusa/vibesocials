@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   memberFindMany: vi.fn(),
   postJobUpdateMany: vi.fn(),
   postJobFindMany: vi.fn(),
+  connectionFindMany: vi.fn(),
   transaction: vi.fn(),
   getWorkspaceContext: vi.fn(),
   notify: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock("@/lib/db", () => {
     user: { update: mocks.userUpdate },
     workspaceMember: { findMany: mocks.memberFindMany },
     postJob: { updateMany: mocks.postJobUpdateMany, findMany: mocks.postJobFindMany },
+    socialConnection: { findMany: mocks.connectionFindMany },
     $transaction: (cb: (tx: unknown) => unknown) => {
       mocks.transaction();
       return cb(prisma);
@@ -77,14 +79,31 @@ function heldRow(id: string, userId: string, storyOf: string | null = null) {
   };
 }
 
+/** Scheduled posts the client approved, as the withdrawal reads them. */
+let clientApproved: Array<{ id: string; publishMetadata: unknown; mediaItemId: string | null }> = [];
+/** The posts the hold read back. */
+let heldRows: ReturnType<typeof heldRow>[] = [];
+
+const feedPost = (id: string) => ({ id, publishMetadata: { targetPlatforms: ["instagram"] }, mediaItemId: "m" });
+const storyOnlyPost = (id: string) => ({
+  id,
+  publishMetadata: { targetPlatforms: ["instagram"], instagram: { placement: "story" } },
+  mediaItemId: "m",
+});
+
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   for (const mock of Object.values(mocks)) mock.mockReset();
+  clientApproved = [];
+  heldRows = [];
   mocks.workspaceUpdate.mockResolvedValue({});
   mocks.userUpdate.mockResolvedValue({});
   mocks.memberFindMany.mockResolvedValue([{ userId: "member-1" }, { userId: "member-2" }]);
   mocks.postJobUpdateMany.mockResolvedValue({ count: 0 });
-  mocks.postJobFindMany.mockResolvedValue([]);
+  mocks.postJobFindMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+    "clientApprovedAt" in where ? clientApproved : heldRows,
+  );
+  mocks.connectionFindMany.mockResolvedValue([]);
   mocks.notify.mockResolvedValue(undefined);
 });
 
@@ -92,7 +111,7 @@ describe("POST /api/settings: approval switched on", () => {
   it("holds the members' scheduled, unapproved posts in the same transaction, marked as a new submission", async () => {
     mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
     mocks.postJobUpdateMany.mockResolvedValue({ count: 3 });
-    mocks.postJobFindMany.mockResolvedValue([heldRow("p1", "member-1"), heldRow("p2", "member-1"), heldRow("p3", "member-2")]);
+    heldRows = [heldRow("p1", "member-1"), heldRow("p2", "member-1"), heldRow("p3", "member-2")];
 
     const response = await post({ requireApproval: true });
 
@@ -115,7 +134,7 @@ describe("POST /api/settings: approval switched on", () => {
   it("emails the owners once per member whose posts were held", async () => {
     mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
     mocks.postJobUpdateMany.mockResolvedValue({ count: 3 });
-    mocks.postJobFindMany.mockResolvedValue([heldRow("p1", "member-1"), heldRow("p2", "member-1"), heldRow("p3", "member-2")]);
+    heldRows = [heldRow("p1", "member-1"), heldRow("p2", "member-1"), heldRow("p3", "member-2")];
 
     await post({ requireApproval: true });
 
@@ -129,7 +148,7 @@ describe("POST /api/settings: approval switched on", () => {
   it("says one post in the singular, counting a Feed and Story post once", async () => {
     mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
     mocks.postJobUpdateMany.mockResolvedValue({ count: 2 });
-    mocks.postJobFindMany.mockResolvedValue([heldRow("feed", "member-1"), heldRow("story", "member-1", "feed")]);
+    heldRows = [heldRow("feed", "member-1"), heldRow("story", "member-1", "feed")];
 
     const response = await post({ requireApproval: true });
 
@@ -167,8 +186,9 @@ describe("POST /api/settings: approval switched on", () => {
 });
 
 describe("POST /api/settings: a footer change withdraws client approvals", () => {
-  it("withdraws the client's approval of every scheduled post they approved, with the edit's withdrawal", async () => {
+  it("withdraws the client's approval of the scheduled posts that show the footer, with the edit's withdrawal", async () => {
     mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
+    clientApproved = [feedPost("a"), feedPost("b")];
     mocks.postJobUpdateMany.mockResolvedValue({ count: 2 });
 
     const response = await post({ companyWebsite: "new.example" });
@@ -176,7 +196,7 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
     expect(response.status).toBe(200);
     expect(mocks.transaction).toHaveBeenCalledTimes(1);
     expect(mocks.postJobUpdateMany).toHaveBeenCalledWith({
-      where: { workspaceId: "ws-1", ...CLIENT_APPROVED_SCHEDULED },
+      where: { id: { in: ["a", "b"] }, workspaceId: "ws-1", ...CLIENT_APPROVED_SCHEDULED },
       data: CLIENT_APPROVAL_WITHDRAWN,
     });
     await expect(response.json()).resolves.toEqual({
@@ -192,6 +212,7 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
     ["the Website line", { websiteLine: "Book at" }],
   ])("withdraws for a change to %s", async (_name, body) => {
     mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
+    clientApproved = [feedPost("a")];
     mocks.postJobUpdateMany.mockResolvedValue({ count: 1 });
 
     const response = await post(body);
@@ -201,6 +222,31 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
       notice:
         "The footer changed, so 1 scheduled post your client had approved needs their approval again. The review link shows it with the new footer.",
     });
+  });
+
+  it("keeps the approval of a Story-only post, which shows no footer", async () => {
+    mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
+    clientApproved = [feedPost("feed"), storyOnlyPost("story")];
+    mocks.postJobUpdateMany.mockResolvedValue({ count: 1 });
+
+    const response = await post({ defaultHashtags: "#waves" });
+
+    expect(mocks.postJobUpdateMany).toHaveBeenCalledTimes(1);
+    expect(mocks.postJobUpdateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["feed"] }, workspaceId: "ws-1", ...CLIENT_APPROVED_SCHEDULED },
+      data: CLIENT_APPROVAL_WITHDRAWN,
+    });
+    await expect(response.json()).resolves.toMatchObject({ clientApprovalsWithdrawn: 1 });
+  });
+
+  it("withdraws nothing when only Story-only posts were approved", async () => {
+    mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
+    clientApproved = [storyOnlyPost("story")];
+
+    const response = await post({ defaultHashtags: "#waves" });
+
+    expect(mocks.postJobUpdateMany).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({ success: true });
   });
 
   it("withdraws nothing when the footer is saved as it was", async () => {
@@ -223,7 +269,8 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
   it("says both counts when one save does both", async () => {
     mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
     mocks.postJobUpdateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 4 });
-    mocks.postJobFindMany.mockResolvedValue([heldRow("p1", "member-1")]);
+    heldRows = [heldRow("p1", "member-1")];
+    clientApproved = [feedPost("a"), feedPost("b"), feedPost("c"), feedPost("d")];
 
     const response = await post({ requireApproval: true, defaultHashtags: "#waves" });
 
