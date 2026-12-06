@@ -32,8 +32,19 @@ describe("Terms: the Service", () => {
   });
 
   it("carries the date of this change, once", () => {
-    expect(TERMS_LAST_UPDATED).toBe("December 3, 2026");
+    expect(TERMS_LAST_UPDATED).toBe("December 7, 2026");
     expect(text()).toContain(`Last updated: ${TERMS_LAST_UPDATED}`);
     expect(text().match(/Last updated:/g)).toHaveLength(1);
+  });
+});
+
+// R124-K: what a customer posts often shows other people, children among them.
+describe("Terms: your content", () => {
+  it("makes the customer responsible for the permission of the people shown", () => {
+    const page = text();
+    const three = page.slice(page.indexOf("3. Your content"), page.indexOf("4. Platform rules"));
+    expect(three).toContain(
+      "You are responsible for your content and for having the rights to it, including any music. You are also responsible for having the permission of the people shown in what you post, including a parent's or guardian's permission for a child.",
+    );
   });
 });

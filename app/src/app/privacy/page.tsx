@@ -146,8 +146,10 @@ export default function PrivacyPage() {
           rows start with an empty caption box and photos are not described automatically.
         </p>
         <p className="mt-2">
-          We do not sell your information, use it for advertising, or post anything you did not
-          create and confirm.
+          We, {PRODUCT_NAME}, do not sell your information or use it for advertising. We post only
+          what the people of a workspace create and confirm in the app. Photos and videos sent to a
+          business through its upload link go to that business, and the business decides whether to
+          post them.
         </p>
       </LegalSection>
 
@@ -358,7 +360,13 @@ export default function PrivacyPage() {
           business&apos;s own record of posts it published remains. If you sent photos, videos, your
           name or notes to a business through its upload or review link, ask the business to delete
           them, or email {mail} with the business&apos;s name and roughly when you sent them, and we
-          remove them. You can change your name and sign-in email yourself in Settings, Account (an
+          remove them, unless a post still waiting to go out uses a file; then we ask the business
+          again. If you are shown in a photo or video a business has, ask the business to
+          delete it. You can also email {mail} with the business&apos;s name, which photo or video it
+          is and roughly when it was sent or posted: we ask the business to delete it. If it came in through the business&apos;s upload link and they have not
+          deleted it within 14 days, we delete it from {PRODUCT_NAME} ourselves, unless a post still
+          waiting to go out uses it; then we ask the business again. A post the business already
+          published is the business&apos;s to take down. You can change your name and sign-in email yourself in Settings, Account (an
           account that signs in only with Google sets a password there first). To
           ask for a copy of your information, or for us to correct it, email {mail} and we answer
           within 30 days.
@@ -376,6 +384,15 @@ export default function PrivacyPage() {
         <p>
           The Service is meant for businesses and creators aged 18 or over. We do not knowingly
           collect information from children under 13.
+        </p>
+        <p className="mt-2">
+          Businesses that use {PRODUCT_NAME} may post photos and videos of children, for example of
+          their students. The business is responsible for having a parent&apos;s or guardian&apos;s
+          permission. If you are a parent and want a photo or video of your child taken down, ask
+          the business first. You can also email {mail} as section 7 says: we ask the business to
+          delete it, and if it came in through the business&apos;s upload link and they have not
+          deleted it within 14 days, we delete it from {PRODUCT_NAME} ourselves, unless a post still
+          waiting to go out uses it; then we ask the business again.
         </p>
       </LegalSection>
 

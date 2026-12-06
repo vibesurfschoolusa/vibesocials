@@ -25,11 +25,19 @@ export default function HelpPage() {
       title="Connecting your accounts"
       showUpdated={false}
       intro={
-        <p>
-          You connect accounts in Settings, under Connections. Only a workspace owner can connect an
-          account there. A client can connect their own accounts through a client connect link an
-          owner sends them. Each workspace holds one account per platform.
-        </p>
+        <>
+          <p>
+            You connect accounts in Settings, under Connections. Only a workspace owner can connect an
+            account there. A client can connect their own accounts through a client connect link an
+            owner sends them. Each workspace holds one account per platform.
+          </p>
+          {/* R124-K: Help has no section on posting rules or upload links, so the intro says it. */}
+          <p className="mt-2">
+            Before you post a photo or video, make sure the people in it are OK with being shown. For
+            a child, ask a parent or guardian. This goes for files a client sends you through your
+            upload link too.
+          </p>
+        </>
       }
     >
       {platforms.map((platform) => {

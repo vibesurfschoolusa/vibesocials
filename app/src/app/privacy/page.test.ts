@@ -414,7 +414,46 @@ describe("Privacy: requests about your information", () => {
 
   it("gives a client who sent files or notes through a business's link a route of their own", () => {
     expect(seven()).toContain(
-      "If you sent photos, videos, your name or notes to a business through its upload or review link, ask the business to delete them, or email hello@vibesocials.wtf with the business's name and roughly when you sent them, and we remove them.",
+      "If you sent photos, videos, your name or notes to a business through its upload or review link, ask the business to delete them, or email hello@vibesocials.wtf with the business's name and roughly when you sent them, and we remove them, unless a post still waiting to go out uses a file; then we ask the business again.",
     );
+  });
+});
+
+// R124-K: a parent reads "you" as themselves. The policy says whom each promise
+// is about, and gives a parent and a person shown in a file a route to removal.
+describe("Privacy: people shown in photos, and children", () => {
+  const between = (from: string, to: string) => {
+    const page = text();
+    return page.slice(page.indexOf(from), page.indexOf(to));
+  };
+
+  it("says Vibe Socials posts only what a workspace's own people confirm, and the business decides about files sent to it", () => {
+    const page = text();
+    expect(page).toContain(
+      "We, Vibe Socials, do not sell your information or use it for advertising. We post only what the people of a workspace create and confirm in the app. Photos and videos sent to a business through its upload link go to that business, and the business decides whether to post them.",
+    );
+    expect(page).not.toContain("or post anything you did not create and confirm");
+  });
+
+  // R124-K review: only what docs/OPERATING.md can do: ask the business, and
+  // after 14 days delete a file that came in through its upload link.
+  it("gives a person shown in a file someone else sent a route to removal in section 7", () => {
+    const seven = between("7. Your choices and deletion", "8. Security").replace(" :", ":");
+    expect(seven).toContain(
+      "If you are shown in a photo or video a business has, ask the business to delete it. You can also email hello@vibesocials.wtf with the business's name, which photo or video it is and roughly when it was sent or posted: we ask the business to delete it. If it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves, unless a post still waiting to go out uses it; then we ask the business again. A post the business already published is the business's to take down.",
+    );
+    expect(seven).not.toContain("we remove it from Vibe Socials and tell the business");
+  });
+
+  it("says in section 9 who is responsible for a child's photo and what a parent can do", () => {
+    // text() puts a space where the mail link's tag ended; the page has none.
+    const nine = between("9. Children", "10. Changes").replace(" :", ":");
+    expect(nine).toContain(
+      "The Service is meant for businesses and creators aged 18 or over. We do not knowingly collect information from children under 13.",
+    );
+    expect(nine).toContain(
+      "Businesses that use Vibe Socials may post photos and videos of children, for example of their students. The business is responsible for having a parent's or guardian's permission. If you are a parent and want a photo or video of your child taken down, ask the business first. You can also email hello@vibesocials.wtf as section 7 says: we ask the business to delete it, and if it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves, unless a post still waiting to go out uses it; then we ask the business again.",
+    );
+    expect(nine).not.toContain("we remove the file from Vibe Socials and tell the business");
   });
 });

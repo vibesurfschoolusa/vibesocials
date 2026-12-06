@@ -194,17 +194,28 @@ describe("Data deletion: copies held elsewhere (R109-C)", () => {
 describe("Data deletion: what a client sent through a business's link", () => {
   it("says to ask the business first, and that the support address removes it otherwise", () => {
     const page = text();
-    expect(page).toContain("6. If you sent files or notes through a link a business sent you");
+    expect(page).toContain("6. If you sent files to a business, or are shown in one");
     expect(page).toContain(
-      "A business can send you a link to upload photos and videos to them, or to approve their posts or ask for changes. What you send that way (the files, the name you type and your notes) is kept in that business's workspace. Ask the business to delete it. If they don't, email hello@vibesocials.wtf with the business's name and roughly when you sent it, and we remove the files you sent and your name and notes. We may ask you to show that you sent them.",
+      "A business can send you a link to upload photos and videos to them, or to approve their posts or ask for changes. What you send that way (the files, the name you type and your notes) is kept in that business's workspace. Ask the business to delete it. If they don't, email hello@vibesocials.wtf with the business's name and roughly when you sent it, and we remove the files you sent and your name and notes, unless a post still waiting to go out uses a file; then we ask the business again. We may ask you to show that you sent them.",
     );
   });
 
   it("the new step comes after step 5 and before Questions, so the step numbers the page cites stay right", () => {
     const page = text();
     expect(page.indexOf("5. Revoke access from the platform's side")).toBeLessThan(
-      page.indexOf("6. If you sent files or notes through a link a business sent you"),
+      page.indexOf("6. If you sent files to a business, or are shown in one"),
     );
-    expect(page.indexOf("6. If you sent files or notes")).toBeLessThan(page.indexOf("Questions"));
+    expect(page.indexOf("6. If you sent files to a business")).toBeLessThan(page.indexOf("Questions"));
+  });
+});
+
+// R124-K review: step 6 agrees with Privacy section 7 for a person shown in a file.
+describe("Data deletion: a person shown in a photo or video", () => {
+  it("gives the same route as the Privacy Policy, in step 6", () => {
+    const page = text();
+    const six = page.slice(page.indexOf("6. If you sent files to a business"), page.indexOf("Questions"));
+    expect(six).toContain(
+      "If you are shown in a photo or video a business has, ask the business to delete it. You can also email hello@vibesocials.wtf with the business's name, which photo or video it is and roughly when it was sent or posted. We ask the business to delete it. If it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves, unless a post still waiting to go out uses it; then we ask the business again. A post the business already published is the business's to take down.",
+    );
   });
 });

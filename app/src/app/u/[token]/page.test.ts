@@ -136,3 +136,27 @@ describe("the upload link page when the link takes no files", () => {
     }
   });
 });
+
+// R124-K: a parent sending photos of their child must know they may be posted.
+describe("the upload link page: what the business may do with the files", () => {
+  const LINK_ROW = { id: "link-1", workspaceId: "ws-1", createdById: "owner-1", workspaceName: "Surf & Co" };
+  const NOTICE =
+    "Surf &amp; Co may post what you send on its social media pages and Google listing. Send only photos and videos of people who agreed to be shown. For a child, ask a parent or guardian first.";
+
+  it("says so with the business's name, above the form", async () => {
+    findActiveUploadLinkMock.mockResolvedValue(LINK_ROW);
+    const html = await render();
+    expect(html).toContain(NOTICE);
+    expect(html.indexOf(NOTICE)).toBeLessThan(html.indexOf("<form"));
+    // A long business name breaks inside the line instead of widening the page.
+    expect(html).toMatch(/<p class="[^"]*break-words[^"]*">Surf &amp; Co may post/);
+  });
+
+  it("says nothing of it when the link takes no files or is not active", async () => {
+    findActiveUploadLinkMock.mockResolvedValue(LINK_ROW);
+    linkTakesFilesMock.mockResolvedValue(false);
+    expect(await render()).not.toContain("may post what you send");
+    findActiveUploadLinkMock.mockResolvedValue(null);
+    expect(await render()).not.toContain("may post what you send");
+  });
+});
