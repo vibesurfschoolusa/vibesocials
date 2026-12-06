@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { heldPostCount, holdMembersScheduledPosts, notifyOwnersOfHeldPosts, type HeldPost } from "@/lib/approval";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -8,6 +9,8 @@ import { requireOwnerContext } from "@/lib/workspace";
 import { THEIR_ROLE_CHANGED_MESSAGE, demoteAnswer, type DemoteAnswer } from "@/lib/memberRoleAnswer";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { payerRefusal } from "@/server/billing/payerRefusal";
+import { resolvePlatformCaptions } from "@/server/jobs/posting";
+import { notifyOwnersOfApprovalRequest } from "@/server/notifications/approvalRequested";
 
 import { noticeOwnersOfFormerOwner } from "../formerOwnerNotice";
 
@@ -45,7 +48,7 @@ async function stillMember(
 }
 
 type DemoteRefusal = Exclude<DemoteAnswer, { kind: "demote" }>;
-type DemoteOutcome = { refused: DemoteRefusal } | { joinLinksRevoked: number };
+type DemoteOutcome = { refused: DemoteRefusal } | { joinLinksRevoked: number; held: HeldPost[] };
 
 interface MemberRouteContext {
   params: Promise<{ userId: string }>;
@@ -177,6 +180,11 @@ export async function DELETE(request: Request, { params }: MemberRouteContext) {
  *
  * Self-demotion needs no special case: it flows through that same last-owner
  * guard, so an owner may step down to member iff another owner remains.
+ *
+ * R111-A: while the workspace requires approval, the person's scheduled posts
+ * nobody approved are held in the same transaction, as a new member post is
+ * (lib/approval.ts holdMembersScheduledPosts); the owners are told after the
+ * commit and the answer carries `postsHeld` when any were.
  */
 export async function PATCH(request: Request, { params }: MemberRouteContext) {
   const contextOrError = await requireOwnerContext();
@@ -288,7 +296,11 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
       where: { workspaceId, createdById: targetUserId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
-    return { joinLinksRevoked: revoked.count };
+    const approval = await tx.workspace.findUnique({ where: { id: workspaceId }, select: { requireApproval: true } });
+    const held = approval?.requireApproval
+      ? await holdMembersScheduledPosts(tx, { workspaceId, userIds: [targetUserId], now: new Date() })
+      : [];
+    return { joinLinksRevoked: revoked.count, held };
   });
   if ("refused" in outcome) {
     const { refused } = outcome;
@@ -308,6 +320,17 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
     joinLinksRevoked: outcome.joinLinksRevoked,
     demoted: true,
   });
+  // After the commit, as for a new submission. Never throws.
+  if (outcome.held.length > 0) {
+    await notifyOwnersOfHeldPosts(
+      { notify: notifyOwnersOfApprovalRequest, resolvePlatformCaptions },
+      { workspaceId, workspaceName: context.workspace.name, held: outcome.held },
+    );
+  }
+  const postsHeld = heldPostCount(outcome.held);
   // R9-client-journey L1: the Team card drops the invite link it shows when it was turned off.
-  return NextResponse.json({ ok: true, role, joinLinksRevoked: outcome.joinLinksRevoked }, { status: 200 });
+  return NextResponse.json(
+    { ok: true, role, joinLinksRevoked: outcome.joinLinksRevoked, ...(postsHeld > 0 ? { postsHeld } : {}) },
+    { status: 200 },
+  );
 }

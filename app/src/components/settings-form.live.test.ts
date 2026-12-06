@@ -216,3 +216,24 @@ describe("Settings footer fields announce crossing the limit", () => {
     expect(announce).toHaveBeenLastCalledWith("Company website: 2 characters over the limit.");
   });
 });
+
+// R111-A: the save says what it did beyond the settings: posts approval now
+// holds, client approvals a footer change took back (the route's `notice`).
+describe("Settings save says what else it did", () => {
+  it("adds the route's notice to the saved message", async () => {
+    const notice = "1 post a member had already scheduled now waits for an owner's approval in the Queue.";
+    fetchMock.mockResolvedValue(Response.json({ success: true, postsHeld: 1, notice }));
+    await mount();
+    await type("defaultHashtags", "#surf");
+    await save();
+    expect(toastSuccess).toHaveBeenCalledWith(`Settings saved. ${notice}`);
+  });
+
+  it("without a notice, says only that the settings were saved", async () => {
+    fetchMock.mockResolvedValue(Response.json({ success: true }));
+    await mount();
+    await type("defaultHashtags", "#surf");
+    await save();
+    expect(toastSuccess).toHaveBeenCalledWith("Settings saved successfully!");
+  });
+});

@@ -346,6 +346,8 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
       const saved = (await response.json().catch(() => ({}))) as {
         brandVoice?: string | null;
         brandVoiceExamples?: string | null;
+        /** R111-A: posts approval now holds, client approvals a footer change took back. */
+        notice?: string;
       };
       const stored: SettingsValues = { ...body };
       if ("brandVoice" in saved) {
@@ -358,7 +360,7 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
       }
       setBaseline((before) => ({ ...before, ...stored }));
 
-      toast.success("Settings saved successfully!");
+      toast.success(saved.notice ? `Settings saved. ${saved.notice}` : "Settings saved successfully!");
       router.refresh();
     } catch (caught) {
       toast.error(isNoAnswer(caught) ? SETTINGS_MAYBE_SAVED_MESSAGE : "Failed to save settings. Please try again.");
@@ -434,6 +436,10 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
               <CharacterCount id="defaultHashtagsCount" label="Default hashtags" text={defaultHashtags} max={DEFAULT_HASHTAGS_MAX_LENGTH} action="save" />
               <p className="text-sm text-muted-foreground">
                 Added after your website, separated by a blank line.
+              </p>
+              <p className="text-sm text-muted-foreground">
+                A change to the website, Website line, tracking tags or hashtags also changes your
+                scheduled posts, so any your client approved on the review link need their approval again.
               </p>
             </div>
           </>
@@ -576,8 +582,13 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
               </span>
             </label>
             <p className="text-sm text-muted-foreground">
-              Posts created by members wait in the Queue for you to approve before publishing.
-              Your own posts are unaffected.
+              Posts created by members wait in the Queue for you to approve before publishing, and
+              so do posts members already scheduled when you turn this on. Your own posts are
+              unaffected.
+            </p>
+            <p className="text-sm text-muted-foreground">
+              Turning this off does not release posts already waiting: an owner still approves or
+              rejects each one in the Queue.
             </p>
           </div>
         ) : null}

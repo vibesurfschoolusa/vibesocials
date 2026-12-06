@@ -1683,3 +1683,67 @@ describe("DELETE /api/posts/[postJobId] - pinned to the version the card showed"
     expect(deleteManyMock).not.toHaveBeenCalled();
   });
 });
+
+// R111-A fix round 2: an approval belongs to the version approved. While the
+// workspace does not require approval, a member's edit of what will publish
+// clears the post's approval marks: it stays scheduled and publishes on time,
+// and turning approval on later holds it like any never-approved post.
+describe("PATCH /api/posts/[postJobId]: a member's edit with approval off", () => {
+  const APPROVED_AT = new Date("2026-11-30T09:00:00Z");
+  const approvedScheduled = (overrides: Record<string, unknown> = {}) => ({
+    status: "scheduled",
+    submittedForApprovalAt: APPROVED_AT,
+    approvedAt: APPROVED_AT,
+    baseCaption: "Approved caption",
+    perPlatformOverrides: null,
+    publishMetadata: null,
+    mediaItem: null,
+    scheduledFor: new Date(FUTURE),
+    ...overrides,
+  });
+
+  it("changing the caption clears the approval and keeps the post scheduled", async () => {
+    getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext({ role: "member", requireApproval: false }));
+    findFirstMock.mockResolvedValue(approvedScheduled());
+
+    const res = await PATCH(req({ baseCaption: "Text no owner saw" }), ctx("job-1"));
+
+    await expect(res.json()).resolves.toEqual({ ok: true });
+    expect(updateManyMock).toHaveBeenCalledWith({
+      where: { id: "job-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } },
+      data: {
+        baseCaption: "Text no owner saw",
+        clientApprovedAt: null,
+        submittedForApprovalAt: null,
+        approvedAt: null,
+        approvedByUserId: null,
+        updatedAt: expect.any(Date),
+      },
+    });
+    // Not held: no status change, no email.
+    expect(updateManyMock.mock.calls[0][0].data).not.toHaveProperty("status");
+    expect(notifyOwnersMock).not.toHaveBeenCalled();
+  });
+
+  it("an edit that changes nothing that publishes keeps the approval", async () => {
+    getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext({ role: "member", requireApproval: false }));
+    findFirstMock.mockResolvedValue(approvedScheduled());
+
+    await PATCH(req({ baseCaption: "Approved caption" }), ctx("job-1"));
+
+    expect(updateManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { baseCaption: "Approved caption", updatedAt: expect.any(Date) } }),
+    );
+  });
+
+  it("an owner's own edit is unchanged: the approval record stays", async () => {
+    getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext({ role: "owner", requireApproval: false }));
+    findFirstMock.mockResolvedValue(approvedScheduled());
+
+    await PATCH(req({ baseCaption: "Owner tweak" }), ctx("job-1"));
+
+    expect(updateManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { baseCaption: "Owner tweak", clientApprovedAt: null, updatedAt: expect.any(Date) } }),
+    );
+  });
+});

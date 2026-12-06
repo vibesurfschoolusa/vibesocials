@@ -50,6 +50,9 @@ vi.mock("@/lib/db", () => {
     // 2026-11-01 audit (Task 8): member removal revokes the workspace's active
     // invite links in the same transaction.
     workspaceInvite: { updateMany: inviteUpdateManyMock },
+    // R111-A: a demotion reads whether the workspace requires approval (the
+    // hold itself is tested in route.approvalHold.test.ts); off here.
+    workspace: { findUnique: async () => ({ requireApproval: false }) },
     $transaction: (cb: (tx: unknown) => unknown) => {
       transactionSpy();
       return cb(prisma);

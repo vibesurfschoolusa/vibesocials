@@ -7,6 +7,7 @@ import { logger } from "@/lib/logger";
 import { buildPlatformPreview, reviewShortenedLine, shortenedPlatforms } from "@/lib/platformPreview";
 import { platformAcceptsTextOnly } from "@/lib/platformLimits";
 import { PLATFORM_ORDER, platformCaptionEntries, platformLabel } from "@/lib/platforms";
+import { chosenPlatforms } from "@/lib/chosenPlatforms";
 import {
   DAY_MS,
   REVIEW_CHANGE_SHOWN_DAYS,
@@ -92,16 +93,6 @@ type ReviewPostRow = Prisma.PostJobGetPayload<{ select: typeof REVIEW_POST_SELEC
 
 /** What the client sees in place of the caption when nothing of it is published. */
 const REVIEW_STORY_ONLY_LINE = "This goes out as a Story, with no caption.";
-
-const KNOWN_PLATFORMS: ReadonlySet<string> = new Set(PLATFORM_ORDER);
-
-/** The platforms the post chose, or null when it goes to whatever is connected then. */
-function chosenPlatforms(publishMetadata: Prisma.JsonValue | null): Platform[] | null {
-  const targets = (publishMetadata as { targetPlatforms?: unknown } | null)?.targetPlatforms;
-  if (!Array.isArray(targets)) return null;
-  const known = targets.filter((p): p is Platform => typeof p === "string" && KNOWN_PLATFORMS.has(p));
-  return known.length ? PLATFORM_ORDER.filter((p) => known.includes(p)) : null;
-}
 
 /**
  * F6: one card of the page. A Feed and Story post is two jobs; the page shows
