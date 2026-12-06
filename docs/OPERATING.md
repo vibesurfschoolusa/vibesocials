@@ -130,12 +130,14 @@ FROM "PostJob" t WHERE t."id" IN ('ID_1', 'ID_2');
 7. **Connections.** Removing a connection, a workspace or an account asks Google and TikTok to withdraw the app's access (see "Access withdrawn at the platform" under "A deletion or disconnect request"), so a copied YouTube, Business Profile or TikTok connection may not work: its owner reconnects it. The others keep working.
 8. **Clean up.** Delete the recovery branch (Branches, the branch, the ⋮ menu, Delete) and any file you exported from it.
 
-**A bad migration.** Leave its folder in `app/prisma/migrations` as it is: production records it as applied, and `prisma migrate deploy` (run by `app/scripts/migrate-on-vercel-prod.mjs`) never runs an applied migration again, so an edited folder would only make CI's fresh test database (`.github/workflows/ci.yml`) differ from production. Fix it forward with a new migration (additive, as CLAUDE.md says) that works whether or not the bad change is there, for example `ADD COLUMN IF NOT EXISTS`. The lost values are in rows that still exist, so INSERTs would copy nothing back. Once the new migration is live, make UPDATEs on a recovery branch from before the bad migration, one column at a time (here `baseCaption`; put in the column that lost its values, in all three places):
+**A bad migration.** Leave its folder in `app/prisma/migrations` as it is: production records it as applied, and `prisma migrate deploy` (run by `app/scripts/migrate-on-vercel-prod.mjs`) never runs an applied migration again, so an edited folder would only make CI's fresh test database (`.github/workflows/ci.yml`) differ from production. Fix it forward with a new migration (additive, as CLAUDE.md says) that works whether or not the bad change is there, for example `ADD COLUMN IF NOT EXISTS`. The lost values are in rows that still exist, so INSERTs would copy nothing back. Once the new migration is live, make UPDATEs on a recovery branch from before the bad migration, one column at a time (here `baseCaption`; put in the column that lost its values, in all four places). Each UPDATE fills the column only where it is still empty, so a value someone typed after the new migration went live is kept:
 
 ```sql
-SELECT format('UPDATE %I SET %I = %L WHERE "id" = %L;', 'PostJob', 'baseCaption', t."baseCaption", t."id")
+SELECT format('UPDATE %I SET %I = %L WHERE "id" = %L AND %I IS NULL;', 'PostJob', 'baseCaption', t."baseCaption", t."id", 'baseCaption')
 FROM "PostJob" t WHERE t."baseCaption" IS NOT NULL;
 ```
+
+   That guard fits a column that was emptied or dropped. It does not fit one the bad migration filled with wrong values, which this does not touch: there, compare the values on both branches first and decide row by row.
 
    Run them on production between `BEGIN;` and `COMMIT;`. **This writes to the live database: check the branch first.**
 
