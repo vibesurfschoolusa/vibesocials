@@ -418,3 +418,37 @@ describe("Privacy: requests about your information", () => {
     );
   });
 });
+
+// R124-K: a parent reads "you" as themselves. The policy says whom each promise
+// is about, and gives a parent and a person shown in a file a route to removal.
+describe("Privacy: people shown in photos, and children", () => {
+  const between = (from: string, to: string) => {
+    const page = text();
+    return page.slice(page.indexOf(from), page.indexOf(to));
+  };
+
+  it("says Vibe Socials posts only what a workspace's own people confirm, and the business decides about files sent to it", () => {
+    const page = text();
+    expect(page).toContain(
+      "We, Vibe Socials, do not sell your information or use it for advertising. We post only what the people of a workspace create and confirm in the app. Photos and videos sent to a business through its upload link go to that business, and the business decides whether to post them.",
+    );
+    expect(page).not.toContain("or post anything you did not create and confirm");
+  });
+
+  it("gives a person shown in a file someone else sent a route to removal in section 7", () => {
+    expect(between("7. Your choices and deletion", "8. Security")).toContain(
+      "If you are shown in a photo or video that someone else sent or uploaded to a business, ask the business to delete it, or email hello@vibesocials.wtf with the business's name and we remove it from Vibe Socials and tell the business. A post the business already published is the business's to take down.",
+    );
+  });
+
+  it("says in section 9 who is responsible for a child's photo and what a parent can do", () => {
+    // text() puts a space where the mail link's tag ended; the page has none.
+    const nine = between("9. Children", "10. Changes").replace(" :", ":");
+    expect(nine).toContain(
+      "The Service is meant for businesses and creators aged 18 or over. We do not knowingly collect information from children under 13.",
+    );
+    expect(nine).toContain(
+      "Businesses that use Vibe Socials may post photos and videos of children, for example of their students. The business is responsible for having a parent's or guardian's permission. If you are a parent and want a photo or video of your child taken down, ask the business first. You can also email hello@vibesocials.wtf: we remove the file from Vibe Socials and tell the business.",
+    );
+  });
+});

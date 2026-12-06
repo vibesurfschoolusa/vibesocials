@@ -142,3 +142,12 @@ describe("Help: review notes", () => {
     }
   });
 });
+
+// R124-K: Help has no section on posting rules or upload links, so the intro says it.
+describe("Help: people shown in what you post", () => {
+  it("says to have the OK of the people shown, and a parent's for a child", () => {
+    expect(renderToStaticMarkup(HelpPage())).toContain(
+      "Before you post a photo or video, make sure the people in it are OK with being shown. For a child, ask a parent or guardian. This goes for files a client sends you through your upload link too.",
+    );
+  });
+});
