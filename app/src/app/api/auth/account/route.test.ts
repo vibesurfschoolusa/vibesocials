@@ -114,6 +114,9 @@ vi.mock("@/server/usage/usageLog", () => ({ copyUsageBeforeDeletion: m.copyUsage
 vi.mock("@/server/billing/payerRefusal", () => ({ payerRefusal: m.payerRefusal }));
 // R5-security L1 (review): the email itself is tested in formerOwnerNotice.test.ts.
 vi.mock("@/app/api/workspaces/members/formerOwnerNotice", () => ({ noticeOwnersOfFormerOwner: m.notice }));
+// R118-P item 5: the email itself is tested in server/notifications/leaverConnectionsEmail.test.ts.
+const leaver = vi.hoisted(() => ({ notice: vi.fn() }));
+vi.mock("@/server/notifications/leaverConnectionsEmail", () => ({ noticeOwnersOfLeaverConnections: leaver.notice }));
 // The window query itself is tested in server/auth/undoWindow.test.ts.
 vi.mock("@/server/auth/undoWindow", () => ({ accountUndoWindowUntil: m.undoWindowUntil }));
 
@@ -906,5 +909,76 @@ describe("DELETE /api/auth/account", () => {
       ]);
       nothingWritten();
     });
+  });
+});
+
+// R118-P item 5: the connections the person made with their own sign-in pass
+// to an heir but keep posting on that person's sign-in, so the owners of each
+// workspace that carries on are told, with the rows read before the handover.
+describe("DELETE /api/auth/account: the owners hear about the person's own connections", () => {
+  const OWN_CO = { id: "c1", workspaceId: "ws-co", platform: "instagram", accountIdentifier: "1", metadata: { username: "co.ig" }, needsReconnect: false };
+  const LINK_CO = {
+    id: "c2",
+    workspaceId: "ws-co",
+    platform: "youtube",
+    accountIdentifier: "UC1",
+    metadata: { username: "Client", viaConnectLink: true },
+    needsReconnect: false,
+  };
+  const OWN_JOINED = { id: "c3", workspaceId: "ws-joined", platform: "x", accountIdentifier: "joined_x", metadata: null, needsReconnect: false };
+
+  beforeEach(() => {
+    leaver.notice.mockReset();
+    leaver.notice.mockImplementation(async () => {
+      m.callLog.push("leaver notice");
+    });
+    memberships = [
+      { role: "owner", workspace: { id: "ws-personal", name: "Personal", members: [] } },
+      { role: "owner", workspace: { id: "ws-co", name: "Co", members: [{ userId: "u-early", role: "owner", createdAt: day(2) }] } },
+      { role: "member", workspace: { id: "ws-joined", name: "Joined", members: [{ userId: "u-boss", role: "owner", createdAt: day(1) }] } },
+    ];
+    m.connectionFindMany.mockImplementation(async (args: { where: { workspaceId?: { in?: string[] } }; distinct?: unknown }) =>
+      args.distinct ? [] : args.where.workspaceId?.in ? [OWN_CO, LINK_CO, OWN_JOINED] : [],
+    );
+  });
+
+  it("emails each workspace that carries on, after the commit, with that workspace's rows and the person's label", async () => {
+    expect((await DELETE(request({ password: "right-password" }))).status).toBe(200);
+
+    expect(leaver.notice).toHaveBeenCalledTimes(2);
+    expect(leaver.notice).toHaveBeenCalledWith({
+      workspaceId: "ws-co",
+      workspaceName: "Co",
+      leaverId: USER_ID,
+      leaverName: "me@example.com",
+      how: "deletedAccount",
+      at: expect.any(Date),
+      connections: [OWN_CO, LINK_CO],
+    });
+    expect(leaver.notice).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "ws-joined", workspaceName: "Joined", connections: [OWN_JOINED] }),
+    );
+    expect(m.callLog.indexOf("commit")).toBeLessThan(m.callLog.indexOf("leaver notice"));
+    // Read before the rows passed to the heirs.
+    const read = m.connectionFindMany.mock.calls.find(([args]) => !args.distinct && args.where.workspaceId?.in);
+    expect(read?.[0]).toEqual(
+      expect.objectContaining({ where: { userId: USER_ID, workspaceId: { in: ["ws-co", "ws-joined"] } } }),
+    );
+  });
+
+  it("no email for a workspace where the person had no connection", async () => {
+    m.connectionFindMany.mockImplementation(async (args: { where: { workspaceId?: { in?: string[] } }; distinct?: unknown }) =>
+      args.distinct ? [] : args.where.workspaceId?.in ? [OWN_CO] : [],
+    );
+
+    expect((await DELETE(request({ password: "right-password" }))).status).toBe(200);
+    expect(leaver.notice).toHaveBeenCalledTimes(1);
+    expect(leaver.notice).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "ws-co" }));
+  });
+
+  it("nothing when the deletion was refused", async () => {
+    m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", passwordHash });
+    expect((await DELETE(request({ password: "wrong-password" }))).status).toBe(400);
+    expect(leaver.notice).not.toHaveBeenCalled();
   });
 });

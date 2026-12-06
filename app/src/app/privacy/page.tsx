@@ -355,8 +355,12 @@ export default function PrivacyPage() {
           or email {mail}. If you connected an account through a link a business sent you, remove our
           access in that platform&apos;s settings and ask the business to disconnect it, or email{" "}
           {mail} and we disconnect it and delete its tokens and the numbers we read from it; the
-          business&apos;s own record of posts it published remains. You can also ask us for a copy of
-          your information or to correct it.
+          business&apos;s own record of posts it published remains. If you sent photos, videos, your
+          name or notes to a business through its upload or review link, ask the business to delete
+          them, or email {mail} with the business&apos;s name and roughly when you sent them, and we
+          remove them. You can change your name and sign-in email yourself in Settings, Account. To
+          ask for a copy of your information, or for us to correct it, email {mail} and we answer
+          within 30 days.
         </p>
       </LegalSection>
 

@@ -396,3 +396,58 @@ describe("POST /api/auth/change-email: a confirmation email a daily cap stopped"
     });
   });
 });
+
+// R118-P item 4: an operator is an ADMIN_EMAILS address, so changing the sign-in
+// email to an address not on the list silently ended operator status. The
+// answer to the request now carries the warning the form shows before the
+// link is opened; nobody else's answer changes.
+describe("POST /api/auth/change-email: an operator moving off ADMIN_EMAILS", () => {
+  const OPERATOR = { email: "old@example.com", emailVerifiedAt: new Date("2026-11-01T00:00:00.000Z") };
+
+  it("warns an operator whose new address is not on the list", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com, other@example.com");
+    getCurrentUserMock.mockResolvedValue(user(OPERATOR));
+
+    const response = await POST(request(GOOD));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      ok: true,
+      operatorWarning:
+        "You're an operator because your current address is in ADMIN_EMAILS. Once you open the link, you stop being one until new@example.com is added to ADMIN_EMAILS in Vercel and production is redeployed: until then you have no operator access, and the client workspaces you own fall under the free limits. To keep it, add new@example.com to ADMIN_EMAILS before you open the link.",
+    });
+  });
+
+  it("warns the same when another account holds the address, so the answer still tells nothing", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com");
+    getCurrentUserMock.mockResolvedValue(user(OPERATOR));
+    userFindUniqueMock.mockResolvedValue({ id: "someone-else" });
+
+    const body = await (await POST(request(GOOD))).json();
+
+    expect(body.ok).toBe(true);
+    expect(body.operatorWarning).toContain("you stop being one until new@example.com is added to ADMIN_EMAILS");
+    expect(requestCreateMock).not.toHaveBeenCalled();
+  });
+
+  it("says nothing more when the new address is on the list too", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com;NEW@example.com");
+    getCurrentUserMock.mockResolvedValue(user(OPERATOR));
+
+    await expect((await POST(request(GOOD))).json()).resolves.toEqual({ ok: true });
+  });
+
+  it("says nothing more to someone who is not an operator", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "boss@example.com");
+    getCurrentUserMock.mockResolvedValue(user({ emailVerifiedAt: new Date("2026-11-01T00:00:00.000Z") }));
+
+    await expect((await POST(request(GOOD))).json()).resolves.toEqual({ ok: true });
+  });
+
+  it("says nothing more when the listed address was never confirmed (not an operator)", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com");
+    getCurrentUserMock.mockResolvedValue(user({ emailVerifiedAt: null }));
+
+    await expect((await POST(request(GOOD))).json()).resolves.toEqual({ ok: true });
+  });
+});

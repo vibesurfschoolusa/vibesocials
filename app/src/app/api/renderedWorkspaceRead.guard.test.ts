@@ -22,6 +22,7 @@ export const READ_CHECK_EXCEPTIONS: Record<string, string> = {
   "auth/[...nextauth]/route.ts": "next-auth's session, providers and csrf reads: the signed-in person, no workspace",
   "auth/account-status/route.ts": "the signed-in person's own email confirmation",
   "auth/change-email/undo-link/route.ts": "the signed-in person's own undo link",
+  "me/name/route.ts": "the signed-in person's own name (R118-P)",
   ...Object.fromEntries(
     ["facebook_page", "google_business_profile", "instagram", "linkedin", "pinterest", "tiktok", "x", "youtube"].flatMap(
       (platform) => [

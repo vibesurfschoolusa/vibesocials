@@ -45,6 +45,7 @@ export type OperatorNoticeKind =
   | "email-cap"
   | "ai-new-pool"
   | "security-notice-failed"
+  | "operator-email-changed"
   | "platform-credentials"
   | "storage-high"
   | "storage-unmeasured"

@@ -10,7 +10,7 @@ Resend's daily sending quota is shared with every customer email (password reset
 
 | Variable | Needed | What it does |
 | --- | --- | --- |
-| `ADMIN_EMAILS` | yes (set in production) | Separated by commas, semicolons or spaces. Every address gets every notice. Also the people who may open /admin. |
+| `ADMIN_EMAILS` | yes (set in production) | Separated by commas, semicolons or spaces. Every address gets every notice. Also the people who may open /admin. An operator who changes their sign-in email to an address not listed here stops being an operator once they open the confirmation link: no /admin, and the workspaces they own fall under the free limits, until the new address is added here and production is redeployed. Settings, Account warns them when they ask for the link, and the `operator-email-changed` notice goes to these addresses when the change is made. |
 | `RESEND_API_KEY` | yes | Without it no email goes at all; the notice is only a log line. |
 | `SUPPORT_EMAIL` | no | Not an env var: `SUPPORT_EMAIL` in `app/src/lib/siteInfo.ts` (hello@vibesocials.wtf). Notices go there when `ADMIN_EMAILS` is empty. |
 | `SENTRY_DSN` | no | Optional. With it, server errors also go to Sentry with their stack trace. Nothing depends on it. |
@@ -31,6 +31,7 @@ Workspace limits: an operator (an `ADMIN_EMAILS` address, verified) can own and 
 | `email-cap` | The service-wide daily cap on account emails was reached: sign-up and verification emails, change-email confirmations and password resets are being skipped until 00:00 UTC. | Check Resend for a flood from one address or IP. If the traffic is real, raise `LIMIT_ACCOUNT_EMAILS_PER_DAY` in Vercel (default 80), but keep it below `EMAIL_DAILY_LIMIT` (what the Resend plan sends a day for all email together, 100 on the free plan, which also stops at 3,000 a month), or upgrade Resend first. |
 | `ai-new-pool` | Accounts whose email is not confirmed used up their shared daily AI allowance. | Look in /admin for a burst of new workspaces. |
 | `security-notice-failed` | Someone confirmed a change of sign-in email, and the notice to the previous address, which carries the only undo link, did not go after three tries. Names the user id. The change itself is made. | Check Resend (the key, the day's quota, the sending domain) and the Vercel logs for `/api/auth/change-email/confirm` at that time. Security notices are never held by `EMAIL_DAILY_LIMIT`, so this is Resend or the network. If someone writes to the support address that their sign-in email was changed without them, that user id is the account to check first. |
+| `operator-email-changed` | An operator (a confirmed `ADMIN_EMAILS` address) confirmed a change of sign-in email to an address that is not in `ADMIN_EMAILS`. Names the user id. Settings warned them when they asked for the link. | That account is no longer an operator: no /admin, and the workspaces it owns fall under the free limits. If the change was meant, add the new sign-in address (find it in /admin, Members, or with the first query under "Requests about a person's information" by the user id) to `ADMIN_EMAILS` in Vercel and redeploy production. If it was not, the previous address has the undo link (72 hours). |
 | `storage-high` | The service's stored files are at or above 70% of `BLOB_STORAGE_LIMIT_BYTES` (default 1,000,000,000 bytes, Vercel Hobby's 1 GB). Sent by the daily self-check, and by an upload it refuses. Names the total, the ceiling and the share. | See "File storage is filling" below. Uploads to self-serve workspaces are being refused (they read "Vibe Socials' file storage is full for now ... use photos and videos already in Media, or try again later"); your own and Exempt workspaces still upload. |
 | `storage-unmeasured` | The daily self-check (07:35 UTC) found no finished measurement in 48 hours of the file store, or none at all. Names when it was last measured. | Uploads are not held back by the storage ceiling until the store is measured again. Open Inngest and look at `orphan-blob-sweep`'s runs (daily, 00:01 UTC): it measures only when it finishes listing every file, so check whether it ran, ran out of time or could not list storage (its log says which). |
 | `youtube-uploads-high` | The upload that reaches 80% of the day's YouTube uploads (`YOUTUBE_DAILY_UPLOAD_LIMIT`, default 100, for every client together) since midnight Pacific. Once a day. Names the count and the limit. | See "YouTube's daily allowances" below. |
@@ -202,7 +203,7 @@ Never put another Stripe account's keys in while real customers have plans. Unde
 
 The data deletion page (`/data-deletion`) and the Privacy Policy send people who cannot help themselves to the support address. Answer within a few days.
 
-1. **Verify the sender.** An account holder writes from the address they registered with: find the workspace in /admin (the search matches a workspace's name or an owner's email) and check the address in its Members list, which shows every member's email and role. A person who connected an account through a business's connect link has no Vibe Socials account: ask them to show the account is theirs (for example a screenshot of that platform's settings, signed in, listing Vibe Socials), and check the business and the platform they name in /admin. Never act on a request you cannot tie to the account.
+1. **Verify the sender.** An account holder writes from the address they registered with: find the workspace in /admin (the search matches a workspace's name or an owner's email) and check the address in its Members list, which shows every member's email and role. A member who owns no workspace is not found by that search: find their account and workspaces with the first two queries under "Requests about a person's information" below, then open those workspaces in /admin. A person who connected an account through a business's connect link has no Vibe Socials account: ask them to show the account is theirs (for example a screenshot of that platform's settings, signed in, listing Vibe Socials), and check the business and the platform they name in /admin. Never act on a request you cannot tie to the account.
 2. **Someone who cannot sign in but has an account.** Guide them: reset the password with Forgot password? on the sign-in page (or Continue with Google), then Settings, Account, Delete account. If their sign-in email itself is gone, reply with what you can confirm and decide case by case; do not delete by hand in the database.
 3. **A connected account to remove.** Open the workspace in /admin. Disconnect a platform lists each connected account by the name Settings shows and when it was connected (whether it came through a connect link is not recorded): match it to the request, then choose the platform and type its name. If the page is out of date (another account connected since, or nothing connected now), nothing is deleted, recorded or emailed and the page asks you to reload. This deletes what the owner's Disconnect deletes (the connection and its tokens, the post numbers read through it, an unfinished account choice, and for Google Business Profile the listing's numbers), records it under Admin actions, and emails the workspace's owners that it was disconnected at the account holder's request. Tell the person it is done, and that they can also remove Vibe Socials' access in the platform's own settings.
 4. **What stays after a deletion, and for how long.** Deleting in the app removes the rows at once, but copies at the providers last their own periods, as the Privacy Policy (section 6) and the data deletion page say: Resend keeps sent emails 30 days (addresses, captions, client names and notes in notifications); Inngest keeps each run's history 24 hours on the Free plan (event payloads carry captions, step outputs can carry media rows with a client's name and note); Neon's restore history keeps earlier states of the database up to 30 days, depending on the plan (the Privacy Policy says the same). Tell a person who asks exactly this; nothing here can shorten those periods. Every limit row keyed by an email address (the sign-in limits, the forgot-password limit, the reset gap, each account email's day and a held email's daily mark) holds a keyed hash of it made with `NEXTAUTH_SECRET` (`app/src/lib/emailLimitKey.ts`), never the address, so a person's address cannot be looked up there. A deleted workspace's admin action records (its name, a pause reason, old Stripe ids) are deleted with it (`deleteWorkspaceRows`), so its /admin history goes too.
@@ -210,6 +211,109 @@ The data deletion page (`/data-deletion`) and the Privacy Policy send people who
 **Access withdrawn at the platform.** Every removal (the owner's Disconnect, Switch account, the /admin Disconnect, deleting a workspace, deleting an account) also asks Google (for YouTube and Google Business Profile) and TikTok to withdraw the app's access, right after the delete, with a 5-second limit and no retry; Meta, LinkedIn, Pinterest and X get no such call. A Google withdrawal ends every Google token of the app for that Google account, and a TikTok one ends the app's access to that TikTok account, so it is skipped while another live connection may use the same account: for Google, any YouTube or Business Profile connection in the same workspace, of the same Google account (its `googleAccountId`, below), connected by the same person, or of the same channel or Business Profile account; for TikTok, the same TikTok account in any workspace. A connection made through a client's connect link is saved in the link creator's name but is the client's Google account, so it carries `viaConnectLink: true` in its metadata (set by every save from how that sign-in came; an owner's Reconnect or Switch account drops it), and the "same person" rule holds only between connections without it: a client's link-made YouTube or Business Profile is revoked on removal even though the agency owner has Google connections in other workspaces, and a link-made connection in another workspace does not keep the owner's own grant. The workspace and same-account rules still hold for link-made connections, so one in the same workspace, or of the same channel or Business Profile account, still keeps the grant. Connections made through a link before R101 (December 2026) have no mark and count as the creator's, so their revoke is still skipped while the creator has another Google connection; the client can remove the access themselves (below). The same check runs again right before each call, so a Switch account back to the same account that saved in the meantime is not revoked either. Deleting an account decides before its connections pass to the heirs, so a connection that passes counts as the same person's. One Google account used by two Vibe Socials people (for example a client who connected through an agency's link and also has their own account) is seen by its `googleAccountId`. A connection whose Google account id is not known or not current can be missed by that same-account rule: one never read (Google did not say at its last sign-in, and it has not refreshed since), or one whose id is no longer trusted because a metadata write put back the id from before a Reconnect to another Google account (it is read again at its next refresh). Such a connection is still covered by the cautious rules (same workspace, same person, same channel or Business Profile account); outside them, disconnecting one may require reconnecting the other. A stored token that cannot be opened is not revoked; the removal goes ahead. A skip logs `revoke skipped: grant may be shared` and a failure logs `[revokeAtPlatform]` (ids only, never a token); neither changes the removal. Removing a YouTube connection also removes the YouTube video ids and links from the workspace's post history in the same transaction; the results stay, shown as published without a link. The daily Connection Health Sweep (step `clear-removed-youtube-links`) clears, up to 2,000 a day, any YouTube result whose connection is gone and still holds an id or link, such as those removed before this rule; its count is `clearedYouTubeLinks` in the sweep's summary. When a withdrawal was skipped or failed, or for the other platforms, the person can always remove Vibe Socials themselves: Google at myaccount.google.com/permissions (Google Account, Security, Your connections to third-party apps and services), TikTok in the TikTok app's Settings and privacy, Security and permissions, where its connected apps are listed.
 
 **One Google sign-in per Google account (Google's 100-token limit).** Google keeps at most 100 refresh tokens per Google account for one app (client ID) and, past that, silently ends the oldest. YouTube and Business Profile both sign in through the one Google app (`GOOGLE_GBP_CLIENT_ID`), and every Connect, Reconnect or Switch account makes a new refresh token, so one Google login connected to many client workspaces would pass 100 and Google would end a live client's connection, then the next one at its Reconnect. To prevent this, every YouTube and Business Profile connection records which Google account it is (`googleAccountId` in its metadata: the account's id from Google's tokeninfo endpoint, which needs no permission beyond the ones the app already asks for). It is read at each sign-in (owner's or through a connect link, waiting at most 5 seconds) and, for a connection made before December 2026, the first time its token refreshes (inside a publish only when the publish keeps time for its next request). Next to it, `googleAccountTokenTag` is a short one-way fingerprint of the refresh token the id was read for: some pages and jobs write a connection's metadata back whole, and one that read it before a Reconnect to another Google account can put the old id back, so the id counts only while the connection still holds that token; otherwise it is treated as unknown and read again at the next refresh. When a sign-in saves a new refresh token, every other connection of the same Google account, in any workspace, gets the same token in the same database transaction, so each Google account has one live refresh token in the database and Google's limit only ever ends tokens the app has already let go. A connection that gets the token and was flagged for reconnect only because its token stopped working (`GOOGLE_TOKEN_REFRESH_FAILED`, `GOOGLE_NO_REFRESH_TOKEN`, `YOUTUBE_RECONNECT_REQUIRED`, `GBP_RECONNECT_REQUIRED`, `GOOGLE_API_TOKEN_REJECTED`) is cleared and works again; any other flag stays. A connection keeps its own token when the new one does not cover what it needs: Google's answer listed no permissions, or the new sign-in lacks the other product's permission (a Business Profile sign-in covers YouTube only when that Google account granted YouTube to Vibe Socials before and has not taken it away at Google). If a refresh is refused with `invalid_grant` while another connection of the same Google account holds a different token that covers it, that token is tried once; it is saved on the connection, which is not flagged, only when Google's tokeninfo confirms it is the same Google account and the connection did not change meanwhile. If Google refuses that token too, or tokeninfo names another account or definitely none (it refuses the token, or answers without an account), the connection is flagged for reconnect as before; if Google (the token endpoint or tokeninfo) does not answer in time or is busy, or the step runs out of time, nothing is flagged and a later run tries again. Every token write that shares or relabels is one database statement that checks the row is still that Google account's, with the token it was read with, so a connection reconnected to another Google account at the same moment is left alone. If Google does not say which account a token is for, the connect still succeeds, nothing is shared, and the log has one `[GoogleAccount] Google did not say which account the token is for` line; a later refresh tries again. The self-check's Lost connections line still means what it says; a run of Google reconnects with this in place points to a real revoke or a change at Google, not to the token limit.
+
+## Requests about a person's information
+
+The Privacy Policy says a request for a copy of a person's information, or to correct it, goes to hello@vibesocials.wtf and is answered within 30 days, and the data deletion page (step 6) sends a client who sent files or notes through a business's upload or review link there too. Nothing in the app exports a person's information, so the owner answers by hand with the queries below.
+
+**Where to run them.** In the Neon console, open the production project's SQL Editor. The SELECTs only read. Run an UPDATE only for the case it names, one at a time, with the id from a SELECT; never run anything else there. Replace `person@example.com`, `USER_ID`, `WORKSPACE_ID`, `MEDIA_ID` and `POST_ID` with the real values.
+
+1. **Verify the sender** as in "A deletion or disconnect request" step 1. An account holder writes from their sign-in address. A client of a link has no account: they name the business and roughly when, and show it was them (the file names they sent, or the words of their note).
+2. **The account**, an owner's or a member's (addresses are stored lower-case):
+
+```sql
+SELECT "id", "email", "name", "emailVerifiedAt", "googleLinkedAt", "timeZone", "createdAt"
+FROM "User" WHERE "email" = lower(trim('person@example.com'));
+```
+
+3. **Their workspaces and roles:**
+
+```sql
+SELECT w."id", w."name", m."role", m."createdAt"
+FROM "WorkspaceMember" m JOIN "Workspace" w ON w."id" = m."workspaceId"
+WHERE m."userId" = 'USER_ID';
+```
+
+4. **Posts they wrote:**
+
+```sql
+SELECT "id", "workspaceId", "status", "scheduledFor", "baseCaption", "createdAt"
+FROM "PostJob" WHERE "userId" = 'USER_ID' ORDER BY "createdAt";
+```
+
+5. **Photos and videos they uploaded** (a client's files sent through a link are saved in an owner's name, so they are left out here):
+
+```sql
+SELECT "id", "workspaceId", "originalFilename", "mimeType", "sizeBytes", "altText", "createdAt", "deletedAt"
+FROM "MediaItem"
+WHERE "userId" = 'USER_ID' AND ("metadata"->>'source') IS DISTINCT FROM 'upload_link';
+```
+
+6. **Accounts they connected** (never select the token columns):
+
+```sql
+SELECT "id", "workspaceId", "platform", "accountIdentifier", "createdAt"
+FROM "SocialConnection" WHERE "userId" = 'USER_ID';
+```
+
+7. **What a client sent through an upload link**, by the name they typed, in the business's workspace (its id is in /admin):
+
+```sql
+SELECT "id", "originalFilename", "storageLocation", "metadata"->>'senderName' AS "sender", "metadata"->>'note' AS "clientNote", "createdAt", "deletedAt"
+FROM "MediaItem"
+WHERE "workspaceId" = 'WORKSPACE_ID' AND "metadata"->>'source' = 'upload_link'
+  AND "metadata"->>'senderName' ILIKE '%Name%'
+ORDER BY "createdAt";
+```
+
+8. **A client's decisions on a review link.** The link takes no name, so match by the business, the dates and the words of the note:
+
+```sql
+SELECT "id", "status", "scheduledFor", "baseCaption", "clientApprovedAt", "clientChangeRequestedAt", "clientNote"
+FROM "PostJob"
+WHERE "workspaceId" = 'WORKSPACE_ID' AND ("clientApprovedAt" IS NOT NULL OR "clientChangeRequestedAt" IS NOT NULL)
+ORDER BY "createdAt" DESC;
+```
+
+**What to send.** From the support address, a plain summary in the email, or the rows as a CSV file (the SQL Editor exports one). Only that person's own rows: no other member's posts, no tokens, no password hash, nobody else's address. Note the date of the request and of the answer.
+
+**A correction.** The person changes their own name and sign-in email in Settings, Account (a Google-only account sets a password first to change its email). A post's caption: the workspace's owners edit or delete it. A client's typed name or note: ask the business's owners to delete the file in Media, which also clears the name and note, or to edit the post. If the client asks for it and the business does not act, clear it with one of these:
+
+```sql
+UPDATE "MediaItem" SET "metadata" = "metadata" - 'senderName' - 'note'
+WHERE "id" = 'MEDIA_ID' AND "metadata"->>'source' = 'upload_link';
+```
+
+```sql
+UPDATE "PostJob" SET "clientNote" = NULL WHERE "id" = 'POST_ID';
+```
+
+**A client's deletion request** (data deletion page step 6). Email the business's owners (their addresses are in the workspace's Members in /admin) and ask them to delete the files in Media and, for a review note, the post or its note; deleting a file in Media removes it from storage and clears the name and note. If they have not done it within 14 days, do it yourself and tell the client what was removed:
+
+1. Find the files with query 7 and the notes with query 8.
+2. Clear each review note with the `PostJob` UPDATE above.
+3. For each file, check that no post still waiting uses it and that no other live row shares its stored file; both lists must be empty (a scheduled post would fail without its file: ask the business first):
+
+```sql
+SELECT "id", "status", "scheduledFor" FROM "PostJob"
+WHERE "status" IN ('draft', 'pending', 'in_progress', 'scheduled')
+  AND ("mediaItemId" = 'MEDIA_ID' OR "id" IN (SELECT "postJobId" FROM "PostJobMedia" WHERE "mediaItemId" = 'MEDIA_ID'));
+```
+
+```sql
+SELECT "id" FROM "MediaItem"
+WHERE "deletedAt" IS NULL AND "id" <> 'MEDIA_ID'
+  AND "storageLocation" = (SELECT "storageLocation" FROM "MediaItem" WHERE "id" = 'MEDIA_ID');
+```
+
+4. Mark the file deleted the way Media's delete does (its name, note and file name go):
+
+```sql
+UPDATE "MediaItem" SET "deletedAt" = now(), "metadata" = "metadata" - 'senderName' - 'note', "originalFilename" = 'deleted-file'
+WHERE "id" = 'MEDIA_ID' AND "metadata"->>'source' = 'upload_link';
+```
+
+5. Delete the stored file in Vercel (project `vibesocials`, Storage, the Blob store, Browser): find it by the path after the host in its `storageLocation` (`ul/<link id>/...`) and delete it. Nothing deletes a file whose row is marked deleted by hand, so this step is what removes it.
 
 ## YouTube's daily allowances
 
@@ -247,7 +351,7 @@ Every environment variable the app reads, set in Vercel (project `vibesocials`, 
 | `NEXTAUTH_SECRET` | yes | Signs the sign-in session, and keys the hash that replaces email addresses in limit rows. | none (sign-in fails in production) | Everyone is signed out; changing it also resets the email limit rows' keys. |
 | `TOKEN_ENCRYPTION_KEY` | yes | Encrypts every saved platform token (32 bytes, base64). | none (production refuses to save a connection) | Saved connections cannot be opened: every platform needs reconnecting. Never change it casually. |
 | `GOOGLE_SSO_CLIENT_ID`, `GOOGLE_SSO_CLIENT_SECRET` | the secret | Continue with Google on the sign-in page (its own Google client, not the platform one). | no Google button | The Google button fails at Google; password sign-in still works. |
-| `ADMIN_EMAILS` | no | The operators: /admin, every operator notice, and workspaces billed by hand. Addresses separated by commas, semicolons or spaces. | nobody is an operator; notices go to the support address | A mistyped address loses /admin and the notices for that person. |
+| `ADMIN_EMAILS` | no | The operators: /admin, every operator notice, and workspaces billed by hand. Addresses separated by commas, semicolons or spaces. | nobody is an operator; notices go to the support address | A mistyped address loses /admin and the notices for that person. So does an operator who changes their sign-in email to an address not listed (the `operator-email-changed` notice says so): add the new address and redeploy. |
 | `RESEND_API_KEY` | yes | Sends every email (Resend). | no email goes at all; notices become log lines | Emails fail; Resend's dashboard shows why. |
 | `NOTIFICATIONS_FROM` | no | The From line of every email. | Vibe Socials <onboarding@resend.dev> (Resend's test sender, which reaches only the Resend account's own address) | Resend refuses a sender whose domain it has not verified. |
 | `EMAIL_DAILY_LIMIT` | no | Emails the whole service sends per UTC day; routine ones stop at 60% of it. | 100 (Resend's free day) | Too high: Resend refuses at its own quota; too low: routine emails are held. The self-check's email line states the limit in force. |

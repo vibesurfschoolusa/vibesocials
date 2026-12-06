@@ -136,11 +136,134 @@ export function useClearedOnClose(clear: () => void, startOpen = false): [boolea
   return [open, setOpen];
 }
 
-/** Settings → Account: sign-in email (and changing it), change password, delete account. */
+/**
+ * R118-P item 1: what a name save says. The greeting and the account menu read
+ * the name the sign-in session was made with, so they change at the next sign-in.
+ */
+export const NAME_SAVED_MESSAGE =
+  "Name saved. Others see it on Team and on your posts now. The greeting and the account menu show it after you sign in again.";
+export const NAME_NOT_LOADED_MESSAGE = "We couldn't load your name. Reload the page to change it.";
+const NAME_NOT_SAVED = "Couldn't save your name. Try again.";
+/** A save whose answer was lost may have been made. */
+export const NAME_MAYBE_SAVED_MESSAGE = answerLostText(
+  "your name may have been saved",
+  "Reload this page to see the name that is stored.",
+);
+
+/** What a refused or unreadable name save says: the route's own sentence when it sent one. */
+export function nameFailureText(status: number, data: { error?: unknown } | null): string {
+  if (typeof data?.error === "string" && data.error) return data.error;
+  return status >= 500 ? NAME_MAYBE_SAVED_MESSAGE : NAME_NOT_SAVED;
+}
+
+/**
+ * R118-P item 1: the name others see (Team, a post's "by" line, approval
+ * emails), saved by api/me/name with sign-up's rule. No maxLength: a pasted
+ * name stays whole and a longer one gets the route's sentence (R44 new-customer
+ * L3, as the workspace name). The stored name is read
+ * from that route; `initialName` sets it without a fetch (tests). Until it is
+ * read the field can't be saved, so an empty field never clears a name.
+ */
+export function NameForm({ initialName }: { initialName?: string | null }) {
+  const [stored, setStored] = useState<string | null | undefined>(initialName);
+  const [value, setValue] = useState(initialName ?? "");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    if (initialName !== undefined) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/me/name");
+        const data = (await response.json().catch(() => null)) as { name?: unknown } | null;
+        if (cancelled) return;
+        if (response.ok && data && (typeof data.name === "string" || data.name === null)) {
+          setStored(data.name);
+          setValue(data.name ?? "");
+        } else setLoadFailed(true);
+      } catch {
+        if (!cancelled) setLoadFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialName]);
+
+  const loaded = stored !== undefined;
+  const unchanged = value.replace(/\s+/g, " ").trim() === (stored ?? "");
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const response = await fetchOrNoAnswer("/api/me/name", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: value }),
+      });
+      const data = (await response.json().catch(() => null)) as { error?: unknown; name?: unknown } | null;
+      if (!response.ok) {
+        setError(nameFailureText(response.status, data));
+        return;
+      }
+      const name = typeof data?.name === "string" ? data.name : null;
+      setStored(name);
+      setValue(name ?? "");
+      setSaved(true);
+    } catch (error) {
+      setError(isNoAnswer(error) ? NAME_MAYBE_SAVED_MESSAGE : NAME_NOT_SAVED);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="flex max-w-sm flex-col gap-3">
+      {saved ? <Alert variant="success">{NAME_SAVED_MESSAGE}</Alert> : null}
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="account-name">Your name</Label>
+        <Input
+          id="account-name"
+          autoComplete="name"
+          disabled={!loaded}
+          value={value}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setSaved(false);
+          }}
+        />
+        <p className="text-xs text-muted-foreground">
+          Others in your workspaces see this name: on Team, on posts you make, and in emails about them. Leave it
+          empty to show your email address instead.
+        </p>
+      </div>
+      {loadFailed ? <FormError message={NAME_NOT_LOADED_MESSAGE} /> : null}
+      {error ? <FormError message={error} /> : null}
+      <div>
+        <Button type="submit" size="sm" variant="outline" loading={busy} disabled={!loaded || unchanged}>
+          Save name
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** Settings → Account: your name, sign-in email (and changing it), change password, delete account. */
 export function AccountSection({ email, hasPassword, deletion, cancelsPaidPlan = false }: AccountSectionProps) {
   return (
     <Card className="flex flex-col gap-8 p-6">
       <div className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium text-foreground">Name</h3>
+        <NameForm />
+      </div>
+
+      <div className="flex flex-col gap-2 border-t border-border pt-6">
         <h3 className="text-sm font-medium text-foreground">Sign-in email</h3>
         <p className="text-sm text-muted-foreground">{email}</p>
         {hasPassword ? (
@@ -184,9 +307,20 @@ export function AccountSection({ email, hasPassword, deletion, cancelsPaidPlan =
 
 /**
  * R5 new-customer L4: asks for a link to the new address
- * (api/auth/change-email). `startOpen` shows the form at once (tests).
+ * (api/auth/change-email). `startOpen` shows the form at once (tests);
+ * `initialSent` shows the answer to a request already sent (tests).
+ * R118-P item 4: an operator moving to an address not in ADMIN_EMAILS gets the
+ * route's `operatorWarning`, shown with the sent message before the link is opened.
  */
-export function ChangeEmailForm({ email, startOpen = false }: { email: string; startOpen?: boolean }) {
+export function ChangeEmailForm({
+  email,
+  startOpen = false,
+  initialSent,
+}: {
+  email: string;
+  startOpen?: boolean;
+  initialSent?: { to: string; operatorWarning: string | null };
+}) {
   const [newEmail, setNewEmail] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -196,7 +330,8 @@ export function ChangeEmailForm({ email, startOpen = false }: { email: string; s
     setCurrentPassword("");
     setError(null);
   }, startOpen);
-  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useState<string | null>(initialSent?.to ?? null);
+  const [operatorWarning, setOperatorWarning] = useState<string | null>(initialSent?.operatorWarning ?? null);
   const changeEmailRef = useRef<HTMLButtonElement>(null);
   const newEmailRef = useRef<HTMLInputElement>(null);
 
@@ -215,6 +350,8 @@ export function ChangeEmailForm({ email, startOpen = false }: { email: string; s
         setError(emailChangeFailureText(response.status, data));
         return;
       }
+      const data = (await response.json().catch(() => null)) as { operatorWarning?: unknown } | null;
+      setOperatorWarning(typeof data?.operatorWarning === "string" ? data.operatorWarning : null);
       setSentTo(newEmail.trim());
       setCurrentPassword("");
     } catch (error) {
@@ -234,6 +371,7 @@ export function ChangeEmailForm({ email, startOpen = false }: { email: string; s
           {emailChangeSentMessage(sentTo, email)}
         </Alert>
       ) : null}
+      {sentTo && operatorWarning ? <Alert variant="warning">{operatorWarning}</Alert> : null}
       {sentTo ? null : !open ? (
         <div>
           <Button

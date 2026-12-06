@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { hashAccountToken } from "@/lib/accountToken";
 
@@ -428,5 +428,66 @@ describe("POST /api/auth/change-email/confirm", () => {
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({ error: "Invalid JSON body" });
     }
+  });
+});
+
+// R118-P item 4: an operator's confirmed change to an address not in
+// ADMIN_EMAILS ends their operator status; the ADMIN_EMAILS addresses (the
+// old one among them) are told, by the user id only.
+describe("POST /api/auth/change-email/confirm: an operator moving off ADMIN_EMAILS", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const kindsSent = () => notifyOperatorMock.mock.calls.map((call) => call[0]);
+
+  it("notifies the operators when an operator's new address is not on the list", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com, other@example.com");
+
+    const response = await POST(request({ token: "raw-token" }));
+
+    expect(response.status).toBe(200);
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, subject, lines] = notifyOperatorMock.mock.calls[0];
+    expect(kind).toBe("operator-email-changed");
+    expect(subject).toBe("An operator's sign-in email changed to an address not in ADMIN_EMAILS");
+    expect(lines).toEqual([
+      "User: user-1. This operator confirmed a change of sign-in email to an address that is not in ADMIN_EMAILS, so the account is no longer an operator: it can't open /admin, and the workspaces it owns fall under the free limits.",
+      "If the change was meant, add the account's new sign-in address to ADMIN_EMAILS in Vercel and redeploy production. If it wasn't, the previous address has an email with an undo link that works for 72 hours.",
+    ]);
+    // Never an address: the notice names the user id only.
+    expect(JSON.stringify(notifyOperatorMock.mock.calls[0])).not.toMatch(/@example\.com/);
+  });
+
+  it("sends nothing when the new address is on the list too", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com new@example.com");
+
+    expect((await POST(request({ token: "raw-token" }))).status).toBe(200);
+    expect(kindsSent()).not.toContain("operator-email-changed");
+  });
+
+  it("sends nothing for someone who was not an operator", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "boss@example.com");
+
+    expect((await POST(request({ token: "raw-token" }))).status).toBe(200);
+    expect(kindsSent()).not.toContain("operator-email-changed");
+  });
+
+  it("sends nothing when the old listed address was never confirmed (not an operator)", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com");
+    findUniqueMock.mockResolvedValue(
+      record({ user: { email: "old@example.com", emailVerifiedAt: null, googleLinkedAt: null } }),
+    );
+
+    expect((await POST(request({ token: "raw-token" }))).status).toBe(200);
+    expect(kindsSent()).not.toContain("operator-email-changed");
+  });
+
+  it("sends nothing when the change was not made", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com");
+    claimMock.mockResolvedValue({ count: 0 });
+
+    expect((await POST(request({ token: "raw-token" }))).status).toBe(400);
+    expect(kindsSent()).not.toContain("operator-email-changed");
   });
 });

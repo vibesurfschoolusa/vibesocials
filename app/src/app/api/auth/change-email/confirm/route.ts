@@ -7,6 +7,7 @@ import { prisma } from "@/lib/db";
 import { addressHeldSentence, emailChangeLockedSentence } from "@/lib/displayDate";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
+import { emailChangeEndsOperator } from "@/lib/operator";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
@@ -198,6 +199,20 @@ export async function POST(request: Request) {
           "Check Resend (the key, the day's quota, the sending domain) and the Vercel logs for this route at this time. If someone writes to the support address that their sign-in email was changed without them, this user id is the account to check first.",
         ]);
       }
+    }
+    // R118-P item 4: an operator who moved to an address not in ADMIN_EMAILS
+    // is an operator no more, and their workspaces fall under the free limits.
+    // The ADMIN_EMAILS addresses (the old one among them) are told; the user
+    // id only, never an address.
+    if (emailChangeEndsOperator(record.user, record.newEmail)) {
+      await notifyOperatorAfterResponse(
+        "operator-email-changed",
+        "An operator's sign-in email changed to an address not in ADMIN_EMAILS",
+        [
+          `User: ${record.userId}. This operator confirmed a change of sign-in email to an address that is not in ADMIN_EMAILS, so the account is no longer an operator: it can't open /admin, and the workspaces it owns fall under the free limits.`,
+          "If the change was meant, add the account's new sign-in address to ADMIN_EMAILS in Vercel and redeploy production. If it wasn't, the previous address has an email with an undo link that works for 72 hours.",
+        ],
+      );
     }
     // After the answer is sent, never on its path: Stripe can be slow or
     // down, and the change is already made. It logs and never throws; the

@@ -48,6 +48,7 @@ export const WORKSPACE_CHECK_EXCEPTIONS: Record<string, string> = {
   "upload-link/[token]/": "the public /u page: its token names the workspace",
   "invites/[token]/accept/route.ts": "the invite's token names the workspace the person joins",
   "me/time-zone/route.ts": "the signed-in person's own time zone",
+  "me/name/route.ts": "the signed-in person's own name (R118-P)",
   "workspaces/route.ts": "creates a new workspace for the signed-in person; no page's workspace is acted on",
   "workspaces/switch/route.ts": "the switch itself: it names the workspace to move the cookie to",
 };

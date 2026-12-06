@@ -11,6 +11,7 @@ import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { payerRefusal } from "@/server/billing/payerRefusal";
 import { resolvePlatformCaptions } from "@/server/jobs/posting";
 import { notifyOwnersOfApprovalRequest } from "@/server/notifications/approvalRequested";
+import { noticeOwnersOfLeaverConnections } from "@/server/notifications/leaverConnectionsEmail";
 
 import { noticeOwnersOfFormerOwner } from "../formerOwnerNotice";
 
@@ -151,6 +152,15 @@ export async function DELETE(request: Request, { params }: MemberRouteContext) {
     return (await stillMember(prisma, context.workspace.id, targetUserId)) ? roleChanged() : memberGone();
   }
 
+  // R118-P item 5: a member who was an owner may have connected accounts with
+  // their own sign-in; the owners are told. After the commit; never throws.
+  await noticeOwnersOfLeaverConnections({
+    workspaceId: context.workspace.id,
+    workspaceName: context.workspace.name,
+    leaverId: targetUserId,
+    how: "removed",
+    at: new Date(),
+  });
   return NextResponse.json({ ok: true, invitesRevoked: outcome.invitesRevoked }, { status: 200 });
 }
 
@@ -319,6 +329,14 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
     at: new Date(),
     joinLinksRevoked: outcome.joinLinksRevoked,
     demoted: true,
+  });
+  // R118-P item 5: and about the connections they made with their own sign-in.
+  await noticeOwnersOfLeaverConnections({
+    workspaceId,
+    workspaceName: context.workspace.name,
+    leaverId: targetUserId,
+    how: "demoted",
+    at: new Date(),
   });
   // After the commit, as for a new submission. Never throws.
   if (outcome.held.length > 0) {

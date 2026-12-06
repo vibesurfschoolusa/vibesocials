@@ -46,6 +46,26 @@ export function isOperatorUser(
 }
 
 /**
+ * R118-P item 4: whether changing this user's sign-in email to `newEmail`
+ * would end their operator status: they are an operator now and the new
+ * address is not in ADMIN_EMAILS. Every workspace they own then falls under
+ * the free limits, so the change-email routes warn them and tell the operators.
+ */
+export function emailChangeEndsOperator(
+  user: { email: string; emailVerifiedAt: Date | null },
+  newEmail: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return isOperatorUser(user, env) && !parseAdminEmails(env.ADMIN_EMAILS).has(normalizeEmail(newEmail));
+}
+
+/** What Settings, Account shows an operator whose new address is not in ADMIN_EMAILS, before they open the link. */
+export function operatorEmailChangeWarning(newEmail: string): string {
+  const address = normalizeEmail(newEmail);
+  return `You're an operator because your current address is in ADMIN_EMAILS. Once you open the link, you stop being one until ${address} is added to ADMIN_EMAILS in Vercel and production is redeployed: until then you have no operator access, and the client workspaces you own fall under the free limits. To keep it, add ${address} to ADMIN_EMAILS before you open the link.`;
+}
+
+/**
  * The signed-in operator, or null. ADMIN_EMAILS is read at request time, so a
  * change needs no restart; with it unset or empty the session is never read.
  */

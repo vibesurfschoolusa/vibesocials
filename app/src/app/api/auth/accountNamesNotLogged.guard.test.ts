@@ -363,6 +363,7 @@ const SAFE: Record<string, string> = {
   "server/jobs/reviewAlerts.ts userId": OWN_USER_ID,
   "server/notifications/email.ts name": ERROR_NAME,
   "server/notifications/freeRunCeilingEmail.ts name": ERROR_NAME,
+  "server/notifications/leaverConnectionsEmail.ts name": ERROR_NAME,
   "server/notifications/postOutcomeEmail.ts userId": OWN_USER_ID,
   "server/platforms/commitCall.ts name": ERROR_NAME,
   "server/platforms/connectionHealth.ts code": "the failure code saved as lastRefreshErrorCode, never an OAuth code",

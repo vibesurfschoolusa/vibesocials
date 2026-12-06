@@ -70,6 +70,9 @@ vi.mock("@/lib/rateLimit", () => ({
 }));
 // R5-security L1: the email itself is tested in ../formerOwnerNotice.test.ts.
 vi.mock("../formerOwnerNotice", () => ({ noticeOwnersOfFormerOwner: noticeMock }));
+// R118-P item 5: the email itself is tested in server/notifications/leaverConnectionsEmail.test.ts.
+const { leaverNoticeMock } = vi.hoisted(() => ({ leaverNoticeMock: vi.fn() }));
+vi.mock("@/server/notifications/leaverConnectionsEmail", () => ({ noticeOwnersOfLeaverConnections: leaverNoticeMock }));
 // R6-security L1: the payer rule is tested in server/billing/payerRefusal.test.ts.
 vi.mock("@/server/billing/payerRefusal", () => ({ payerRefusal: payerRefusalMock }));
 
@@ -786,5 +789,51 @@ describe("PATCH demote: decided from the roles inside the lock", () => {
       expect(updateManyMock).not.toHaveBeenCalled();
       expect(inviteUpdateManyMock).not.toHaveBeenCalled();
     }
+  });
+});
+
+// R118-P item 5: the connections a person made with their own sign-in keep
+// posting on it after they stop being an owner or are removed, so the owners
+// are told (after the commit).
+describe("members/[userId]: the owners hear about the person's own connections", () => {
+  beforeEach(() => {
+    leaverNoticeMock.mockReset();
+    leaverNoticeMock.mockResolvedValue(undefined);
+  });
+
+  it("after a demotion", async () => {
+    findFirstMock.mockResolvedValue({ role: "owner" });
+    expect((await PATCH(patchReq("member"), ctx("user-2"))).status).toBe(200);
+    expect(leaverNoticeMock).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      workspaceName: "Acme",
+      leaverId: "user-2",
+      how: "demoted",
+      at: expect.any(Date),
+    });
+    expect(updateManyMock.mock.invocationCallOrder[0]).toBeLessThan(leaverNoticeMock.mock.invocationCallOrder[0]);
+  });
+
+  it("after a removal", async () => {
+    expect((await DELETE(deleteReq(), ctx("user-2"))).status).toBe(200);
+    expect(leaverNoticeMock).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      workspaceName: "Acme",
+      leaverId: "user-2",
+      how: "removed",
+      at: expect.any(Date),
+    });
+    expect(deleteManyMock.mock.invocationCallOrder[0]).toBeLessThan(leaverNoticeMock.mock.invocationCallOrder[0]);
+  });
+
+  it("not for a promotion, a refused demotion or a removal that matched nothing", async () => {
+    await PATCH(patchReq("owner"), ctx("user-2"));
+    findFirstMock.mockResolvedValue({ role: "owner" });
+    countMock.mockResolvedValue(1);
+    await PATCH(patchReq("member"), ctx("user-1"));
+    findFirstMock.mockResolvedValue({ role: "member" });
+    deleteManyMock.mockResolvedValue({ count: 0 });
+    await DELETE(deleteReq(), ctx("user-2"));
+    expect(leaverNoticeMock).not.toHaveBeenCalled();
   });
 });

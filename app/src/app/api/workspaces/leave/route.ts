@@ -15,6 +15,7 @@ import { ACTIVE_WORKSPACE_COOKIE, getWorkspaceContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { isOnlyWorkspace } from "@/server/account/deleteWorkspace";
 import { payerRefusal } from "@/server/billing/payerRefusal";
+import { noticeOwnersOfLeaverConnections } from "@/server/notifications/leaverConnectionsEmail";
 
 import { noticeOwnersOfFormerOwner } from "../members/formerOwnerNotice";
 import { signedOutResponse } from "@/lib/signedOutResponse";
@@ -157,6 +158,14 @@ export async function POST(request: Request) {
       at: new Date(),
       joinLinksRevoked: outcome.joinLinksRevoked,
     });
+    // R118-P item 5: and about the connections they made with their own sign-in.
+    await noticeOwnersOfLeaverConnections({
+      workspaceId: context.workspace.id,
+      workspaceName: context.workspace.name,
+      leaverId: context.user.id,
+      how: "left",
+      at: new Date(),
+    });
     return NextResponse.json({ left: true }, { status: 200 });
   }
 
@@ -182,5 +191,14 @@ export async function POST(request: Request) {
     maxAge: 0,
   });
 
+  // R118-P item 5: a member who was an owner may have connected accounts with
+  // their own sign-in. After the commit; never throws.
+  await noticeOwnersOfLeaverConnections({
+    workspaceId: context.workspace.id,
+    workspaceName: context.workspace.name,
+    leaverId: context.user.id,
+    how: "left",
+    at: new Date(),
+  });
   return NextResponse.json({ left: true }, { status: 200 });
 }
