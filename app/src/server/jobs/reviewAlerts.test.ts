@@ -601,6 +601,28 @@ describe("checkReviewConnections at 90 and 150 listings", () => {
     );
   });
 
+  // R118-S fix round 1: a database error reading one connection failed the
+  // whole check while the other workers kept going.
+  it("one connection's read failing is logged and counted; the rest are checked and the step goes on", async () => {
+    const ids = ["a", "broken", "c", "d", "e"];
+    db.connectionFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => {
+      if (where.id === "broken") throw Object.assign(new Error("db"), { code: "P1001" });
+      return row({ id: where.id });
+    });
+
+    const pending = checkReviewConnections(ids, NOW, () => Date.now());
+    await vi.runAllTimersAsync();
+    const result = await pending;
+
+    expect(result).toMatchObject({ checked: 4, failed: 1, skipped: 0, left: 0 });
+    expect(fetchReviewsMock).toHaveBeenCalledTimes(4);
+    expect(loggerMock.warn).toHaveBeenCalledWith("[reviews] Review check failed for a Google connection; carrying on", {
+      connectionId: "broken",
+      error: "Error",
+      code: "P1001",
+    });
+  });
+
   it("returns the alerts in the order of the connections, whichever finished first", async () => {
     const ids = ["slow", "fast"];
     useRows(ids.map((id) => row({ id })));

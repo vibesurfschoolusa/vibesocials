@@ -503,7 +503,17 @@ async function checkReviewConnection(
   limit: { deadline: number; now: () => number },
 ): Promise<ReviewAlert[]> {
   const alerts: ReviewAlert[] = [];
-  const connection = await prisma.socialConnection.findUnique({ where: { id } });
+  let connection: SocialConnection | null;
+  try {
+    connection = await prisma.socialConnection.findUnique({ where: { id } });
+  } catch (error) {
+    // R118-S fix round 1: one connection's failed read is that connection's
+    // failure, as a failed Google call is; the other checks finish.
+    result.failed++;
+    logConnectionFailure(id, error);
+    await stampChecked(id, now);
+    return alerts;
+  }
   if (!connection) {
     result.skipped++;
     return alerts;
@@ -595,15 +605,19 @@ async function checkReviewConnection(
     // (guarded by the tokens sent); the health sweep's notices step emails the
     // owners once for that flag, and tomorrow's check skips the row.
     await flagIfTokenRejected(error, used);
-    // The error kind only: a message could quote a URL.
-    logger.warn("[reviews] Review check failed for a Google connection; carrying on", {
-      connectionId: id,
-      error: error instanceof Error ? error.name : "unknown",
-      code: (error as { code?: unknown } | null)?.code,
-    });
+    logConnectionFailure(id, error);
     await stampChecked(id, now);
   }
   return alerts;
+}
+
+/** The error kind only: a message could quote a URL. */
+function logConnectionFailure(id: string, error: unknown): void {
+  logger.warn("[reviews] Review check failed for a Google connection; carrying on", {
+    connectionId: id,
+    error: error instanceof Error ? error.name : "unknown",
+    code: (error as { code?: unknown } | null)?.code,
+  });
 }
 
 /** Stamped, so a connection that keeps failing goes behind the others tomorrow. */
