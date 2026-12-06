@@ -7,32 +7,26 @@ import { explainUploadFailure, UPLOAD_OFFLINE_MESSAGE } from "./uploadFailure";
 // before an answer: an upload that never reached us, or the post request lost.
 describe("Create's submit failure", () => {
   const offline = (() => Promise.reject(new TypeError("Failed to fetch"))) as unknown as typeof fetch;
-  const NOW = { mode: "now", holdsForApproval: false } as const;
+  const LOST =
+    "Vibe Socials' answer didn't reach you, so the post may have been saved. If your connection dropped, reconnect first. Send it again: if it was saved, it won't be posted twice.";
   const FULL = "This workspace's media storage is full (5.0 GB). Delete media you no longer need on the Media page, then upload again.";
 
   it("upload offline at submit: the upload sentence", async () => {
     const explained = await explainUploadFailure(new TypeError("Failed to fetch"), "ws-1", offline);
-    expect(submitErrorText(explained, NOW)).toBe(UPLOAD_OFFLINE_MESSAGE);
+    expect(submitErrorText(explained)).toBe(UPLOAD_OFFLINE_MESSAGE);
   });
 
   it("storage full: as today", async () => {
     const answer = (async () => Response.json({ storageFull: true, error: FULL })) as unknown as typeof fetch;
     const explained = await explainUploadFailure(new Error("Vercel Blob: Failed to  retrieve the client token"), "ws-1", answer);
-    expect(submitErrorText(explained, NOW)).toBe(FULL);
+    expect(submitErrorText(explained)).toBe(FULL);
   });
 
-  // POST /api/posts has no idempotency key, so the post may have been saved:
-  // the sentence names the page it would be on (composerSubmitOutcome's rule).
-  it.each([
-    ["Post now by an owner", "now", false, "Activity"],
-    ["Schedule", "schedule", false, "Queue"],
-    ["Draft", "draft", false, "Queue"],
-    ["a member whose posts need approval", "now", true, "Queue"],
-  ] as const)("post request offline: %s (%s, held %s) -> check %s", async (_name, mode, holdsForApproval, page) => {
+  // R111-N: every Create post carries its key (lib/createDraft.ts), so a lost
+  // answer is safe to send again: the server makes one post per key.
+  it("post request offline: it may have been saved, and sending again won't post it twice", async () => {
     const error = await sendPostRequest("{}", offline).catch((err: unknown) => err);
-    expect(submitErrorText(error, { mode, holdsForApproval })).toBe(
-      `Vibe Socials' answer didn't reach you, so the post may have been saved. If your connection dropped, reconnect first. Check ${page} to see whether it was before you try again.`,
-    );
+    expect(submitErrorText(error)).toBe(LOST);
   });
 
   it("a route refusal and a success: the answer comes back as it is", async () => {
@@ -54,12 +48,10 @@ describe("Create's submit failure", () => {
     ["a 504 HTML page", () => new Response("<html>Gateway Timeout</html>", { status: 504 })],
     ["an empty 502", () => new Response(null, { status: 502 })],
     ["a 500 with JSON that isn't the route's", () => Response.json({ hello: 1 }, { status: 500 })],
-  ])("%s: the post may exist, check before trying again", async (_name, make) => {
+  ])("%s: the post may exist, and sending again is safe", async (_name, make) => {
     const fetchImpl = (async () => make()) as unknown as typeof fetch;
     const error = await sendPostRequest("{}", fetchImpl).catch((err: unknown) => err);
-    expect(submitErrorText(error, NOW)).toBe(
-      "Vibe Socials' answer didn't reach you, so the post may have been saved. If your connection dropped, reconnect first. Check Activity to see whether it was before you try again.",
-    );
+    expect(submitErrorText(error)).toBe(LOST);
   });
 
   it("the route's own 5xx JSON and a 4xx page come back as they are, still readable", async () => {
@@ -75,8 +67,8 @@ describe("Create's submit failure", () => {
   });
 
   it("anything else keeps today's text", () => {
-    expect(submitErrorText(new Error("boom"), NOW)).toBe("Unexpected error while creating post.");
-    expect(submitErrorText(new TypeError("x is undefined"), NOW)).toBe("Unexpected error while creating post.");
-    expect(submitErrorText("??", NOW)).toBe("Unexpected error while creating post.");
+    expect(submitErrorText(new Error("boom"))).toBe("Unexpected error while creating post.");
+    expect(submitErrorText(new TypeError("x is undefined"))).toBe("Unexpected error while creating post.");
+    expect(submitErrorText("??")).toBe("Unexpected error while creating post.");
   });
 });

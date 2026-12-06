@@ -207,8 +207,8 @@ export function automaticCaptionRefusedText(routeSentence: string): string {
 export type AlreadyCreatedView = {
   title: string;
   text: string;
-  /** Where to follow the post; null for a cancelled post, which won't publish. */
-  href: "/queue" | "/activity" | null;
+  /** Where to follow the post. Activity's All posts lists every post, a cancelled one too. */
+  href: "/queue" | "/activity";
   problem: boolean;
 };
 
@@ -250,7 +250,7 @@ export function alreadyCreatedView(body: unknown): AlreadyCreatedView | null {
     case "failed":
       return view("Had a problem", "It had a problem. Open Activity to see why and what to do next.", "/activity", true);
     case "cancelled":
-      return view("Cancelled", "It was cancelled, so it won't publish. To post it, write it again as a new post.", null);
+      return view("Cancelled", "It was cancelled, so it won't publish. To post it, write it again as a new post.", "/activity");
     default:
       return view("Already created", "Find it in the Queue or in Activity.", "/queue");
   }
@@ -3284,7 +3284,7 @@ function CreatePostFormInner({
         return;
       }
       // Nothing is cleared: the person's post stays as it was (lib/postSubmitFailure.ts).
-      toast.error(submitErrorText(err, { mode: publishMode, holdsForApproval }));
+      toast.error(submitErrorText(err));
       setUploadLoading(false);
     }
   }
@@ -3659,11 +3659,9 @@ function CreatePostFormInner({
             <Alert variant={alreadyCreated.problem ? "warning" : "success"} title={alreadyCreated.title}>
               <div className="flex flex-col items-start gap-2">
                 <p>{alreadyCreated.text}</p>
-                {alreadyCreated.href ? (
-                  <Link href={alreadyCreated.href} className={buttonVariants({ variant: "outline", size: "sm" })}>
-                    {alreadyCreated.href === "/activity" ? "View activity" : "View queue"}
-                  </Link>
-                ) : null}
+                <Link href={alreadyCreated.href} className={buttonVariants({ variant: "outline", size: "sm" })}>
+                  {alreadyCreated.href === "/activity" ? "View activity" : "View queue"}
+                </Link>
               </div>
             </Alert>
           </div>

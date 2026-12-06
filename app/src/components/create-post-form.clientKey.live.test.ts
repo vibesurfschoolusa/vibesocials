@@ -67,6 +67,8 @@ let postBodies: Record<string, unknown>[];
 /** The next answer: an error status (nothing made), or one that never comes (the page reloads first). */
 let refuseNext: number | null;
 let holdNext: boolean;
+/** The next post is made, then its answer is lost (the connection drops). */
+let loseNext: boolean;
 
 const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
   const url = String(input);
@@ -97,7 +99,12 @@ const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: 
     });
     if (holdNext) {
       holdNext = false;
+  loseNext = false;
       await new Promise<never>(() => {});
+    }
+    if (loseNext) {
+      loseNext = false;
+      throw new TypeError("Failed to fetch");
     }
     return Response.json({ postJob: { id: "job-1" } }, { status: 201 });
   }
@@ -345,6 +352,22 @@ describe("Create's key: one per draft", () => {
   }, 15_000);
 });
 
+describe("Create: a lost answer, then sending again, makes one post", () => {
+  it("says sending again is safe, and the second press finds the post", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    loseNext = true;
+    await saveDraft();
+    expect(pageSays("Send it again: if it was saved, it won't be posted twice.")).toBe(true);
+    expect(captionValue()).toBe("Surf lesson today");
+    await saveDraft();
+    expect(keysSent()).toHaveLength(2);
+    expect(keysSent()[1]).toBe(keysSent()[0]);
+    expect(created.size).toBe(1);
+    expect(pageSays("It is saved as a draft.")).toBe(true);
+  }, 15_000);
+});
+
 describe("Create: a reload during a send, then Restore and send again, makes one post", () => {
   it("the send landed: the restored draft's press says it exists and clears the kept draft", async () => {
     await mount();
@@ -414,6 +437,14 @@ describe("Create: an already created post is shown as it is stored", () => {
     await pressFor({ status: "completed", scheduledFor: null, awaitingApproval: false });
     expect(pageSays("It was published.")).toBe(true);
     expect(pageSays("Draft saved")).toBe(false);
+    expect(find(container, (n) => n.nodeName === "A" && n.attributes?.href === "/activity")).not.toBeNull();
+    await afterSaveWait();
+    expect(store.has(KEY)).toBe(false);
+  }, 15_000);
+
+  it("cancelled: it says so, and links to Activity, which lists cancelled posts", async () => {
+    await pressFor({ status: "cancelled", scheduledFor: "2030-01-02T15:00:00.000Z", awaitingApproval: false });
+    expect(pageSays("It was cancelled, so it won't publish.")).toBe(true);
     expect(find(container, (n) => n.nodeName === "A" && n.attributes?.href === "/activity")).not.toBeNull();
     await afterSaveWait();
     expect(store.has(KEY)).toBe(false);
