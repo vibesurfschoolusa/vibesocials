@@ -24,7 +24,7 @@ import {
 } from "@/lib/captionVariety";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
-import { LLM_NOT_CONFIGURED_MESSAGE, reasoningParams, resolveLlmConfig } from "@/lib/llm";
+import { LLM_NOT_CONFIGURED_MESSAGE, llmModelSetting, reasoningParams, resolveLlmConfig } from "@/lib/llm";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { truncateUtf16AtWord } from "@/lib/truncate";
@@ -36,6 +36,7 @@ import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import {
   AI_UNAVAILABLE_MESSAGES,
+  aiModelRefused,
   aiProviderNotice,
   aiProviderRefusedUs,
   notifyOperatorAfterResponse,
@@ -287,7 +288,8 @@ export async function POST(request: Request) {
     // A video with frames is shown to the vision model; one without is captioned
     // by the text model from the prompt alone (the old behaviour).
     const videoFrames = isVideo ? frames : [];
-    const model = isImage || videoFrames.length > 0 ? llm.visionModel : llm.textModel;
+    const modelKind = isImage || videoFrames.length > 0 ? "vision" : "text";
+    const model = modelKind === "vision" ? llm.visionModel : llm.textModel;
 
     const brandPieces: string[] = [];
     if (context.workspace.companyWebsite?.trim()) {
@@ -411,7 +413,7 @@ The media is a short social media video. You do not have direct access to the vi
       console.error(`[Auto Caption] ${llm.providerLabel} API error:`, errorData);
       // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears (after the response).
       if (aiProviderRefusedUs(llmResponse.status, errorData)) {
-        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/posts/auto-caption", llm.providerLabel, llmResponse.status));
+        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/posts/auto-caption", llm.providerLabel, llmResponse.status, aiModelRefused(llmResponse.status, errorData) ? { setting: llmModelSetting(llm.provider, modelKind), value: model } : undefined));
         return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGES.caption }, { status: 503 });
       }
       return NextResponse.json({ error: CAPTION_FAILED_MESSAGE }, { status: 500 });
@@ -513,7 +515,7 @@ async function describePhoto(args: {
     // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears (after the response).
     const errorData = await llmResponse.json().catch(() => ({}));
     if (aiProviderRefusedUs(llmResponse.status, errorData)) {
-      await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/posts/auto-caption (alt text)", llm.providerLabel, llmResponse.status));
+      await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/posts/auto-caption (alt text)", llm.providerLabel, llmResponse.status, aiModelRefused(llmResponse.status, errorData) ? { setting: llmModelSetting(llm.provider, "vision"), value: model } : undefined));
       return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGES.description }, { status: 503 });
     }
     return NextResponse.json({ error: DESCRIBE_FAILED_MESSAGE }, { status: 500 });
