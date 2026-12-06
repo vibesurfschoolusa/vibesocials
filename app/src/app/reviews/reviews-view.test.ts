@@ -633,6 +633,15 @@ describe("ReviewsView: a draft that names another website or email", () => {
     expect(draftAddressesStillShown(undefined, "Book at surfdeal.com")).toEqual([]);
   });
 
+  // R124-A final: only a whole address counts, not one inside another word or address.
+  it("does not match an address inside a longer one", () => {
+    expect(draftAddressesStillShown(["x.com"], "see box.com")).toEqual([]);
+    expect(draftAddressesStillShown(["x.com"], "write to me@x.com or x.com.au")).toEqual([]);
+    expect(draftAddressesStillShown(["x.com"], "see box.com, then (x.com).")).toEqual(["x.com"]);
+    // The full stop that ends a sentence is not part of the address.
+    expect(draftAddressesStillShown(["surfdeal.com"], "Book at surfdeal.com.")).toEqual(["surfdeal.com"]);
+  });
+
   it("reads the list from the draft answer and shows what the reply still names, with its own review", () => {
     const draft = source.slice(at("const handleDraftAI"), at("const needsReplyReviews"));
     expect(draft).toContain("draftAddressesAfterDraft(prev, review.reviewId, data.foreignAddresses)");

@@ -139,7 +139,22 @@ export function draftAddressesStillShown(
   replyText: string | undefined,
 ): string[] {
   const text = (replyText ?? "").toLowerCase();
-  return (addresses ?? []).filter((address) => text.includes(address.toLowerCase()));
+  return (addresses ?? []).filter((address) => containsWholeAddress(text, address.toLowerCase()));
+}
+
+// A character that would make the match part of a longer address ("box.com" for "x.com").
+const ADDRESS_CHAR = /[\p{L}\p{N}.@-]/u;
+
+function containsWholeAddress(text: string, address: string): boolean {
+  if (!address) return false;
+  for (let at = text.indexOf(address); at !== -1; at = text.indexOf(address, at + 1)) {
+    const before = at > 0 ? text[at - 1] : "";
+    const after = text[at + address.length] ?? "";
+    // A full stop after an address only ends the sentence when nothing follows it ("x.com." but not "x.com.au").
+    const afterCounts = after === "." ? ADDRESS_CHAR.test(text[at + address.length + 1] ?? "") : ADDRESS_CHAR.test(after);
+    if (!(before && ADDRESS_CHAR.test(before)) && !afterCounts) return true;
+  }
+  return false;
 }
 
 export function DraftAddressWarning({ addresses }: { addresses: readonly string[] | undefined }) {

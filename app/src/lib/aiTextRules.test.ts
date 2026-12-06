@@ -86,6 +86,21 @@ describe("findForeignAddresses", () => {
     ).toEqual([]);
   });
 
+  // R124-A final: the path rule is for shared hosts only.
+  it("a normal own website with a path still owns its whole host, site and email", () => {
+    expect(
+      findForeignAddresses("See vibesurfschool.com, vibesurfschool.com/x or write to info@vibesurfschool.com", "vibesurfschool.com/en"),
+    ).toEqual([]);
+  });
+
+  it("a shared host's other profile is listed, in its www. and m. forms too", () => {
+    expect(findForeignAddresses("See instagram.com/surfdeal", "instagram.com/vibesurf")).toEqual(["instagram.com/surfdeal"]);
+    expect(findForeignAddresses("See m.facebook.com/surfdeal", "https://www.facebook.com/vibesurf")).toEqual([
+      "m.facebook.com/surfdeal",
+    ]);
+    expect(findForeignAddresses("See m.facebook.com/vibesurf/photos", "https://www.facebook.com/vibesurf")).toEqual([]);
+  });
+
   it("a bare own host with no path keeps the whole host", () => {
     expect(findForeignAddresses("See vibesurfschool.com/x", OWN)).toEqual([]);
   });

@@ -24,6 +24,10 @@ const TRAILING_PUNCTUATION = /[.,!?;:]+$/u;
 const COMMON_ENDINGS = new Set([
   "com", "net", "org", "info", "biz", "io", "co", "app", "shop", "store", "online", "site", "xyz", "surf", "club", "page", "link",
 ]);
+// Hosts where many businesses have a profile (www. is dropped before the check, m. too).
+const SHARED_HOSTS = new Set([
+  "instagram.com", "facebook.com", "tiktok.com", "x.com", "twitter.com", "youtube.com", "linktr.ee", "linkedin.com", "pinterest.com",
+]);
 
 /** An address's host (lowercase, no "www.") and path (lowercase, no trailing "/"), or null. */
 function siteOf(address: string): { host: string; path: string } | null {
@@ -59,19 +63,25 @@ function bareHostCounts(host: string, tail: string): boolean {
  */
 export function findForeignAddresses(text: string, ownWebsite: string | null | undefined): string[] {
   const own = ownWebsite?.trim() ? siteOf(ownWebsite.trim()) : null;
-  // The own host and its subdomains. A website with a path (a profile on a
-  // shared host such as instagram.com/vibesurf) owns only that path and below.
-  const isOwn = (site: { host: string; path: string } | null) => {
+  // The own host and its subdomains, whatever the website's path. Only a
+  // profile on a shared host (instagram.com/vibesurf) owns just its path and
+  // below; no email on a shared host is the business's own.
+  const ownShared = own ? SHARED_HOSTS.has(own.host.replace(/^m\./, "")) : false;
+  // m.facebook.com/vibesurf is the same profile as facebook.com/vibesurf.
+  const ownHost = own && ownShared ? own.host.replace(/^m\./, "") : own?.host;
+  const isOwn = (site: { host: string; path: string } | null, isEmail: boolean) => {
     if (!site || !own) return false;
-    if (site.host !== own.host && !site.host.endsWith(`.${own.host}`)) return false;
-    return !own.path || site.path === own.path || site.path.startsWith(`${own.path}/`);
+    if (site.host !== ownHost && !site.host.endsWith(`.${ownHost}`)) return false;
+    if (!ownShared || !own.path) return true;
+    if (isEmail) return false;
+    return site.path === own.path || site.path.startsWith(`${own.path}/`);
   };
 
   const found: string[] = [];
   const seen = new Set<string>();
-  const add = (address: string, site: { host: string; path: string } | null) => {
+  const add = (address: string, site: { host: string; path: string } | null, isEmail = false) => {
     const key = address.toLowerCase();
-    if (isOwn(site) || seen.has(key)) return;
+    if (isOwn(site, isEmail) || seen.has(key)) return;
     seen.add(key);
     found.push(address);
   };
@@ -80,8 +90,7 @@ export function findForeignAddresses(text: string, ownWebsite: string | null | u
   const blank = (match: string) => " ".repeat(match.length);
 
   let rest = text.replace(EMAIL, (email: string, domain: string) => {
-    // An email has no path: on a shared host it is never the business's own profile.
-    add(email, siteOf(domain));
+    add(email, siteOf(domain), true);
     return blank(email);
   });
   rest = rest.replace(SCHEME_LINK, (link: string) => {
