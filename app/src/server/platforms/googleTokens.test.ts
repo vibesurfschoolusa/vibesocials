@@ -1,4 +1,4 @@
-import type { SocialConnection } from "@prisma/client";
+import type { Prisma, SocialConnection } from "@prisma/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -9,6 +9,7 @@ import {
 } from "@/server/platforms/googleTokens";
 import { DEFAULT_FETCH_TIMEOUT_MS, FETCH_TIMEOUT_CODE } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
+import { withGoogleAccountId } from "@/server/platforms/googleAccount";
 import { abortSignalTimeoutOnFakeClock, bodyNeverEnds } from "@/lib/stallingFetch.testkit";
 
 // A missing bound must be a quick red test, never a hung run.
@@ -516,7 +517,7 @@ describe("refreshGoogleToken — step deadline", () => {
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
     // R115-G: a connection whose Google account is known (no tokeninfo call, so one timer).
-    await refreshGoogleToken(makeConnection({ metadata: { googleAccountId: "g-1" } }), { deadline: NOW + 8_000 });
+    await refreshGoogleToken(makeConnection({ metadata: withGoogleAccountId({}, "g-1", "refresh-abc") as Prisma.JsonValue }), { deadline: NOW + 8_000 });
 
     const timeouts = requestTimeouts(setTimeoutSpy);
     expect(timeouts).toHaveLength(1);
@@ -529,8 +530,8 @@ describe("refreshGoogleToken — step deadline", () => {
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
     // R115-G: a connection whose Google account is known (no tokeninfo call).
-    await refreshGoogleToken(makeConnection({ metadata: { googleAccountId: "g-1" } }), { deadline: NOW + 200_000 });
-    await refreshGoogleToken(makeConnection({ metadata: { googleAccountId: "g-1" } }));
+    await refreshGoogleToken(makeConnection({ metadata: withGoogleAccountId({}, "g-1", "refresh-abc") as Prisma.JsonValue }), { deadline: NOW + 200_000 });
+    await refreshGoogleToken(makeConnection({ metadata: withGoogleAccountId({}, "g-1", "refresh-abc") as Prisma.JsonValue }));
 
     expect(requestTimeouts(setTimeoutSpy)).toEqual([30_000, 30_000]);
   });

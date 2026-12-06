@@ -1,4 +1,4 @@
-import type { SocialConnection } from "@prisma/client";
+import type { Prisma, SocialConnection } from "@prisma/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -12,18 +12,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   update: vi.fn(),
+  updateMany: vi.fn(),
   findUnique: vi.fn(),
   findMany: vi.fn(),
   executeRaw: vi.fn(),
   transaction: vi.fn(),
   txUpdate: vi.fn(),
   txUpdateMany: vi.fn(),
+  txFindMany: vi.fn(),
+  txExecuteRaw: vi.fn(),
   warn: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
-    socialConnection: { update: h.update, findUnique: h.findUnique, findMany: h.findMany },
+    socialConnection: { update: h.update, updateMany: h.updateMany, findUnique: h.findUnique, findMany: h.findMany },
     $executeRaw: h.executeRaw,
     $transaction: h.transaction,
   },
@@ -36,7 +39,9 @@ vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
 
 import { GOOGLE_BUSINESS_PROFILE_SCOPES, YOUTUBE_SCOPES } from "@/lib/oauthScopes";
 
-import { GOOGLE_ACCOUNT_ID_KEY, GOOGLE_TOKENINFO_URL } from "./googleAccount";
+import { FETCH_TIMEOUT_CODE } from "@/lib/fetchWithTimeout";
+
+import { GOOGLE_ACCOUNT_ID_KEY, GOOGLE_TOKENINFO_URL, googleTokenTag, withGoogleAccountId } from "./googleAccount";
 import { refreshGoogleToken } from "./googleTokens";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -53,7 +58,7 @@ function makeConnection(overrides: Partial<SocialConnection> = {}): SocialConnec
     expiresAt: new Date("2020-01-01T00:00:00Z"),
     accountIdentifier: "google_business_profile",
     scopes: [...GOOGLE_BUSINESS_PROFILE_SCOPES],
-    metadata: { locationName: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-1" },
+    metadata: withGoogleAccountId({ locationName: null }, "g-1", "old-refresh") as Prisma.JsonValue,
     needsReconnect: false,
     lastRefreshErrorCode: null,
     refreshFailedAt: null,
@@ -94,17 +99,26 @@ function tokenRequests(fetch: ReturnType<typeof google>): string[] {
     .map(([, init]) => new URLSearchParams(String((init as RequestInit).body)).get("refresh_token") ?? "");
 }
 
+const READ_AT = new Date("2020-01-01T00:00:00Z");
+const REFRESHED_AT = new Date("2026-12-05T10:00:00Z");
+
 function flagged(): boolean {
   return h.update.mock.calls.some(([args]) => (args as { data: Record<string, unknown> }).data.needsReconnect === true);
 }
 
 beforeEach(() => {
   for (const fn of Object.values(h)) fn.mockReset();
-  h.update.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ ...makeConnection(), ...args.data }));
-  h.txUpdate.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ ...makeConnection(), ...args.data }));
+  h.update.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ ...makeConnection(), updatedAt: REFRESHED_AT, ...args.data }));
+  h.updateMany.mockResolvedValue({ count: 1 });
+  h.txUpdate.mockImplementation(async (args: { data: Record<string, unknown> }) => ({ ...makeConnection(), updatedAt: REFRESHED_AT, ...args.data }));
   h.txUpdateMany.mockResolvedValue({ count: 1 });
+  h.txFindMany.mockResolvedValue([]);
+  h.txExecuteRaw.mockResolvedValue(1);
   h.transaction.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) =>
-    work({ socialConnection: { update: h.txUpdate, updateMany: h.txUpdateMany } }),
+    work({
+      socialConnection: { update: h.txUpdate, updateMany: h.txUpdateMany, findMany: h.txFindMany },
+      $executeRaw: h.txExecuteRaw,
+    }),
   );
   // The stored tokens are still the ones the refresh used.
   h.findUnique.mockResolvedValue({ accessToken: "old-access", refreshToken: "old-refresh" });
@@ -130,9 +144,14 @@ describe("refreshGoogleToken: the Google account id, filled lazily", () => {
     const tokeninfo = new URL(String(fetch.mock.calls.find(([input]) => String(input).startsWith(GOOGLE_TOKENINFO_URL))![0]));
     expect(tokeninfo.searchParams.get("access_token")).toBe("fresh-access");
     expect(h.executeRaw).toHaveBeenCalledTimes(1);
-    const values = h.executeRaw.mock.calls[0].slice(1);
+    const [sql, ...values] = h.executeRaw.mock.calls[0];
     expect(values).toContain("g-1");
     expect(values).toContain("conn-1");
+    expect(values).toContain(googleTokenTag("old-refresh"));
+    // Written only while the row is still the one just refreshed: a metadata
+    // write or a relink to another Google account meanwhile skips the fill.
+    expect((sql as string[]).join("?")).toContain('"updatedAt" = ?');
+    expect(values).toContainEqual(REFRESHED_AT);
     // The token write itself is unchanged.
     expect(Object.keys(h.update.mock.calls[0][0].data).sort()).toEqual([
       "accessToken",
@@ -141,6 +160,21 @@ describe("refreshGoogleToken: the Google account id, filled lazily", () => {
       "needsReconnect",
       "refreshFailedAt",
     ]);
+  });
+
+  it("an id brought back by a stale metadata write (its tag doesn't match the token) is read again", async () => {
+    const fetch = google({ "old-refresh": ok() });
+    await refreshGoogleToken(makeConnection({ metadata: withGoogleAccountId({}, "g-other", "someone-elses-refresh") as Prisma.JsonValue }));
+    expect(fetch.mock.calls.filter(([input]) => String(input).startsWith(GOOGLE_TOKENINFO_URL))).toHaveLength(1);
+    expect(h.executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it("inside a publish step, only when the step keeps time for its next request after it (10 s or more left)", async () => {
+    const fetch = google({ "old-refresh": ok() });
+    await refreshGoogleToken(makeConnection({ metadata: {} }), { deadline: Date.now() + 9_000 });
+    expect(fetch.mock.calls.filter(([input]) => String(input).startsWith(GOOGLE_TOKENINFO_URL))).toHaveLength(0);
+    await refreshGoogleToken(makeConnection({ metadata: {} }), { deadline: Date.now() + 60_000 });
+    expect(fetch.mock.calls.filter(([input]) => String(input).startsWith(GOOGLE_TOKENINFO_URL))).toHaveLength(1);
   });
 
   it("a connection that has the id: no tokeninfo call", async () => {
@@ -161,21 +195,28 @@ describe("refreshGoogleToken: the Google account id, filled lazily", () => {
 
 describe("refreshGoogleToken: a refresh token Google returns", () => {
   it("is saved, and given to the account's other connections in the same transaction", async () => {
+    h.txFindMany.mockResolvedValue([{ id: "conn-2", refreshToken: "old-2", metadata: withGoogleAccountId({}, "g-1", "old-2") as Prisma.JsonValue }]);
     google({ "old-refresh": ok({ refresh_token: "rotated-refresh", scope: ALL_SCOPES.join(" ") }) });
     await refreshGoogleToken(makeConnection());
 
     expect(h.transaction).toHaveBeenCalledTimes(1);
     expect(h.txUpdate.mock.calls[0][0].data).toMatchObject({ accessToken: "fresh-access", refreshToken: "rotated-refresh" });
-    expect(h.txUpdateMany).toHaveBeenCalledTimes(1);
+    expect(h.txFindMany.mock.calls[0][0].where).toMatchObject({ id: { not: "conn-1" }, metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: "g-1" } });
     expect(h.txUpdateMany.mock.calls[0][0]).toMatchObject({
-      where: { id: { not: "conn-1" }, metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: "g-1" } },
+      where: { id: { in: ["conn-2"] } },
       data: { refreshToken: "rotated-refresh", accessToken: "fresh-access" },
     });
+    // This row's own tag follows its new token, so its id stays trusted.
+    const retagged = h.txExecuteRaw.mock.calls.map((call) => call.slice(1));
+    expect(retagged).toContainEqual(expect.arrayContaining([googleTokenTag("rotated-refresh"), ["conn-1"]]));
   });
 });
 
 describe("refreshGoogleToken: invalid_grant while the same Google account has a newer token", () => {
-  const sibling = (fields: Record<string, unknown> = {}) => ({ id: "conn-2", refreshToken: "newer-refresh", scopes: ALL_SCOPES, ...fields });
+  const sibling = (fields: Record<string, unknown> = {}) => {
+    const refreshToken = (fields.refreshToken as string | undefined) ?? "newer-refresh";
+    return { id: "conn-2", refreshToken, scopes: ALL_SCOPES, metadata: withGoogleAccountId({}, "g-1", refreshToken) as Prisma.JsonValue, ...fields };
+  };
 
   it("uses the other connection's newer token, saves it, and does not flag Reconnect", async () => {
     const fetch = google({ "old-refresh": invalidGrant, "newer-refresh": ok() });
@@ -191,8 +232,70 @@ describe("refreshGoogleToken: invalid_grant while the same Google account has a 
     });
     expect(flagged()).toBe(false);
     expect(updated).toMatchObject({ accessToken: "fresh-access", refreshToken: "newer-refresh", needsReconnect: false });
-    expect(h.update).toHaveBeenCalledTimes(1);
-    expect(h.update.mock.calls[0][0]).toMatchObject({ where: { id: "conn-1" }, data: { refreshToken: "newer-refresh", scopes: ALL_SCOPES } });
+    expect(h.update).not.toHaveBeenCalled();
+    // Saved only while the row is still the one read under the lock.
+    expect(h.txUpdateMany.mock.calls[0][0]).toMatchObject({
+      where: { id: "conn-1", updatedAt: READ_AT },
+      data: { refreshToken: "newer-refresh", scopes: ALL_SCOPES, needsReconnect: false },
+    });
+    expect(h.txExecuteRaw.mock.calls.map((call) => call.slice(1))).toContainEqual(
+      expect.arrayContaining([googleTokenTag("newer-refresh"), ["conn-1"]]),
+    );
+  });
+
+  it("the donor's token turns out to be another Google account (tokeninfo sub differs): not saved, flagged", async () => {
+    const fetch = google({ "old-refresh": invalidGrant, "newer-refresh": ok() }, () => Response.json({ sub: "g-2" }));
+    h.findMany.mockResolvedValue([sibling()]);
+    await expect(refreshGoogleToken(makeConnection())).rejects.toMatchObject({ code: "GOOGLE_TOKEN_REFRESH_FAILED" });
+    expect(tokenRequests(fetch)).toEqual(["old-refresh", "newer-refresh"]);
+    expect(h.txUpdateMany).not.toHaveBeenCalled();
+    expect(flagged()).toBe(true);
+  });
+
+  it("a donor whose id came back with a stale metadata write (tag doesn't match its token) is never used", async () => {
+    const fetch = google({ "old-refresh": invalidGrant, "account-b-refresh": ok() });
+    h.findMany.mockResolvedValue([{ ...sibling(), refreshToken: "account-b-refresh" }]);
+    await expect(refreshGoogleToken(makeConnection())).rejects.toMatchObject({ code: "GOOGLE_TOKEN_REFRESH_FAILED" });
+    expect(tokenRequests(fetch)).toEqual(["old-refresh"]);
+    expect(flagged()).toBe(true);
+  });
+
+  it("this row's own id is stale (tag doesn't match its token): no recovery, flagged", async () => {
+    const fetch = google({ "old-refresh": invalidGrant, "newer-refresh": ok() });
+    h.findMany.mockResolvedValue([sibling()]);
+    await expect(
+      refreshGoogleToken(makeConnection({ metadata: withGoogleAccountId({}, "g-1", "an-older-refresh") as Prisma.JsonValue })),
+    ).rejects.toMatchObject({ code: "GOOGLE_TOKEN_REFRESH_FAILED" });
+    expect(h.findMany).not.toHaveBeenCalled();
+    expect(tokenRequests(fetch)).toEqual(["old-refresh"]);
+  });
+
+  it("the donor's refresh gets no answer in time: rethrown, NOT flagged", async () => {
+    const timeout = Object.assign(new Error("timed out"), { code: FETCH_TIMEOUT_CODE });
+    google({ "old-refresh": invalidGrant, "newer-refresh": () => { throw timeout; } });
+    h.findMany.mockResolvedValue([sibling()]);
+    await expect(refreshGoogleToken(makeConnection())).rejects.toMatchObject({ code: FETCH_TIMEOUT_CODE });
+    expect(flagged()).toBe(false);
+  });
+
+  it("the donor's refresh answers 503: rethrown with its status, NOT flagged", async () => {
+    google({ "old-refresh": invalidGrant, "newer-refresh": () => Response.json({ error: "backend_error" }, { status: 503 }) });
+    h.findMany.mockResolvedValue([sibling()]);
+    await expect(refreshGoogleToken(makeConnection())).rejects.toMatchObject({ code: "GOOGLE_TOKEN_REFRESH_FAILED", status: 503 });
+    expect(flagged()).toBe(false);
+  });
+
+  it("the step's time is spent before the donor's refresh: rethrown, NOT flagged", async () => {
+    const fetch = google({ "old-refresh": invalidGrant, "newer-refresh": ok() });
+    h.findMany.mockResolvedValue([sibling()]);
+    const now = Date.now();
+    const spy = vi.spyOn(Date, "now").mockReturnValueOnce(now).mockReturnValue(now + 26_000);
+    await expect(refreshGoogleToken(makeConnection(), { deadline: now + 30_000 })).rejects.toMatchObject({
+      code: "PUBLISH_TIME_BUDGET_EXCEEDED",
+    });
+    spy.mockRestore();
+    expect(tokenRequests(fetch)).toEqual(["old-refresh"]);
+    expect(flagged()).toBe(false);
   });
 
   it("the other connection holds the same token: flagged as today, no second request", async () => {
@@ -213,7 +316,7 @@ describe("refreshGoogleToken: invalid_grant while the same Google account has a 
     expect(flagged()).toBe(true);
   });
 
-  it("the other connection's token is dead too: this one is flagged, the other is left alone", async () => {
+  it("the other connection's token is dead too (400 from the donor's refresh): this one is flagged, the other is left alone", async () => {
     google({ "old-refresh": invalidGrant, "newer-refresh": invalidGrant });
     h.findMany.mockResolvedValue([sibling()]);
     await expect(refreshGoogleToken(makeConnection())).rejects.toMatchObject({ code: "GOOGLE_TOKEN_REFRESH_FAILED" });
@@ -230,11 +333,12 @@ describe("refreshGoogleToken: invalid_grant while the same Google account has a 
     expect(flagged()).toBe(true);
   });
 
-  it("the row was reconnected meanwhile: nothing written over it (superseded)", async () => {
+  it("the row changed meanwhile (a Reconnect, a relink): nothing written over it (superseded)", async () => {
     google({ "old-refresh": invalidGrant, "newer-refresh": ok() });
     h.findMany.mockResolvedValue([sibling()]);
-    h.findUnique.mockResolvedValue({ accessToken: "reconnected-access", refreshToken: "reconnected-refresh" });
+    h.txUpdateMany.mockResolvedValue({ count: 0 });
     await expect(refreshGoogleToken(makeConnection())).rejects.toMatchObject({ code: "TOKEN_REFRESH_SUPERSEDED" });
-    expect(h.update).not.toHaveBeenCalled();
+    expect(h.txExecuteRaw).not.toHaveBeenCalled();
+    expect(flagged()).toBe(false);
   });
 });

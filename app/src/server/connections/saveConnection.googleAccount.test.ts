@@ -7,6 +7,8 @@ const h = vi.hoisted(() => ({
   updateMany: vi.fn(),
   txCreate: vi.fn(),
   txUpdateMany: vi.fn(),
+  txFindMany: vi.fn(),
+  txExecuteRaw: vi.fn(),
   transaction: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({
@@ -18,7 +20,7 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 import { GOOGLE_BUSINESS_PROFILE_SCOPES, YOUTUBE_SCOPES } from "@/lib/oauthScopes";
-import { GOOGLE_ACCOUNT_ID_KEY } from "@/server/platforms/googleAccount";
+import { GOOGLE_ACCOUNT_ID_KEY, GOOGLE_ACCOUNT_TAG_KEY, googleTokenTag, withGoogleAccountId } from "@/server/platforms/googleAccount";
 
 import { saveSocialConnection, VIA_CONNECT_LINK_KEY } from "./saveConnection";
 
@@ -57,10 +59,18 @@ function saveGoogle(
   });
 }
 
+const NEW_TAG = googleTokenTag("new-refresh");
+
+/** The account's other connections the share looked for. */
 function sharedWith() {
+  return h.txFindMany.mock.calls.map(([args]) => args as { where: Record<string, unknown> });
+}
+
+/** The token writes the share made (by id list, never the saved row's own guarded write). */
+function tokenWrites() {
   return h.txUpdateMany.mock.calls
     .map(([args]) => args as { where: Record<string, unknown>; data: Record<string, unknown> })
-    .filter((args) => "metadata" in args.where);
+    .filter((args) => (args.where.id as { in?: unknown } | undefined)?.in !== undefined && !("needsReconnect" in args.where));
 }
 
 beforeEach(() => {
@@ -69,8 +79,11 @@ beforeEach(() => {
   h.updateMany.mockResolvedValue({ count: 1 });
   h.txCreate.mockResolvedValue({ id: "conn-new" });
   h.txUpdateMany.mockResolvedValue({ count: 1 });
+  // The first workspace's connection of the same Google account, labelled for its own token.
+  h.txFindMany.mockResolvedValue([{ id: "conn-first", refreshToken: "old-refresh", metadata: withGoogleAccountId({}, "g-1", "old-refresh") }]);
+  h.txExecuteRaw.mockResolvedValue(1);
   h.transaction.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) =>
-    work({ socialConnection: { create: h.txCreate, updateMany: h.txUpdateMany } }),
+    work({ socialConnection: { create: h.txCreate, updateMany: h.txUpdateMany, findMany: h.txFindMany }, $executeRaw: h.txExecuteRaw }),
   );
 });
 
@@ -82,14 +95,15 @@ describe("saveSocialConnection: one Google account, one live refresh token", () 
     expect(h.transaction).toHaveBeenCalledTimes(1);
     expect(h.create).not.toHaveBeenCalled();
     expect(h.txCreate).toHaveBeenCalledTimes(1);
-    expect(h.txCreate.mock.calls[0][0].data.metadata).toEqual({ locationName: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-1" });
-    expect(sharedWith()).toEqual([
+    expect(h.txCreate.mock.calls[0][0].data.metadata).toEqual({ locationName: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-1", [GOOGLE_ACCOUNT_TAG_KEY]: NEW_TAG });
+    expect(sharedWith()[0].where).toEqual({
+      id: { not: "conn-new" },
+      platform: { in: ["google_business_profile"] },
+      metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: "g-1" },
+    });
+    expect(tokenWrites()).toEqual([
       {
-        where: {
-          id: { not: "conn-new" },
-          platform: { in: ["google_business_profile"] },
-          metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: "g-1" },
-        },
+        where: { id: { in: ["conn-first"] } },
         data: { accessToken: "new-access", refreshToken: "new-refresh", expiresAt: EXPIRES, scopes: GBP_SCOPES },
       },
     ]);
@@ -116,9 +130,9 @@ describe("saveSocialConnection: one Google account, one live refresh token", () 
     expect(h.updateMany).not.toHaveBeenCalled();
     const [saved, ...rest] = h.txUpdateMany.mock.calls.map(([args]) => args);
     expect(saved.where).toEqual({ id: "conn-1", updatedAt: READ_AT });
-    expect(saved.data.metadata).toEqual({ locationName: null, locationTitle: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-1" });
-    expect(rest).toHaveLength(1);
-    expect(rest[0].where.id).toEqual({ not: "conn-1" });
+    expect(saved.data.metadata).toEqual({ locationName: null, locationTitle: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-1", [GOOGLE_ACCOUNT_TAG_KEY]: NEW_TAG });
+    expect(rest[0].where).toEqual({ id: { in: ["conn-first"] } });
+    expect(sharedWith()[0].where.id).toEqual({ not: "conn-1" });
   });
 
   it("a row changed meanwhile is not shared from: the transaction writes nothing else and the save reads again", async () => {
@@ -127,9 +141,9 @@ describe("saveSocialConnection: one Google account, one live refresh token", () 
       .mockResolvedValueOnce({ id: "conn-1", updatedAt: new Date(), platform: "youtube", accountIdentifier: "My Channel", metadata: { channelId: "chan-1" }, needsReconnect: false, refreshExpiresAt: null });
     h.txUpdateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValue({ count: 1 });
     await expect(saveGoogle("youtube", { googleAccountId: "g-1", scopes: ALL_SCOPES })).resolves.toEqual({ ok: true });
-    // 1st: refused save (no share); 2nd: save; 3rd: share.
-    expect(h.txUpdateMany).toHaveBeenCalledTimes(3);
+    // 1st: refused save (no share); 2nd: save; then the share.
     expect(sharedWith()).toHaveLength(1);
+    expect(tokenWrites()).toHaveLength(1);
   });
 
   it("a connect link's sign-in (link-made) shares the same way and keeps its mark", async () => {
@@ -138,6 +152,7 @@ describe("saveSocialConnection: one Google account, one live refresh token", () 
     expect(h.txCreate.mock.calls[0][0].data.metadata).toEqual({
       channelId: "chan-1",
       [GOOGLE_ACCOUNT_ID_KEY]: "g-1",
+      [GOOGLE_ACCOUNT_TAG_KEY]: NEW_TAG,
       [VIA_CONNECT_LINK_KEY]: true,
     });
     expect(sharedWith()).toHaveLength(1);
@@ -149,7 +164,7 @@ describe("saveSocialConnection: one Google account, one live refresh token", () 
       updatedAt: READ_AT,
       platform: "google_business_profile",
       accountIdentifier: "google_business_profile",
-      metadata: { locationName: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-old" },
+      metadata: { locationName: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-old", [GOOGLE_ACCOUNT_TAG_KEY]: "0123456789abcdef" },
       needsReconnect: false,
       refreshExpiresAt: null,
     });

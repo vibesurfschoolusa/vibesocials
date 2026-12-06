@@ -15,6 +15,7 @@ import {
   PUBLISH_STEP_BUDGET_MS,
 } from "@/server/platforms/publishBudget";
 import { withTransientRetries } from "@/server/platforms/transientRetry";
+import { withGoogleAccountId } from "@/server/platforms/googleAccount";
 import type { PublishContext } from "@/server/platforms/types";
 
 // Google Business Profile photo publishing. No real Google endpoint and no
@@ -456,7 +457,7 @@ describe("googleBusinessProfileClient.publishVideo — step deadline", () => {
         ...base.socialConnection,
         expiresAt: overrides.expired ? new Date("2020-01-01T00:00:00Z") : null,
         // R115-G: its Google account is known, so a refresh makes no tokeninfo call.
-        metadata: { locationName: overrides.locationName ?? "accounts/111/locations/999", googleAccountId: "g-1" },
+        metadata: withGoogleAccountId({ locationName: overrides.locationName ?? "accounts/111/locations/999" }, "g-1", "refresh-token"),
       } as SocialConnection,
     };
   }
@@ -760,7 +761,7 @@ describe("googleBusinessProfileClient — serialized token refresh", () => {
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
     // R115-G: its Google account is known, so the refresh makes no tokeninfo call.
-    const known = { ...makeContext().socialConnection, metadata: { locationName: "accounts/111/locations/999", googleAccountId: "g-1" } };
+    const known = { ...makeContext().socialConnection, metadata: withGoogleAccountId({ locationName: "accounts/111/locations/999" }, "g-1", "refresh-token") };
     await googleBusinessProfileClient.refreshToken!(known as SocialConnection, {
       deadline: Date.now() + 8_000,
     });

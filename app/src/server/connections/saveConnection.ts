@@ -379,7 +379,8 @@ export async function saveSocialConnection({
     });
     if (!existing) {
       try {
-        let fields = google ? { ...create, metadata: withGoogleAccountId(create.metadata, googleAccountId ?? null) } : create;
+        const refreshToken = typeof create.refreshToken === "string" ? create.refreshToken : null;
+        let fields = google ? { ...create, metadata: withGoogleAccountId(create.metadata, googleAccountId ?? null, refreshToken) } : create;
         if (viaConnectLink) fields = { ...fields, metadata: withConnectLinkMark(fields.metadata, true) };
         const created = fields;
         await writeConnection(share, async (client) => {
@@ -425,10 +426,12 @@ export async function saveSocialConnection({
     }
     if (google) {
       // A sign-in may be another Google account (Business Profile is never
-      // refused as one), so the id is always the new sign-in's.
+      // refused as one), so the id, and the tag of the token it was read for,
+      // are always the new sign-in's.
       const metadata = data.metadata === undefined ? existing.metadata : data.metadata;
-      if (googleAccountIdOf(metadata) !== (googleAccountId ?? null)) {
-        data = { ...data, metadata: withGoogleAccountId(metadata, googleAccountId ?? null) };
+      if (googleAccountId || googleAccountIdOf(metadata) !== null) {
+        const refreshToken = typeof data.refreshToken === "string" ? data.refreshToken : null;
+        data = { ...data, metadata: withGoogleAccountId(metadata, googleAccountId ?? null, refreshToken) };
       }
     }
     data = markedUpdate(data, existing.metadata, viaConnectLink);

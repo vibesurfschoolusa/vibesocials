@@ -7,11 +7,16 @@ import { GOOGLE_BUSINESS_PROFILE_SCOPES, YOUTUBE_SCOPES } from "@/lib/oauthScope
 
 import {
   GOOGLE_ACCOUNT_ID_KEY,
+  GOOGLE_ACCOUNT_ID_TIMEOUT_MS,
+  GOOGLE_ACCOUNT_TAG_KEY,
   GOOGLE_TOKENINFO_URL,
   googleAccountIdOf,
   googleTokenCovers,
+  googleTokenTag,
   readGoogleAccountId,
   shareGoogleToken,
+  TOKEN_ONLY_RECONNECT_CODES,
+  trustedGoogleAccountId,
   withGoogleAccountId,
 } from "./googleAccount";
 
@@ -69,13 +74,14 @@ describe("the account id in a connection's metadata", () => {
     expect(googleAccountIdOf([])).toBeNull();
   });
 
-  it("sets it, or removes it for an unknown account, keeping every other key", () => {
-    expect(withGoogleAccountId({ locationName: "accounts/1/locations/2" }, "g-1")).toEqual({
+  it("sets it with its token's tag, or removes both for an unknown account, keeping every other key", () => {
+    expect(withGoogleAccountId({ locationName: "accounts/1/locations/2" }, "g-1", "refresh-a")).toEqual({
       locationName: "accounts/1/locations/2",
       [GOOGLE_ACCOUNT_ID_KEY]: "g-1",
+      [GOOGLE_ACCOUNT_TAG_KEY]: googleTokenTag("refresh-a"),
     });
-    expect(withGoogleAccountId({ channelId: "c", [GOOGLE_ACCOUNT_ID_KEY]: "g-1" }, null)).toEqual({ channelId: "c" });
-    expect(withGoogleAccountId(null, "g-1")).toEqual({ [GOOGLE_ACCOUNT_ID_KEY]: "g-1" });
+    expect(withGoogleAccountId({ channelId: "c", [GOOGLE_ACCOUNT_ID_KEY]: "g-1", [GOOGLE_ACCOUNT_TAG_KEY]: "x" }, null, "refresh-a")).toEqual({ channelId: "c" });
+    expect(withGoogleAccountId(null, "g-1", null)).toEqual({ [GOOGLE_ACCOUNT_ID_KEY]: "g-1" });
   });
 });
 
@@ -90,39 +96,103 @@ describe("googleTokenCovers", () => {
   });
 });
 
+describe("the account id is trusted only with the refresh token it was read for", () => {
+  it("a row whose tag matches its refresh token: trusted; an id written back with an old tag: not", () => {
+    const tagged = withGoogleAccountId({ locationName: null }, "g-1", "refresh-a");
+    expect(tagged).toEqual({ locationName: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-1", [GOOGLE_ACCOUNT_TAG_KEY]: googleTokenTag("refresh-a") });
+    expect(trustedGoogleAccountId({ metadata: tagged, refreshToken: "refresh-a" })).toBe("g-1");
+    // The row now holds account B's token, but a stale metadata write brought back A's id and tag.
+    expect(trustedGoogleAccountId({ metadata: tagged, refreshToken: "refresh-b" })).toBeNull();
+    expect(trustedGoogleAccountId({ metadata: { [GOOGLE_ACCOUNT_ID_KEY]: "g-1" }, refreshToken: "refresh-a" })).toBeNull();
+    expect(trustedGoogleAccountId({ metadata: tagged, refreshToken: null })).toBeNull();
+  });
+
+  it("the tag is a short one-way fingerprint, never the token", () => {
+    expect(googleTokenTag("refresh-a")).toMatch(/^[0-9a-f]{16}$/);
+    expect(googleTokenTag("refresh-a")).not.toContain("refresh");
+    expect(googleTokenTag("refresh-a")).not.toBe(googleTokenTag("refresh-b"));
+  });
+
+  it("connect waits at most 5 s for tokeninfo", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    h.fetch.mockResolvedValue(Response.json({ sub: "g-1" }));
+    await readGoogleAccountId("access-1");
+    expect(GOOGLE_ACCOUNT_ID_TIMEOUT_MS).toBe(5_000);
+    expect(timeout).toHaveBeenCalledWith(5_000);
+    timeout.mockRestore();
+  });
+});
+
 describe("shareGoogleToken", () => {
   const token = { accessToken: "new-access", refreshToken: "new-refresh", expiresAt: new Date("2026-12-05T12:00:00Z") };
+  const row = (id: string, refreshToken: string, googleAccountId = "g-1") => ({
+    id,
+    refreshToken,
+    metadata: withGoogleAccountId({}, googleAccountId, refreshToken),
+  });
 
-  it("gives the newest token to every other connection of the same Google account whose needs it covers", async () => {
-    const updateMany = vi.fn().mockResolvedValue({ count: 2 });
-    await expect(
-      shareGoogleToken({ socialConnection: { updateMany } }, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token }),
-    ).resolves.toBe(2);
-    expect(updateMany).toHaveBeenCalledTimes(1);
-    expect(updateMany).toHaveBeenCalledWith({
+  function client(rows: Array<ReturnType<typeof row>>) {
+    return {
+      socialConnection: { findMany: vi.fn().mockResolvedValue(rows), updateMany: vi.fn().mockResolvedValue({ count: rows.length }) },
+      $executeRaw: vi.fn().mockResolvedValue(rows.length),
+    };
+  }
+
+  it("gives the newest token, and its tag, to every other connection of the same Google account whose needs it covers", async () => {
+    const tx = client([row("conn-a", "old-a"), row("conn-b", "old-b")]);
+    await expect(shareGoogleToken(tx, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(2);
+    expect(tx.socialConnection.findMany).toHaveBeenCalledWith({
       where: {
         id: { not: "conn-new" },
         platform: { in: ["youtube", "google_business_profile"] },
         metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: "g-1" },
       },
+      select: { id: true, refreshToken: true, metadata: true },
+    });
+    expect(tx.socialConnection.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["conn-a", "conn-b"] } },
       data: { ...token, scopes: ALL_SCOPES },
     });
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    const values = tx.$executeRaw.mock.calls[0].slice(1);
+    expect(values).toContainEqual(googleTokenTag("new-refresh"));
+    expect(values).toContainEqual(["conn-a", "conn-b"]);
+  });
+
+  it("a row whose id came back with a stale metadata write (its tag doesn't match its token) gets nothing", async () => {
+    const stale = { ...row("conn-stale", "old-a"), refreshToken: "account-b-token" };
+    const tx = client([row("conn-a", "old-a"), stale]);
+    await shareGoogleToken(tx, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token });
+    expect(tx.socialConnection.updateMany.mock.calls[0][0].where).toEqual({ id: { in: ["conn-a"] } });
+  });
+
+  it("a recipient flagged only for its token is cleared; one flagged for anything else keeps its flag", async () => {
+    const tx = client([row("conn-a", "old-a")]);
+    await shareGoogleToken(tx, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token });
+    expect(tx.socialConnection.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["conn-a"] }, needsReconnect: true, lastRefreshErrorCode: { in: [...TOKEN_ONLY_RECONNECT_CODES] } },
+      data: { needsReconnect: false, lastRefreshErrorCode: null, refreshFailedAt: null },
+    });
+    expect([...TOKEN_ONLY_RECONNECT_CODES].sort()).toEqual([
+      "GBP_RECONNECT_REQUIRED",
+      "GOOGLE_NO_REFRESH_TOKEN",
+      "GOOGLE_TOKEN_REFRESH_FAILED",
+      "YOUTUBE_RECONNECT_REQUIRED",
+    ]);
+    // The token write never carries a flag field.
+    expect(tx.socialConnection.updateMany.mock.calls[0][0].data).not.toHaveProperty("needsReconnect");
   });
 
   it("a YouTube connection keeps its own token when the new one lacks the YouTube permissions", async () => {
-    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
-    await shareGoogleToken(
-      { socialConnection: { updateMany } },
-      { googleAccountId: "g-1", fromId: "conn-new", scopes: [...GOOGLE_BUSINESS_PROFILE_SCOPES], ...token },
-    );
-    expect(updateMany.mock.calls[0][0].where.platform).toEqual({ in: ["google_business_profile"] });
+    const tx = client([row("conn-a", "old-a")]);
+    await shareGoogleToken(tx, { googleAccountId: "g-1", fromId: "conn-new", scopes: [...GOOGLE_BUSINESS_PROFILE_SCOPES], ...token });
+    expect(tx.socialConnection.findMany.mock.calls[0][0].where.platform).toEqual({ in: ["google_business_profile"] });
   });
 
   it("a token whose scopes are unknown is shared with nobody", async () => {
-    const updateMany = vi.fn();
-    await expect(
-      shareGoogleToken({ socialConnection: { updateMany } }, { googleAccountId: "g-1", fromId: "conn-new", scopes: undefined, ...token }),
-    ).resolves.toBe(0);
-    expect(updateMany).not.toHaveBeenCalled();
+    const tx = client([row("conn-a", "old-a")]);
+    await expect(shareGoogleToken(tx, { googleAccountId: "g-1", fromId: "conn-new", scopes: undefined, ...token })).resolves.toBe(0);
+    expect(tx.socialConnection.findMany).not.toHaveBeenCalled();
+    expect(tx.socialConnection.updateMany).not.toHaveBeenCalled();
   });
 });

@@ -9,18 +9,22 @@ import {
   flagTerminalRefreshFailure,
   isTerminalRefreshFailure,
   readOAuthErrorCode,
-  TOKEN_REFRESH_SUPERSEDED_CODE,
   tokenRefreshSupersededError,
 } from "./connectionHealth";
 import {
   GOOGLE_ACCOUNT_ID_KEY,
+  GOOGLE_ACCOUNT_ID_TIMEOUT_MS,
+  GOOGLE_ACCOUNT_TAG_KEY,
   GOOGLE_TOKEN_PLATFORMS,
-  googleAccountIdOf,
   googleTokenCovers,
+  googleTokenTag,
   readGoogleAccountId,
+  retagGoogleRows,
   shareGoogleToken,
+  trustedGoogleAccountId,
+  withGoogleAccountId,
 } from "./googleAccount";
-import { budgetedTimeout } from "./publishBudget";
+import { budgetedTimeout, MIN_REQUEST_WINDOW_MS, remainingMs } from "./publishBudget";
 
 // Server-only: touches prisma and Google OAuth client secrets.
 //
@@ -42,9 +46,6 @@ import { budgetedTimeout } from "./publishBudget";
 // the same account holds before the connection is flagged.
 
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
-
-/** How long the one tokeninfo call that fills a connection's Google account id may take. */
-const ACCOUNT_ID_TIMEOUT_MS = 5_000;
 
 interface GoogleTokenAnswer {
   access_token: string;
@@ -91,30 +92,30 @@ function expiryOf(tokenData: GoogleTokenAnswer): Date {
 }
 
 /**
- * R115-G: a connection saved before its Google account was recorded gets it
- * now, with one tokeninfo call on the token just refreshed. A JSON merge in the
- * database, so a metadata write made meanwhile (a location chosen) is kept.
- * Best effort: nothing here fails the refresh (readGoogleAccountId logs a miss).
+ * R115-G: a connection whose Google account id is unknown (saved before it was
+ * recorded, or written back stale: googleAccount.ts) gets it now, with one
+ * tokeninfo call on the token just refreshed. Inside a step it runs only when
+ * the step keeps MIN_REQUEST_WINDOW_MS for its next request after it. A JSON
+ * merge in the database, written only while the row is still the one just
+ * refreshed (its updatedAt): a metadata write or a relink to another Google
+ * account meanwhile skips it, and a later refresh tries again. Best effort:
+ * nothing here fails the refresh (readGoogleAccountId logs a miss).
  */
 async function fillGoogleAccountId(
   prisma: PrismaClient,
-  connectionId: string,
+  refreshed: SocialConnection,
   accessToken: string,
   deadline: number | undefined,
 ): Promise<void> {
-  let timeoutMs: number;
-  try {
-    timeoutMs = budgetedTimeout(ACCOUNT_ID_TIMEOUT_MS, deadline);
-  } catch {
-    return; // The step's time is spent; a later refresh fills it.
-  }
-  const googleAccountId = await readGoogleAccountId(accessToken, timeoutMs);
+  if (!refreshed.refreshToken) return;
+  if (deadline !== undefined && remainingMs(deadline) < GOOGLE_ACCOUNT_ID_TIMEOUT_MS + MIN_REQUEST_WINDOW_MS) return;
+  const googleAccountId = await readGoogleAccountId(accessToken, GOOGLE_ACCOUNT_ID_TIMEOUT_MS);
   if (!googleAccountId) return;
   try {
-    await prisma.$executeRaw`UPDATE "SocialConnection" SET "metadata" = (CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata" ELSE '{}'::jsonb END) || jsonb_build_object(${GOOGLE_ACCOUNT_ID_KEY}::text, ${googleAccountId}::text) WHERE "id" = ${connectionId} AND ("metadata" IS NULL OR jsonb_typeof("metadata") IN ('object', 'null'))`;
+    await prisma.$executeRaw`UPDATE "SocialConnection" SET "metadata" = (CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata" ELSE '{}'::jsonb END) || jsonb_build_object(${GOOGLE_ACCOUNT_ID_KEY}::text, ${googleAccountId}::text, ${GOOGLE_ACCOUNT_TAG_KEY}::text, ${googleTokenTag(refreshed.refreshToken)}::text) WHERE "id" = ${refreshed.id} AND "updatedAt" = ${refreshed.updatedAt} AND ("metadata" IS NULL OR jsonb_typeof("metadata") IN ('object', 'null'))`;
   } catch (error) {
     logger.warn("[GoogleTokens] Could not keep the connection's Google account id; a later refresh tries again", {
-      connectionId,
+      connectionId: refreshed.id,
       prismaCode: (error as { code?: unknown } | null)?.code,
     });
   }
@@ -122,23 +123,32 @@ async function fillGoogleAccountId(
 
 /**
  * R115-G: Google said invalid_grant. When another live connection of the same
- * Google account holds a different refresh token that covers what this one
- * needs (the newest such row first), that token is tried once; if Google takes
- * it, this connection is saved with it and works on, unflagged. Null when there
- * is none or Google refuses it too (the caller flags as before; the other
- * connection is left alone). Throws TOKEN_REFRESH_SUPERSEDED, writing nothing,
- * when this row's tokens changed meanwhile (a Reconnect).
+ * Google account (both ids trusted: googleAccount.ts) holds a different refresh
+ * token that covers what this one needs (the newest such row first), that
+ * token is tried once. Google's tokeninfo must then name this connection's
+ * account for the new access token, and the row must still be the one read
+ * under the lock (its updatedAt), before it is saved with that token,
+ * unflagged.
+ *
+ * Returns null, and the caller flags as before, only when there is no such
+ * token, Google refuses it (400/401: the other connection is left alone), or
+ * tokeninfo names another account or none. Anything that means the try did not
+ * run is rethrown unflagged: no answer in time (FETCH_TIMEOUT), Google busy
+ * (429, 5xx: GOOGLE_TOKEN_REFRESH_FAILED with its status), the step's time
+ * spent (PUBLISH_TIME_BUDGET_EXCEEDED). Throws TOKEN_REFRESH_SUPERSEDED,
+ * writing nothing, when the row changed meanwhile (a Reconnect, a relink).
  */
 async function refreshWithAccountToken(
   connection: SocialConnection,
   client: { clientId: string; clientSecret: string },
   deadline: number | undefined,
 ): Promise<SocialConnection | null> {
-  const googleAccountId = googleAccountIdOf(connection.metadata);
+  const googleAccountId = trustedGoogleAccountId(connection);
   if (!googleAccountId) return null;
+  const { prisma } = await import("@/lib/db");
+  let others: Array<{ id: string; refreshToken: string | null; scopes: Prisma.JsonValue; metadata: Prisma.JsonValue }>;
   try {
-    const { prisma } = await import("@/lib/db");
-    const others = await prisma.socialConnection.findMany({
+    others = await prisma.socialConnection.findMany({
       where: {
         id: { not: connection.id },
         platform: { in: GOOGLE_TOKEN_PLATFORMS },
@@ -146,57 +156,74 @@ async function refreshWithAccountToken(
         metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: googleAccountId },
       },
       orderBy: { updatedAt: "desc" },
-      select: { id: true, refreshToken: true, scopes: true },
+      select: { id: true, refreshToken: true, scopes: true, metadata: true },
     });
-    const other = others.find(
-      (row) => row.refreshToken && row.refreshToken !== connection.refreshToken && googleTokenCovers(connection.platform, row.scopes),
-    );
-    if (!other?.refreshToken) return null;
-
-    const response = await requestAccessToken(other.refreshToken, client, budgetedTimeout(DEFAULT_FETCH_TIMEOUT_MS, deadline));
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      logger.warn("[GoogleTokens] The Google account's newer sign-in was refused too", {
-        connectionId: connection.id,
-        otherConnectionId: other.id,
-        status: response.status,
-      });
-      return null;
-    }
-    const tokenData = (await response.json()) as GoogleTokenAnswer;
-
-    const stored = await prisma.socialConnection.findUnique({
-      where: { id: connection.id },
-      select: { accessToken: true, refreshToken: true },
-    });
-    if (!stored || stored.accessToken !== connection.accessToken || stored.refreshToken !== connection.refreshToken) {
-      throw tokenRefreshSupersededError();
-    }
-    const updated = await prisma.socialConnection.update({
-      where: { id: connection.id },
-      data: {
-        accessToken: tokenData.access_token,
-        refreshToken: other.refreshToken,
-        scopes: other.scopes as Prisma.InputJsonValue,
-        expiresAt: expiryOf(tokenData),
-        needsReconnect: false,
-        lastRefreshErrorCode: null,
-        refreshFailedAt: null,
-      },
-    });
-    logger.info("[GoogleTokens] Refreshed with the Google account's newer sign-in instead of asking to reconnect", {
-      connectionId: connection.id,
-      otherConnectionId: other.id,
-    });
-    return updated;
   } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === TOKEN_REFRESH_SUPERSEDED_CODE) throw error;
-    logger.warn("[GoogleTokens] Could not try the Google account's newer sign-in", {
+    logger.warn("[GoogleTokens] Could not look for the Google account's newer sign-in", {
       connectionId: connection.id,
-      errorCode: (error as { code?: unknown } | null)?.code,
+      prismaCode: (error as { code?: unknown } | null)?.code,
     });
     return null;
   }
+  const other = others.find(
+    (row) =>
+      trustedGoogleAccountId(row) === googleAccountId &&
+      row.refreshToken !== connection.refreshToken &&
+      googleTokenCovers(connection.platform, row.scopes),
+  );
+  const donorToken = other?.refreshToken;
+  if (!other || !donorToken) return null;
+  const ids = { connectionId: connection.id, otherConnectionId: other.id };
+
+  const response = await requestAccessToken(donorToken, client, budgetedTimeout(DEFAULT_FETCH_TIMEOUT_MS, deadline));
+  if (!response.ok) {
+    if (response.status === 400 || response.status === 401) {
+      await response.body?.cancel().catch(() => undefined);
+      logger.warn("[GoogleTokens] The Google account's newer sign-in was refused too", { ...ids, status: response.status });
+      return null;
+    }
+    logger.warn("[GoogleTokens] Google did not answer the newer sign-in's refresh; not flagged, a later run tries again", {
+      ...ids,
+      status: response.status,
+    });
+    await assertOk(response, { code: "GOOGLE_TOKEN_REFRESH_FAILED", prefix: "Failed to refresh Google access token" });
+  }
+  const tokenData = (await response.json()) as GoogleTokenAnswer;
+
+  const signedIn = await readGoogleAccountId(tokenData.access_token, budgetedTimeout(GOOGLE_ACCOUNT_ID_TIMEOUT_MS, deadline));
+  if (signedIn !== googleAccountId) {
+    logger.warn("[GoogleTokens] The newer sign-in is not this connection's Google account; not used", {
+      ...ids,
+      accountUnknown: signedIn === null,
+    });
+    return null;
+  }
+
+  const data = {
+    accessToken: tokenData.access_token,
+    refreshToken: donorToken,
+    scopes: other.scopes as Prisma.InputJsonValue,
+    expiresAt: expiryOf(tokenData),
+    needsReconnect: false,
+    lastRefreshErrorCode: null,
+    refreshFailedAt: null,
+  };
+  const updated = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.socialConnection.updateMany({
+      where: { id: connection.id, updatedAt: connection.updatedAt },
+      data,
+    });
+    if (count !== 1) throw tokenRefreshSupersededError();
+    await retagGoogleRows(tx, [connection.id], donorToken);
+    return {
+      ...connection,
+      ...data,
+      scopes: other.scopes,
+      metadata: withGoogleAccountId(connection.metadata, googleAccountId, donorToken),
+    } as SocialConnection;
+  });
+  logger.info("[GoogleTokens] Refreshed with the Google account's newer sign-in instead of asking to reconnect", ids);
+  return updated;
 }
 
 /**
@@ -391,7 +418,7 @@ export async function refreshGoogleToken(
   const tokenData = (await response.json()) as GoogleTokenAnswer;
   const expiresAt = expiryOf(tokenData);
   const newRefreshToken = typeof tokenData.refresh_token === "string" && tokenData.refresh_token ? tokenData.refresh_token : null;
-  const googleAccountId = googleAccountIdOf(connection.metadata);
+  const googleAccountId = trustedGoogleAccountId(connection);
 
   // Update accessToken + expiresAt and clear the reconnect-health flags — a
   // successful refresh means the connection works again, so a stale
@@ -420,11 +447,13 @@ export async function refreshGoogleToken(
             expiresAt,
             scopes: tokenData.scope,
           });
+          // This row's id stays trusted with its new token.
+          await retagGoogleRows(tx, [connection.id], newRefreshToken);
           return row;
         })
       : await prisma.socialConnection.update({ where: { id: connection.id }, data });
 
-  if (!googleAccountId) await fillGoogleAccountId(prisma, connection.id, tokenData.access_token, opts?.deadline);
+  if (!googleAccountId) await fillGoogleAccountId(prisma, updated, tokenData.access_token, opts?.deadline);
 
   logger.info("[GoogleTokens] Access token refreshed successfully", {
     connectionId: connection.id,
