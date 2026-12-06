@@ -150,3 +150,15 @@ describe("the paused sentence by link kind", () => {
     }
   });
 });
+
+// R118-T item 1: nothing waits for the client's approval, so the card says
+// what does happen: a post goes out at its time unless they ask for a change.
+describe("the review link card's sentence", () => {
+  const SENTENCE =
+    "Give this link to a client. Without an account, they see each post scheduled for the next 60 days before it goes out, and can approve it or ask for a change. A post goes out at its time unless they ask for a change before then. A change request takes the post out of the schedule and emails the owners.";
+
+  it("says a post goes out at its time unless the client asks for a change", () => {
+    expect(review(reviewLink)).toContain(SENTENCE);
+    expect(review(null)).toContain(SENTENCE);
+  });
+});

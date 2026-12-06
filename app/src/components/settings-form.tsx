@@ -439,7 +439,9 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
               </p>
               <p className="text-sm text-muted-foreground">
                 A change to the website, Website line, tracking tags or hashtags also changes your
-                scheduled posts, so any your client approved on the review link need their approval again.
+                scheduled posts, so any your client approved on the review link show as not approved
+                there until they approve them again. The posts still go out at their time unless the
+                client asks for a change.
               </p>
             </div>
           </>
