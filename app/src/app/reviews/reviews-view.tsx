@@ -103,6 +103,65 @@ const DRAFT_FAILED = "The AI could not write a reply. Try again, or write one yo
 /** Lead review 3 (R28 NN2): on a lost answer the AI ran and used the allowance; only its answer is missing, and nothing is saved. */
 export const DRAFT_OFFLINE_MESSAGE = answerLostText("the draft isn't shown", "Nothing was saved; try again.");
 
+/** The most addresses the line by a drafted reply names. */
+const DRAFT_ADDRESSES_SHOWN = 3;
+
+/**
+ * R124-A: the line by a reply box whose AI draft names another website or
+ * email (the draft-response route lists them; the draft is never changed), or
+ * null when it names none.
+ */
+export function draftAddressLine(addresses: readonly string[]): string | null {
+  if (addresses.length === 0) return null;
+  return `Check before posting: this reply names another website or email (${addresses.slice(0, DRAFT_ADDRESSES_SHOWN).join(", ")}).`;
+}
+
+/** Per review, the addresses its latest draft named: a new draft replaces them, one naming none clears them. */
+export function draftAddressesAfterDraft(
+  prev: Readonly<Record<string, string[]>>,
+  reviewId: string,
+  addresses: unknown,
+): Record<string, string[]> {
+  const listed = Array.isArray(addresses) ? addresses.filter((a): a is string => typeof a === "string") : [];
+  const next = { ...prev };
+  if (listed.length > 0) next[reviewId] = listed;
+  else delete next[reviewId];
+  return next;
+}
+
+/**
+ * R124-A review 3: of the addresses a draft named, those the reply box still
+ * says (case-insensitive), so a hand edit or Undo that took them out leaves no
+ * warning behind.
+ */
+export function draftAddressesStillShown(
+  addresses: readonly string[] | undefined,
+  replyText: string | undefined,
+): string[] {
+  const text = (replyText ?? "").toLowerCase();
+  return (addresses ?? []).filter((address) => containsWholeAddress(text, address.toLowerCase()));
+}
+
+// A character that would make the match part of a longer address ("box.com" for "x.com").
+const ADDRESS_CHAR = /[\p{L}\p{N}.@-]/u;
+
+function containsWholeAddress(text: string, address: string): boolean {
+  if (!address) return false;
+  for (let at = text.indexOf(address); at !== -1; at = text.indexOf(address, at + 1)) {
+    const before = at > 0 ? text[at - 1] : "";
+    const after = text[at + address.length] ?? "";
+    // A full stop after an address only ends the sentence when nothing follows it ("x.com." but not "x.com.au").
+    const afterCounts = after === "." ? ADDRESS_CHAR.test(text[at + address.length + 1] ?? "") : ADDRESS_CHAR.test(after);
+    if (!(before && ADDRESS_CHAR.test(before)) && !afterCounts) return true;
+  }
+  return false;
+}
+
+export function DraftAddressWarning({ addresses }: { addresses: readonly string[] | undefined }) {
+  const line = draftAddressLine(addresses ?? []);
+  return line ? <AnnouncedText className="text-sm text-warning" text={line} /> : null;
+}
+
 /** R26 client-journey L5: what a failed AI draft says; a request that got no answer says so. */
 export function draftFailureMessage(error: unknown): string {
   return isNoAnswer(error) ? DRAFT_OFFLINE_MESSAGE : shownError(error, DRAFT_FAILED).message;
@@ -227,6 +286,8 @@ export function ReviewsView({
   // The reply boxes and, after an AI draft replaced typed text, that text for Undo.
   const [replyBoxes, setReplyBoxes] = useState<ReplyBoxes>(EMPTY_REPLY_BOXES);
   const replyText = replyBoxes.text;
+  // R124-A: per review, the other websites or emails its AI draft names.
+  const [draftAddresses, setDraftAddresses] = useState<Record<string, string[]>>({});
   const [submitting, setSubmitting] = useState<string | null>(null);
   // The reviews whose AI draft is being written; each box locks until its own lands.
   const [generatingAI, setGeneratingAI] = useState<ReadonlySet<string>>(new Set());
@@ -479,6 +540,7 @@ export function ReviewsView({
       delete sentBefore.current[review.reviewId];
       // Clear reply text and close reply box
       setReplyBoxes((prev) => replyBoxAfterPost(prev, review.reviewId));
+      setDraftAddresses((prev) => draftAddressesAfterDraft(prev, review.reviewId, []));
       openReply(null);
 
       toast.success("Reply posted.");
@@ -551,6 +613,7 @@ export function ReviewsView({
       // Populate the reply text box with AI-generated response.
       // Typed text it replaces is kept for Undo (reply-form.tsx).
       setReplyBoxes((prev) => replyBoxAfterDraft(prev, review.reviewId, draftResponse));
+      setDraftAddresses((prev) => draftAddressesAfterDraft(prev, review.reviewId, data.foreignAddresses));
 
       // Opens this review's box only when none is open, judged now, not when
       // Draft was pressed: a box the person opened meanwhile stays theirs.
@@ -573,38 +636,41 @@ export function ReviewsView({
 
   // R60 pages-b L2: `position` is the card's place in the list shown, from 1.
   const renderReviewCard = (review: GoogleReview, needsReply: boolean, position: number) => (
-    <ReviewCard
-      key={review.reviewId}
-      review={review}
-      position={position}
-      needsReply={needsReply}
-      isReplyOpen={replyingTo === review.reviewId}
-      isSubmitting={submitting === review.reviewId}
-      isGeneratingAI={generatingAI.has(review.reviewId)}
-      replyValue={replyText[review.reviewId] || ""}
-      onOpenReply={() => {
-        openReply(review.reviewId);
-        setBoxFocusOnOpen(review.reviewId);
-      }}
-      onCloseReply={() => {
-        openReply(null);
-        setPendingFocus({ reviewId: review.reviewId });
-      }}
-      onChangeReply={(value) => {
-        setReplyBoxes((prev) => replyBoxAfterTyping(prev, review.reviewId, value));
-        setReplyRefusal((prev) => replyRefusalCleared(prev, review.reviewId));
-      }}
-      replySignInUrl={replySignInHref(replyRefusal, review.reviewId, workspaceId)}
-      replyRefusal={replyRefusalMessage(replyRefusal, review.reviewId)}
-      replyKept={keptOpen === review.reviewId}
-      onUndoDraft={
-        replyBoxes.undo[review.reviewId] !== undefined
-          ? () => setReplyBoxes((prev) => replyBoxAfterUndo(prev, review.reviewId))
-          : undefined
-      }
-      onSubmitReply={() => requestReply(review)}
-      onDraftAI={() => handleDraftAI(review)}
-    />
+    // One wrapper per review, so the list's spacing never parts a card from its line.
+    <div key={review.reviewId} className="space-y-2">
+      <ReviewCard
+        review={review}
+        position={position}
+        needsReply={needsReply}
+        isReplyOpen={replyingTo === review.reviewId}
+        isSubmitting={submitting === review.reviewId}
+        isGeneratingAI={generatingAI.has(review.reviewId)}
+        replyValue={replyText[review.reviewId] || ""}
+        onOpenReply={() => {
+          openReply(review.reviewId);
+          setBoxFocusOnOpen(review.reviewId);
+        }}
+        onCloseReply={() => {
+          openReply(null);
+          setPendingFocus({ reviewId: review.reviewId });
+        }}
+        onChangeReply={(value) => {
+          setReplyBoxes((prev) => replyBoxAfterTyping(prev, review.reviewId, value));
+          setReplyRefusal((prev) => replyRefusalCleared(prev, review.reviewId));
+        }}
+        replySignInUrl={replySignInHref(replyRefusal, review.reviewId, workspaceId)}
+        replyRefusal={replyRefusalMessage(replyRefusal, review.reviewId)}
+        replyKept={keptOpen === review.reviewId}
+        onUndoDraft={
+          replyBoxes.undo[review.reviewId] !== undefined
+            ? () => setReplyBoxes((prev) => replyBoxAfterUndo(prev, review.reviewId))
+            : undefined
+        }
+        onSubmitReply={() => requestReply(review)}
+        onDraftAI={() => handleDraftAI(review)}
+      />
+      <DraftAddressWarning addresses={draftAddressesStillShown(draftAddresses[review.reviewId], replyText[review.reviewId])} />
+    </div>
   );
 
   if (loadingLocations) {

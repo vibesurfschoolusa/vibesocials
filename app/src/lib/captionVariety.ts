@@ -22,12 +22,20 @@ export const CAPTION_VARIETY_MAX_TOTAL = 15;
 // and paragraph separators.
 const BREAKS_AND_CONTROLS = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
 
-function cleanCaption(text: string): string {
+/**
+ * Outside text as one line of at most `max` code points, for quoting inside a
+ * prompt: a line break could let it pose as a new section. Cut in whole
+ * graphemes (R66): no emoji is halved, and no grapheme with many marks can
+ * make the AI's input longer.
+ */
+export function flattenToOneLine(text: string, max: number): string {
   const oneLine = text.replace(BREAKS_AND_CONTROLS, " ").replace(/ {2,}/g, " ").trim();
-  // At most 300 code points, in whole graphemes (R66): no emoji is halved, and
-  // no grapheme with many marks can make the AI's input longer.
-  const capped = truncateGraphemesWithinCodePoints(oneLine, CAPTION_VARIETY_MAX_LENGTH);
+  const capped = truncateGraphemesWithinCodePoints(oneLine, max);
   return capped === oneLine ? oneLine : capped.trim();
+}
+
+function cleanCaption(text: string): string {
+  return flattenToOneLine(text, CAPTION_VARIETY_MAX_LENGTH);
 }
 
 function cleanList(values: readonly unknown[], max: number): string[] {

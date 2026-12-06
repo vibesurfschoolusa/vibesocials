@@ -24,6 +24,10 @@ vi.mock("./review-link-panel", () => ({ ReviewLinkPanel: () => null }));
 import {
   DRAFT_OFFLINE_MESSAGE,
   draftFailureMessage,
+  DraftAddressWarning,
+  draftAddressLine,
+  draftAddressesAfterDraft,
+  draftAddressesStillShown,
   LocationsNotice,
   locationsSignIn,
   REPLY_ANSWER_LOST_MESSAGE,
@@ -577,5 +581,76 @@ describe("ReviewsView: Draft with AI sends the language and other replies", () =
     expect(draft).toContain("language: browserLanguage(),");
     expect(draft).toContain("otherReplies: otherReplyTexts(reviews, review.reviewId),");
     expect(source).toContain('import { browserLanguage, otherReplyTexts } from "@/lib/aiLanguage";');
+  });
+});
+
+// R124-A: the draft is never changed; a draft naming another website or email
+// gets one plain line by the reply box, so the owner checks it before posting.
+describe("ReviewsView: a draft that names another website or email", () => {
+  it("says which addresses to check, at most three", () => {
+    expect(draftAddressLine(["surfdeal.com"])).toBe(
+      "Check before posting: this reply names another website or email (surfdeal.com).",
+    );
+    expect(draftAddressLine(["a.com", "b.com", "c.com", "d.com"])).toBe(
+      "Check before posting: this reply names another website or email (a.com, b.com, c.com).",
+    );
+  });
+
+  it("shows no line for an empty list (the business's own website or email)", () => {
+    expect(draftAddressLine([])).toBeNull();
+    expect(renderToStaticMarkup(createElement(DraftAddressWarning, { addresses: [] }))).toBe("");
+    expect(renderToStaticMarkup(createElement(DraftAddressWarning, { addresses: undefined }))).toBe("");
+  });
+
+  it("shows the line when the list is not empty", () => {
+    const html = renderToStaticMarkup(createElement(DraftAddressWarning, { addresses: ["surfdeal.com"] }));
+    expect(html).toContain("Check before posting: this reply names another website or email (surfdeal.com).");
+  });
+
+  it("a new draft replaces the line, or clears it when the new draft names none", () => {
+    const first = draftAddressesAfterDraft({}, "r1", ["surfdeal.com"]);
+    expect(first).toEqual({ r1: ["surfdeal.com"] });
+    expect(draftAddressesAfterDraft(first, "r1", ["other.example"])).toEqual({ r1: ["other.example"] });
+    expect(draftAddressesAfterDraft(first, "r1", [])).toEqual({});
+    expect(draftAddressesAfterDraft(first, "r1", undefined)).toEqual({});
+    expect(draftAddressesAfterDraft(first, "r2", ["x.com"])).toEqual({ r1: ["surfdeal.com"], r2: ["x.com"] });
+  });
+
+  // R124-A review 3: the line names only what the reply box still says.
+  it("a hand edit that removes the address leaves no line", () => {
+    expect(draftAddressesStillShown(["surfdeal.com"], "Thanks for visiting!")).toEqual([]);
+  });
+
+  it("Undo back to the owner's own text leaves no line", () => {
+    expect(draftAddressesStillShown(["surfdeal.com"], "My own reply, typed before the draft.")).toEqual([]);
+    expect(draftAddressesStillShown(["surfdeal.com"], undefined)).toEqual([]);
+  });
+
+  it("an address still in the reply keeps its line, in any case", () => {
+    expect(draftAddressesStillShown(["surfdeal.com", "a@b.example"], "Book at SurfDeal.com now")).toEqual([
+      "surfdeal.com",
+    ]);
+    expect(draftAddressesStillShown(undefined, "Book at surfdeal.com")).toEqual([]);
+  });
+
+  // R124-A final: only a whole address counts, not one inside another word or address.
+  it("does not match an address inside a longer one", () => {
+    expect(draftAddressesStillShown(["x.com"], "see box.com")).toEqual([]);
+    expect(draftAddressesStillShown(["x.com"], "write to me@x.com or x.com.au")).toEqual([]);
+    expect(draftAddressesStillShown(["x.com"], "see box.com, then (x.com).")).toEqual(["x.com"]);
+    // The full stop that ends a sentence is not part of the address.
+    expect(draftAddressesStillShown(["surfdeal.com"], "Book at surfdeal.com.")).toEqual(["surfdeal.com"]);
+  });
+
+  it("reads the list from the draft answer and shows what the reply still names, with its own review", () => {
+    const draft = source.slice(at("const handleDraftAI"), at("const needsReplyReviews"));
+    expect(draft).toContain("draftAddressesAfterDraft(prev, review.reviewId, data.foreignAddresses)");
+    const card = source.slice(at("const renderReviewCard"), at("if (loadingLocations)"));
+    expect(card).toContain(
+      "<DraftAddressWarning addresses={draftAddressesStillShown(draftAddresses[review.reviewId], replyText[review.reviewId])} />",
+    );
+    // Card and line share one wrapper, so the list's spacing never separates them.
+    expect(card).toContain('<div key={review.reviewId} className="space-y-2">');
+    expect(card).not.toContain("<Fragment");
   });
 });

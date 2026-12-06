@@ -27,6 +27,7 @@ vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 vi.mock("@/lib/db", () => ({ prisma: { postJob: { findMany: postJobFindManyMock }, workspaceMember: { findMany: memberFindManyMock }, workspace: { findUnique: async () => null }, rateLimitEntry: { findMany: async () => [] } } }));
 
 import { aiInputTooLongMessage } from "@/lib/aiGuards";
+import { NO_INVENTED_FACTS_RULE } from "@/lib/aiTextRules";
 
 import { POST } from "./route";
 
@@ -552,6 +553,7 @@ Your captions must:
 IMPORTANT:
 - Do NOT include hashtags.
 - Do NOT include any meta-commentary or instructions.
+- Never invent prices, discounts, dates, times, certifications, awards, safety claims or guarantees. Use only facts given in this request.
 - Return ONLY the caption text.`;
 
   const CLOSING =
@@ -717,6 +719,7 @@ Your description must:
 - Use no hashtags and no emoji
 - Give no opinions and do not sell or promote anything
 - Not start with "Image of" or "Photo of"
+- Never invent prices, discounts, dates, times, certifications, awards, safety claims or guarantees. Use only facts given in this request.
 
 Return ONLY the description.`;
 
@@ -924,6 +927,8 @@ Brand website: www.surf.example
 IMPORTANT:
 - Do NOT include hashtags.
 - Do NOT include any meta-commentary or instructions.
+- Do NOT write the website address. The post adds it on its own line at the end. You may say things like "book online".
+- Never invent prices, discounts, dates, times, certifications, awards, safety claims or guarantees. Use only facts given in this request.
 - Return ONLY the caption text.
 
 Brand voice:
@@ -1406,5 +1411,49 @@ describe("POST /api/posts/auto-caption - the language it writes in (R96-L)", () 
     await post({ ...validBody, purpose: "altText", language: "en-US" });
     const user = (sentBody().messages as Array<{ role: string; content: Array<{ text?: string }> }>)[1];
     expect(user.content[0].text).toBe("Describe this photo for its alt text.\nWrite the description in English.");
+  });
+});
+
+// R124-A: the publish footer adds the website, so the caption never repeats
+// it; and no prompt lets the AI invent facts.
+describe("POST /api/posts/auto-caption - what the AI may write", () => {
+  const FOOTER_RULE =
+    '- Do NOT write the website address. The post adds it on its own line at the end. You may say things like "book online".';
+
+  function systemPrompt(): string {
+    const messages = sentBody().messages as Array<{ role: string; content: string }>;
+    return messages.find((m) => m.role === "system")!.content;
+  }
+
+  function withWebsite(companyWebsite: string | null) {
+    getWorkspaceContextMock.mockResolvedValue({ ...CONTEXT, workspace: { ...CONTEXT.workspace, companyWebsite } });
+  }
+
+  it("tells the model the footer adds the website when one is set", async () => {
+    withWebsite("www.surf.example");
+
+    await post(validBody);
+
+    expect(systemPrompt()).toContain(FOOTER_RULE);
+  });
+
+  it("says nothing about the footer without a website", async () => {
+    withWebsite(null);
+
+    await post(validBody);
+
+    expect(systemPrompt()).not.toContain("website");
+  });
+
+  it("forbids invented facts in the caption prompt", async () => {
+    await post(validBody);
+
+    expect(systemPrompt()).toContain(`- ${NO_INVENTED_FACTS_RULE}`);
+  });
+
+  it("forbids invented facts in the photo description prompt", async () => {
+    await post({ ...validBody, purpose: "altText" });
+
+    expect(systemPrompt()).toContain(`- ${NO_INVENTED_FACTS_RULE}`);
   });
 });

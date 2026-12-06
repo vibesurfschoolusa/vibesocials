@@ -15,6 +15,7 @@ import { BLOB_URL_REJECTED_MESSAGE, isAllowedBlobUrl } from "@/lib/blobUrl";
 import { cleanBrandVoiceExamples, workspaceBrandVoicePrompt } from "@/lib/brandVoice";
 import { planIncludes } from "@/lib/planFeatures";
 import { writtenLanguageRule } from "@/lib/aiLanguage";
+import { NO_INVENTED_FACTS_RULE } from "@/lib/aiTextRules";
 import { withoutHashtagSigns } from "@/lib/hashtags";
 import {
   RECENT_CAPTIONS_LIMIT,
@@ -55,6 +56,7 @@ Your description must:
 - Use no hashtags and no emoji
 - Give no opinions and do not sell or promote anything
 - Not start with "Image of" or "Photo of"
+- ${NO_INVENTED_FACTS_RULE}
 
 Return ONLY the description.`;
 
@@ -292,8 +294,13 @@ export async function POST(request: Request) {
     const model = modelKind === "vision" ? llm.visionModel : llm.textModel;
 
     const brandPieces: string[] = [];
+    // R124-A: the publish footer (lib/captionFooter.ts) adds the website, so a
+    // caption that names it shows it twice (on YouTube, in the title).
+    let footerRule = "";
     if (context.workspace.companyWebsite?.trim()) {
       brandPieces.push(`Brand website: ${context.workspace.companyWebsite.trim()}`);
+      footerRule =
+        '\n- Do NOT write the website address. The post adds it on its own line at the end. You may say things like "book online".';
     }
 
     const platformText = platform ? `Target platform: ${platform}.` : "";
@@ -327,7 +334,8 @@ ${brandPieces.length > 0 ? `\nBrand context:\n${brandPieces.join("\n")}` : ""}
 
 IMPORTANT:
 - Do NOT include hashtags.
-- Do NOT include any meta-commentary or instructions.
+- Do NOT include any meta-commentary or instructions.${footerRule}
+- ${NO_INVENTED_FACTS_RULE}
 - Return ONLY the caption text.${voiceBlock}`;
 
     const baseUserPrompt = `Create a social media caption for a ${mediaKind} for this business.

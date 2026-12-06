@@ -25,6 +25,8 @@ vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 // aiGuards reads the AI counters before spending any (R6-security L3).
 vi.mock("@/lib/db", () => ({ prisma: { postJob: { findMany: postJobFindManyMock }, workspaceMember: { findMany: memberFindManyMock }, workspace: { findUnique: async () => null }, rateLimitEntry: { findMany: async () => [] } } }));
 
+import { NO_INVENTED_FACTS_RULE } from "@/lib/aiTextRules";
+
 import { POST } from "./route";
 
 const CONTEXT = {
@@ -465,6 +467,7 @@ describe("POST /api/posts/enhance-caption - brand voice", () => {
 - Suitable for platforms like Instagram, TikTok, YouTube, and X (Twitter)
 - Professional yet approachable tone
 - Include emojis where appropriate (but don't overdo it)
+- Never invent prices, discounts, dates, times, certifications, awards, safety claims or guarantees. Use only facts given in this request.
 
 ${OUTPUT_RULES}`;
 
@@ -472,6 +475,7 @@ ${OUTPUT_RULES}`;
 - Written for X: One or two short sentences. Must fit 254 characters.
 - At most 254 characters
 - Use plain text only with NO hashtags
+- Never invent prices, discounts, dates, times, certifications, awards, safety claims or guarantees. Use only facts given in this request.
 
 ${OUTPUT_RULES}`;
 
@@ -839,5 +843,52 @@ describe("POST /api/posts/enhance-caption - keeps the caption's language (R96-L)
   it("Adapt", async () => {
     await post({ caption: "clases de surf hoy", platform: "x", maxLength: 254 });
     expect(userMessage()).toBe(`Rewrite this caption for X:\n\n"clases de surf hoy"\n\n${KEEP}`);
+  });
+});
+
+// R124-A: no invented facts in Improve or Adapt, and an answer the model
+// wrapped in quote marks (as the prompt shows the caption) comes back without them.
+describe("POST /api/posts/enhance-caption - what the AI may write", () => {
+  function systemPrompt(): string {
+    const messages = sentBody().messages as Array<{ role: string; content: string }>;
+    return messages.find((m) => m.role === "system")!.content;
+  }
+
+  it("forbids invented facts in the Improve prompt", async () => {
+    await post({ caption: "fresh bread" });
+
+    expect(systemPrompt()).toContain(`- ${NO_INVENTED_FACTS_RULE}`);
+  });
+
+  it("forbids invented facts in the Adapt prompt", async () => {
+    await post({ caption: "fresh bread", platform: "linkedin" });
+
+    expect(systemPrompt()).toContain(`- ${NO_INVENTED_FACTS_RULE}`);
+  });
+
+  it("unwraps an answer wrapped in straight quotes", async () => {
+    fetchMock.mockImplementation(async () => providerOk('"Warm bread, every morning."'));
+
+    const response = await post({ caption: "fresh bread" });
+
+    await expect(response.json()).resolves.toEqual({ enhancedCaption: "Warm bread, every morning." });
+  });
+
+  it("unwraps an answer wrapped in curly quotes", async () => {
+    fetchMock.mockImplementation(async () => providerOk("“Warm bread, every morning.”"));
+
+    const response = await post({ caption: "fresh bread" });
+
+    await expect(response.json()).resolves.toEqual({ enhancedCaption: "Warm bread, every morning." });
+  });
+
+  it("leaves an answer with a quote at one end, or quotes inside, as it is", async () => {
+    fetchMock.mockImplementation(async () => providerOk('"Warm bread, every morning.'));
+    let response = await post({ caption: "fresh bread" });
+    await expect(response.json()).resolves.toEqual({ enhancedCaption: '"Warm bread, every morning.' });
+
+    fetchMock.mockImplementation(async () => providerOk('"Warm" bread, "every" morning'));
+    response = await post({ caption: "fresh bread" });
+    await expect(response.json()).resolves.toEqual({ enhancedCaption: '"Warm" bread, "every" morning' });
   });
 });

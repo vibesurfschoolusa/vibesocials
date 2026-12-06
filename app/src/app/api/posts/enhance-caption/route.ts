@@ -11,6 +11,7 @@ import {
 import { MAX_CAPTION_CHARS, captionCounter } from "@/lib/captionLimits";
 import { workspaceBrandVoicePrompt } from "@/lib/brandVoice";
 import { KEEP_CAPTION_LANGUAGE_RULE } from "@/lib/aiLanguage";
+import { NO_INVENTED_FACTS_RULE, unwrapWholeQuotes } from "@/lib/aiTextRules";
 import { withoutHashtagSigns } from "@/lib/hashtags";
 import {
   RECENT_CAPTIONS_LIMIT,
@@ -66,6 +67,7 @@ function adaptSystemPrompt(platform: Platform, maxLength: number | undefined): s
     `- Written for ${platformLabel(platform)}: ${PLATFORM_GUIDANCE[platform](maxLength)}`,
     ...(maxLength ? [`- At most ${maxLength} characters`] : []),
     "- Use plain text only with NO hashtags",
+    `- ${NO_INVENTED_FACTS_RULE}`,
   ];
   return `You are a social media expert who rewrites a caption so it suits one platform. The caption should be:
 ${lines.join("\n")}
@@ -185,6 +187,7 @@ export async function POST(request: Request) {
 - Include emojis where appropriate (but don't overdo it)${
           adaptMaxLength ? `\n- At most ${adaptMaxLength} characters` : ""
         }
+- ${NO_INVENTED_FACTS_RULE}
 
 ${PROMPT_OUTPUT_RULES}`;
     // After the route's own rules, from the caller's own workspace only (brief 15).
@@ -242,7 +245,9 @@ ${KEEP_CAPTION_LANGUAGE_RULE}${varietyBlock}`;
     const llmData = await llmResponse.json();
     let enhancedCaption = llmData.choices?.[0]?.message?.content?.trim() || "";
 
-    enhancedCaption = withoutHashtagSigns(enhancedCaption).trim();
+    // R124-A: the prompt shows the caption in quote marks, and the model may
+    // hand its answer back wrapped in them.
+    enhancedCaption = withoutHashtagSigns(unwrapWholeQuotes(enhancedCaption)).trim();
 
     if (!enhancedCaption) {
       console.error(`[Enhance Caption] ${llm.providerLabel} returned an empty caption`);
