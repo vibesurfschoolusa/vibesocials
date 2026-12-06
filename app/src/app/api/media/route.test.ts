@@ -6,7 +6,12 @@ import { makeWorkspaceContext } from "../__test-helpers__/workspaceContextMock";
 // settings/route.test.ts / media/[id]/route.test.ts / posts/route.test.ts).
 // route.ts imports `@/lib/db` and `@/lib/workspace` at module scope, so both
 // must be mocked before route.ts is imported below.
-const { findManyMock, createMock, countMock, getWorkspaceContextMock, headMock, checkRateLimitMock } = vi.hoisted(() => ({
+const { findManyMock, createMock, countMock, getWorkspaceContextMock, headMock, checkRateLimitMock, usesMock } = vi.hoisted(() => ({
+  // R118-S polish b: which of the page's files a post or a post's photo refers to.
+  usesMock: {
+    postJob: vi.fn<(args: unknown) => Promise<unknown[]>>(async () => []),
+    postJobMedia: vi.fn<(args: unknown) => Promise<unknown[]>>(async () => []),
+  },
   findManyMock: vi.fn(),
   createMock: vi.fn(),
   countMock: vi.fn(),
@@ -31,6 +36,8 @@ vi.mock("@/lib/db", () => ({
       // caught (the paged GET must detect "more" via take: limit + 1 alone).
       count: countMock,
     },
+    postJob: { groupBy: usesMock.postJob },
+    postJobMedia: { groupBy: usesMock.postJobMedia },
   },
 }));
 
@@ -609,7 +616,7 @@ function makeRows(count: number) {
 }
 
 /** The post counts GET selects for a file no post refers to (R77-L). */
-const NO_POSTS = { _count: { postJobs: 0, postJobMedia: 0 }, postJobs: [], postJobMedia: [] };
+const NO_POSTS = { postJobs: [], postJobMedia: [] };
 
 interface ListBody {
   items: Array<{ id: string; lastUsedAt: string | null }>;
@@ -736,33 +743,43 @@ describe("GET /api/media", () => {
 
   // R77-L item 3: the card's countdown follows the sweep, so the list reads
   // each file's posts in the same query, never one query per file.
-  it("reads each file's posts in the one query and says when the sweep would count from", async () => {
+  // R118-S polish b: whether any post refers to a file is two grouped reads of
+  // the page's ids (the mediaItemId indexes), not a `_count` in the page query,
+  // which Prisma renders as a join on an aggregate over the whole table.
+  it("reads each file's posts for the page only and says when the sweep would count from", async () => {
     const lastUsedAt = new Date("2026-11-09T00:00:00Z");
     findManyMock.mockResolvedValue([
       // A scheduled post (or a draft) still uses it, through its first or a later photo.
-      { ...makeRows(1)[0], id: "kept", lastUsedAt, _count: { postJobs: 1, postJobMedia: 0 }, postJobs: [{ id: "j1" }], postJobMedia: [] },
-      { ...makeRows(1)[0], id: "kept-photo", lastUsedAt, _count: { postJobs: 0, postJobMedia: 1 }, postJobs: [], postJobMedia: [{ id: "p1" }] },
+      { ...makeRows(1)[0], id: "kept", lastUsedAt, postJobs: [{ id: "j1" }], postJobMedia: [] },
+      { ...makeRows(1)[0], id: "kept-photo", lastUsedAt, postJobs: [], postJobMedia: [{ id: "p1" }] },
       // Only a deleted draft used it: no post refers to it any more.
       { ...makeRows(1)[0], id: "orphan", lastUsedAt },
-      // Posted, nothing unfinished.
-      { ...makeRows(1)[0], id: "posted", lastUsedAt, _count: { postJobs: 1, postJobMedia: 2 }, postJobs: [], postJobMedia: [] },
+      // Posted, nothing unfinished: as a post's file and as a later photo.
+      { ...makeRows(1)[0], id: "posted", lastUsedAt, postJobs: [], postJobMedia: [] },
+      { ...makeRows(1)[0], id: "posted-photo", lastUsedAt, postJobs: [], postJobMedia: [] },
     ]);
+    usesMock.postJob.mockResolvedValueOnce([{ mediaItemId: "kept" }, { mediaItemId: "posted" }]);
+    usesMock.postJobMedia.mockResolvedValueOnce([{ mediaItemId: "kept-photo" }, { mediaItemId: "posted-photo" }]);
 
     const body = (await (await GET(getRequest())).json()) as { items: Array<Record<string, unknown>> };
 
     expect(findManyMock).toHaveBeenCalledTimes(1);
     const { select } = findManyMock.mock.calls[0][0];
     const unfinished = { status: { notIn: ["completed", "failed", "cancelled"] } };
+    expect(select).not.toHaveProperty("_count");
     expect(select).toMatchObject({
-      _count: { select: { postJobs: true, postJobMedia: true } },
       postJobs: { where: unfinished, take: 1 },
       postJobMedia: { where: { postJob: unfinished }, take: 1 },
     });
+    const page = { mediaItemId: { in: ["kept", "kept-photo", "orphan", "posted", "posted-photo"] } };
+    expect(usesMock.postJob).toHaveBeenCalledWith({ by: ["mediaItemId"], where: page });
+    expect(usesMock.postJobMedia).toHaveBeenCalledWith({ by: ["mediaItemId"], where: page });
     expect(Object.fromEntries(body.items.map((item) => [item.id, item.removalCountsFrom]))).toEqual({
       kept: null,
       "kept-photo": null,
       orphan: null,
       posted: lastUsedAt.toISOString(),
+      "posted-photo": lastUsedAt.toISOString(),
     });
     for (const item of body.items) {
       expect(item).not.toHaveProperty("_count");
