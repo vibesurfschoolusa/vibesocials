@@ -385,7 +385,9 @@ export async function saveSocialConnection({
         const created = fields;
         await writeConnection(share, async (client) => {
           const row = await client.socialConnection.create({ data: { userId, workspaceId, platform, ...created } });
-          return { result: undefined, savedId: row.id };
+          // The created row is read only when there is a token to share
+          // (Google): every other connect does exactly what it did before.
+          return { result: undefined, savedId: share ? row.id : null };
         });
         return { ok: true };
       } catch (error) {

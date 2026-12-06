@@ -266,6 +266,19 @@ exports[`'google_business_profile' callback, signed in: unchanged > success 1`] 
       "https://oauth2.googleapis.com/token",
     ],
     [
+      "fetch",
+      "GET",
+      "https://oauth2.googleapis.com/tokeninfo?access_token=gbp-access",
+    ],
+    [
+      "logger.warn",
+      "[GoogleAccount] Google did not say which account the token is for",
+      {
+        "noSub": true,
+        "status": 200,
+      },
+    ],
+    [
       "prisma.socialConnection.findUnique",
       {
         "select": {
@@ -1455,6 +1468,19 @@ exports[`'youtube' callback, signed in: unchanged > success 1`] = `
       "fetch",
       "GET",
       "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
+    ],
+    [
+      "fetch",
+      "GET",
+      "https://oauth2.googleapis.com/tokeninfo?access_token=yt-access",
+    ],
+    [
+      "logger.warn",
+      "[GoogleAccount] Google did not say which account the token is for",
+      {
+        "noSub": true,
+        "status": 200,
+      },
     ],
     [
       "prisma.socialConnection.findUnique",

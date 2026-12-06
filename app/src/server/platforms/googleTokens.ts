@@ -19,6 +19,7 @@ import {
   googleTokenCovers,
   googleRowsStillWhere,
   googleTokenTag,
+  lookupGoogleAccountId,
   readGoogleAccountId,
   retagGoogleRows,
   shareGoogleToken,
@@ -133,10 +134,11 @@ async function fillGoogleAccountId(
  *
  * Returns null, and the caller flags as before, only when there is no such
  * token, Google refuses it (400/401: the other connection is left alone), or
- * tokeninfo names another account or none. Anything that means the try did not
- * run is rethrown unflagged: no answer in time (FETCH_TIMEOUT), Google busy
- * (429, 5xx: GOOGLE_TOKEN_REFRESH_FAILED with its status), the step's time
- * spent (PUBLISH_TIME_BUDGET_EXCEEDED). Throws TOKEN_REFRESH_SUPERSEDED,
+ * tokeninfo names another account or definitely none (a 4xx, or a 200 without
+ * `sub`). Anything that means the try did not run is rethrown unflagged: no
+ * answer in time (FETCH_TIMEOUT), Google busy (429, 5xx:
+ * GOOGLE_TOKEN_REFRESH_FAILED with its status; tokeninfo the same, as 503),
+ * the step's time spent (PUBLISH_TIME_BUDGET_EXCEEDED). Throws TOKEN_REFRESH_SUPERSEDED,
  * writing nothing, when the row changed meanwhile (a Reconnect, a relink).
  */
 async function refreshWithAccountToken(
@@ -193,19 +195,24 @@ async function refreshWithAccountToken(
   }
   const tokenData = (await response.json()) as GoogleTokenAnswer;
 
-  const signedIn = await readGoogleAccountId(tokenData.access_token, budgetedTimeout(GOOGLE_ACCOUNT_ID_TIMEOUT_MS, deadline));
-  if (signedIn === null) {
-    // Google did not say (busy, no answer, no account in its answer): that is
-    // no proof of another account, so nothing is flagged; a later refresh
-    // tries again. Transient, as a 503 from the token endpoint.
+  const signedIn = await lookupGoogleAccountId(tokenData.access_token, budgetedTimeout(GOOGLE_ACCOUNT_ID_TIMEOUT_MS, deadline));
+  if (signedIn.kind === "unavailable") {
+    // No usable answer this time (timeout, network, 429, 5xx): no proof
+    // either way, so nothing is flagged; a later refresh tries again.
+    // Transient, as a 503 from the token endpoint.
     logger.warn("[GoogleTokens] Google did not confirm the newer sign-in's account; not used, not flagged", ids);
     throw Object.assign(new Error("Google did not confirm the account of this connection's newer sign-in. Try again later."), {
       code: "GOOGLE_TOKEN_REFRESH_FAILED",
       status: 503,
     });
   }
-  if (signedIn !== googleAccountId) {
-    logger.warn("[GoogleTokens] The newer sign-in is another Google account; not used", ids);
+  if (signedIn.kind === "none" || signedIn.id !== googleAccountId) {
+    // Another account, or Google definitely names none: the donor is refused
+    // and the connection is flagged as before.
+    logger.warn("[GoogleTokens] The newer sign-in is not confirmed as this Google account; not used", {
+      ...ids,
+      noAccount: signedIn.kind === "none",
+    });
     return null;
   }
 

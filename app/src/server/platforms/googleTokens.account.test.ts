@@ -265,8 +265,19 @@ describe("refreshGoogleToken: invalid_grant while the same Google account has a 
   });
 
   it.each([
+    ["tokeninfo refuses the token (400)", () => Response.json({ error: "invalid_token" }, { status: 400 })],
+    ["tokeninfo answers without an account (200, no sub)", () => Response.json({ aud: "client" })],
+  ])("%s: a definite 'no account' refuses the donor, and the connection is flagged as before", async (_label, tokeninfo) => {
+    google({ "old-refresh": invalidGrant, "newer-refresh": ok() }, tokeninfo);
+    h.findMany.mockResolvedValue([sibling()]);
+    await expect(refreshGoogleToken(makeConnection())).rejects.toMatchObject({ code: "GOOGLE_TOKEN_REFRESH_FAILED", status: 400 });
+    expect(h.txUpdateMany).not.toHaveBeenCalled();
+    expect(flagged()).toBe(true);
+  });
+
+  it.each([
     ["tokeninfo busy (503)", () => new Response("{}", { status: 503 })],
-    ["tokeninfo answers without an account", () => Response.json({ aud: "client" })],
+    ["tokeninfo rate-limited (429)", () => new Response("{}", { status: 429 })],
   ])("%s: the donor is not used and nothing is flagged; a later refresh tries again", async (_label, tokeninfo) => {
     google({ "old-refresh": invalidGrant, "newer-refresh": ok() }, tokeninfo);
     h.findMany.mockResolvedValue([sibling()]);

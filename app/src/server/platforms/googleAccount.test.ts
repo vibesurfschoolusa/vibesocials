@@ -14,6 +14,7 @@ import {
   googleAccountIdOf,
   googleTokenCovers,
   googleTokenTag,
+  lookupGoogleAccountId,
   readGoogleAccountId,
   shareGoogleToken,
   TOKEN_ONLY_RECONNECT_CODES,
@@ -64,6 +65,24 @@ describe("readGoogleAccountId", () => {
     h.fetch.mockResolvedValue(Response.json({ aud: "client" }));
     await expect(readGoogleAccountId("access-1")).resolves.toBeNull();
     expect(h.warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("lookupGoogleAccountId: three outcomes", () => {
+  it.each([
+    ["an id", () => Response.json({ sub: "g-1" }), { kind: "id", id: "g-1" }],
+    ["a 400 answer: definitely no id", () => Response.json({ error: "invalid_token" }, { status: 400 }), { kind: "none" }],
+    ["a 200 without sub: definitely no id", () => Response.json({ aud: "client" }), { kind: "none" }],
+    ["a 429: transient", () => new Response("{}", { status: 429 }), { kind: "unavailable" }],
+    ["a 503: transient", () => new Response("{}", { status: 503 }), { kind: "unavailable" }],
+  ] as const)("%s", async (_label, answer, outcome) => {
+    h.fetch.mockImplementation(async () => answer());
+    await expect(lookupGoogleAccountId("access-1")).resolves.toEqual(outcome);
+  });
+
+  it("no answer (timeout or network): transient", async () => {
+    h.fetch.mockRejectedValue(Object.assign(new Error("timed out"), { code: "FETCH_TIMEOUT" }));
+    await expect(lookupGoogleAccountId("access-1")).resolves.toEqual({ kind: "unavailable" });
   });
 });
 
