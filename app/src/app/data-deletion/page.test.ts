@@ -196,7 +196,7 @@ describe("Data deletion: what a client sent through a business's link", () => {
     const page = text();
     expect(page).toContain("6. If you sent files to a business, or are shown in one");
     expect(page).toContain(
-      "A business can send you a link to upload photos and videos to them, or to approve their posts or ask for changes. What you send that way (the files, the name you type and your notes) is kept in that business's workspace. Ask the business to delete it. If they don't, email hello@vibesocials.wtf with the business's name and roughly when you sent it, and we remove the files you sent and your name and notes. We may ask you to show that you sent them.",
+      "A business can send you a link to upload photos and videos to them, or to approve their posts or ask for changes. What you send that way (the files, the name you type and your notes) is kept in that business's workspace. Ask the business to delete it. If they don't, email hello@vibesocials.wtf with the business's name and roughly when you sent it, and we remove the files you sent and your name and notes, unless a post still waiting to go out uses a file; then we ask the business again. We may ask you to show that you sent them.",
     );
   });
 

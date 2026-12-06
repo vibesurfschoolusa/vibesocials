@@ -414,7 +414,7 @@ describe("Privacy: requests about your information", () => {
 
   it("gives a client who sent files or notes through a business's link a route of their own", () => {
     expect(seven()).toContain(
-      "If you sent photos, videos, your name or notes to a business through its upload or review link, ask the business to delete them, or email hello@vibesocials.wtf with the business's name and roughly when you sent them, and we remove them.",
+      "If you sent photos, videos, your name or notes to a business through its upload or review link, ask the business to delete them, or email hello@vibesocials.wtf with the business's name and roughly when you sent them, and we remove them, unless a post still waiting to go out uses a file; then we ask the business again.",
     );
   });
 });

@@ -360,7 +360,8 @@ export default function PrivacyPage() {
           business&apos;s own record of posts it published remains. If you sent photos, videos, your
           name or notes to a business through its upload or review link, ask the business to delete
           them, or email {mail} with the business&apos;s name and roughly when you sent them, and we
-          remove them. If you are shown in a photo or video a business has, ask the business to
+          remove them, unless a post still waiting to go out uses a file; then we ask the business
+          again. If you are shown in a photo or video a business has, ask the business to
           delete it. You can also email {mail} with the business&apos;s name, which photo or video it
           is and roughly when it was sent or posted: we pass your request to the business and ask
           them to delete it. If it came in through the business&apos;s upload link and they have not

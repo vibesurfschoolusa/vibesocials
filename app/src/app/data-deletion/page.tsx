@@ -204,7 +204,8 @@ export default function DataDeletionPage() {
                 {SUPPORT_EMAIL}
               </a>{" "}
               with the business&apos;s name and roughly when you sent it, and we remove the files you
-              sent and your name and notes. We may ask you to show that you sent them.
+              sent and your name and notes, unless a post still waiting to go out uses a file; then we
+              ask the business again. We may ask you to show that you sent them.
             </p>
             {/* R124-K review: the same route as the Privacy Policy, section 7. */}
             <p className="mt-2">
