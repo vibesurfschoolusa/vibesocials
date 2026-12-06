@@ -4,6 +4,7 @@ import type { notifyOwnersOfApprovalRequest } from "@/server/notifications/appro
 import type { resolvePlatformCaptions } from "@/server/jobs/posting";
 
 import { buildCaptionWithFooter, type CaptionFooterUser } from "./captionFooter";
+import { chosenPlatforms } from "./chosenPlatforms";
 import { platformAcceptsTextOnly } from "./platformLimits";
 import { PLATFORM_ORDER } from "./platforms";
 import type { PostJobIntent } from "./scheduling";
@@ -426,14 +427,6 @@ export const CLIENT_APPROVED_SCHEDULED: Prisma.PostJobWhereInput = {
   clientApprovedAt: { not: null },
 };
 
-/** The platforms a post chose (its `publishMetadata.targetPlatforms`), in display order; null when none. */
-function chosenTargets(publishMetadata: unknown): Platform[] | null {
-  const targets = (publishMetadata as { targetPlatforms?: unknown } | null)?.targetPlatforms;
-  if (!Array.isArray(targets)) return null;
-  const known = PLATFORM_ORDER.filter((platform) => targets.includes(platform));
-  return known.length ? known : null;
-}
-
 /**
  * Does the client's review card show this post's caption with the footer?
  * The card's own rule (server/reviewLink.ts): its platforms are the chosen
@@ -446,7 +439,7 @@ export function reviewCardShowsFooter(
   connected: readonly Platform[],
 ): boolean {
   const targets =
-    chosenTargets(row.publishMetadata) ??
+    chosenPlatforms(row.publishMetadata) ??
     (row.mediaItemId === null ? connected.filter(platformAcceptsTextOnly) : [...connected]);
   const stories: Platform[] = storyPlatformsOf(row.publishMetadata).filter((platform) => targets.includes(platform));
   return storyOnlyCaptionNote(targets, stories) === null;
@@ -472,7 +465,7 @@ export async function withdrawClientApprovalsShowingFooter(db: WithdrawDb, works
   });
   if (approved.length === 0) return 0;
   let connected: Platform[] = [];
-  if (approved.some((row) => chosenTargets(row.publishMetadata) === null)) {
+  if (approved.some((row) => chosenPlatforms(row.publishMetadata) === null)) {
     const connections = await db.socialConnection.findMany({ where: { workspaceId }, select: { platform: true } });
     const present = new Set(connections.map((connection) => connection.platform));
     connected = PLATFORM_ORDER.filter((platform) => present.has(platform));
