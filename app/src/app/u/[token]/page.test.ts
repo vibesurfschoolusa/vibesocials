@@ -148,6 +148,8 @@ describe("the upload link page: what the business may do with the files", () => 
     const html = await render();
     expect(html).toContain(NOTICE);
     expect(html.indexOf(NOTICE)).toBeLessThan(html.indexOf("<form"));
+    // A long business name breaks inside the line instead of widening the page.
+    expect(html).toMatch(/<p class="[^"]*break-words[^"]*">Surf &amp; Co may post/);
   });
 
   it("says nothing of it when the link takes no files or is not active", async () => {

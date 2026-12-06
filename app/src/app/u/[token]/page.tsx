@@ -60,7 +60,7 @@ export default async function UploadLinkPage({ params }: UploadLinkPageProps) {
       ) : (
         <>
           {/* R124-K: a parent sending photos of their child must know they may be posted. */}
-          <p className="mb-5 text-sm text-muted-foreground">
+          <p className="mb-5 break-words text-sm text-muted-foreground">
             {link.workspaceName} may post what you send on its social media pages and Google listing.
             Send only photos and videos of people who agreed to be shown. For a child, ask a parent or
             guardian first.

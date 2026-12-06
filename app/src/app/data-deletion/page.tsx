@@ -206,6 +206,21 @@ export default function DataDeletionPage() {
               with the business&apos;s name and roughly when you sent it, and we remove the files you
               sent and your name and notes. We may ask you to show that you sent them.
             </p>
+            {/* R124-K review: the same route as the Privacy Policy, section 7. */}
+            <p className="mt-2">
+              If you are shown in a photo or video a business has, ask the business to delete it, or
+              email{" "}
+              <a
+                className="underline underline-offset-2 hover:text-foreground"
+                href={`mailto:${SUPPORT_EMAIL}?subject=Remove%20a%20photo%20or%20video%20of%20me`}
+              >
+                {SUPPORT_EMAIL}
+              </a>{" "}
+              with the business&apos;s name, which photo or video it is and roughly when it was sent or
+              posted. We ask the business to delete it, and if it came in through the business&apos;s
+              upload link and they have not deleted it within 14 days, we delete it from Vibe Socials
+              ourselves. A post the business already published is the business&apos;s to take down.
+            </p>
           </section>
 
           <section>

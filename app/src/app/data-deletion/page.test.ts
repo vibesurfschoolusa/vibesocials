@@ -208,3 +208,14 @@ describe("Data deletion: what a client sent through a business's link", () => {
     expect(page.indexOf("6. If you sent files or notes")).toBeLessThan(page.indexOf("Questions"));
   });
 });
+
+// R124-K review: step 6 agrees with Privacy section 7 for a person shown in a file.
+describe("Data deletion: a person shown in a photo or video", () => {
+  it("gives the same route as the Privacy Policy, in step 6", () => {
+    const page = text();
+    const six = page.slice(page.indexOf("6. If you sent files or notes"), page.indexOf("Questions"));
+    expect(six).toContain(
+      "If you are shown in a photo or video a business has, ask the business to delete it, or email hello@vibesocials.wtf with the business's name, which photo or video it is and roughly when it was sent or posted. We ask the business to delete it, and if it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves. A post the business already published is the business's to take down.",
+    );
+  });
+});
