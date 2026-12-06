@@ -10,10 +10,13 @@ const {
   sendEmailMock,
   workspaceFindUniqueMock,
   rateLimitRows,
+  createHook,
 } = vi.hoisted(() => ({
   // R124-F: the owners' email window (consumeFixedWindow) and each owner's
   // "named up to" mark run for real on this store.
   rateLimitRows: new Map<string, { count: number; expiresAt?: Date }>(),
+  /** R124-F review: runs before a create, to stage another send's write in between. */
+  createHook: { fn: undefined as ((key: string) => void) | undefined },
   workspaceFindUniqueMock: vi.fn(),
   linkFindUniqueMock: vi.fn(),
   postFindManyMock: vi.fn(),
@@ -54,6 +57,25 @@ vi.mock("@/lib/db", () => ({
       findUnique: async ({ where }: { where: { key: string } }) => {
         const row = rateLimitRows.get(where.key);
         return row ? { key: where.key, ...row } : null;
+      },
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { key: string; expiresAt?: { lt: Date } };
+        data: { expiresAt: Date };
+      }) => {
+        const row = rateLimitRows.get(where.key);
+        if (!row) return { count: 0 };
+        if (where.expiresAt && !(row.expiresAt && row.expiresAt.getTime() < where.expiresAt.lt.getTime())) return { count: 0 };
+        row.expiresAt = data.expiresAt;
+        return { count: 1 };
+      },
+      create: async ({ data }: { data: { key: string; count: number; expiresAt: Date } }) => {
+        createHook.fn?.(data.key);
+        if (rateLimitRows.has(data.key)) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+        rateLimitRows.set(data.key, { count: data.count, expiresAt: data.expiresAt });
+        return data;
       },
       deleteMany: async ({ where }: { where: { key?: string } }) => ({
         count: where.key !== undefined && rateLimitRows.delete(where.key) ? 1 : 0,
@@ -624,6 +646,70 @@ describe("notifyOwnersOfClientChange", () => {
       requestedAt: new Date("2026-11-10T17:55:00Z"),
     });
     expect(sentTo("a@example.com")).toHaveLength(1);
+  });
+
+  // R124-F review 2, item 1: the cut-off is per owner and workspace, as the list is.
+  it("a request through a new link (the old one replaced) names only the new post", async () => {
+    await request("post-1", T0);
+    await request("post-2", new Date("2026-11-10T17:55:00Z"), { linkId: "link-2" });
+    const last = sentTo("a@example.com").at(-1)!;
+    expect(last.subject).toBe("Surf Co: your client asked for a change");
+    expect(last.html).toContain("Caption of post-2");
+    expect(last.html).toContain("1 earlier request is still waiting in the Queue.");
+  });
+
+  /** The stored cut-off of owner-1, from its row. */
+  const cutOff = () => {
+    const row = rateLimitRows.get("owner-1:client-change-email-named/ws-1");
+    return row?.expiresAt ? new Date(row.expiresAt.getTime() - 30 * DAY) : null;
+  };
+
+  // Item 3: the cut-off is the newest request the email named, not the read's time.
+  it("the cut-off is the newest request named, so one stamped before the read but committed after is named next", async () => {
+    pending.unshift(pendingRow("post-1", T0));
+    vi.setSystemTime(new Date(T0.getTime() + 3_000));
+    await notifyOwnersOfClientChange({
+      postJobId: "post-1",
+      workspaceId: "ws-1",
+      workspaceName: "Surf Co",
+      linkId: "link-1",
+      note: "x",
+      requestedAt: T0,
+    });
+    expect(cutOff()).toEqual(T0);
+
+    // Stamped at T0 + 1 s, committed after that read: the next email names it.
+    pending.unshift(pendingRow("post-late", new Date(T0.getTime() + 1_000)));
+    await request("post-3", new Date("2026-11-10T17:55:00Z"));
+    const last = sentTo("a@example.com").at(-1)!;
+    expect(last.subject).toBe("Surf Co: your client asked for changes to 2 posts");
+    expect(last.html).toContain("Caption of post-late");
+  });
+
+  // Item 2: overlapping sends never move the cut-off backwards.
+  it("a newer cut-off written by an overlapping send is kept", async () => {
+    const newer = new Date("2026-11-10T18:30:00Z");
+    sendEmailMock.mockImplementation(async (params: { to: string }) => {
+      if (params.to === "a@example.com") {
+        rateLimitRows.set(`owner-1:client-change-email-named/ws-1`, { count: 1, expiresAt: new Date(newer.getTime() + 30 * DAY) });
+      }
+      return true;
+    });
+    await request("post-1", T0);
+    expect(cutOff()).toEqual(newer);
+  });
+
+  it("a create that loses the race to another send's older cut-off moves it forward", async () => {
+    const older = new Date(T0.getTime() - 60_000);
+    createHook.fn = (key) => {
+      if (!rateLimitRows.has(key)) rateLimitRows.set(key, { count: 1, expiresAt: new Date(older.getTime() + 30 * DAY) });
+    };
+    try {
+      await request("post-1", T0);
+    } finally {
+      createHook.fn = undefined;
+    }
+    expect(cutOff()).toEqual(T0);
   });
 
   it("when the owner's previous email can't be read, every waiting request counts as new", async () => {

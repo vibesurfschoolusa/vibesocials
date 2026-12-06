@@ -373,17 +373,22 @@ async function waitingChanges(args: ClientChangeNotice, now: Date): Promise<{ po
 }
 
 /**
- * R124-F review: each owner's "named up to" mark for a link: the time the
- * posts in the last email that went to them were read. Kept in one
+ * R124-F review: each owner's "named up to" mark for a workspace: the newest
+ * request time among the posts the last email that went to them named (not
+ * the read's time: a request stamped before the read but committed after it
+ * must still be named). Per workspace, not per link, as the list it is
+ * compared with: a replaced link must not make old requests new. Kept in one
  * RateLimitEntry row, the time in its expiry less the keep (as
  * STORAGE_MEASUREMENT_KEY in usage/storageCeiling.ts; no schema change), and
  * kept as long as a request is listed (REVIEW_CHANGE_SHOWN_DAYS).
  */
 const NAMED_MARK_KEEP_MS = REVIEW_CHANGE_SHOWN_DAYS * DAY_MS;
 
-function namedMarkKey(ownerId: string, workspaceId: string, linkId: string): string {
-  return `${ownerId}:client-change-email-named/${workspaceId}/${linkId}`;
+function namedMarkKey(ownerId: string, workspaceId: string): string {
+  return `${ownerId}:client-change-email-named/${workspaceId}`;
 }
+
+const isUniqueConflict = (error: unknown) => (error as { code?: unknown } | null)?.code === "P2002";
 
 /** The mark, or null when there is none or it can't be read: then every waiting request is new. */
 async function namedUpTo(key: string): Promise<Date | null> {
@@ -399,11 +404,26 @@ async function namedUpTo(key: string): Promise<Date | null> {
   }
 }
 
-/** Never throws: a failed write only makes the next email count more requests as new. */
-async function markNamed(key: string, readAt: Date): Promise<void> {
-  const expiresAt = new Date(readAt.getTime() + NAMED_MARK_KEEP_MS);
+/**
+ * Moves the mark forward to `namedUpTo`, never back: two sends that overlap
+ * may finish in either order. A guarded update, else a create; a create that
+ * finds the row (another send wrote it meanwhile) runs the guarded update
+ * again. Never throws: a failed write only makes the next email count more
+ * requests as new.
+ */
+async function markNamed(key: string, namedUpTo: Date): Promise<void> {
+  const expiresAt = new Date(namedUpTo.getTime() + NAMED_MARK_KEEP_MS);
+  const forward = () =>
+    prisma.rateLimitEntry.updateMany({ where: { key, expiresAt: { lt: expiresAt } }, data: { expiresAt } });
   try {
-    await prisma.rateLimitEntry.upsert({ where: { key }, create: { key, count: 1, expiresAt }, update: { expiresAt } });
+    if ((await forward()).count > 0) return;
+    try {
+      await prisma.rateLimitEntry.create({ data: { key, count: 1, expiresAt } });
+    } catch (error) {
+      // The row is there (as new or newer, or written just now): move it forward if it is older.
+      if (!isUniqueConflict(error)) throw error;
+      await forward();
+    }
   } catch (error) {
     logger.warn("[review-link] Couldn't record that an owner was emailed about change requests", {
       error: error instanceof Error ? error.message : String(error),
@@ -413,8 +433,7 @@ async function markNamed(key: string, readAt: Date): Promise<void> {
 
 async function sendClientChangeEmails(args: ClientChangeNotice): Promise<void> {
   const { postJobId, workspaceId } = args;
-  const readAt = new Date();
-  const { posts, more } = await waitingChanges(args, readAt);
+  const { posts, more } = await waitingChanges(args, new Date());
   // Nothing waiting (the post was scheduled again or deleted already): nothing to say.
   if (posts.length === 0) return;
 
@@ -430,10 +449,10 @@ async function sendClientChangeEmails(args: ClientChangeNotice): Promise<void> {
     posts.some((post) => post.id !== postJobId && post.requestedAt.getTime() >= windowStart);
   const requestKey = args.requestedAt.toISOString();
   for (const owner of owners) {
-    const markKey = namedMarkKey(owner.user.id, workspaceId, args.linkId);
+    const markKey = namedMarkKey(owner.user.id, workspaceId);
     await sendWithinWindow(owner.user.id, `client-change-email/${workspaceId}/${args.linkId}`, othersWaiting, async () => {
-      // New: asked after this owner's last email was read, the held ones
-      // included. The rest still waiting were named before and are counted.
+      // New: asked after the newest request this owner's last email named,
+      // the held ones included. The rest still waiting were named before and are counted.
       const since = await namedUpTo(markKey);
       const fresh = since ? posts.filter((post) => post.requestedAt.getTime() > since.getTime()) : posts;
       // Nothing new for this owner: no email, and the window is given back.
@@ -454,7 +473,9 @@ async function sendClientChangeEmails(args: ClientChangeNotice): Promise<void> {
         },
         { idempotencyKey: `client-change/${postJobId}/${requestKey}/${owner.user.id}` },
       );
-      if (sent) await markNamed(markKey, readAt);
+      if (sent) {
+        await markNamed(markKey, new Date(Math.max(...fresh.map((post) => post.requestedAt.getTime()))));
+      }
       return sent;
     });
   }
