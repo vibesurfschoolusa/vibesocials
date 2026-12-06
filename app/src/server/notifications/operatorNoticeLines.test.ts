@@ -18,13 +18,14 @@ const db = vi.hoisted(() => ({
   count: vi.fn(),
   resultGroupBy: vi.fn(),
   connectionGroupBy: vi.fn(),
+  connectionFindMany: vi.fn(),
   rateFindMany: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({
   prisma: {
     postJob: { aggregate: db.aggregate, count: db.count },
     postJobResult: { groupBy: db.resultGroupBy },
-    socialConnection: { groupBy: db.connectionGroupBy },
+    socialConnection: { groupBy: db.connectionGroupBy, findMany: db.connectionFindMany },
     rateLimitEntry: { findMany: db.rateFindMany },
   },
 }));
@@ -116,6 +117,12 @@ describe("every operator notice line fits OPERATOR_LINE_MAX", () => {
           _count: { _all: BIG },
         })),
       );
+      // R124-T: every platform with sign-ins the key can't open, many of each.
+      db.connectionFindMany.mockResolvedValue(
+        ["instagram", "facebook_page", "linkedin", "x", "youtube", "tiktok", "pinterest", "google_business_profile"].flatMap((platform) =>
+          Array.from({ length: BIG }, () => ({ platform, accessToken: null })),
+        ),
+      );
       // Yesterday's held, held-important and refused email counts, all large.
       db.rateFindMany.mockImplementation(async ({ where }: { where: { key: { in: string[] } } }) =>
         where.key.in.map((key) => ({ key, count: BIG })),
@@ -124,7 +131,8 @@ describe("every operator notice line fits OPERATOR_LINE_MAX", () => {
 
     it("each line", async () => {
       const lines = await selfCheckLines(NOW);
-      expect(lines.length).toBeGreaterThanOrEqual(6);
+      expect(lines.length).toBeGreaterThanOrEqual(7);
+      expect(lines.some((line) => line.includes("TOKEN_ENCRYPTION_KEY"))).toBe(true);
       expectEachFits(lines, "self-check");
     });
   });

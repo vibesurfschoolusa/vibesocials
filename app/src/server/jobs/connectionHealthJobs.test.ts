@@ -114,6 +114,8 @@ import {
 } from "./connectionHealthSweep";
 import { PUBLISH_STEP_BUDGET_MS } from "@/server/platforms/publishBudget";
 import { EmailRetryableError } from "@/server/notifications/email";
+import { logger } from "@/lib/logger";
+import { openTokenFields, sealSecret } from "@/lib/tokenCrypto";
 import {
   METRICS_DAILY_FULL_HOUR_UTC,
   METRICS_MAX_PAGES_PER_RUN,
@@ -1242,6 +1244,35 @@ describe("refreshConnection — one connection", () => {
     expect(refreshConnectionTokenMock).not.toHaveBeenCalled();
     expect(step.order).toEqual(["run:refresh"]);
     expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
+  // R124-T: a token that can't be opened (TOKEN_ENCRYPTION_KEY changed) reads
+  // as null and needing a reconnect (lib/db.ts). The sweep must not take the
+  // null for "no refresh token", refresh, flag or email: it writes nothing, so
+  // the sealed values wait unchanged for the old key to be put back.
+  it("a token that can't be opened: 'already_flagged', no refresh, no write, no email", async () => {
+    const prev = process.env.TOKEN_ENCRYPTION_KEY;
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    try {
+      process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+      const stored = connectionRow({ accessToken: sealSecret("a"), refreshToken: sealSecret("r") });
+      process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
+      row = openTokenFields(stored);
+      const refresher = vi.fn();
+      clientWith(refresher);
+
+      const { result } = await run();
+
+      expect(result.outcome).toBe("already_flagged");
+      expect(refresher).not.toHaveBeenCalled();
+      expect(refreshConnectionTokenMock).not.toHaveBeenCalled();
+      expect(updateManyMock).not.toHaveBeenCalled();
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      if (prev === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+      else process.env.TOKEN_ENCRYPTION_KEY = prev;
+    }
   });
 
   it("flagged by another process inside the lock (RECONNECT_REQUIRED): 'already_flagged', that process owns the email", async () => {

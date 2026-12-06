@@ -1003,7 +1003,7 @@ describe("POST: a refused choice, by whether the connected one was on the list",
       await expect(response.json()).resolves.toEqual({ error: expected });
       expect(connectionFindUniqueMock).toHaveBeenCalledWith({
         where: { workspaceId_platform: { workspaceId: "ws-1", platform: connection.platform } },
-        select: { platform: true, expiresAt: true, refreshToken: true, refreshExpiresAt: true, needsReconnect: true },
+        select: { platform: true, expiresAt: true, accessToken: true, refreshToken: true, refreshExpiresAt: true, needsReconnect: true },
       });
     }
     expect(deleteManyMock).not.toHaveBeenCalled();

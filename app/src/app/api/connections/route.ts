@@ -40,10 +40,10 @@ export async function GET(request: Request) {
     const rows = await prisma.socialConnection.findMany({
       where: { workspaceId: context.workspace.id },
       // Roadmap Phase 4: needsReconnect is the connection-health flag itself
-      // (see server/platforms/connectionHealth.ts) — still never accessToken/
-      // scopes/metadata. R7-pages L4: the expiry columns too, for the warning
-      // window; the refresh token is only tested for presence, here, and
-      // never leaves the server.
+      // (see server/platforms/connectionHealth.ts) — never scopes/metadata.
+      // R7-pages L4: the expiry columns too, for the warning window. R124-T:
+      // the tokens only so one that can't be opened reads needsReconnect
+      // (lib/db.ts); neither leaves the server.
       select: CONNECTION_EXPIRY_SELECT,
     });
 

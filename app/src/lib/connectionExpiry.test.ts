@@ -13,6 +13,8 @@ import {
   sameEndDateMessage,
   signInEndsSoon,
 } from "./connectionExpiry";
+import { shownControl } from "./oauthResult";
+import { openTokenFields, sealSecret } from "./tokenCrypto";
 
 /**
  * R6-pages M1 / R6-client-journey M1: a connection that cannot be renewed and
@@ -72,10 +74,31 @@ describe("inExpiryWarningWindow", () => {
     expect(CONNECTION_EXPIRY_SELECT).toEqual({
       platform: true,
       expiresAt: true,
+      accessToken: true,
       refreshToken: true,
       refreshExpiresAt: true,
       needsReconnect: true,
     });
+  });
+
+  // R124-T: a Facebook or Instagram connection has no refresh token, so only
+  // its access token can show that it can't be opened (TOKEN_ENCRYPTION_KEY
+  // changed). Read with this select, the row shows Reconnect on Settings, /c,
+  // /workspaces and the post form, and no end date.
+  it("a Facebook row whose token can't be opened, read with this select, shows Reconnect and no end", () => {
+    const prev = process.env.TOKEN_ENCRYPTION_KEY;
+    try {
+      process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+      const stored = { platform: "facebook_page" as const, expiresAt: null, accessToken: sealSecret("page-token"), refreshToken: null, refreshExpiresAt: null, needsReconnect: false };
+      expect(Object.keys(stored).sort()).toEqual(Object.keys(CONNECTION_EXPIRY_SELECT).sort());
+      process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
+      const read = openTokenFields(stored);
+      expect(shownControl({ needsReconnect: read.needsReconnect, reconnectSoon: inExpiryWarningWindow(read, NOW) })).toBe("reconnect");
+      expect(connectionExpiryState(read, NOW)).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+      else process.env.TOKEN_ENCRYPTION_KEY = prev;
+    }
   });
 });
 

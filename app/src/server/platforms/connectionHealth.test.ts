@@ -190,6 +190,21 @@ describe("markConnectionNeedsReconnect — guarded by `expected` tokens", () => 
     expect(updateMock).not.toHaveBeenCalled();
   });
 
+  // R124-T: a token that can't be opened reads null (lib/db.ts), so a call made
+  // with it sent no token, and its refusal says nothing about the sign-in. The
+  // row already reads as needing a reconnect; writing the flag would keep it
+  // flagged after the old key is put back.
+  it("a stored token that can't be opened (reads null): 'superseded', nothing written", async () => {
+    findUniqueMock.mockResolvedValue({ accessToken: null, refreshToken: null });
+
+    await expect(
+      markConnectionNeedsReconnect("conn-1", "X", {
+        expected: { accessToken: null as unknown as string, refreshToken: null },
+      }),
+    ).resolves.toBe("superseded");
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
   it("swallows a failed re-read: reports 'error', writes nothing, never throws", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     findUniqueMock.mockRejectedValue(new Error("connection refused"));

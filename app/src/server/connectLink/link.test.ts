@@ -134,7 +134,7 @@ describe("placeTaken (rule 3)", () => {
     expect(await placeTaken("ws-1", "tiktok")).toBe(true);
     expect(h.connectionFind).toHaveBeenCalledWith({
       where: { workspaceId_platform: { workspaceId: "ws-1", platform: "tiktok" } },
-      select: { platform: true, expiresAt: true, refreshToken: true, refreshExpiresAt: true, needsReconnect: true },
+      select: { platform: true, expiresAt: true, accessToken: true, refreshToken: true, refreshExpiresAt: true, needsReconnect: true },
     });
   });
 
@@ -159,7 +159,7 @@ describe("listLinkConnections", () => {
 
     expect(h.connectionFindMany).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1" },
-      select: { accountIdentifier: true, metadata: true, platform: true, expiresAt: true, refreshToken: true, refreshExpiresAt: true, needsReconnect: true },
+      select: { accountIdentifier: true, metadata: true, platform: true, expiresAt: true, accessToken: true, refreshToken: true, refreshExpiresAt: true, needsReconnect: true },
     });
     expect(connections).toEqual([
       { platform: "linkedin", accountIdentifier: "li", username: "Surf Co page", locationName: null, needsReconnect: false, reconnectSoon: true, ended: false },

@@ -101,6 +101,22 @@ describe("refreshLinkedInOrganizationProfiles", () => {
     });
   });
 
+  // R124-T: a token that can't be opened (TOKEN_ENCRYPTION_KEY changed) reads
+  // null (lib/db.ts). No lookup is sent with it and no try is recorded; the
+  // eight-week clean-up still applies, as for an expired token.
+  it("a token that can't be opened (reads null): no lookup, nothing written; an over-age name is still cleared", async () => {
+    findUniqueMock.mockResolvedValue({ accessToken: null, refreshToken: null });
+    findManyMock.mockResolvedValue([{ ...connection(), accessToken: null }]);
+
+    expect(await refreshLinkedInOrganizationProfiles(NOW)).toEqual({ refreshed: 0, cleared: 0 });
+    expect(lookupOrganizationMock).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
+
+    findManyMock.mockResolvedValue([{ ...connection({ metadata: { organizations: [{ id: "101", name: "Old Name" }], username: "Old Name", organizationsFetchedAt: daysAgo(57) } }), accessToken: null }]);
+    expect(await refreshLinkedInOrganizationProfiles(NOW)).toEqual({ refreshed: 0, cleared: 1 });
+    expect(lookupOrganizationMock).not.toHaveBeenCalled();
+  });
+
   it("deletes the name and vanity name eight weeks after the last read, keeping the page id", async () => {
     findManyMock.mockResolvedValue([
       connection({

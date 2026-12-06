@@ -25,8 +25,10 @@ const WORKSPACE_OWN_CODES: ReadonlySet<string> = new Set([
 
 /**
  * R82-OP: the operator's daily self-check (the `operator-self-check` cron in
- * inngest-functions.ts). Four grouped queries and one read of yesterday's email
- * counts (R92-E), then ONE email, and only when a line below was crossed.
+ * inngest-functions.ts). Four grouped queries, one read of each connection's
+ * platform and access token (R124-T, opened in memory only) and one read of
+ * yesterday's email counts (R92-E), then ONE email, and only when a line below
+ * was crossed.
  * Counts, platforms and error codes only: nothing a customer wrote and no
  * address. docs/OPERATING.md says what each line means.
  */
@@ -58,10 +60,10 @@ function utcMinute(at: Date): string {
   return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
-/** The lines that crossed, in (a)-(h) order; empty when all is well. */
+/** The lines that crossed, in (a)-(i) order; empty when all is well. */
 export async function selfCheckLines(now: Date): Promise<string[]> {
   const since = new Date(now.getTime() - SELF_CHECK_WINDOW_MS);
-  const [overdue, gaveUp, results, flagged] = await Promise.all([
+  const [overdue, gaveUp, results, flagged, signIns] = await Promise.all([
     prisma.postJob.aggregate({
       where: {
         status: "scheduled",
@@ -83,6 +85,8 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
       where: { needsReconnect: true, refreshFailedAt: { gte: since } },
       _count: { _all: true },
     }),
+    // (i) Opened in memory only (lib/db.ts); null is one the key can't open.
+    prisma.socialConnection.findMany({ select: { platform: true, accessToken: true } }),
   ]);
 
   const lines: string[] = [];
@@ -170,6 +174,22 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
 
   // (h) R118-AI: a pinned API version or model ending within 60 days (lib/apiSunsets.ts).
   lines.push(...pinnedVersionLines(now));
+
+  // (i) R124-T: saved sign-ins TOKEN_ENCRYPTION_KEY can't open. They show
+  // Reconnect, which customers can't tell from a lost sign-in; only the
+  // operator can bring them all back, with the old key.
+  const unopened = new Map<Platform, number>();
+  for (const row of signIns) {
+    // The column is never null: null is lib/db.ts's "can't be opened".
+    if ((row.accessToken as string | null) === null) unopened.set(row.platform, (unopened.get(row.platform) ?? 0) + 1);
+  }
+  if (unopened.size > 0) {
+    const total = [...unopened.values()].reduce((sum, count) => sum + count, 0);
+    const named = [...unopened.entries()].map(([platform, count]) => `${platformLabel(platform)} ${count}`).join(", ");
+    lines.push(
+      `TOKEN_ENCRYPTION_KEY can't open ${total} ${countWord(total, "sign-in", "sign-ins")} (${named}): put the old key back, or each of these connections needs a Reconnect ("The token key changed or was lost").`,
+    );
+  }
 
   return lines;
 }

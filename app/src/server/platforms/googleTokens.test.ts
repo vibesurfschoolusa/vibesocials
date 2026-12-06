@@ -209,6 +209,25 @@ describe("refreshGoogleToken", () => {
     expect(arg.data).not.toHaveProperty("refreshToken");
   });
 
+  // R124-T: tokens that can't be opened (TOKEN_ENCRYPTION_KEY changed) read
+  // null (lib/db.ts). That is not "no refresh token": nothing is sent, nothing
+  // is written (no flag, no token), and the refresh stands down as superseded,
+  // so refreshConnectionToken re-reads the row, which reads as needing a reconnect.
+  it("tokens that can't be opened (read null): no request, no write, TOKEN_REFRESH_SUPERSEDED", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const connection = makeConnection({ id: "conn-8", accessToken: null as unknown as string, refreshToken: null });
+    findUniqueMock.mockResolvedValue({ accessToken: null, refreshToken: null });
+
+    const error = await refreshGoogleToken(connection)
+      .then(() => null)
+      .catch((e: unknown) => e as Error & { code?: string });
+
+    expect(error?.code).toBe("TOKEN_REFRESH_SUPERSEDED");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
   it("throws GOOGLE_MISSING_OAUTH_CREDENTIALS when client env vars are absent", async () => {
     vi.stubEnv("GOOGLE_GBP_CLIENT_ID", "");
     vi.stubEnv("GOOGLE_GBP_CLIENT_SECRET", "");
