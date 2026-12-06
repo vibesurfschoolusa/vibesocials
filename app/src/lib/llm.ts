@@ -56,6 +56,14 @@ export function resolveLlmConfig(): LlmConfig | null {
 }
 
 /**
+ * R115-C: the setting that chose a model, for the operator's notice when the
+ * provider does not know it. Mirrors resolveLlmConfig's names.
+ */
+export function llmModelSetting(provider: LlmProvider, kind: "text" | "vision"): string {
+  return `${provider === "xai" ? "XAI" : "OPENAI"}_${kind === "text" ? "TEXT" : "VISION"}_MODEL`;
+}
+
+/**
  * xAI reasoning models that accept `reasoning_effort` ("low" | "medium" |
  * "high", default "high"): grok-4.5, grok-4.6, grok-4.7 and dated/suffixed ids
  * such as `grok-4.5-fast`. Deliberately a narrow allowlist - the

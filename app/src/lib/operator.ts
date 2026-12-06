@@ -15,11 +15,15 @@ import { tooManyTriesResponse } from "./tooManyTries";
 
 export type Operator = { userId: string; email: string };
 
-/** ADMIN_EMAILS as a set: comma-separated, trimmed, lower-cased, empties dropped. */
+/**
+ * ADMIN_EMAILS as a set: separated by commas, semicolons or any whitespace
+ * (R115-C: a list pasted from a mail client), trimmed, lower-cased, empties
+ * dropped. An address never contains any of them.
+ */
 export function parseAdminEmails(raw: string | undefined): Set<string> {
   return new Set(
     (raw ?? "")
-      .split(",")
+      .split(/[,;\s]+/)
       .map((entry) => normalizeEmail(entry))
       .filter((entry) => entry.length > 0),
   );

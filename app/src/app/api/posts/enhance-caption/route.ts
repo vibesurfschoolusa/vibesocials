@@ -20,7 +20,7 @@ import {
 } from "@/lib/captionVariety";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
-import { LLM_NOT_CONFIGURED_MESSAGE, reasoningParams, resolveLlmConfig } from "@/lib/llm";
+import { LLM_NOT_CONFIGURED_MESSAGE, llmModelSetting, reasoningParams, resolveLlmConfig } from "@/lib/llm";
 import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
 import { ADAPT_MAX_LENGTH_MAX, ADAPT_MAX_LENGTH_MIN } from "@/lib/platformOverrides";
 import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
@@ -33,6 +33,7 @@ import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import {
   AI_UNAVAILABLE_MESSAGES,
+  aiModelRefused,
   aiProviderNotice,
   aiProviderRefusedUs,
   notifyOperatorAfterResponse,
@@ -234,7 +235,7 @@ ${KEEP_CAPTION_LANGUAGE_RULE}${varietyBlock}`;
       console.error(`[Enhance Caption] ${llm.providerLabel} API error:`, errorData);
       // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears (after the response).
       if (aiProviderRefusedUs(llmResponse.status, errorData)) {
-        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/posts/enhance-caption", llm.providerLabel, llmResponse.status));
+        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/posts/enhance-caption", llm.providerLabel, llmResponse.status, aiModelRefused(llmResponse.status, errorData) ? { setting: llmModelSetting(llm.provider, "text"), value: llm.textModel } : undefined));
         return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGES.caption }, { status: 503 });
       }
       return NextResponse.json({ error: failedMessage }, { status: 500 });

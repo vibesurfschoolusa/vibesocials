@@ -6,7 +6,7 @@ import { parseAdminEmails } from "@/lib/operator";
 import { consumeFixedWindow } from "@/lib/rateLimit";
 import { redactLinkTokens } from "@/lib/sentryRedaction";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
-import { truncateGraphemesAtWord } from "@/lib/truncate";
+import { truncateGraphemes, truncateGraphemesAtWord } from "@/lib/truncate";
 import { sendEmail } from "@/server/notifications/email";
 import { giveBackOneUse, sendOncePer } from "@/server/notifications/onceADay";
 
@@ -331,21 +331,39 @@ export async function notifyOperatorAfterResponse(
  *    please check your plan and billing details");
  *  - xAI's 400 or 403 whose body says the key is invalid or the credits are
  *    used up.
+ *  - R115-C: a 404 or 400 that says the model does not exist (aiModelRefused):
+ *    a mistyped or retired *_TEXT_MODEL / *_VISION_MODEL setting.
  * An ordinary 429 (tokens or requests per minute) and a 5xx are the provider's
  * own and pass, as does any other 400. `body` is the provider's parsed answer.
  */
 export function aiProviderRefusedUs(status: number, body: unknown): boolean {
   if (status === 401 || status === 402 || status === 403) return true;
+  if (aiModelRefused(status, body)) return true;
   if (status !== 429 && status !== 400) return false;
+  const text = aiErrorText(body);
+  if (status === 429) return /insufficient_quota|quota|billing|credit/i.test(text);
+  return /incorrect api key|invalid api key|api key (?:is )?invalid|invalid[_ ]?key|credits?\b.*(?:exhausted|used up|run out|insufficient)|(?:no|any|insufficient|exhausted) credits?/i.test(text);
+}
+
+/** The text fields of a provider's error answer (OpenAI's nested error object, or xAI's flat code and error). */
+function aiErrorText(body: unknown): string {
   const answer = body as { error?: unknown; code?: unknown } | null;
   const error = answer?.error;
   const fields =
     typeof error === "object" && error !== null
       ? [(error as Record<string, unknown>).code, (error as Record<string, unknown>).type, (error as Record<string, unknown>).message]
       : [error, answer?.code];
-  const text = fields.filter((field): field is string => typeof field === "string").join(" ");
-  if (status === 429) return /insufficient_quota|quota|billing|credit/i.test(text);
-  return /incorrect api key|invalid api key|api key (?:is )?invalid|invalid[_ ]?key|credits?\b.*(?:exhausted|used up|run out|insufficient)|(?:no|any|insufficient|exhausted) credits?/i.test(text);
+  return fields.filter((field): field is string => typeof field === "string").join(" ");
+}
+
+/**
+ * R115-C: the provider does not know the model we asked for (OpenAI's 404
+ * model_not_found, xAI's 404 or 400 "model ... does not exist" / "Model not
+ * found"). Every request fails the same way until the setting is corrected.
+ */
+export function aiModelRefused(status: number, body: unknown): boolean {
+  if (status !== 404 && status !== 400) return false;
+  return /model_not_found|model not found|invalid model|unknown model|\bmodel\b.*?\b(?:does not exist|not found)/i.test(aiErrorText(body));
 }
 
 /**
@@ -371,14 +389,23 @@ export const AI_UNAVAILABLE_MESSAGES = {
   reply: "AI replies aren't available right now. This is on our side. Write the reply yourself for now.",
 } as const;
 
-/** The operator's notice for such an answer, as notifyOperator's subject and lines: the route, the provider and the status only. */
-export function aiProviderNotice(route: string, provider: string, status: number): [string, string[]] {
-  return [
-    `The AI provider refused Vibe Socials (${status})`,
-    [
-      `Route: ${route}`,
-      `Provider: ${provider}, status ${status}`,
-      "Check the API key and the credits or quota at the provider. Customers read that AI is unavailable and write their own text meanwhile.",
-    ],
-  ];
+/**
+ * The operator's notice for such an answer, as notifyOperator's subject and
+ * lines: the route, the provider and the status; for a model the provider does
+ * not know (R115-C), the model sent and the setting that chose it (model names
+ * are not secret).
+ */
+export function aiProviderNotice(
+  route: string,
+  provider: string,
+  status: number,
+  model?: { setting: string; value: string },
+): [string, string[]] {
+  const advice = model
+    ? [
+        `The provider does not know the model ${truncateGraphemes(model.value, 80)}, or this key cannot use it. Set ${model.setting} in Vercel to a model the provider offers (or remove it to use the default), then redeploy production.`,
+        "Customers read that AI is unavailable and write their own text meanwhile.",
+      ]
+    : ["Check the API key and the credits or quota at the provider. Customers read that AI is unavailable and write their own text meanwhile."];
+  return [`The AI provider refused Vibe Socials (${status})`, [`Route: ${route}`, `Provider: ${provider}, status ${status}`, ...advice]];
 }

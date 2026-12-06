@@ -9,6 +9,7 @@ import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { requireOwnerContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
+import { appLinkBase } from "@/lib/siteOrigin";
 
 /**
  * GET /api/workspaces/invites
@@ -173,7 +174,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: INVITE_NEWER_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
   }
 
-  const url = `${process.env.NEXTAUTH_URL ?? ""}/join/${raw}`;
+  const url = `${appLinkBase(process.env.NEXTAUTH_URL)}/join/${raw}`;
 
   return NextResponse.json(
     { url, expiresAt: invite.expiresAt.toISOString(), id: invite.id },

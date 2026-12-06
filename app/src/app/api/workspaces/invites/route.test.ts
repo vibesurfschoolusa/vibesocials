@@ -350,6 +350,18 @@ describe("POST /api/workspaces/invites", () => {
     });
   });
 
+  it.each(["https://vibesocials.example ", "https://vibesocials.example/"])(
+    "R115-C: NEXTAUTH_URL %j still gives a link that opens",
+    async (value) => {
+      process.env.NEXTAUTH_URL = value;
+      createMock.mockResolvedValue(makeInviteRow());
+
+      const body = await (await POST(inviteRequest("POST"))).json();
+
+      expect(body.url).toBe("https://vibesocials.example/join/RAW_TOKEN_VALUE");
+    },
+  );
+
   it("falls back to a relative URL when NEXTAUTH_URL is unset", async () => {
     createMock.mockResolvedValue(makeInviteRow());
 

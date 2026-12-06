@@ -1203,6 +1203,25 @@ describe("POST /api/posts/auto-caption - the provider refuses us", () => {
     expect(lines.join(" ")).not.toContain("Fresh bread");
   });
 
+  // R115-C: a mistyped or retired model is our setting, not a passing fault.
+  it.each([
+    ["OpenAI's 404 model_not_found", 404, { error: { message: "The model `grok-4.5` does not exist or you do not have access to it.", type: "invalid_request_error", param: null, code: "model_not_found" } }],
+    ["xAI's 404 for a model", 404, { code: "Some requested entity was not found", error: "The model grok-4.5 does not exist or your team does not have access to it." }],
+    ["a 400 invalid model", 400, { code: "Client specified an invalid argument", error: "Model not found: grok-4.5" }],
+  ])("%s: the new sentence and a notice naming the model's setting", async (_name, status, answer) => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(answer), { status: status as number }));
+
+    const response = await post(validBody);
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: OURS });
+    expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+    const [kind, , lines] = notifyOperatorMock.mock.calls[0] as [string, string, string[]];
+    expect(kind).toBe("ai-provider");
+    expect(lines.join(" ")).toContain("XAI_VISION_MODEL");
+    expect(lines.join(" ")).toContain("grok-4.5");
+  });
+
   it("a 429 rate limit that is not the quota: today's sentence, no notice", async () => {
     fetchMock.mockResolvedValue(
       refused(429, { message: "Rate limit reached for gpt-4o-mini on tokens per min (TPM): Limit 200000", type: "tokens", code: "rate_limit_exceeded" }),
@@ -1233,6 +1252,20 @@ describe("POST /api/posts/auto-caption - the provider refuses us", () => {
       error: "AI descriptions aren't available right now. This is on our side. Write the description yourself for now.",
     });
     expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("describing a photo with a model that does not exist: the description's words, the setting named", async () => {
+    vi.stubEnv("XAI_VISION_MODEL", "grok-vision-typo");
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ error: { message: "The model `grok-vision-typo` does not exist", code: "model_not_found" } }), { status: 404 }),
+    );
+    const response = await post({ ...validBody, purpose: "altText" });
+    await expect(response.json()).resolves.toEqual({
+      error: "AI descriptions aren't available right now. This is on our side. Write the description yourself for now.",
+    });
+    const [, , lines] = notifyOperatorMock.mock.calls[0] as [string, string, string[]];
+    expect(lines.join(" ")).toContain("XAI_VISION_MODEL");
+    expect(lines.join(" ")).toContain("grok-vision-typo");
   });
 });
 

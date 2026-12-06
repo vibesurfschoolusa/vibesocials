@@ -6,6 +6,7 @@ import { SUPPORT_EMAIL } from "@/lib/siteInfo";
 import { accountEmailsPerDay, utcDayKey, utcDayRange } from "@/lib/usageLimits";
 import { sendEmailOutcome } from "@/server/notifications/email";
 import { notifyOperatorAfterResponse } from "@/server/notifications/operatorNotice";
+import { appLinkBase } from "@/lib/siteOrigin";
 
 /**
  * Account lifecycle (scale-readiness spec §A) — password-reset and
@@ -61,7 +62,7 @@ function renderAccountEmail(rawToken: string, baseUrl: string, content: AccountE
 } {
   // Trim a trailing slash so a baseUrl like "https://host/" can't yield
   // "https://host//reset-password" (mirrors postOutcomeEmail's defensive trim).
-  const link = `${baseUrl.replace(/\/+$/, "")}${content.path}#${rawToken}`;
+  const link = `${appLinkBase(baseUrl)}${content.path}#${rawToken}`;
 
   const html = [
     "<div>",
@@ -150,7 +151,7 @@ export function buildEmailChangedNoticeEmail(opts: {
 }): AccountEmail {
   const subject = "Your Vibe Socials sign-in email was changed";
   const heading = "Your sign-in email was changed";
-  const link = `${opts.baseUrl.replace(/\/+$/, "")}/verify-email/undo#${opts.rawUndoToken}`;
+  const link = `${appLinkBase(opts.baseUrl)}/verify-email/undo#${opts.rawUndoToken}`;
   const intro = (address: string) =>
     `Your Vibe Socials account now signs in with ${address}, and every device was signed out. If you did this, there is nothing else to do.`;
   const ifNotYou =
@@ -185,7 +186,7 @@ function renderNoticeEmail(heading: string, paragraphs: string[]): { html: strin
 export function buildPasswordChangedEmail(opts: { baseUrl: string }): AccountEmail {
   // R18 new-customer L2: someone still signed in sees the notice on the sign-in
   // page, not its Forgot password link, so the email names that page itself.
-  const forgotUrl = `${opts.baseUrl.replace(/\/+$/, "")}/forgot-password`;
+  const forgotUrl = `${appLinkBase(opts.baseUrl)}/forgot-password`;
   const subject = "Your Vibe Socials password was changed";
   const { html, text } = renderNoticeEmail("Your password was changed", [
     "The password for your Vibe Socials account was just changed, and every device was signed out. If you did this, there is nothing else to do.",

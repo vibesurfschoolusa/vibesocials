@@ -2,6 +2,7 @@ import type { Platform } from "@prisma/client";
 
 import { platformLabel } from "@/lib/platforms";
 import { emailSettingsLine } from "@/server/notifications/links";
+import { appLinkBase } from "@/lib/siteOrigin";
 
 /**
  * The daily problems email (2026-11-10), sent by the `daily-problem-digest`
@@ -78,7 +79,7 @@ export function buildProblemDigestEmail(params: {
   });
 
   // Trim a trailing slash so "https://host/" never yields "https://host//workspaces".
-  const base = params.appBaseUrl ? params.appBaseUrl.replace(/\/+$/, "") : null;
+  const base = appLinkBase(params.appBaseUrl) || null;
   const linkLine = base
     ? `<p><a href="${base}/workspaces">See all your workspaces</a></p>`
     : `<p>Open Workspaces in Vibe Socials to see all your workspaces.</p>`;

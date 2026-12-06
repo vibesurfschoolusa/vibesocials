@@ -15,13 +15,14 @@ import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { accessBlockResponse } from "@/lib/workspaceStatus";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
-import { LLM_NOT_CONFIGURED_MESSAGE, reasoningParams, resolveLlmConfig } from "@/lib/llm";
+import { LLM_NOT_CONFIGURED_MESSAGE, llmModelSetting, reasoningParams, resolveLlmConfig } from "@/lib/llm";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import {
   AI_UNAVAILABLE_MESSAGES,
+  aiModelRefused,
   aiProviderNotice,
   aiProviderRefusedUs,
   notifyOperatorAfterResponse,
@@ -198,7 +199,7 @@ ${reviewReplyLanguageRule(Boolean(comment?.trim()), otherReplies, language)}`;
       console.error(`[Draft Response] ${llm.providerLabel} API error:`, errorData);
       // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears (after the response).
       if (aiProviderRefusedUs(llmResponse.status, errorData)) {
-        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/reviews/draft-response", llm.providerLabel, llmResponse.status));
+        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/reviews/draft-response", llm.providerLabel, llmResponse.status, aiModelRefused(llmResponse.status, errorData) ? { setting: llmModelSetting(llm.provider, "text"), value: llm.textModel } : undefined));
         return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGES.reply }, { status: 503 });
       }
       return NextResponse.json({ error: DRAFT_FAILED_MESSAGE }, { status: 500 });

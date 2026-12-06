@@ -65,6 +65,14 @@ describe("every operator notice line fits OPERATOR_LINE_MAX", () => {
     expectEachFits([subject, ...lines], "ai-provider");
   });
 
+  it("ai-provider, for a model the provider does not know (R115-C), the longest setting and a long model name", () => {
+    const [subject, lines] = aiProviderNotice("/api/posts/auto-caption (alt text)", "SpaceXAI", 404, {
+      setting: "OPENAI_VISION_MODEL",
+      value: "m".repeat(200),
+    });
+    expectEachFits([subject, ...lines], "ai-provider");
+  });
+
   it("platform-credentials, for both platforms that send it", () => {
     for (const [provider, platform, variables] of [
       ["Google", "google_business_profile", "GOOGLE_GBP_CLIENT_ID and GOOGLE_GBP_CLIENT_SECRET"],

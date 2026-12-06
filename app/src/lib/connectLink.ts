@@ -12,6 +12,7 @@ import {
   type ShownControl,
 } from "@/lib/oauthResult";
 import { PLATFORM_LABELS, PLATFORM_ORDER } from "@/lib/platforms";
+import { appLinkBase } from "@/lib/siteOrigin";
 
 /**
  * Client connect link (2026-11-11): the pure parts shared by the owner routes,
@@ -78,7 +79,7 @@ export const CONNECT_LINK_PLATFORM_UNAVAILABLE_MESSAGE =
   "One of the chosen platforms can't be connected on this site yet. Untick it and try again.";
 
 export function connectLinkUrl(baseUrl: string | undefined, token: string): string {
-  return `${baseUrl ?? ""}/c/${token}`;
+  return `${appLinkBase(baseUrl)}/c/${token}`;
 }
 
 /** Tokens are 32 random bytes as base64url: anything else is not worth a lookup. */

@@ -229,11 +229,12 @@ export async function emailAllowanceSelfCheckLine(now: Date): Promise<string | n
       ? `${held} routine ${countWord(held, "email", "emails")} (post successes, review alerts, upload notices, monthly reports) ${was(held)} held to keep room for important ones`
       : null,
     heldEssential > 0
-      ? `${heldEssential} important ${countWord(heldEssential, "email", "emails")} ${was(heldEssential)} held at the day's limit`
+      ? `${heldEssential} important ${countWord(heldEssential, "email", "emails")} ${was(heldEssential)} held at the limit`
       : null,
     refused > 0 ? `${refused} ${countWord(refused, "email", "emails")} ${was(refused)} refused by Resend` : null,
   ].filter((part): part is string => part !== null);
   if (parts.length === 0) return null;
   const joined = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")}, and ${parts[parts.length - 1]}`;
-  return `Yesterday ${joined}. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.`;
+  // R115-C: the limit in force, so a raise that never took effect shows.
+  return `Yesterday ${joined}. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT (now ${emailDailyLimit()}).`;
 }

@@ -1,4 +1,5 @@
 import { truncateGraphemesWithinCodePoints } from "./truncate";
+import { appLinkBase } from "@/lib/siteOrigin";
 
 /**
  * Client upload link (2026-11-10): the pure parts shared by the owner routes,
@@ -173,7 +174,7 @@ export function cleanSenderText(
 }
 
 export function uploadLinkUrl(baseUrl: string | undefined, token: string): string {
-  return `${baseUrl ?? ""}/u/${token}`;
+  return `${appLinkBase(baseUrl)}/u/${token}`;
 }
 
 /** Tokens are 32 random bytes as base64url: anything else is not worth a lookup. */

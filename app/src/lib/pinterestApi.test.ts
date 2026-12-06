@@ -14,6 +14,7 @@ import {
   pinterestPinLink,
   pinterestApiBaseUrl,
   pinterestApiEnv,
+  pinterestApiEnvProblem,
   pinterestApiEnvMismatchText,
   pinterestConnectionApiEnv,
   pinterestTokenUrl,
@@ -266,18 +267,45 @@ describe("fitPinterestDescription cuts at a whole word", () => {
 // 2 Dec 2026: Pinterest refuses a Trial app's Pins in production (code 29), so
 // test mode sends every call to Pinterest's API Sandbox until Standard access.
 describe("pinterestApiEnv: the test-mode switch", () => {
-  it.each([undefined, "", "  ", "live", "production", "sandboxed"])("%j is live mode", (value) => {
+  it.each([undefined, "", "  ", "live", "production", " Live ", "PRODUCTION"])("%j is live mode", (value) => {
     const env = { PINTEREST_API_ENV: value };
     expect(pinterestApiEnv(env)).toBe("live");
     expect(pinterestApiBaseUrl(env)).toBe("https://api.pinterest.com/v5");
     expect(pinterestTokenUrl(env)).toBe("https://api.pinterest.com/v5/oauth/token");
+    expect(pinterestApiEnvProblem(env)).toBeNull();
   });
 
-  it.each(["sandbox", " SANDBOX ", "Sandbox"])("%j is test mode, on Pinterest's API Sandbox", (value) => {
+  it.each(["sandbox", " SANDBOX ", "Sandbox", " Sandbox "])("%j is test mode, on Pinterest's API Sandbox", (value) => {
     const env = { PINTEREST_API_ENV: value };
     expect(pinterestApiEnv(env)).toBe("sandbox");
     expect(pinterestApiBaseUrl(env)).toBe("https://api-sandbox.pinterest.com/v5");
     expect(pinterestTokenUrl(env)).toBe("https://api-sandbox.pinterest.com/v5/oauth/token");
+    expect(pinterestApiEnvProblem(env)).toBeNull();
+  });
+
+  // R115-C: a mistyped value used to switch silently to live, where a Trial
+  // app's Pins are refused and the 04:45 sweep flags every test-mode connection.
+  it.each(["sandbx", "test", "true", "sandboxed"])("%j is not a mode: test mode (the safe one), named for the operator", (value) => {
+    const env = { PINTEREST_API_ENV: value };
+    expect(pinterestApiEnv(env)).toBe("sandbox");
+    expect(pinterestApiBaseUrl(env)).toBe("https://api-sandbox.pinterest.com/v5");
+    const problem = pinterestApiEnvProblem(env);
+    expect(problem).toContain(`PINTEREST_API_ENV is "${value}"`);
+    expect(problem).toContain(`"sandbox"`);
+    expect(problem).toContain(`"live"`);
+  });
+
+  it("a value that is not a mode is logged as an error once, not on every read", async () => {
+    vi.resetModules();
+    const fresh = await import("./pinterestApi");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 3; i += 1) fresh.pinterestApiEnv({ PINTEREST_API_ENV: "sandbx-once" });
+      const calls = error.mock.calls.filter((call) => String(call[0]).includes("PINTEREST_API_ENV"));
+      expect(calls).toHaveLength(1);
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("reads the process environment by default", () => {
