@@ -48,14 +48,16 @@ export const GOOGLE_ACCOUNT_ID_TIMEOUT_MS = 5_000;
 
 /**
  * The reconnect codes that mean only "this token no longer works"
- * (googleTokens.ts, the YouTube and Business Profile clients' 401): a covering
- * token from the same Google account cures them, so a share clears them.
+ * (googleTokens.ts, the YouTube and Business Profile clients' 401, and the
+ * reads' refused token, googleFailure.ts GOOGLE_REJECTED_TOKEN_CODE): a
+ * covering token from the same Google account cures them, so a share clears them.
  */
 export const TOKEN_ONLY_RECONNECT_CODES = [
   "GOOGLE_TOKEN_REFRESH_FAILED",
   "GOOGLE_NO_REFRESH_TOKEN",
   "YOUTUBE_RECONNECT_REQUIRED",
   "GBP_RECONNECT_REQUIRED",
+  "GOOGLE_API_TOKEN_REJECTED",
 ] as const;
 
 export const GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo";
@@ -180,17 +182,44 @@ export interface SharedGoogleToken {
   scopes: unknown;
 }
 
+/** A row as it was read: its id and the tag of the refresh token it held then. */
+export interface ReadGoogleRow {
+  id: string;
+  tag: string;
+}
+
 /**
- * Set the tag of `refreshToken` on these rows, merged into their metadata in
- * the database (no read-modify-write, and @updatedAt is left alone).
+ * R115-G fix round 2: the rows `rows` still are, at the moment of the write:
+ * still `googleAccountId`'s, and each still with the tag it was read with.
+ * Postgres checks a WHERE again on the current row version when it takes the
+ * row's lock (read committed), so one statement with this guard never writes
+ * to a row that was relinked to another Google account after it was read.
+ */
+export function googleRowsStillWhere(googleAccountId: string, rows: ReadGoogleRow[]): Prisma.SocialConnectionWhereInput {
+  return {
+    AND: [
+      { metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: googleAccountId } },
+      { OR: rows.map((row) => ({ id: row.id, metadata: { path: [GOOGLE_ACCOUNT_TAG_KEY], equals: row.tag } })) },
+    ],
+  };
+}
+
+/**
+ * Set the tag of `refreshToken` on these rows, in one statement guarded as
+ * googleRowsStillWhere (the account id and each row's tag as read), merged
+ * into their metadata in the database (no read-modify-write; @updatedAt is
+ * left alone). Run it after the guarded token write, in the same transaction.
  */
 export async function retagGoogleRows(
   client: Pick<ShareClient, "$executeRaw">,
-  ids: string[],
+  googleAccountId: string,
+  rows: ReadGoogleRow[],
   refreshToken: string,
 ): Promise<void> {
-  if (ids.length === 0) return;
-  await client.$executeRaw`UPDATE "SocialConnection" SET "metadata" = (CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata" ELSE '{}'::jsonb END) || jsonb_build_object(${GOOGLE_ACCOUNT_TAG_KEY}::text, ${googleTokenTag(refreshToken)}::text) WHERE "id" = ANY(${ids}::text[])`;
+  if (rows.length === 0) return;
+  const ids = rows.map((row) => row.id);
+  const tags = rows.map((row) => row.tag);
+  await client.$executeRaw`UPDATE "SocialConnection" SET "metadata" = "metadata" || jsonb_build_object(${GOOGLE_ACCOUNT_TAG_KEY}::text, ${googleTokenTag(refreshToken)}::text) WHERE "metadata"->>${GOOGLE_ACCOUNT_ID_KEY}::text = ${googleAccountId} AND ("id", "metadata"->>${GOOGLE_ACCOUNT_TAG_KEY}::text) IN (SELECT * FROM unnest(${ids}::text[], ${tags}::text[]))`;
 }
 
 /**
@@ -199,15 +228,17 @@ export async function retagGoogleRows(
  * Profile, owner-made or link-made) whose id is trusted gets the same tokens
  * and their tag, when they cover what that connection needs. One whose needs
  * they don't cover keeps its own token: that happens when Google's answer
- * lists no scopes, or the person took the other platform's permission away at
- * Google before this sign-in. A recipient flagged for reconnect only because
- * its token stopped working (TOKEN_ONLY_RECONNECT_CODES) is cleared; any other
- * flag stays. Returns how many connections were given the token.
+ * lists no scopes, or the new sign-in lacks the other platform's permission.
+ * Each write is one statement guarded by googleRowsStillWhere, so a row
+ * relinked to another account after the read is not touched. A recipient
+ * flagged for reconnect only because its token stopped working
+ * (TOKEN_ONLY_RECONNECT_CODES) is cleared; any other flag stays. Returns how
+ * many connections were given the token.
  */
 export async function shareGoogleToken(tx: ShareClient, token: SharedGoogleToken): Promise<number> {
   const platforms = GOOGLE_TOKEN_PLATFORMS.filter((platform) => googleTokenCovers(platform, token.scopes));
   if (platforms.length === 0) return 0;
-  const rows = await tx.socialConnection.findMany({
+  const found = await tx.socialConnection.findMany({
     where: {
       id: { not: token.fromId },
       platform: { in: platforms },
@@ -215,10 +246,12 @@ export async function shareGoogleToken(tx: ShareClient, token: SharedGoogleToken
     },
     select: { id: true, refreshToken: true, metadata: true },
   });
-  const ids = rows.filter((row) => trustedGoogleAccountId(row) === token.googleAccountId).map((row) => row.id);
-  if (ids.length === 0) return 0;
-  await tx.socialConnection.updateMany({
-    where: { id: { in: ids } },
+  const rows: ReadGoogleRow[] = found
+    .filter((row) => trustedGoogleAccountId(row) === token.googleAccountId)
+    .map((row) => ({ id: row.id, tag: googleTokenTag(row.refreshToken as string) }));
+  if (rows.length === 0) return 0;
+  const { count } = await tx.socialConnection.updateMany({
+    where: googleRowsStillWhere(token.googleAccountId, rows),
     data: {
       accessToken: token.accessToken,
       refreshToken: token.refreshToken,
@@ -226,12 +259,20 @@ export async function shareGoogleToken(tx: ShareClient, token: SharedGoogleToken
       scopes: scopeList(token.scopes),
     },
   });
-  // Its own write: a flag is never set or cleared in a token write (schema note).
+  if (count === 0) return 0;
+  await retagGoogleRows(tx, token.googleAccountId, rows, token.refreshToken);
+  // Its own write: a flag is never set or cleared in a token write (schema
+  // note). Only the rows that took the token (they now carry its tag).
   await tx.socialConnection.updateMany({
-    where: { id: { in: ids }, needsReconnect: true, lastRefreshErrorCode: { in: [...TOKEN_ONLY_RECONNECT_CODES] } },
+    where: {
+      id: { in: rows.map((row) => row.id) },
+      metadata: { path: [GOOGLE_ACCOUNT_TAG_KEY], equals: googleTokenTag(token.refreshToken) },
+      AND: [{ metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: token.googleAccountId } }],
+      needsReconnect: true,
+      lastRefreshErrorCode: { in: [...TOKEN_ONLY_RECONNECT_CODES] },
+    },
     data: { needsReconnect: false, lastRefreshErrorCode: null, refreshFailedAt: null },
   });
-  await retagGoogleRows(tx, ids, token.refreshToken);
-  logger.info("[GoogleAccount] Gave the newest Google sign-in to the account's other connections", { connectionId: token.fromId, count: ids.length });
-  return ids.length;
+  logger.info("[GoogleAccount] Gave the newest Google sign-in to the account's other connections", { connectionId: token.fromId, count });
+  return count;
 }

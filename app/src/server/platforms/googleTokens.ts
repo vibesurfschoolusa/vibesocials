@@ -17,6 +17,7 @@ import {
   GOOGLE_ACCOUNT_TAG_KEY,
   GOOGLE_TOKEN_PLATFORMS,
   googleTokenCovers,
+  googleRowsStillWhere,
   googleTokenTag,
   readGoogleAccountId,
   retagGoogleRows,
@@ -174,6 +175,8 @@ async function refreshWithAccountToken(
   const donorToken = other?.refreshToken;
   if (!other || !donorToken) return null;
   const ids = { connectionId: connection.id, otherConnectionId: other.id };
+  // Trusted above, so it has a refresh token.
+  const ownRow = { id: connection.id, tag: googleTokenTag(connection.refreshToken as string) };
 
   const response = await requestAccessToken(donorToken, client, budgetedTimeout(DEFAULT_FETCH_TIMEOUT_MS, deadline));
   if (!response.ok) {
@@ -191,11 +194,18 @@ async function refreshWithAccountToken(
   const tokenData = (await response.json()) as GoogleTokenAnswer;
 
   const signedIn = await readGoogleAccountId(tokenData.access_token, budgetedTimeout(GOOGLE_ACCOUNT_ID_TIMEOUT_MS, deadline));
-  if (signedIn !== googleAccountId) {
-    logger.warn("[GoogleTokens] The newer sign-in is not this connection's Google account; not used", {
-      ...ids,
-      accountUnknown: signedIn === null,
+  if (signedIn === null) {
+    // Google did not say (busy, no answer, no account in its answer): that is
+    // no proof of another account, so nothing is flagged; a later refresh
+    // tries again. Transient, as a 503 from the token endpoint.
+    logger.warn("[GoogleTokens] Google did not confirm the newer sign-in's account; not used, not flagged", ids);
+    throw Object.assign(new Error("Google did not confirm the account of this connection's newer sign-in. Try again later."), {
+      code: "GOOGLE_TOKEN_REFRESH_FAILED",
+      status: 503,
     });
+  }
+  if (signedIn !== googleAccountId) {
+    logger.warn("[GoogleTokens] The newer sign-in is another Google account; not used", ids);
     return null;
   }
 
@@ -214,7 +224,7 @@ async function refreshWithAccountToken(
       data,
     });
     if (count !== 1) throw tokenRefreshSupersededError();
-    await retagGoogleRows(tx, [connection.id], donorToken);
+    await retagGoogleRows(tx, googleAccountId, [ownRow], donorToken);
     return {
       ...connection,
       ...data,
@@ -438,7 +448,14 @@ export async function refreshGoogleToken(
   const updated =
     newRefreshToken && googleAccountId
       ? await prisma.$transaction(async (tx) => {
-          const row = await tx.socialConnection.update({ where: { id: connection.id }, data });
+          // R115-G fix round 2: written only while this row is still this
+          // Google account's with the token it was read with (a relink
+          // meanwhile: superseded, nothing written or shared).
+          const ownRow = { id: connection.id, tag: googleTokenTag(connection.refreshToken as string) };
+          const { count } = await tx.socialConnection.updateMany({ where: googleRowsStillWhere(googleAccountId, [ownRow]), data });
+          if (count !== 1) throw tokenRefreshSupersededError();
+          // This row's id stays trusted with its new token.
+          await retagGoogleRows(tx, googleAccountId, [ownRow], newRefreshToken);
           await shareGoogleToken(tx, {
             googleAccountId,
             fromId: connection.id,
@@ -447,9 +464,11 @@ export async function refreshGoogleToken(
             expiresAt,
             scopes: tokenData.scope,
           });
-          // This row's id stays trusted with its new token.
-          await retagGoogleRows(tx, [connection.id], newRefreshToken);
-          return row;
+          return {
+            ...connection,
+            ...data,
+            metadata: withGoogleAccountId(connection.metadata, googleAccountId, newRefreshToken),
+          } as SocialConnection;
         })
       : await prisma.socialConnection.update({ where: { id: connection.id }, data });
 

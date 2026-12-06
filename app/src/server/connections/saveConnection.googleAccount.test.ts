@@ -20,7 +20,13 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 import { GOOGLE_BUSINESS_PROFILE_SCOPES, YOUTUBE_SCOPES } from "@/lib/oauthScopes";
-import { GOOGLE_ACCOUNT_ID_KEY, GOOGLE_ACCOUNT_TAG_KEY, googleTokenTag, withGoogleAccountId } from "@/server/platforms/googleAccount";
+import {
+  GOOGLE_ACCOUNT_ID_KEY,
+  GOOGLE_ACCOUNT_TAG_KEY,
+  googleRowsStillWhere,
+  googleTokenTag,
+  withGoogleAccountId,
+} from "@/server/platforms/googleAccount";
 
 import { saveSocialConnection, VIA_CONNECT_LINK_KEY } from "./saveConnection";
 
@@ -66,12 +72,15 @@ function sharedWith() {
   return h.txFindMany.mock.calls.map(([args]) => args as { where: Record<string, unknown> });
 }
 
-/** The token writes the share made (by id list, never the saved row's own guarded write). */
+/** The token writes the share made (guarded by account and tag, never the saved row's own write or the flag clearing). */
 function tokenWrites() {
   return h.txUpdateMany.mock.calls
     .map(([args]) => args as { where: Record<string, unknown>; data: Record<string, unknown> })
-    .filter((args) => (args.where.id as { in?: unknown } | undefined)?.in !== undefined && !("needsReconnect" in args.where));
+    .filter((args) => "AND" in args.where && !("needsReconnect" in args.where));
 }
+
+/** The share's guard: still account g-1, and still the first connection's token as read. */
+const FIRST_STILL = googleRowsStillWhere("g-1", [{ id: "conn-first", tag: googleTokenTag("old-refresh") }]);
 
 beforeEach(() => {
   for (const fn of Object.values(h)) fn.mockReset();
@@ -103,7 +112,7 @@ describe("saveSocialConnection: one Google account, one live refresh token", () 
     });
     expect(tokenWrites()).toEqual([
       {
-        where: { id: { in: ["conn-first"] } },
+        where: FIRST_STILL,
         data: { accessToken: "new-access", refreshToken: "new-refresh", expiresAt: EXPIRES, scopes: GBP_SCOPES },
       },
     ]);
@@ -131,7 +140,7 @@ describe("saveSocialConnection: one Google account, one live refresh token", () 
     const [saved, ...rest] = h.txUpdateMany.mock.calls.map(([args]) => args);
     expect(saved.where).toEqual({ id: "conn-1", updatedAt: READ_AT });
     expect(saved.data.metadata).toEqual({ locationName: null, locationTitle: null, [GOOGLE_ACCOUNT_ID_KEY]: "g-1", [GOOGLE_ACCOUNT_TAG_KEY]: NEW_TAG });
-    expect(rest[0].where).toEqual({ id: { in: ["conn-first"] } });
+    expect(rest[0].where).toEqual(FIRST_STILL);
     expect(sharedWith()[0].where.id).toEqual({ not: "conn-1" });
   });
 

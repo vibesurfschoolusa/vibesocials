@@ -1,6 +1,6 @@
 /**
  * Test helper (R100-V): evaluates the subset of a Prisma SocialConnection
- * where clause that revokeAtPlatform.ts builds (AND, OR, equals, in, notIn,
+ * where clause that revokeAtPlatform.ts builds (AND, OR, equals, in, notIn, not,
  * and a metadata path with equals or string_starts_with) over plain rows, so
  * a fake client can answer findFirst and findMany the way Postgres would.
  */
@@ -29,6 +29,7 @@ export function matchesConnectionWhere(row: ConnectionRow, where: Record<string,
     if (value && typeof value === "object") {
       if ("in" in (value as object)) return (value as { in: unknown[] }).in.includes(actual);
       if ("notIn" in (value as object)) return !(value as { notIn: unknown[] }).notIn.includes(actual);
+      if ("not" in (value as object)) return actual !== (value as { not: unknown }).not;
     }
     return actual === value;
   });
