@@ -440,7 +440,7 @@ describe("Privacy: people shown in photos, and children", () => {
   it("gives a person shown in a file someone else sent a route to removal in section 7", () => {
     const seven = between("7. Your choices and deletion", "8. Security").replace(" :", ":");
     expect(seven).toContain(
-      "If you are shown in a photo or video a business has, ask the business to delete it. You can also email hello@vibesocials.wtf with the business's name, which photo or video it is and roughly when it was sent or posted: we pass your request to the business and ask them to delete it. If it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves. A post the business already published is the business's to take down.",
+      "If you are shown in a photo or video a business has, ask the business to delete it. You can also email hello@vibesocials.wtf with the business's name, which photo or video it is and roughly when it was sent or posted: we pass your request to the business and ask them to delete it. If it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves, unless a post still waiting to go out uses it; then we ask the business again. A post the business already published is the business's to take down.",
     );
     expect(seven).not.toContain("we remove it from Vibe Socials and tell the business");
   });
@@ -452,7 +452,7 @@ describe("Privacy: people shown in photos, and children", () => {
       "The Service is meant for businesses and creators aged 18 or over. We do not knowingly collect information from children under 13.",
     );
     expect(nine).toContain(
-      "Businesses that use Vibe Socials may post photos and videos of children, for example of their students. The business is responsible for having a parent's or guardian's permission. If you are a parent and want a photo or video of your child taken down, ask the business first. You can also email hello@vibesocials.wtf as section 7 says: we ask the business to delete it, and if it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves.",
+      "Businesses that use Vibe Socials may post photos and videos of children, for example of their students. The business is responsible for having a parent's or guardian's permission. If you are a parent and want a photo or video of your child taken down, ask the business first. You can also email hello@vibesocials.wtf as section 7 says: we ask the business to delete it, and if it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves, unless a post still waiting to go out uses it; then we ask the business again.",
     );
     expect(nine).not.toContain("we remove the file from Vibe Socials and tell the business");
   });

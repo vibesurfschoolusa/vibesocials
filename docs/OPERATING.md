@@ -283,6 +283,16 @@ WHERE "workspaceId" = 'WORKSPACE_ID' AND "metadata"->>'source' = 'upload_link'
 ORDER BY "createdAt";
 ```
 
+7a. **A file that shows a person who did not send it.** The sender's name doesn't help here, so list what came in through the business's upload link in the days the person names (widen the range if nothing matches), then open each `storageLocation` and compare it with what the person describes:
+
+```sql
+SELECT "id", "originalFilename", "storageLocation", "createdAt", "deletedAt"
+FROM "MediaItem"
+WHERE "workspaceId" = 'WORKSPACE_ID' AND "metadata"->>'source' = 'upload_link'
+  AND "createdAt" >= '2026-12-01' AND "createdAt" < '2026-12-08'
+ORDER BY "createdAt";
+```
+
 8. **A client's decisions on a review link.** The link takes no name, so match by the business, the dates and the words of the note:
 
 ```sql
@@ -305,9 +315,9 @@ WHERE "id" = 'MEDIA_ID' AND "metadata"->>'source' = 'upload_link';
 UPDATE "PostJob" SET "clientNote" = NULL WHERE "id" = 'POST_ID';
 ```
 
-**A client's deletion request** (data deletion page step 6). Email the business's owners (their addresses are in the workspace's Members in /admin) and ask them to delete the files in Media and, for a review note, the post or its note; deleting a file in Media removes it from storage and clears the name and note. If they have not done it within 14 days, do it yourself and tell the client what was removed:
+**A client's deletion request** (data deletion page step 6). Email the business's owners (their addresses are in the workspace's Members in /admin) and ask them to delete the files in Media and, for a review note, the post or its note; deleting a file in Media removes it from storage and clears the name and note. If they have not done it within 14 days, do it yourself and tell the client what was removed. The same applies to a person shown in a file who did not send it (Privacy Policy sections 7 and 9): ask the business, wait the same 14 days, and only a file that came in through the upload link can be removed this way; a post the business already published is theirs to take down:
 
-1. Find the files with query 7 and the notes with query 8.
+1. Find the files with query 7 (query 7a for a person shown in a file) and the notes with query 8.
 2. Clear each review note with the `PostJob` UPDATE above.
 3. For each file, check that no post still waiting uses it and that no other live row shares its stored file; both lists must be empty (a scheduled post would fail without its file: ask the business first):
 

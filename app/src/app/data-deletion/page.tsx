@@ -190,7 +190,7 @@ export default function DataDeletionPage() {
 
           <section>
             <h2 className="mb-1 text-sm font-semibold text-foreground">
-              6. If you sent files or notes through a link a business sent you
+              6. If you sent files to a business, or are shown in one
             </h2>
             <p>
               A business can send you a link to upload photos and videos to them, or to approve their
@@ -219,7 +219,8 @@ export default function DataDeletionPage() {
               with the business&apos;s name, which photo or video it is and roughly when it was sent or
               posted. We ask the business to delete it, and if it came in through the business&apos;s
               upload link and they have not deleted it within 14 days, we delete it from Vibe Socials
-              ourselves. A post the business already published is the business&apos;s to take down.
+              ourselves, unless a post still waiting to go out uses it; then we ask the business again.
+              A post the business already published is the business&apos;s to take down.
             </p>
           </section>
 

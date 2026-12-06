@@ -364,8 +364,9 @@ export default function PrivacyPage() {
           delete it. You can also email {mail} with the business&apos;s name, which photo or video it
           is and roughly when it was sent or posted: we pass your request to the business and ask
           them to delete it. If it came in through the business&apos;s upload link and they have not
-          deleted it within 14 days, we delete it from {PRODUCT_NAME} ourselves. A post the business
-          already published is the business&apos;s to take down. You can change your name and sign-in email yourself in Settings, Account (an
+          deleted it within 14 days, we delete it from {PRODUCT_NAME} ourselves, unless a post still
+          waiting to go out uses it; then we ask the business again. A post the business already
+          published is the business&apos;s to take down. You can change your name and sign-in email yourself in Settings, Account (an
           account that signs in only with Google sets a password there first). To
           ask for a copy of your information, or for us to correct it, email {mail} and we answer
           within 30 days.
@@ -390,7 +391,8 @@ export default function PrivacyPage() {
           permission. If you are a parent and want a photo or video of your child taken down, ask
           the business first. You can also email {mail} as section 7 says: we ask the business to
           delete it, and if it came in through the business&apos;s upload link and they have not
-          deleted it within 14 days, we delete it from {PRODUCT_NAME} ourselves.
+          deleted it within 14 days, we delete it from {PRODUCT_NAME} ourselves, unless a post still
+          waiting to go out uses it; then we ask the business again.
         </p>
       </LegalSection>
 

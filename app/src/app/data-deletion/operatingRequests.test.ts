@@ -98,6 +98,19 @@ describe("docs/OPERATING.md: requests about a person's information", () => {
     }
   });
 
+  // R124-K review: a person shown in a file is not its sender, so query 7's name filter can't find it.
+  it("finds a file by workspace and dates with no name, and the deletion procedure covers a person shown in a file", () => {
+    const byDates = sqlBlocks.filter((block) => block.includes('"createdAt" >=') && block.includes('FROM "MediaItem"'));
+    expect(byDates).toHaveLength(1);
+    expect(byDates[0]).toContain('"storageLocation"');
+    expect(byDates[0]).toContain("'upload_link'");
+    expect(byDates[0]).not.toContain("senderName' ILIKE");
+    expect(requests).toContain("open each `storageLocation` and compare it with what the person describes");
+    const procedure = requests.slice(requests.indexOf("**A client's deletion request**"));
+    expect(procedure).toContain("a person shown in a file");
+    expect(procedure).toContain("within 14 days");
+  });
+
   it("the notices table lists the operator-email-changed notice", () => {
     expect(section(doc, "The notices")).toMatch(/^\| `operator-email-changed` \|/m);
   });
