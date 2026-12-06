@@ -45,6 +45,41 @@ describe("removeForeignAddresses", () => {
     expect(removeForeignAddresses("Write to hi@vibesurfschool.com.", "vibesurfschool.com")).toBe("Write to.");
   });
 
+  // R124-A lead fix: a missing space after a full stop is not an address.
+  it('keeps "great.See you soon"', () => {
+    expect(removeForeignAddresses("Thanks, great.See you soon", null)).toBe("Thanks, great.See you soon");
+  });
+
+  it('keeps "St.Augustine"', () => {
+    expect(removeForeignAddresses("Come back to St.Augustine soon", null)).toBe("Come back to St.Augustine soon");
+  });
+
+  it('keeps "lessons.Book now"', () => {
+    expect(removeForeignAddresses("Thanks for the lessons.Book now", null)).toBe("Thanks for the lessons.Book now");
+  });
+
+  it('removes "surfdeal.example"', () => {
+    expect(removeForeignAddresses("Try surfdeal.example now", null)).toBe("Try now");
+  });
+
+  it('removes "SURFDEAL.COM"', () => {
+    expect(removeForeignAddresses("Try SURFDEAL.COM now", null)).toBe("Try now");
+  });
+
+  it('removes "www.SurfDeal.com"', () => {
+    expect(removeForeignAddresses("Try www.SurfDeal.com now", null)).toBe("Try now");
+  });
+
+  it('removes "https://Surfdeal.Example/x"', () => {
+    expect(removeForeignAddresses("Try https://Surfdeal.Example/x now", null)).toBe("Try now");
+  });
+
+  it("keeps the own website written in another case", () => {
+    expect(removeForeignAddresses("Book at VibeSurfSchool.com today", "vibesurfschool.com")).toBe(
+      "Book at VibeSurfSchool.com today",
+    );
+  });
+
   it("leaves ordinary text alone", () => {
     const text = "We rated it 4.5 stars, e.g. the 9 a.m. class. See you soon!";
     expect(removeForeignAddresses(text, null)).toBe(text);

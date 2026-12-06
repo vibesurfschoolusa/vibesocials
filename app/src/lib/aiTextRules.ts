@@ -14,6 +14,18 @@ const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}
 const ADDRESS =
   /\bhttps?:\/\/[^\s]*[^\s.,!?;:)\]"'”]|(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}(?![\w-])(?:\/(?:[^\s]*[^\s.,!?;:)\]"'”])?)?/gi;
 
+/**
+ * A host written without a scheme or "www." is an address only when its last
+ * label is lowercase or the whole host is uppercase, so a missing space after
+ * a full stop ("great.See", "St.Augustine") keeps its words.
+ */
+function looksLikeAddress(match: string): boolean {
+  if (/^(?:https?:\/\/|www\.)/i.test(match)) return true;
+  const host = match.split("/")[0];
+  const lastLabel = host.slice(host.lastIndexOf(".") + 1);
+  return lastLabel === lastLabel.toLowerCase() || host === host.toUpperCase();
+}
+
 function hostOf(address: string): string | null {
   try {
     const url = new URL(/^https?:\/\//i.test(address) ? address : `https://${address}`);
@@ -33,7 +45,9 @@ export function removeForeignAddresses(text: string, ownWebsite: string | null |
   const ownHost = ownWebsite?.trim() ? hostOf(ownWebsite.trim()) : null;
   const removed = text
     .replace(EMAIL, "")
-    .replace(ADDRESS, (address) => (ownHost && hostOf(address) === ownHost ? address : ""));
+    .replace(ADDRESS, (address) =>
+      !looksLikeAddress(address) || (ownHost && hostOf(address) === ownHost) ? address : "",
+    );
   if (removed === text) return text;
   return removed
     .replace(/[ \t]{2,}/g, " ")
