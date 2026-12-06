@@ -16,7 +16,7 @@ import { ConnectLinkSection } from "@/components/connect-link-section";
 import { RemountOnClientLinksReplaced } from "@/components/client-links-refresh";
 import { TeamSection, type WorkspaceDeletionInfo } from "@/components/team-section";
 import { AccountSection } from "@/components/account-section";
-import { accountDeletionPreview } from "@/server/account/accountDeletion";
+import { accountDeletionPreview, loadAccountDeletion } from "@/server/account/accountDeletion";
 import { isOnlyWorkspace, workspaceDeletionRefusal } from "@/server/account/deleteWorkspace";
 import { UsageSection } from "@/components/usage-section";
 import { WorkspaceLogoControl } from "@/components/workspace-logo-control";
@@ -314,10 +314,12 @@ export default async function SettingsPage({
   // R35 client-journey L1: and, for an owner, whether this is their only
   // workspace (the delete and leave routes' isOnlyWorkspace), so the Team card's
   // Leave line names the step the leave route would; passed as a plain boolean.
+  // R118-S 1: the person's workspaces are read once, for both the preview and the paid-plan question.
+  const accountDeletionLoad = loadAccountDeletion(context.user.id);
   const [accountDeletion, workspaceDeletion, accountCancelsPaidPlan, memberships] = await Promise.all([
-    accountDeletionPreview(context.user.id),
+    accountDeletionLoad.then((loaded) => accountDeletionPreview(context.user.id, loaded)),
     context.role === "owner" ? loadWorkspaceDeletion(context.workspace.id, context.user.id) : null,
-    accountDeletionCancelsPaidPlan(context.user.id),
+    accountDeletionLoad.then(({ plan }) => accountDeletionCancelsPaidPlan(plan)),
     context.role === "owner" ? prisma.workspaceMember.count({ where: { userId: context.user.id } }) : null,
   ]);
   const onlyWorkspace = memberships !== null && isOnlyWorkspace(memberships);

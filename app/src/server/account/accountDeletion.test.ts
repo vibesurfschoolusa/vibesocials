@@ -4,28 +4,31 @@ const m = vi.hoisted(() => ({
   memberFindMany: vi.fn(),
   rowsFindMany: vi.fn(),
   postJobFindFirst: vi.fn(),
-  postJobGroupBy: vi.fn(),
+  rowsGroupBy: vi.fn(),
+  workspaceFindMany: vi.fn(),
   scheduledFindMany: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
     workspaceMember: { findMany: m.memberFindMany },
-    workspace: { findMany: vi.fn(async () => []) },
-    socialConnection: { findMany: m.rowsFindMany },
-    mediaItem: { findMany: m.rowsFindMany },
+    workspace: { findMany: m.workspaceFindMany },
+    // R118-S 1: the person's rows are read as grouped workspace ids (groupBy);
+    // a findMany here would read every row they ever made.
+    socialConnection: { findMany: m.rowsFindMany, groupBy: m.rowsGroupBy },
+    mediaItem: { findMany: m.rowsFindMany, groupBy: m.rowsGroupBy },
     // The scheduled count selects the pair link; the other reads select only the workspace.
     postJob: {
       findMany: (args: { select?: Record<string, unknown> }) =>
         args.select?.storyOfPostJobId ? m.scheduledFindMany(args) : m.rowsFindMany(args),
       findFirst: m.postJobFindFirst,
-      groupBy: m.postJobGroupBy,
+      groupBy: m.rowsGroupBy,
     },
-    postMetric: { findMany: m.rowsFindMany },
+    postMetric: { findMany: m.rowsFindMany, groupBy: m.rowsGroupBy },
   },
 }));
 
-import { accountDeletionPreview, blockedMessage } from "./accountDeletion";
+import { accountDeletionPreview, blockedMessage, loadAccountDeletion } from "./accountDeletion";
 
 const day = new Date("2026-01-01T00:00:00Z");
 
@@ -33,7 +36,8 @@ beforeEach(() => {
   for (const mock of Object.values(m)) mock.mockReset();
   m.rowsFindMany.mockResolvedValue([]);
   m.postJobFindFirst.mockResolvedValue(null);
-  m.postJobGroupBy.mockResolvedValue([{ workspaceId: "ws-personal", _count: { _all: 3 } }]);
+  m.rowsGroupBy.mockResolvedValue([]);
+  m.workspaceFindMany.mockResolvedValue([]);
   m.scheduledFindMany.mockResolvedValue(
     ["a", "b", "c"].map((id) => ({ id, storyOfPostJobId: null, workspaceId: "ws-personal" })),
   );
@@ -63,7 +67,7 @@ describe("blockedMessage, worded from the person's memberships", () => {
 
   it("one workspace with a member: names Make owner and removing the members, not deleting the workspace", async () => {
     m.memberFindMany.mockResolvedValue([team]);
-    m.postJobGroupBy.mockResolvedValue([]);
+    m.rowsGroupBy.mockResolvedValue([]);
 
     const preview = await accountDeletionPreview("user-1");
 
@@ -84,7 +88,7 @@ describe("blockedMessage, worded from the person's memberships", () => {
       team,
       { role: "owner", workspace: { id: "ws-club", name: "Club", members: [{ userId: "u-3", role: "member", createdAt: day }] } },
     ]);
-    m.postJobGroupBy.mockResolvedValue([]);
+    m.rowsGroupBy.mockResolvedValue([]);
 
     const preview = await accountDeletionPreview("user-1");
 
@@ -155,7 +159,7 @@ describe("accountDeletionPreview", () => {
         workspace: { id: "ws-team", name: "Team", members: [{ userId: "u-2", role: "member", createdAt: day }] },
       },
     ]);
-    m.postJobGroupBy.mockResolvedValue([]);
+    m.rowsGroupBy.mockResolvedValue([]);
 
     const preview = await accountDeletionPreview("user-1");
 
@@ -172,5 +176,54 @@ describe("accountDeletionPreview", () => {
     const preview = await accountDeletionPreview("user-1");
 
     expect(preview.refusal).toBe("A post is still being sent. If a platform asked us to wait, this can take up to a day. You can delete once it has finished. Activity, in the workspace the post belongs to, shows how it is going.");
+  });
+});
+
+// R118-S 1: Settings loads this preview on every visit. The workspaces the
+// person's rows sit in are read as grouped ids (one row per workspace), never
+// as their rows: an operator has ~200,000 of them.
+describe("the workspaces of the person's own rows", () => {
+  it("are read as grouped workspace ids on all four tables, with no row read", async () => {
+    m.memberFindMany.mockResolvedValue([{ role: "owner", workspace: { id: "ws-personal", name: "Personal", members: [] } }]);
+
+    await loadAccountDeletion("user-1");
+
+    expect(m.rowsFindMany).not.toHaveBeenCalled();
+    expect(m.rowsGroupBy).toHaveBeenCalledTimes(4);
+    for (const [args] of m.rowsGroupBy.mock.calls) {
+      expect(args).toEqual({ by: ["workspaceId"], where: { userId: "user-1" } });
+    }
+  });
+
+  it("a workspace the person left, where their rows remain, is still in the preview", async () => {
+    m.memberFindMany.mockResolvedValue([{ role: "owner", workspace: { id: "ws-personal", name: "Personal", members: [] } }]);
+    // Their media sit in a workspace they left, which nobody else is in now.
+    m.rowsGroupBy
+      .mockResolvedValueOnce([{ workspaceId: "ws-personal" }])
+      .mockResolvedValueOnce([{ workspaceId: "ws-personal" }, { workspaceId: "ws-left" }]);
+    m.workspaceFindMany.mockResolvedValue([{ id: "ws-left", name: "Left", members: [] }]);
+    m.scheduledFindMany.mockResolvedValue([]);
+
+    const preview = await accountDeletionPreview("user-1");
+
+    expect(m.workspaceFindMany.mock.calls[0][0].where).toEqual({ id: { in: ["ws-left"] } });
+    expect(preview.deleteWorkspaces).toEqual([
+      { name: "Personal", scheduledCount: 0 },
+      { name: "Left", scheduledCount: 0 },
+    ]);
+    expect(preview.leaveWorkspaces).toEqual([]);
+  });
+
+  it("a preview given the load reads nothing of the person's again", async () => {
+    m.memberFindMany.mockResolvedValue([{ role: "owner", workspace: { id: "ws-personal", name: "Personal", members: [] } }]);
+    const loaded = await loadAccountDeletion("user-1");
+    m.memberFindMany.mockClear();
+    m.rowsGroupBy.mockClear();
+
+    const preview = await accountDeletionPreview("user-1", loaded);
+
+    expect(m.memberFindMany).not.toHaveBeenCalled();
+    expect(m.rowsGroupBy).not.toHaveBeenCalled();
+    expect(preview.deleteWorkspaces).toEqual([{ name: "Personal", scheduledCount: 3 }]);
   });
 });

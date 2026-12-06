@@ -71,7 +71,16 @@ vi.mock("@/lib/db", () => ({
     postJob: { findMany: scheduledJobsMock },
   },
 }));
-vi.mock("@/server/account/accountDeletion", () => ({ accountDeletionPreview: async () => null }));
+// R118-S 1: the account deletion is read once per load and handed to both readers.
+const deletion = vi.hoisted(() => ({
+  load: vi.fn(async (_userId: string) => ({ plan: { deleteWorkspaceIds: ["ws-1"], reassign: [], blocked: [] }, workspaces: [] })),
+  preview: vi.fn(async (..._args: unknown[]) => null),
+  cancelsPaidPlan: vi.fn(async (..._args: unknown[]) => false),
+}));
+vi.mock("@/server/account/accountDeletion", () => ({
+  loadAccountDeletion: deletion.load,
+  accountDeletionPreview: deletion.preview,
+}));
 vi.mock("@/server/account/deleteWorkspace", () => ({
   workspaceDeletionRefusal: async () => null,
   isOnlyWorkspace: (memberships: number) => memberships <= 1,
@@ -137,7 +146,7 @@ vi.mock("@/components/plan-section", () => ({ PlanSection: planSectionMock }));
 vi.mock("@/server/billing/payerRefusal", () => ({ isWorkspacePayer: isPayerMock }));
 // With the Stripe key set (the payer tests), no paid plan is in the way.
 vi.mock("./paidPlans", () => ({
-  accountDeletionCancelsPaidPlan: async () => false,
+  accountDeletionCancelsPaidPlan: deletion.cancelsPaidPlan,
   workspacesHavePaidPlan: async () => false,
 }));
 vi.mock("@/components/plan-actions", () => ({
@@ -483,6 +492,20 @@ describe("SettingsPage — the rendered workspace", () => {
     for (const name of ["SettingsForm", "PostingSlotsForm", "ConnectionsSection", "TeamSection"]) {
       expect(sectionProps[name]?.workspaceId, name).toBe("ws-1");
     }
+  });
+
+  // R118-S 1: the person's workspaces were read twice per load (the preview and
+  // the paid-plan question), each time from every row they ever made.
+  it("reads the account deletion once, and gives the same load to the preview and the paid-plan question", async () => {
+    deletion.load.mockClear();
+    deletion.preview.mockClear();
+    deletion.cancelsPaidPlan.mockClear();
+    await render("owner");
+    expect(deletion.load).toHaveBeenCalledTimes(1);
+    expect(deletion.load).toHaveBeenCalledWith("user-1");
+    const loaded = await deletion.load.mock.results[0].value;
+    expect(deletion.preview).toHaveBeenCalledWith("user-1", loaded);
+    expect(deletion.cancelsPaidPlan).toHaveBeenCalledWith(loaded.plan);
   });
 
   // R35 client-journey L1: the Team card words a sole owner's Leave line with the
