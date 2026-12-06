@@ -36,7 +36,7 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
       "If you manage several Pages, Vibe Socials asks which one to post to.",
     ],
     tips: [
-      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose Edit previous settings, tick the Page and continue.",
+      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose to edit the access you gave (Facebook calls it Edit previous settings or Edit access), tick the Page and continue.",
       // Removing the app on Facebook ends the grant for every workspace that
       // one Facebook login connected, so it is the last resort.
       "If it is still not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. This disconnects Facebook and Instagram in every workspace connected with that Facebook login, so reconnect each of them afterwards.",
@@ -55,7 +55,7 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
     ],
     tips: [
       "A personal Instagram account cannot be connected.",
-      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose Edit previous settings, tick the Page and continue.",
+      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose to edit the access you gave (Facebook calls it Edit previous settings or Edit access), tick the Page and continue.",
       // Removing the app on Facebook ends the grant for every workspace that
       // one Facebook login connected, so it is the last resort.
       "If it is still not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. This disconnects Facebook and Instagram in every workspace connected with that Facebook login, so reconnect each of them afterwards.",

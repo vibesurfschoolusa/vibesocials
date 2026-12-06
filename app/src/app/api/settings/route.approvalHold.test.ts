@@ -210,7 +210,7 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
       success: true,
       clientApprovalsWithdrawn: 2,
       notice:
-        "The footer changed, so 2 scheduled posts your client had approved need their approval again. The review link shows them with the new footer.",
+        "The footer changed, so your client's approval was withdrawn on 2 scheduled posts. The review link shows them with the new footer for them to approve again; they still go out at their time.",
     });
   });
 
@@ -227,7 +227,7 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
     await expect(response.json()).resolves.toMatchObject({
       clientApprovalsWithdrawn: 1,
       notice:
-        "The footer changed, so 1 scheduled post your client had approved needs their approval again. The review link shows it with the new footer.",
+        "The footer changed, so your client's approval was withdrawn on 1 scheduled post. The review link shows it with the new footer for them to approve again; it still goes out at its time.",
     });
   });
 
@@ -309,7 +309,7 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
       postsHeld: 1,
       clientApprovalsWithdrawn: 4,
       notice:
-        "1 post a member had already scheduled now waits for an owner's approval in the Queue. The footer changed, so 4 scheduled posts your client had approved need their approval again. The review link shows them with the new footer.",
+        "1 post a member had already scheduled now waits for an owner's approval in the Queue. The footer changed, so your client's approval was withdrawn on 4 scheduled posts. The review link shows them with the new footer for them to approve again; they still go out at their time.",
     });
   });
 });

@@ -27,7 +27,7 @@ describe("PLATFORM_GUIDES", () => {
   // the app on Facebook ends it for all of them, so the safe step comes first.
   it("gives Instagram the Page tips Facebook Page has, in the same words, the safe step first", () => {
     const safe =
-      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose Edit previous settings, tick the Page and continue.";
+      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose to edit the access you gave (Facebook calls it Edit previous settings or Edit access), tick the Page and continue.";
     const last =
       "If it is still not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. This disconnects Facebook and Instagram in every workspace connected with that Facebook login, so reconnect each of them afterwards.";
     for (const platform of ["facebook_page", "instagram"] as const) {

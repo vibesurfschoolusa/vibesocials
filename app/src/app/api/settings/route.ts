@@ -391,7 +391,8 @@ export function settingsSaveNotice(counts: { postsHeld: number; clientApprovalsW
   const withdrawn = counts.clientApprovalsWithdrawn;
   if (withdrawn > 0) {
     parts.push(
-      `The footer changed, so ${withdrawn} scheduled ${countWord(withdrawn, "post", "posts")} your client had approved ${countWord(withdrawn, "needs", "need")} their approval again. The review link shows ${countWord(withdrawn, "it", "them")} with the new footer.`,
+      // R118: a client approval is no gate: the posts still go out at their time.
+      `The footer changed, so your client's approval was withdrawn on ${withdrawn} scheduled ${countWord(withdrawn, "post", "posts")}. The review link shows ${countWord(withdrawn, "it", "them")} with the new footer for them to approve again; ${countWord(withdrawn, "it still goes", "they still go")} out at ${countWord(withdrawn, "its", "their")} time.`,
     );
   }
   return parts.join(" ");
