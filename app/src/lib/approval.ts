@@ -219,24 +219,41 @@ export function submissionScheduledFor(
 
 /**
  * What an edit (`PATCH /api/posts/[id]`) does to the approval state. Only a
- * MEMBER in an approval workspace is affected:
- *  - `rehold` — a scheduled post (approved or not) goes back for approval, so
- *    the cron can't publish text nobody reviewed.
- *  - `restamp` — a pending post stays pending; its submission time is
- *    refreshed so owners see when it last changed.
+ * MEMBER's edit is affected:
+ *  - `rehold` — approval on: a scheduled post (approved or not) goes back for
+ *    approval, so the cron can't publish text nobody reviewed.
+ *  - `restamp` — approval on: a pending post stays pending; its submission
+ *    time is refreshed so owners see when it last changed.
+ *  - `unapprove` — R111-A: approval off, an owner-approved post whose
+ *    published shape this edit changes (`changesPublished`: the caption, a
+ *    platform's caption or the time). An approval belongs to the version
+ *    approved, so its marks are cleared ({@link UNAPPROVED_DATA}): the post
+ *    stays scheduled and publishes on time, and turning approval on later
+ *    holds it like any never-approved post (holdMembersScheduledPosts).
  *  - `none` — everything else (owners, plain drafts) edits as before.
  */
 export function editApprovalEffect(input: {
   requireApproval: boolean;
   role: Role;
   job: ApprovalFacts;
-}): "none" | "rehold" | "restamp" {
-  if (!input.requireApproval || input.role !== "member") return "none";
+  changesPublished?: boolean;
+}): "none" | "rehold" | "restamp" | "unapprove" {
+  if (input.role !== "member") return "none";
   const { job } = input;
+  if (!input.requireApproval) {
+    return input.changesPublished && job.approvedAt != null ? "unapprove" : "none";
+  }
   if (job.status === "scheduled") return "rehold";
   if (isHeldForApproval(job)) return "restamp";
   return "none";
 }
+
+/** R111-A: the approval marks an `unapprove` edit clears; the post reads as never submitted. */
+export const UNAPPROVED_DATA = {
+  submittedForApprovalAt: null,
+  approvedAt: null,
+  approvedByUserId: null,
+} as const;
 
 /**
  * Has the post changed since the owner opened it? `reviewedUpdatedAt` is the
@@ -484,9 +501,13 @@ export async function withdrawClientApprovalsShowingFooter(db: WithdrawDb, works
  * adds the footer (website after its Website line, then the hashtags) to every
  * caption, and the review page shows the caption with it, so a footer that
  * reads differently changes the text of every scheduled post. Compared as it
- * is built, so a value saved as itself, or a Website line without a website,
- * changes nothing.
+ * is built, plain (the review card's caption) and for each platform (its own
+ * text, where the tracking tags tag the website), so a value saved as itself,
+ * a Website line without a website, or tracking tags with no website to tag
+ * change nothing.
  */
 export function footerChangesPublishedText(before: CaptionFooterUser, after: CaptionFooterUser): boolean {
-  return buildCaptionWithFooter("", before) !== buildCaptionWithFooter("", after);
+  return [undefined, ...PLATFORM_ORDER].some(
+    (platform) => buildCaptionWithFooter("", before, platform) !== buildCaptionWithFooter("", after, platform),
+  );
 }

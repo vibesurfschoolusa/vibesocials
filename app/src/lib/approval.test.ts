@@ -17,6 +17,7 @@ import {
   releaseApprovalHoldData,
   shouldHoldForApproval,
   submissionScheduledFor,
+  UNAPPROVED_DATA,
 } from "./approval";
 
 describe("shouldHoldForApproval", () => {
@@ -295,6 +296,26 @@ describe("editApprovalEffect", () => {
     { name: "member editing a plain draft", role: "member", requireApproval: true, job: PLAIN_DRAFT, expected: "none" },
   ] as const)("$name → $expected", ({ role, requireApproval, job, expected }) => {
     expect(editApprovalEffect({ role, requireApproval, job })).toBe(expected);
+  });
+
+  // R111-A fix round 2: an approval belongs to the version approved. A
+  // member's edit of what will publish while approval is off clears it, so a
+  // later switch-on holds the post; it is not held meanwhile.
+  it.each([
+    { name: "member, approval off, approved post, what publishes changed", role: "member", requireApproval: false, job: SCHEDULED_APPROVED, changesPublished: true, expected: "unapprove" },
+    { name: "member, approval off, approved post, nothing that publishes changed", role: "member", requireApproval: false, job: SCHEDULED_APPROVED, changesPublished: false, expected: "none" },
+    { name: "member, approval off, never-approved post changed", role: "member", requireApproval: false, job: SCHEDULED_UNAPPROVED, changesPublished: true, expected: "none" },
+    { name: "owner, approval off, approved post changed", role: "owner", requireApproval: false, job: SCHEDULED_APPROVED, changesPublished: true, expected: "none" },
+    { name: "member, approval on, approved post changed (as before)", role: "member", requireApproval: true, job: SCHEDULED_APPROVED, changesPublished: true, expected: "rehold" },
+  ] as const)("$name → $expected", ({ role, requireApproval, job, changesPublished, expected }) => {
+    expect(editApprovalEffect({ role, requireApproval, job, changesPublished })).toBe(expected);
+  });
+
+  it("an unapproved post reads as never submitted, and the cron may claim it", () => {
+    const after = { ...SCHEDULED_APPROVED, ...UNAPPROVED_DATA };
+    expect(deriveApprovalState(after)).toBe("none");
+    expect(after).toMatchObject({ status: "scheduled", submittedForApprovalAt: null, approvedAt: null });
+    expect(UNAPPROVED_DATA).toEqual({ submittedForApprovalAt: null, approvedAt: null, approvedByUserId: null });
   });
 });
 

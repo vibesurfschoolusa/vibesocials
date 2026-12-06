@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import type { Platform } from "@prisma/client";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { prisma } from "@/lib/db";
-import { CLIENT_APPROVAL_WITHDRAWN, editApprovalEffect, holdForApprovalData } from "@/lib/approval";
+import { CLIENT_APPROVAL_WITHDRAWN, editApprovalEffect, holdForApprovalData, UNAPPROVED_DATA } from "@/lib/approval";
 import { findOverlongCaption, pickPlatformOverrides } from "@/lib/captionLimits";
 import { captionTooLongResponse, invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -366,13 +366,16 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
 
   const memberUnderApproval =
     workspaceContext.workspace.requireApproval && workspaceContext.role === "member";
-  const effectOf = (row: Parameters<typeof editApprovalEffect>[0]["job"]) =>
+  // R111-A: `changesPublished` decides a member's edit with approval off (an
+  // approval belongs to the version approved); with approval on it changes nothing.
+  const effectOf = (row: Parameters<typeof editApprovalEffect>[0]["job"], changesPublished = false) =>
     editApprovalEffect({
       requireApproval: workspaceContext.workspace.requireApproval,
       role: workspaceContext.role,
       job: row,
+      changesPublished,
     });
-  const approvalEffect = effectOf(existing);
+  const approvalEffect = effectOf(existing, changesWhatClientApproved(existing, data, perPlatformOverrides));
 
   // R4 lows, item 2: the other half of a Feed and Story post takes the main
   // caption and the time (R3-client-journey M1: the Story's caption, which is
@@ -396,14 +399,18 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     // so the page asks again. Compared as the publisher reads it (own caption or
     // the media item's, overrides narrowed to the targets), so re-saving the same
     // text and time, as the Queue's edit dialog does, leaves it alone.
-    if (changesWhatClientApproved(row, edits, overrides)) {
+    const changesPublished = changesWhatClientApproved(row, edits, overrides);
+    if (changesPublished) {
       Object.assign(rowData, CLIENT_APPROVAL_WITHDRAWN);
     }
-    const effect = effectOf(row);
+    const effect = effectOf(row, changesPublished);
     if (effect === "rehold") {
       Object.assign(rowData, holdForApprovalData(new Date()));
     } else if (effect === "restamp") {
       rowData.submittedForApprovalAt = new Date();
+    } else if (effect === "unapprove") {
+      // R111-A: what the owner approved is no longer what will publish.
+      Object.assign(rowData, UNAPPROVED_DATA);
     }
     return rowData;
   };
@@ -525,7 +532,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     });
   }
 
-  if (approvalEffect !== "none") {
+  if (approvalEffect === "rehold" || approvalEffect === "restamp") {
     return NextResponse.json(
       { ok: true, status: "draft", approvalState: "pending", ...approvalAnswer, ...versionAnswer, ...pairAnswer },
       { status: 200 },

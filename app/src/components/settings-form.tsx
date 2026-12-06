@@ -438,8 +438,8 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
                 Added after your website, separated by a blank line.
               </p>
               <p className="text-sm text-muted-foreground">
-                A change to the website, Website line or hashtags also changes your scheduled posts, so
-                any your client approved on the review link need their approval again.
+                A change to the website, Website line, tracking tags or hashtags also changes your
+                scheduled posts, so any your client approved on the review link need their approval again.
               </p>
             </div>
           </>

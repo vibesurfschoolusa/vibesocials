@@ -44,7 +44,7 @@ describe("SettingsForm — Approvals text", () => {
 // R111-A: a footer change takes back the client's approval of scheduled posts.
 describe("SettingsForm — footer note", () => {
   const NOTE =
-    "A change to the website, Website line or hashtags also changes your scheduled posts, so any your client approved on the review link need their approval again.";
+    "A change to the website, Website line, tracking tags or hashtags also changes your scheduled posts, so any your client approved on the review link need their approval again.";
 
   it("tells an owner, beside the footer fields", () => {
     expect(render()).toContain(NOTE);

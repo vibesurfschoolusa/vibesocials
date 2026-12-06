@@ -3,12 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CLIENT_APPROVAL_WITHDRAWN,
   CLIENT_APPROVED_SCHEDULED,
+  editApprovalEffect,
   footerChangesPublishedText,
   heldPostCount,
   holdForApprovalData,
   holdMembersScheduledPosts,
   notifyOwnersOfHeldPosts,
   reviewCardShowsFooter,
+  UNAPPROVED_DATA,
   withdrawClientApprovalsShowingFooter,
   type HeldPost,
 } from "./approval";
@@ -170,6 +172,20 @@ describe("holdMembersScheduledPosts", () => {
     expect(ownerPost.status).toBe("scheduled");
   });
 
+  it("a post approved, then changed by its member while approval was off, is held when approval is turned on", async () => {
+    const approved = new Date("2026-12-02T08:00:00Z");
+    const post = row({ id: "p1", submittedForApprovalAt: EARLIER_SUBMISSION, approvedAt: approved, approvedByUserId: "owner-1" });
+    // The member's edit, approval off: the post stays scheduled, its approval cleared.
+    expect(editApprovalEffect({ role: "member", requireApproval: false, job: post as never, changesPublished: true })).toBe("unapprove");
+    Object.assign(post, UNAPPROVED_DATA);
+    expect(post.status).toBe("scheduled");
+
+    const held = await holdMembersScheduledPosts(asDb(fakeDb([post], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(held.map((h) => h.id)).toEqual(["p1"]);
+    expect(post).toMatchObject(holdForApprovalData(NOW));
+  });
+
   it("holds every post of a weekly series", async () => {
     const series = Array.from({ length: 8 }, (_, i) =>
       row({ id: `s${i}`, seriesId: "series-1", scheduledFor: new Date(LATER.getTime() + i * 7 * 86_400_000) }),
@@ -275,6 +291,16 @@ describe("footerChangesPublishedText", () => {
     expect(footerChangesPublishedText(BEFORE, { ...BEFORE, companyWebsite: "new.example" })).toBe(true);
     expect(footerChangesPublishedText(BEFORE, { ...BEFORE, defaultHashtags: "#waves" })).toBe(true);
     expect(footerChangesPublishedText(BEFORE, { ...BEFORE, websiteLine: "Book at" })).toBe(true);
+  });
+
+  it("is true when the tracking tags are switched on or off with a website set", () => {
+    expect(footerChangesPublishedText({ ...BEFORE, trackWebsiteLinks: false }, { ...BEFORE, trackWebsiteLinks: true })).toBe(true);
+    expect(footerChangesPublishedText({ ...BEFORE, trackWebsiteLinks: true }, { ...BEFORE, trackWebsiteLinks: false })).toBe(true);
+  });
+
+  it("is false when the tracking tags change with no website to tag", () => {
+    const noSite = { ...BEFORE, companyWebsite: null };
+    expect(footerChangesPublishedText({ ...noSite, trackWebsiteLinks: false }, { ...noSite, trackWebsiteLinks: true })).toBe(false);
   });
 
   it("is false when the footer publishes the same", () => {

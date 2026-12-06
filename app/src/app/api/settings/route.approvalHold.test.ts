@@ -224,6 +224,29 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
     });
   });
 
+  it("withdraws when the tracking tags are switched on: each platform's link changes", async () => {
+    mocks.getWorkspaceContext.mockResolvedValue(ownerContext({ trackWebsiteLinks: false }));
+    clientApproved = [feedPost("a")];
+    mocks.postJobUpdateMany.mockResolvedValue({ count: 1 });
+
+    const response = await post({ trackWebsiteLinks: true });
+
+    expect(mocks.postJobUpdateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["a"] }, workspaceId: "ws-1", ...CLIENT_APPROVED_SCHEDULED },
+      data: CLIENT_APPROVAL_WITHDRAWN,
+    });
+    await expect(response.json()).resolves.toMatchObject({ clientApprovalsWithdrawn: 1 });
+  });
+
+  it("withdraws nothing when the tracking tags change with no website set", async () => {
+    mocks.getWorkspaceContext.mockResolvedValue(ownerContext({ companyWebsite: null, trackWebsiteLinks: false }));
+    clientApproved = [feedPost("a")];
+
+    await post({ trackWebsiteLinks: true });
+
+    expect(mocks.postJobUpdateMany).not.toHaveBeenCalled();
+  });
+
   it("keeps the approval of a Story-only post, which shows no footer", async () => {
     mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
     clientApproved = [feedPost("feed"), storyOnlyPost("story")];
@@ -261,7 +284,7 @@ describe("POST /api/settings: a footer change withdraws client approvals", () =>
   it("withdraws nothing for a change to an unrelated setting", async () => {
     mocks.getWorkspaceContext.mockResolvedValue(ownerContext());
 
-    await post({ brandVoice: "Friendly and short", trackWebsiteLinks: true, notifyOnPostComplete: false });
+    await post({ brandVoice: "Friendly and short", notifyOnPostComplete: false });
 
     expect(mocks.postJobUpdateMany).not.toHaveBeenCalled();
   });

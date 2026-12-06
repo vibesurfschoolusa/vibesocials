@@ -397,9 +397,14 @@ export function settingsSaveNotice(counts: { postsHeld: number; clientApprovalsW
   return parts.join(" ");
 }
 
-/** The footer every caption publishes with, as stored or as this save leaves it. */
+/** The footer every caption publishes with, as stored or as this save leaves it (tracking tags included). */
 function footerOf(source: CaptionFooterUser): CaptionFooterUser {
-  return { companyWebsite: source.companyWebsite, defaultHashtags: source.defaultHashtags, websiteLine: source.websiteLine };
+  return {
+    companyWebsite: source.companyWebsite,
+    defaultHashtags: source.defaultHashtags,
+    websiteLine: source.websiteLine,
+    trackWebsiteLinks: source.trackWebsiteLinks,
+  };
 }
 
 /** The posting times are not the list the page loaded: 409, nothing written. */
@@ -525,7 +530,7 @@ export async function POST(request: Request) {
       const workspaceId = context.workspace.id;
       const switchesApprovalOn = data.requireApproval === true && !context.workspace.requireApproval;
       const changesFooter =
-        touchesWorkspaceFooter(data) &&
+        (touchesWorkspaceFooter(data) || "trackWebsiteLinks" in data) &&
         footerChangesPublishedText(footerOf(context.workspace), footerOf({ ...context.workspace, ...workspaceData }));
       const now = new Date();
 
