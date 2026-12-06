@@ -3,6 +3,7 @@ import type { Platform } from "@prisma/client";
 import { pinnedVersionLines } from "@/lib/apiSunsets";
 import { prisma } from "@/lib/db";
 import { pinterestApiEnvProblem } from "@/lib/pinterestApi";
+import { countWord } from "@/lib/plural";
 import { platformLabel } from "@/lib/platforms";
 import { nextAuthUrlProblem } from "@/lib/siteOrigin";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
@@ -181,7 +182,12 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
 export async function runSelfCheck(now: Date): Promise<{ lines: number; sent: boolean }> {
   const lines = await selfCheckLines(now);
   const sent =
-    lines.length > 0 && (await notifyOperator("self-check", `Daily self-check: ${lines.length} things to look at`, lines));
+    lines.length > 0 &&
+    (await notifyOperator(
+      "self-check",
+      `Daily self-check: ${lines.length} ${countWord(lines.length, "thing", "things")} to look at`,
+      lines,
+    ));
   // After the other lines, so a slow storage read delays nothing else.
   const reading = await readServiceStorage(now, SELF_CHECK_STORAGE_READ_BOUND_MS);
   if (reading?.measured && storageIsHigh(reading.storage)) {

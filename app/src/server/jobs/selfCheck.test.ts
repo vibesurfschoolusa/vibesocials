@@ -222,6 +222,8 @@ describe("runSelfCheck", () => {
 
     expect(notifyOperatorMock).toHaveBeenCalledTimes(1);
     expect(notifyOperatorMock.mock.calls[0][0]).toBe("self-check");
+    // R119: one line reads "1 thing", not "1 things".
+    expect(notifyOperatorMock.mock.calls[0][1]).toBe("Daily self-check: 1 thing to look at");
     expect(lines()).toHaveLength(1);
     expect(lines()[0]).toContain("7 scheduled posts");
     expect(lines()[0]).toContain("2026-12-04 05:00 UTC");
