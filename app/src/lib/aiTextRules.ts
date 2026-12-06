@@ -7,37 +7,23 @@
 export const NO_INVENTED_FACTS_RULE =
   "Never invent prices, discounts, dates, times, certifications, awards, safety claims or guarantees. Use only facts given in this request.";
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
-// A link with a scheme, or a bare host such as surfdeal.example, bücher.de or
-// www.x.com, with an optional port, then an optional path, query or fragment.
-// That tail never ends in punctuation, so the full stop after an address stays
-// with the sentence.
-const ADDRESS =
-  /\bhttps?:\/\/[^\s]*[^\s.,!?;:)\]"'”]|(?<![\p{L}\p{N}_@.-])(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+\p{L}{2,24}(?![\p{L}\p{N}_-])(?::\d{1,5})?(?:\/(?:[^\s]*[^\s.,!?;:)\]"'”])?|[?#][^\s]*[^\s.,!?;:)\]"'”])?/giu;
-// [text](address): the text stays when the address goes.
-const MARKDOWN_LINK = /\[([^\]\n]*)\]\(([^)\s]+)\)/g;
+// A host in any script: labels, then an ending of two or more letters.
+const HOST = String.raw`(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+\p{L}{2,24}`;
+// What an address may run on with, up to a space, a bracket or a quote mark.
+const URL_CHARS = String.raw`[^\s<>()[\]{}"'“”]`;
+const EMAIL = new RegExp(String.raw`[\p{L}\p{N}._%+-]+@(${HOST})(?![\p{L}\p{N}_-])`, "gu");
+const SCHEME_LINK = new RegExp(String.raw`\bhttps?:\/\/${URL_CHARS}+`, "giu");
+// A bare host, then what follows it when that starts with a port, path, query or fragment.
+const BARE_HOST = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_@./-])(${HOST})(?![\p{L}\p{N}_-])((?::\d{1,5}|[/?#])${URL_CHARS}*)?`,
+  "giu",
+);
+const TRAILING_PUNCTUATION = /[.,!?;:]+$/u;
 // Endings common enough to count in any case ("Surfdeal.Com"). No country
 // ending that is also a word ("great.So", "lessons.It").
 const COMMON_ENDINGS = new Set([
   "com", "net", "org", "info", "biz", "io", "co", "app", "shop", "store", "online", "site", "xyz", "surf", "club", "page", "link",
 ]);
-
-/**
- * A host written without a scheme or "www." is an address only when its last
- * label is lowercase or a common ending, or the whole host is uppercase, so a
- * missing space after a full stop ("great.See", "St.Augustine") keeps its words.
- * Stop here: the owner reads the draft, and this only has to stop the obvious.
- */
-function looksLikeAddress(match: string): boolean {
-  if (/^(?:https?:\/\/|www\.)/i.test(match)) return true;
-  const host = match.split(/[/?#:]/)[0];
-  const lastLabel = host.slice(host.lastIndexOf(".") + 1);
-  return (
-    lastLabel === lastLabel.toLowerCase() ||
-    COMMON_ENDINGS.has(lastLabel.toLowerCase()) ||
-    host === host.toUpperCase()
-  );
-}
 
 function hostOf(address: string): string | null {
   try {
@@ -49,27 +35,56 @@ function hostOf(address: string): string | null {
 }
 
 /**
- * A review can ask the reply to carry another business's address, and the
- * owner may skim the draft before posting it. Every email goes (no email is
- * set for a workspace), and every web address whose host is not the
- * workspace's own website. The owner still sees and edits what is left.
+ * A bare host counts when it looks like an address: "www.", a port, path,
+ * query or fragment after it, a lowercase or common ending, or all capitals.
+ * "St.Augustine" and "great.See" (a missing space) do not.
  */
-export function removeForeignAddresses(text: string, ownWebsite: string | null | undefined): string {
+function bareHostCounts(host: string, tail: string): boolean {
+  if (tail || /^www\./i.test(host)) return true;
+  const ending = host.slice(host.lastIndexOf(".") + 1);
+  return ending === ending.toLowerCase() || COMMON_ENDINGS.has(ending.toLowerCase()) || host === host.toUpperCase();
+}
+
+/**
+ * The web addresses and emails in an AI draft that are not on the business's
+ * own domain (or a subdomain of it), each once, for a warning by the reply
+ * box. The draft itself is never changed: removing text after the fact
+ * damaged ordinary words, and the owner reads the draft anyway. A wrong hit
+ * costs only a warning, so this errs toward finding too much. With no
+ * website set, every address is listed.
+ */
+export function findForeignAddresses(text: string, ownWebsite: string | null | undefined): string[] {
   const ownHost = ownWebsite?.trim() ? hostOf(ownWebsite.trim()) : null;
-  // The business's own site, or any subdomain of it (book.vibesurfschool.com).
-  const isOwn = (address: string) => {
-    const host = ownHost ? hostOf(address) : null;
-    return Boolean(host && ownHost && (host === ownHost || host.endsWith(`.${ownHost}`)));
+  const isOwn = (host: string | null) =>
+    Boolean(host && ownHost && (host === ownHost || host.endsWith(`.${ownHost}`)));
+
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const add = (address: string, host: string | null) => {
+    const key = address.toLowerCase();
+    if (isOwn(host) || seen.has(key)) return;
+    seen.add(key);
+    found.push(address);
   };
-  const removed = text
-    .replace(MARKDOWN_LINK, (link, label: string, address: string) => (isOwn(address) ? link : label))
-    .replace(EMAIL, "")
-    .replace(ADDRESS, (address) => (!looksLikeAddress(address) || isOwn(address) ? address : ""));
-  if (removed === text) return text;
-  return removed
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/[ \t]+([.,!?;:])/g, "$1")
-    .trim();
+  // Each kind is blanked out once found, so an email's domain or a link's
+  // host is not listed a second time as a bare host.
+  const blank = (match: string) => " ".repeat(match.length);
+
+  let rest = text.replace(EMAIL, (email: string, domain: string) => {
+    add(email, hostOf(domain));
+    return blank(email);
+  });
+  rest = rest.replace(SCHEME_LINK, (link: string) => {
+    const address = link.replace(TRAILING_PUNCTUATION, "");
+    add(address, hostOf(address));
+    return blank(link);
+  });
+  rest.replace(BARE_HOST, (match: string, host: string, tail: string | undefined) => {
+    const cleanTail = (tail ?? "").replace(TRAILING_PUNCTUATION, "");
+    if (bareHostCounts(host, cleanTail)) add(host + cleanTail, hostOf(host));
+    return match;
+  });
+  return found;
 }
 
 const QUOTE_PAIRS: ReadonlyArray<[string, string]> = [

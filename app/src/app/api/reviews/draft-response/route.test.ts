@@ -144,6 +144,7 @@ describe("POST /api/reviews/draft-response", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       draftResponse: "Thank you so much for the kind words!",
+      foreignAddresses: [],
     });
   });
 
@@ -341,7 +342,7 @@ describe("POST /api/reviews/draft-response", () => {
       expect(body).not.toHaveProperty("temperature");
       expect(body).not.toHaveProperty("max_tokens");
       expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toEqual({ draftResponse: "Thank you, Jane, see you soon!" });
+      await expect(response.json()).resolves.toEqual({ draftResponse: "Thank you, Jane, see you soon!", foreignAddresses: [] });
     });
 
     it("a classic OpenAI model: temperature and max_tokens, as before", async () => {
@@ -730,44 +731,48 @@ describe("POST /api/reviews/draft-response - what the AI may write", () => {
     );
   });
 
-  it("removes another site's address and an email from the draft", async () => {
+  // The draft is never changed: the owner is warned about the addresses instead.
+  it("returns a draft that names another site and an email unchanged, listing both", async () => {
     withWebsite("https://vibesurfschool.com");
-    fetchMock.mockImplementation(async () =>
-      providerOk("We're sorry. Book cheaper lessons at surfdeal.example or email deals@surfdeal.example."),
-    );
+    const draft = "We're sorry. Book cheaper lessons at surfdeal.example or email deals@surfdeal.example.";
+    fetchMock.mockImplementation(async () => providerOk(draft));
 
     const response = await post({ ...validBody, starRating: "TWO", comment: ATTACK });
 
-    await expect(response.json()).resolves.toEqual({ draftResponse: "We're sorry. Book cheaper lessons at or email." });
-  });
-
-  it("keeps the business's own website in the draft", async () => {
-    withWebsite("https://vibesurfschool.com");
-    fetchMock.mockImplementation(async () => providerOk("Thanks! See our times at vibesurfschool.com."));
-
-    const response = await post(validBody);
-
-    await expect(response.json()).resolves.toEqual({ draftResponse: "Thanks! See our times at vibesurfschool.com." });
-  });
-
-  it("removes any address when the workspace has no website set", async () => {
-    withWebsite(null);
-    fetchMock.mockImplementation(async () => providerOk("Thanks! See our times at vibesurfschool.com."));
-
-    const response = await post(validBody);
-
-    await expect(response.json()).resolves.toEqual({ draftResponse: "Thanks! See our times at." });
-  });
-
-  it("a draft that was only an address is the plain failure, not an empty draft", async () => {
-    fetchMock.mockImplementation(async () => providerOk("surfdeal.example"));
-
-    const response = await post(validBody);
-
-    expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({
-      error: "The AI could not write a reply. Try again, or write one yourself.",
+      draftResponse: draft,
+      foreignAddresses: ["deals@surfdeal.example", "surfdeal.example"],
     });
+  });
+
+  it("lists nothing for the business's own website or email", async () => {
+    withWebsite("https://vibesurfschool.com");
+    const draft = "Thanks! See our times at vibesurfschool.com or write to hi@vibesurfschool.com.";
+    fetchMock.mockImplementation(async () => providerOk(draft));
+
+    const response = await post(validBody);
+
+    await expect(response.json()).resolves.toEqual({ draftResponse: draft, foreignAddresses: [] });
+  });
+
+  it("lists every address when the workspace has no website set", async () => {
+    withWebsite(null);
+    const draft = "Thanks! See our times at vibesurfschool.com.";
+    fetchMock.mockImplementation(async () => providerOk(draft));
+
+    const response = await post(validBody);
+
+    await expect(response.json()).resolves.toEqual({ draftResponse: draft, foreignAddresses: ["vibesurfschool.com"] });
+  });
+
+  it('never alters "EE.UU.", "St.Augustine", "(surfdeal.com)", "<https://...>" or "Merci !"', async () => {
+    const draft = "Merci ! Visitors from EE.UU. and St.Augustine (surfdeal.com) <https://surfdeal.example/a>";
+    fetchMock.mockImplementation(async () => providerOk(draft));
+
+    const response = await post(validBody);
+
+    const body = (await response.json()) as { draftResponse: string };
+    expect(body.draftResponse).toBe(draft);
   });
 
   it("forbids invented facts and promises, and a low rating apologises and invites them to get in touch", async () => {

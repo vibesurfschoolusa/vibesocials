@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { NO_INVENTED_FACTS_RULE, removeForeignAddresses, unwrapWholeQuotes } from "./aiTextRules";
+import { NO_INVENTED_FACTS_RULE, findForeignAddresses, unwrapWholeQuotes } from "./aiTextRules";
 
 describe("NO_INVENTED_FACTS_RULE", () => {
   it("names what the AI may never invent and says to use only the facts given", () => {
@@ -10,113 +10,91 @@ describe("NO_INVENTED_FACTS_RULE", () => {
   });
 });
 
-// R124-A: a review can ask the reply to carry another business's address.
-describe("removeForeignAddresses", () => {
-  it("removes another site's address and an email", () => {
+// R124-A: a review can ask the reply to carry another business's address. The
+// draft is never changed; the owner is warned about what this finds. A wrong
+// hit costs only a warning, so it errs toward finding too much.
+describe("findForeignAddresses", () => {
+  const OWN = "https://vibesurfschool.com";
+
+  it("finds another site's address and an email", () => {
     expect(
-      removeForeignAddresses(
-        "Sorry to hear that. Book cheaper lessons at surfdeal.example or write to deals@surfdeal.example today.",
-        "https://vibesurfschool.com",
+      findForeignAddresses("Book cheaper lessons at surfdeal.example or write to deals@surfdeal.example.", OWN),
+    ).toEqual(["deals@surfdeal.example", "surfdeal.example"]);
+  });
+
+  it("finds a host with a common ending in any case", () => {
+    expect(findForeignAddresses("Visit Surfdeal.Com, surfdeal.Net or SurfDeal.Shop today", OWN)).toEqual([
+      "Surfdeal.Com",
+      "surfdeal.Net",
+      "SurfDeal.Shop",
+    ]);
+  });
+
+  it('finds "Bit.Ly/abc" and "SurfDeal.De/x": a host followed by a path', () => {
+    expect(findForeignAddresses("Go to Bit.Ly/abc or SurfDeal.De/x now", OWN)).toEqual(["Bit.Ly/abc", "SurfDeal.De/x"]);
+  });
+
+  it("finds a host followed by a port, a query or a fragment", () => {
+    expect(findForeignAddresses("Try Surf.Deal:8080, Surf.Deal?x=1 or Surf.Deal#top", OWN)).toEqual([
+      "Surf.Deal:8080",
+      "Surf.Deal?x=1",
+      "Surf.Deal#top",
+    ]);
+  });
+
+  it("finds a unicode host and a unicode email", () => {
+    expect(findForeignAddresses("Visit bücher.de or write to info@bücher.de", OWN)).toEqual([
+      "info@bücher.de",
+      "bücher.de",
+    ]);
+  });
+
+  it("finds an all-caps host", () => {
+    expect(findForeignAddresses("Try SURFDEAL.EXAMPLE now", OWN)).toEqual(["SURFDEAL.EXAMPLE"]);
+  });
+
+  it("finds links with a scheme, in brackets, parentheses or markdown", () => {
+    expect(
+      findForeignAddresses("See <https://surfdeal.example/a>, (surfdeal.com) and [deals](http://www.other.example/x).", OWN),
+    ).toEqual(["https://surfdeal.example/a", "http://www.other.example/x", "surfdeal.com"]);
+  });
+
+  it("finds nothing on the business's own domain or its subdomains, site or email", () => {
+    expect(
+      findForeignAddresses(
+        "See VibeSurfSchool.com, https://www.vibesurfschool.com/times, book.vibesurfschool.com and hi@vibesurfschool.com.",
+        OWN,
       ),
-    ).toBe("Sorry to hear that. Book cheaper lessons at or write to today.");
+    ).toEqual([]);
   });
 
-  it("removes a full https address and a www address, and the punctuation after them stays", () => {
+  it("finds look-alikes of the business's own domain", () => {
     expect(
-      removeForeignAddresses("See https://surfdeal.example/promo?x=1. Or www.other.example!", "vibesurfschool.com"),
-    ).toBe("See. Or!");
+      findForeignAddresses("See vibesurfschool.com.surfdeal.example and vibesurfschoo1.com", OWN),
+    ).toEqual(["vibesurfschool.com.surfdeal.example", "vibesurfschoo1.com"]);
   });
 
-  it("keeps the business's own website, in any of its spellings", () => {
-    const text =
-      "Thanks! See vibesurfschool.com, https://www.vibesurfschool.com/lessons and www.vibesurfschool.com.";
-    expect(removeForeignAddresses(text, "https://vibesurfschool.com/")).toBe(text);
-    expect(removeForeignAddresses(text, "www.VibeSurfSchool.com")).toBe(text);
+  it("finds every address when no website is set", () => {
+    expect(findForeignAddresses("See vibesurfschool.com or hi@vibesurfschool.com", null)).toEqual([
+      "hi@vibesurfschool.com",
+      "vibesurfschool.com",
+    ]);
+    expect(findForeignAddresses("See vibesurfschool.com", "  ")).toEqual(["vibesurfschool.com"]);
   });
 
-  it("removes every address when the workspace has no website set", () => {
-    expect(removeForeignAddresses("Visit vibesurfschool.com or mail hi@vibesurfschool.com.", null)).toBe(
-      "Visit or mail.",
-    );
-    expect(removeForeignAddresses("Visit vibesurfschool.com.", "  ")).toBe("Visit.");
+  it("lists each address once", () => {
+    expect(findForeignAddresses("surfdeal.com, SURFDEAL.COM and surfdeal.com", OWN)).toEqual(["surfdeal.com"]);
   });
 
-  it("removes an email even on the business's own domain (no email is set anywhere)", () => {
-    expect(removeForeignAddresses("Write to hi@vibesurfschool.com.", "vibesurfschool.com")).toBe("Write to.");
+  it("finds nothing in ordinary text", () => {
+    expect(
+      findForeignAddresses("We rated it 4.5 stars, e.g. the 9 a.m. class. great.See you, lessons.Book now. Merci !", null),
+    ).toEqual([]);
   });
 
-  // R124-A lead fix: a missing space after a full stop is not an address.
-  it('keeps "great.See you soon"', () => {
-    expect(removeForeignAddresses("Thanks, great.See you soon", null)).toBe("Thanks, great.See you soon");
-  });
-
-  it('keeps "St.Augustine"', () => {
-    expect(removeForeignAddresses("Come back to St.Augustine soon", null)).toBe("Come back to St.Augustine soon");
-  });
-
-  it('keeps "lessons.Book now"', () => {
-    expect(removeForeignAddresses("Thanks for the lessons.Book now", null)).toBe("Thanks for the lessons.Book now");
-  });
-
-  it('removes "surfdeal.example"', () => {
-    expect(removeForeignAddresses("Try surfdeal.example now", null)).toBe("Try now");
-  });
-
-  it('removes "SURFDEAL.COM"', () => {
-    expect(removeForeignAddresses("Try SURFDEAL.COM now", null)).toBe("Try now");
-  });
-
-  it('removes "www.SurfDeal.com"', () => {
-    expect(removeForeignAddresses("Try www.SurfDeal.com now", null)).toBe("Try now");
-  });
-
-  it('removes "https://Surfdeal.Example/x"', () => {
-    expect(removeForeignAddresses("Try https://Surfdeal.Example/x now", null)).toBe("Try now");
-  });
-
-  // R124-A review: a common ending counts in any case.
-  it('removes "Surfdeal.Com", "surfdeal.Com" and "SurfDeal.Com"', () => {
-    expect(removeForeignAddresses("Visit Surfdeal.Com today", null)).toBe("Visit today");
-    expect(removeForeignAddresses("Visit surfdeal.Com today", null)).toBe("Visit today");
-    expect(removeForeignAddresses("Visit SurfDeal.Com today", null)).toBe("Visit today");
-  });
-
-  it('keeps "great.So you", whose ending is a word', () => {
-    expect(removeForeignAddresses("That was great.So you know", null)).toBe("That was great.So you know");
-  });
-
-  it("removes a host with letters beyond a-z whole", () => {
-    expect(removeForeignAddresses("visit bücher.de now", null)).toBe("visit now");
-  });
-
-  it("removes a host followed by a query or a port whole", () => {
-    expect(removeForeignAddresses("Try surfdeal.com?ref=1 now", null)).toBe("Try now");
-    expect(removeForeignAddresses("Try surfdeal.com:8080/x now", null)).toBe("Try now");
-  });
-
-  it("keeps a markdown link's text, without brackets, when its address is removed", () => {
-    expect(removeForeignAddresses("See [our deals](https://surfdeal.example/x) now", null)).toBe("See our deals now");
-  });
-
-  it("keeps a markdown link to the business's own website", () => {
-    const text = "See [our times](https://vibesurfschool.com/times) now";
-    expect(removeForeignAddresses(text, "vibesurfschool.com")).toBe(text);
-  });
-
-  it("keeps a subdomain of the business's own website", () => {
-    const text = "Book at book.vibesurfschool.com today";
-    expect(removeForeignAddresses(text, "https://www.vibesurfschool.com")).toBe(text);
-  });
-
-  it("keeps the own website written in another case", () => {
-    expect(removeForeignAddresses("Book at VibeSurfSchool.com today", "vibesurfschool.com")).toBe(
-      "Book at VibeSurfSchool.com today",
-    );
-  });
-
-  it("leaves ordinary text alone", () => {
-    const text = "We rated it 4.5 stars, e.g. the 9 a.m. class. See you soon!";
-    expect(removeForeignAddresses(text, null)).toBe(text);
+  it('may list "EE.UU." (harmless); "St.Augustine" is not an address', () => {
+    expect(findForeignAddresses("Thanks from St.Augustine", null)).toEqual([]);
+    expect(Array.isArray(findForeignAddresses("Visitors from EE.UU. welcome", null))).toBe(true);
   });
 });
 

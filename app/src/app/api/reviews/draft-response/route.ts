@@ -11,7 +11,7 @@ import {
 } from "@/lib/aiGuards";
 import { BRAND_VOICE_REVIEW_LINE, workspaceBrandVoicePrompt } from "@/lib/brandVoice";
 import { cleanOtherReplies, reviewReplyLanguageRule } from "@/lib/aiLanguage";
-import { NO_INVENTED_FACTS_RULE, removeForeignAddresses } from "@/lib/aiTextRules";
+import { NO_INVENTED_FACTS_RULE, findForeignAddresses } from "@/lib/aiTextRules";
 import { flattenToOneLine } from "@/lib/captionVariety";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { getWorkspaceContext } from "@/lib/workspace";
@@ -223,9 +223,7 @@ ${reviewReplyLanguageRule(Boolean(quotedComment), otherReplies, language)}`;
     }
 
     const llmData = await llmResponse.json();
-    // R124-A: whatever the model was talked into, no other business's address
-    // reaches the draft the owner may post.
-    const draftResponse = removeForeignAddresses(llmData.choices?.[0]?.message?.content?.trim() || "", website);
+    const draftResponse = llmData.choices?.[0]?.message?.content?.trim() || "";
 
     if (!draftResponse) {
       console.error(`[Draft Response] ${llm.providerLabel} returned an empty reply`);
@@ -240,6 +238,9 @@ ${reviewReplyLanguageRule(Boolean(quotedComment), otherReplies, language)}`;
 
     return NextResponse.json({
       draftResponse,
+      // R124-A: whatever the model was talked into, the page warns the owner
+      // about any other website or email before they post the draft unchanged.
+      foreignAddresses: findForeignAddresses(draftResponse, website),
     });
   } catch (error: unknown) {
     // Covers the provider fetch and the read of its body (same signal).
