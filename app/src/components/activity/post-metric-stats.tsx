@@ -20,7 +20,8 @@ import { countWord } from "@/lib/plural";
 import type { PostJobResultDTO, PostMetricDTO } from "@/lib/postsDto";
 
 /**
- * Platforms whose numbers are read once a day (server/jobs/socialMetricsSync.ts).
+ * Platforms whose numbers socialMetricsSync.ts reads: daily for a post's first
+ * 7 days, then about weekly until it is 60 days old.
  * Kept here, not imported from postsDto.ts: client code takes only types from it.
  */
 const DAILY_METRIC_PLATFORMS: readonly Platform[] = ["instagram", "facebook_page", "linkedin", "pinterest"];
@@ -97,7 +98,7 @@ export function dailyMetricResults(
   );
 }
 
-/** Numbers read within this long count as kept up to date by the daily read. */
+/** Numbers read within this long count as kept up to date by the sync's schedule. */
 const FRESH_FOR_MS = 2 * 24 * 60 * 60 * 1000;
 
 function formatReadDay(iso: string): string {
@@ -106,8 +107,10 @@ function formatReadDay(iso: string): string {
 
 /**
  * R43 pages-b L3: the sync reads only posts from the last 60 days and keeps
- * old numbers when a read fails, so "once a day" is said only while every
- * shown platform was read within two days. Otherwise the last read's day:
+ * old numbers when a read fails, so the schedule is said only while every
+ * shown platform was read within two days. R118-S: the schedule is daily for
+ * a post's first 7 days, then about weekly, so an older post mostly shows its
+ * last read's day. Otherwise the last read's day:
  * one line when every platform shares it, else each platform's own, so no
  * date is claimed for a platform it doesn't belong to.
  */
@@ -116,7 +119,7 @@ export function freshnessLine(shown: DailyResult[], now: number): string {
     const read = Date.parse(result.metric.fetchedAt);
     return Number.isNaN(read) || now - read > FRESH_FOR_MS;
   });
-  if (!stale) return "Updated once a day.";
+  if (!stale) return "Updated once a day for a post's first 7 days, then about once a week until it is 60 days old.";
   const days = shown.map((result) => formatReadDay(result.metric.fetchedAt));
   // One line when every platform was last read on the same local day.
   if (days.every((day) => day === days[0])) return `Last updated ${days[0]}.`;

@@ -284,8 +284,8 @@ export default function PrivacyPage() {
           </li>
           <li>Platform tokens are deleted when you disconnect that platform.</li>
           <li>
-            Post numbers are read once a day for posts published in the last 60 days, and kept while
-            that platform stays connected. YouTube numbers are read about every hour for videos from
+            Post numbers are read once a day for a post&apos;s first 7 days, then about once a week
+            until it is 60 days old, and kept while that platform stays connected. YouTube numbers are read about every hour for videos from
             the last 60 days and about once a day for older ones; YouTube numbers not refreshed for
             30 days are deleted.
           </li>

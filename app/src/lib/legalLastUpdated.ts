@@ -59,6 +59,7 @@ export function billingOnLastUpdated(
  * gives a person who connected through a business's link a route to deletion.
  * 2026-12-06 (R100-P): Pinterest's permissions include reading Pins, section 5 names ImprovMX
  * and Sentry, and IP addresses are said to be kept briefly as rate-limit counters.
+ * 2026-12-06 (R118-S): post numbers are read daily for a post's first 7 days, then about weekly to 60 days.
  */
 export const PRIVACY_LAST_UPDATED = "December 6, 2026";
 

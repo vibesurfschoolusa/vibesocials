@@ -45,7 +45,8 @@ export interface PostMetricDTO {
 
 /**
  * Platforms whose post numbers are stored: YouTube hourly
- * (youtubeMetricsSync.ts), the other four daily (socialMetricsSync.ts).
+ * (youtubeMetricsSync.ts), the other four daily for a post's first 7 days,
+ * then weekly until 60 days (socialMetricsSync.ts).
  */
 export const METRIC_PLATFORMS: readonly Platform[] = [
   "youtube",

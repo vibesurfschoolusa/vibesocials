@@ -45,17 +45,25 @@ export function blockedMessage(blocked: readonly BlockedWorkspace[]): string {
  * Workspaces where this user's id is on a connection, media item, post or
  * metric. All four cascade from User, so a workspace the user has LEFT (or
  * was removed from) still loses those rows unless they are reassigned.
+ *
+ * R118-S 1: grouped (GROUP BY "workspaceId" on each table's userId index), so
+ * the database sends one row per workspace. A findMany with `distinct` sent
+ * every row and Prisma dropped the repeats in memory: ~200,000 rows for an
+ * operator with a year of posts, on every Settings load.
  */
 async function workspacesWithUserRows(db: DeletionReadClient, userId: string): Promise<string[]> {
-  const args = { where: { userId }, select: { workspaceId: true }, distinct: ["workspaceId" as const] };
+  const args = { by: ["workspaceId" as const], where: { userId } };
   const results = await Promise.all([
-    db.socialConnection.findMany(args),
-    db.mediaItem.findMany(args),
-    db.postJob.findMany(args),
-    db.postMetric.findMany(args),
+    db.socialConnection.groupBy(args),
+    db.mediaItem.groupBy(args),
+    db.postJob.groupBy(args),
+    db.postMetric.groupBy(args),
   ]);
   return [...new Set(results.flat().map((row) => row.workspaceId))];
 }
+
+/** What loadAccountDeletion read: the plan and the workspaces it was made from. */
+export type LoadedAccountDeletion = { plan: AccountDeletionPlan; workspaces: DeletionMembership[] };
 
 /**
  * Pass a transaction client as `db` to read the same rows again under the
@@ -64,7 +72,7 @@ async function workspacesWithUserRows(db: DeletionReadClient, userId: string): P
 export async function loadAccountDeletion(
   userId: string,
   db: DeletionReadClient = prisma,
-): Promise<{ plan: AccountDeletionPlan; workspaces: DeletionMembership[] }> {
+): Promise<LoadedAccountDeletion> {
   const memberships = await db.workspaceMember.findMany({
     where: { userId },
     select: {
@@ -124,9 +132,16 @@ export interface AccountDeletionPreview {
   refusal: string | null;
 }
 
-/** What deleting the account would do, for the Settings confirmation. */
-export async function accountDeletionPreview(userId: string): Promise<AccountDeletionPreview> {
-  const { plan, workspaces } = await loadAccountDeletion(userId);
+/**
+ * What deleting the account would do, for the Settings confirmation. Settings
+ * passes the load it already made (R118-S 1), so one page load reads the
+ * person's workspaces once.
+ */
+export async function accountDeletionPreview(
+  userId: string,
+  loaded?: LoadedAccountDeletion,
+): Promise<AccountDeletionPreview> {
+  const { plan, workspaces } = loaded ?? (await loadAccountDeletion(userId));
   const deleteIds = new Set(plan.deleteWorkspaceIds);
   const blockedIds = new Set(plan.blocked.map((b) => b.workspaceId));
 

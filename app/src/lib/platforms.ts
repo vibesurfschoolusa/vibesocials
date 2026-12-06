@@ -97,15 +97,16 @@ export const PLATFORM_CONNECT_REQUIREMENTS: Partial<Record<Platform, string>> =
 
 /**
  * Short note on the dashboard's YouTube card: how often numbers are read
- * (youtubeMetricsSync.ts hourly, socialMetricsSync.ts daily) and where the
- * other platforms' numbers show.
+ * (youtubeMetricsSync.ts hourly; socialMetricsSync.ts daily for a post's
+ * first 7 days, then weekly until 60 days) and where the other platforms'
+ * numbers show.
  */
 export function metricsMaturityNote(available: readonly Platform[]): string {
-  // The platforms socialMetricsSync.ts reads daily, as the sentence names them;
+  // The platforms socialMetricsSync.ts reads, as the sentence names them;
   // only those the site offers (Pinterest needs its app set: advertisedPlatforms).
   const daily = DAILY_METRIC_NAMES.filter(([platform]) => available.includes(platform)).map(([, name]) => name);
   const list = daily.length > 1 ? `${daily.slice(0, -1).join(", ")} and ${daily[daily.length - 1]}` : daily.join("");
-  return `YouTube numbers update every hour (once a day for videos older than 60 days). ${list} numbers update once a day and show on each post in Activity.`;
+  return `YouTube numbers update every hour (once a day for videos older than 60 days). ${list} numbers update once a day for a post's first 7 days, then about once a week until it is 60 days old, and show on each post in Activity.`;
 }
 
 /**

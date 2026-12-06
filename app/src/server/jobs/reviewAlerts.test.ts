@@ -54,6 +54,7 @@ import {
   REVIEW_ALERT_MAX_EMAILS_PER_RUN,
   REVIEW_ALERT_FETCH_BUDGET_MS,
   REVIEW_CHECK_BUDGET_MS,
+  REVIEW_CHECK_PARALLEL,
   checkReviewConnections,
   collectReviewAlertConnections,
   findNewReviews,
@@ -341,7 +342,8 @@ describe("checkReviewConnections", () => {
 
     expect(refreshMock).toHaveBeenCalledTimes(1);
     expect(refreshMock.mock.calls[0][0].id).toBe("soon");
-    expect(fetchReviewsMock.mock.calls.map((call) => call[0])).toEqual(["gbp-access-2", "gbp-access"]);
+    // R118-S 2: the two are checked side by side, so the reads come in either order.
+    expect(fetchReviewsMock.mock.calls.map((call) => call[0]).sort()).toEqual(["gbp-access", "gbp-access-2"]);
   });
 
   it("a failed refresh with 4 minutes left checks with the stored token", async () => {
@@ -534,6 +536,110 @@ describe("checkReviewConnections", () => {
 
     expect(fetchReviewsMock).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ checked: 1, left: 2 });
+  });
+});
+
+// R118-S 2: one after another, at 1.5 to 3 s a listing, the 120 s budget
+// covered only ~40 to 80 listings; the rest heard of their reviews a day late.
+describe("checkReviewConnections at 90 and 150 listings", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date", "setTimeout"] });
+  });
+
+  /** Each listing's review read takes `ms`; returns the most read at once and the start order. */
+  function slowListings(count: number, ms: number) {
+    const ids = Array.from({ length: count }, (_, index) => `conn-${String(index).padStart(3, "0")}`);
+    db.connectionFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => row({ id: where.id }));
+    const seen = { inFlight: 0, most: 0, started: [] as string[] };
+    listMock.mockImplementation(async (connection: { id: string }) => {
+      seen.started.push(connection.id);
+      return { ok: false, kind: "tryLater", failure: new Error("Google down") };
+    });
+    fetchReviewsMock.mockImplementation(async () => {
+      seen.inFlight++;
+      seen.most = Math.max(seen.most, seen.inFlight);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      seen.inFlight--;
+      return [];
+    });
+    return { ids, seen };
+  }
+
+  it.each([
+    [90, 3_000],
+    [150, 3_000],
+  ])("checks all %i listings at %i ms each inside the budget, 4 at a time, oldest-checked first", async (count, ms) => {
+    expect(REVIEW_CHECK_PARALLEL).toBe(4);
+    const { ids, seen } = slowListings(count, ms);
+
+    const pending = checkReviewConnections(ids, NOW, () => Date.now());
+    await vi.runAllTimersAsync();
+    const result = await pending;
+
+    expect(result).toMatchObject({ checked: count, left: 0, failed: 0 });
+    expect(fetchReviewsMock).toHaveBeenCalledTimes(count);
+    expect(seen.most).toBe(REVIEW_CHECK_PARALLEL);
+    // Started in the collect step's order: the oldest-checked first.
+    expect(seen.started).toEqual(ids);
+    expect(Date.now() - NOW.getTime()).toBeLessThanOrEqual(REVIEW_CHECK_BUDGET_MS);
+  });
+
+  it("past the budget starts no new listing and counts the rest as left, in order", async () => {
+    // 200 at 3 s: 4 at a time reach 41 rounds (164 listings) by 120 s.
+    const { ids, seen } = slowListings(200, 3_000);
+
+    const pending = checkReviewConnections(ids, NOW, () => Date.now());
+    await vi.runAllTimersAsync();
+    const result = await pending;
+
+    expect(result.checked + result.left).toBe(200);
+    expect(result.left).toBeGreaterThan(0);
+    expect(seen.started).toEqual(ids.slice(0, result.checked));
+    expect(loggerMock.info).toHaveBeenCalledWith(
+      "[reviews] Review check time budget reached; the rest are checked tomorrow",
+      { left: result.left },
+    );
+  });
+
+  // R118-S fix round 1: a database error reading one connection failed the
+  // whole check while the other workers kept going.
+  it("one connection's read failing is logged and counted; the rest are checked and the step goes on", async () => {
+    const ids = ["a", "broken", "c", "d", "e"];
+    db.connectionFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => {
+      if (where.id === "broken") throw Object.assign(new Error("db"), { code: "P1001" });
+      return row({ id: where.id });
+    });
+
+    const pending = checkReviewConnections(ids, NOW, () => Date.now());
+    await vi.runAllTimersAsync();
+    const result = await pending;
+
+    expect(result).toMatchObject({ checked: 4, failed: 1, skipped: 0, left: 0 });
+    expect(fetchReviewsMock).toHaveBeenCalledTimes(4);
+    expect(loggerMock.warn).toHaveBeenCalledWith("[reviews] Review check failed for a Google connection; carrying on", {
+      connectionId: "broken",
+      error: "Error",
+      code: "P1001",
+    });
+  });
+
+  it("returns the alerts in the order of the connections, whichever finished first", async () => {
+    const ids = ["slow", "fast"];
+    useRows(ids.map((id) => row({ id })));
+    fetchReviewsMock.mockImplementation(async (token: string) => {
+      void token;
+      return [review("new", "2026-11-10T08:00:00Z")];
+    });
+    db.connectionFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => {
+      if (where.id === "slow") await new Promise((resolve) => setTimeout(resolve, 2_000));
+      return { ...row({ id: where.id }) };
+    });
+
+    const pending = checkReviewConnections(ids, NOW, () => Date.now());
+    await vi.runAllTimersAsync();
+    const result = await pending;
+
+    expect(result.alerts.map((a) => a.connectionId)).toEqual(["slow", "fast"]);
   });
 });
 

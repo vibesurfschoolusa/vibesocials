@@ -83,6 +83,20 @@ const WHERE = "google-review-alerts";
 export const REVIEW_CHECK_BUDGET_MS = 120_000;
 
 /**
+ * R118-S 2: connections checked at once. One after another, at 1.5 to 3 s each
+ * (a listing, then the locations' reviews side by side), the budget covered
+ * only ~40 to 80, and the rest heard of their new reviews a day late. Four at
+ * a time check 90 at 3 s in ~69 s and 150 in ~114 s.
+ * The limit relied on: Google Business Profile allows 300 requests a minute
+ * per API for the project (the 2026-11-01 platform-limits audit,
+ * googleBusinessProfileClient.ts). A run asks for each watched location's
+ * reviews once, so 90 to 150 listings of one location each stay under 300 in
+ * the whole run, and four at a time at 1.5 s or more start at most 160
+ * listings a minute. Reads only: the 10 edits a minute per profile do not apply.
+ */
+export const REVIEW_CHECK_PARALLEL = 4;
+
+/**
  * The send step reads no listing again after this long, and each read is
  * bounded by REVIEW_ALERT_FETCH_TIMEOUT_MS; later emails go without excerpts.
  * With the sends' own worst case (40 x 4.6 s, problemDigest.ts) the step stays
@@ -438,13 +452,15 @@ async function locationsToCheck(
 }
 
 /**
- * Checks the connections in `ids` in order until REVIEW_CHECK_BUDGET_MS has
- * passed (`clock` is the real clock). Each location with new reviews comes
- * back as an alert and keeps its marker for the send step; every other checked
- * location gets its check time (and, on a first check, its marker) now, in
- * one write per connection. A connection's locations are read side by side,
- * so it takes one listing call and one review call's time, not ten; the
- * listing stops at the end of the budget.
+ * Checks the connections in `ids` until REVIEW_CHECK_BUDGET_MS has passed
+ * (`clock` is the real clock), REVIEW_CHECK_PARALLEL at a time, each started
+ * in the order given (the oldest-checked first). Each location with new
+ * reviews comes back as an alert, in the order of `ids`, and keeps its marker
+ * for the send step; every other checked location gets its check time (and,
+ * on a first check, its marker) now, in one write per connection. A
+ * connection's locations are read side by side, so it takes one listing call
+ * and one review call's time, not ten; the listing stops at the end of the
+ * budget.
  */
 export async function checkReviewConnections(
   ids: string[],
@@ -453,123 +469,155 @@ export async function checkReviewConnections(
 ): Promise<ReviewCheckResult> {
   const startedAt = clock();
   const result: ReviewCheckResult = { alerts: [], checked: 0, skipped: 0, failed: 0, left: 0 };
+  // Per connection, by its place in `ids`, so the send step meets them in that order.
+  const alertsAt: ReviewAlert[][] = [];
+  let next = 0;
 
-  for (let index = 0; index < ids.length; index++) {
-    if (clock() - startedAt > REVIEW_CHECK_BUDGET_MS) {
-      result.left = ids.length - index;
-      logger.info("[reviews] Review check time budget reached; the rest are checked tomorrow", {
-        left: result.left,
+  const worker = async () => {
+    while (next < ids.length && clock() - startedAt <= REVIEW_CHECK_BUDGET_MS) {
+      const index = next++;
+      alertsAt[index] = await checkReviewConnection(ids[index], now, result, {
+        deadline: startedAt + REVIEW_CHECK_BUDGET_MS,
+        now: clock,
       });
-      break;
     }
-    const id = ids[index];
+  };
+  await Promise.all(Array.from({ length: Math.min(REVIEW_CHECK_PARALLEL, ids.length) }, worker));
 
-    const connection = await prisma.socialConnection.findUnique({ where: { id } });
-    if (!connection) {
-      result.skipped++;
-      continue;
-    }
-    const metadata = metadataOf(connection);
-    const saved = nonEmptyString(metadata.locationName);
-    if (connection.needsReconnect) {
-      result.skipped++;
-      logger.warn("[reviews] Skipped a Google connection in the review check", {
-        connectionId: id,
-        reason: "needs_reconnect",
-      });
-      continue;
-    }
+  result.alerts = alertsAt.flat();
+  result.left = ids.length - next;
+  if (result.left > 0) {
+    logger.info("[reviews] Review check time budget reached; the rest are checked tomorrow", { left: result.left });
+  }
+  return result;
+}
 
-    result.checked++;
-    // The row whose tokens this check sends, with their stored expiry: a 401 on
-    // a token that ran out on the way (the early refresh failed) is refreshed
-    // once and read once more, never flagged (R27 platform-clients L1).
-    let used: SocialConnection | null = null;
-    try {
-      used = await refreshGoogleTokenEarly(connection, refreshAccessToken);
-      const { targets, settled } = await withGoogleTokenRetry(used, refreshAccessToken, async (row) => {
-        used = row;
-        const accessToken = row.accessToken ?? "";
-        const targets = await locationsToCheck(row, metadata, saved, {
-          deadline: startedAt + REVIEW_CHECK_BUDGET_MS,
-          now: clock,
-        });
-        const settled = await Promise.allSettled(
-          targets.map((target) => fetchReviews(accessToken, target.locationName, { newestFirst: true })),
-        );
-        // A token Google refused fails every location alike: the whole
-        // connection goes to the refresh-once and flag path, as the waiting count does.
-        for (const outcome of settled) {
-          if (
-            outcome.status === "rejected" &&
-            (isExpiredTokenFailure(outcome.reason) || googleFailureKind(outcome.reason) === "reconnect")
-          ) {
-            throw outcome.reason;
-          }
-        }
-        return { targets, settled };
-      });
-
-      const watched = watchedLocationsSetting(metadata);
-      const writes: MarkerWrite[] = [];
-      let checkedOnly = false;
-      let locationFailed = false;
-      for (let at = 0; at < targets.length; at++) {
-        const target = targets[at];
-        const outcome = settled[at];
-        if (outcome.status === "rejected") {
-          locationFailed = true;
-          logger.warn("[reviews] Review check failed at one location; carrying on", {
-            connectionId: id,
-            error: outcome.reason instanceof Error ? outcome.reason.name : "unknown",
-            code: (outcome.reason as { code?: unknown } | null)?.code,
-          });
-          continue;
-        }
-        const found = findNewReviews(outcome.value, markerFor(metadata, target.locationName, target.savedAs), now);
-
-        if (found.newReviews.length === 0) {
-          if (found.firstCheck) {
-            writes.push({ locationName: target.locationName, seenThrough: found.seenThrough, savedAs: target.savedAs, watched });
-          }
-          checkedOnly = true;
-          continue;
-        }
-
-        result.alerts.push({
-          connectionId: id,
-          workspaceId: connection.workspaceId,
-          locationName: target.locationName,
-          ...(target.savedAs ? { savedAs: target.savedAs } : {}),
-          ...(target.title ? { title: target.title } : {}),
-          watched,
-          seenThrough: found.seenThrough,
-          count: found.newReviews.length,
-          reviewIds: found.newReviews.slice(0, NEW_REVIEWS_SHOWN).map((review) => review.reviewId),
-        });
-      }
-      if (locationFailed) result.failed++;
-      // One read-then-write for the whole connection (F2 fix round 1): a
-      // Settings save made meanwhile is overwritten at most once a day, as
-      // before. Locations with new reviews get theirs after the send.
-      if (checkedOnly || locationFailed) await saveReviewMarkers(id, writes, now, { stamp: true });
-    } catch (error) {
-      result.failed++;
-      // R25: one rule on every Google call. A token Google refused flags the row
-      // (guarded by the tokens sent); the health sweep's notices step emails the
-      // owners once for that flag, and tomorrow's check skips the row.
-      await flagIfTokenRejected(error, used);
-      // The error kind only: a message could quote a URL.
-      logger.warn("[reviews] Review check failed for a Google connection; carrying on", {
-        connectionId: id,
-        error: error instanceof Error ? error.name : "unknown",
-        code: (error as { code?: unknown } | null)?.code,
-      });
-      await stampChecked(id, now);
-    }
+/**
+ * One connection's check for checkReviewConnections: its counts go into
+ * `result`, its alerts are returned. `limit` bounds the listing.
+ */
+async function checkReviewConnection(
+  id: string,
+  now: Date,
+  result: ReviewCheckResult,
+  limit: { deadline: number; now: () => number },
+): Promise<ReviewAlert[]> {
+  const alerts: ReviewAlert[] = [];
+  let connection: SocialConnection | null;
+  try {
+    connection = await prisma.socialConnection.findUnique({ where: { id } });
+  } catch (error) {
+    // R118-S fix round 1: one connection's failed read is that connection's
+    // failure, as a failed Google call is; the other checks finish.
+    result.failed++;
+    logConnectionFailure(id, error);
+    await stampChecked(id, now);
+    return alerts;
+  }
+  if (!connection) {
+    result.skipped++;
+    return alerts;
+  }
+  const metadata = metadataOf(connection);
+  const saved = nonEmptyString(metadata.locationName);
+  if (connection.needsReconnect) {
+    result.skipped++;
+    logger.warn("[reviews] Skipped a Google connection in the review check", {
+      connectionId: id,
+      reason: "needs_reconnect",
+    });
+    return alerts;
   }
 
-  return result;
+  result.checked++;
+  // The row whose tokens this check sends, with their stored expiry: a 401 on
+  // a token that ran out on the way (the early refresh failed) is refreshed
+  // once and read once more, never flagged (R27 platform-clients L1).
+  let used: SocialConnection | null = null;
+  try {
+    used = await refreshGoogleTokenEarly(connection, refreshAccessToken);
+    const { targets, settled } = await withGoogleTokenRetry(used, refreshAccessToken, async (row) => {
+      used = row;
+      const accessToken = row.accessToken ?? "";
+      const targets = await locationsToCheck(row, metadata, saved, limit);
+      const settled = await Promise.allSettled(
+        targets.map((target) => fetchReviews(accessToken, target.locationName, { newestFirst: true })),
+      );
+      // A token Google refused fails every location alike: the whole
+      // connection goes to the refresh-once and flag path, as the waiting count does.
+      for (const outcome of settled) {
+        if (
+          outcome.status === "rejected" &&
+          (isExpiredTokenFailure(outcome.reason) || googleFailureKind(outcome.reason) === "reconnect")
+        ) {
+          throw outcome.reason;
+        }
+      }
+      return { targets, settled };
+    });
+
+    const watched = watchedLocationsSetting(metadata);
+    const writes: MarkerWrite[] = [];
+    let checkedOnly = false;
+    let locationFailed = false;
+    for (let at = 0; at < targets.length; at++) {
+      const target = targets[at];
+      const outcome = settled[at];
+      if (outcome.status === "rejected") {
+        locationFailed = true;
+        logger.warn("[reviews] Review check failed at one location; carrying on", {
+          connectionId: id,
+          error: outcome.reason instanceof Error ? outcome.reason.name : "unknown",
+          code: (outcome.reason as { code?: unknown } | null)?.code,
+        });
+        continue;
+      }
+      const found = findNewReviews(outcome.value, markerFor(metadata, target.locationName, target.savedAs), now);
+
+      if (found.newReviews.length === 0) {
+        if (found.firstCheck) {
+          writes.push({ locationName: target.locationName, seenThrough: found.seenThrough, savedAs: target.savedAs, watched });
+        }
+        checkedOnly = true;
+        continue;
+      }
+
+      alerts.push({
+        connectionId: id,
+        workspaceId: connection.workspaceId,
+        locationName: target.locationName,
+        ...(target.savedAs ? { savedAs: target.savedAs } : {}),
+        ...(target.title ? { title: target.title } : {}),
+        watched,
+        seenThrough: found.seenThrough,
+        count: found.newReviews.length,
+        reviewIds: found.newReviews.slice(0, NEW_REVIEWS_SHOWN).map((review) => review.reviewId),
+      });
+    }
+    if (locationFailed) result.failed++;
+    // One read-then-write for the whole connection (F2 fix round 1): a
+    // Settings save made meanwhile is overwritten at most once a day, as
+    // before. Locations with new reviews get theirs after the send.
+    if (checkedOnly || locationFailed) await saveReviewMarkers(id, writes, now, { stamp: true });
+  } catch (error) {
+    result.failed++;
+    // R25: one rule on every Google call. A token Google refused flags the row
+    // (guarded by the tokens sent); the health sweep's notices step emails the
+    // owners once for that flag, and tomorrow's check skips the row.
+    await flagIfTokenRejected(error, used);
+    logConnectionFailure(id, error);
+    await stampChecked(id, now);
+  }
+  return alerts;
+}
+
+/** The error kind only: a message could quote a URL. */
+function logConnectionFailure(id: string, error: unknown): void {
+  logger.warn("[reviews] Review check failed for a Google connection; carrying on", {
+    connectionId: id,
+    error: error instanceof Error ? error.name : "unknown",
+    code: (error as { code?: unknown } | null)?.code,
+  });
 }
 
 /** Stamped, so a connection that keeps failing goes behind the others tomorrow. */

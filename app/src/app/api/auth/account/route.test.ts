@@ -54,6 +54,14 @@ vi.mock("@/lib/accountEmails", async (importOriginal) => ({
   deliverAccountEmail: m.deliverAccountEmail,
 }));
 vi.mock("@/lib/db", () => {
+  // R118-S 1: the loader reads the user's own rows as GROUP BY "workspaceId";
+  // here that is each table's findMany mock asked for distinct workspace ids.
+  const groupBy =
+    (findMany: (args: unknown) => Promise<{ workspaceId: string }[]>) =>
+    async ({ where }: { where: Record<string, unknown> }) =>
+      [...new Set((await findMany({ where, select: { workspaceId: true }, distinct: ["workspaceId"] })).map((row) => row.workspaceId))].map(
+        (workspaceId) => ({ workspaceId }),
+      );
   const prisma: Record<string, unknown> = {
     $executeRaw: m.executeRaw,
     // The deleted workspaces' report logos, read under a row lock (none here).
@@ -67,10 +75,16 @@ vi.mock("@/lib/db", () => {
       findUnique: m.connectionFindUnique,
       findFirst: m.connectionFindFirst,
       updateMany: m.connectionUpdateMany,
+      groupBy: groupBy(m.connectionFindMany),
     },
-    mediaItem: { findMany: m.mediaFindMany, updateMany: m.mediaUpdateMany },
-    postJob: { findMany: m.postJobFindMany, findFirst: m.postJobFindFirst, updateMany: m.postJobUpdateMany },
-    postMetric: { findMany: m.metricFindMany, updateMany: m.metricUpdateMany },
+    mediaItem: { findMany: m.mediaFindMany, updateMany: m.mediaUpdateMany, groupBy: groupBy(m.mediaFindMany) },
+    postJob: {
+      findMany: m.postJobFindMany,
+      findFirst: m.postJobFindFirst,
+      updateMany: m.postJobUpdateMany,
+      groupBy: groupBy(m.postJobFindMany),
+    },
+    postMetric: { findMany: m.metricFindMany, updateMany: m.metricUpdateMany, groupBy: groupBy(m.metricFindMany) },
     pendingConnection: { deleteMany: m.pendingDeleteMany },
     oAuthHandshake: { deleteMany: m.handshakeDeleteMany },
     workspaceInvite: { updateMany: m.inviteUpdateMany },

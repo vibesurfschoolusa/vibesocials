@@ -816,7 +816,7 @@ export function PostJobCard({
 
       {youtubeResult ? <PostMetricStats metric={youtubeResult.metric} /> : null}
 
-      {/* Instagram, Facebook, LinkedIn and Pinterest numbers, read once a day. */}
+      {/* Instagram, Facebook, LinkedIn and Pinterest numbers: daily for a week, then weekly to 60 days. */}
       <DailyMetricStats results={results} storyPlatforms={job.storyPlatforms ?? []} />
 
       {unconfirmed.length > 0 ? (

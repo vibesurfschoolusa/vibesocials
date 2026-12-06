@@ -1,6 +1,6 @@
 import { stripeReachable, type BillingEnv } from "@/lib/billing";
 import { prisma } from "@/lib/db";
-import { loadAccountDeletion } from "@/server/account/accountDeletion";
+import type { AccountDeletionPlan } from "@/server/account/deletionPlan";
 import { isLiveSubscriptionStatus } from "@/server/billing/subscriptionSync";
 
 /**
@@ -18,9 +18,14 @@ export async function workspacesHavePaidPlan(workspaceIds: string[], env: Billin
   return rows.some((row) => isLiveSubscriptionStatus(row.planStatus));
 }
 
-/** The same for the workspaces deleting this person's account would delete. */
-export async function accountDeletionCancelsPaidPlan(userId: string, env: BillingEnv = process.env): Promise<boolean> {
-  if (!stripeReachable(env)) return false;
-  const { plan } = await loadAccountDeletion(userId);
+/**
+ * The same for the workspaces deleting this person's account would delete,
+ * from the plan Settings already loaded for its preview (R118-S 1: one read of
+ * the person's workspaces per page load, not two).
+ */
+export async function accountDeletionCancelsPaidPlan(
+  plan: Pick<AccountDeletionPlan, "deleteWorkspaceIds">,
+  env: BillingEnv = process.env,
+): Promise<boolean> {
   return workspacesHavePaidPlan(plan.deleteWorkspaceIds, env);
 }

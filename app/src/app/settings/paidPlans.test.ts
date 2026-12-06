@@ -50,17 +50,17 @@ describe("workspacesHavePaidPlan", () => {
 });
 
 describe("accountDeletionCancelsPaidPlan", () => {
+  // R118-S 1: given the plan Settings already loaded; it never loads one itself.
   it("asks about the workspaces the deletion would delete only", async () => {
-    loadAccountDeletionMock.mockResolvedValue({ plan: { deleteWorkspaceIds: ["ws-9"] }, workspaces: [] });
     findManyMock.mockResolvedValue([{ planStatus: "active" }]);
-    expect(await accountDeletionCancelsPaidPlan("user-1")).toBe(true);
-    expect(loadAccountDeletionMock).toHaveBeenCalledWith("user-1");
+    expect(await accountDeletionCancelsPaidPlan({ deleteWorkspaceIds: ["ws-9"] })).toBe(true);
+    expect(loadAccountDeletionMock).not.toHaveBeenCalled();
     expect(findManyMock.mock.calls[0][0].where.id).toEqual({ in: ["ws-9"] });
   });
 
   it("reads nothing without the Stripe key", async () => {
     vi.stubEnv("STRIPE_SECRET_KEY", undefined);
-    expect(await accountDeletionCancelsPaidPlan("user-1")).toBe(false);
-    expect(loadAccountDeletionMock).not.toHaveBeenCalled();
+    expect(await accountDeletionCancelsPaidPlan({ deleteWorkspaceIds: ["ws-9"] })).toBe(false);
+    expect(findManyMock).not.toHaveBeenCalled();
   });
 });

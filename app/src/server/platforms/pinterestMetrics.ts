@@ -12,7 +12,7 @@ import {
 import { classifyRateLimit } from "./rateLimited";
 
 /**
- * Pinterest Pin numbers (2026-11-10), read once a day by socialPostMetricsSync
+ * Pinterest Pin numbers (2026-11-10), read by the daily socialPostMetricsSync
  * with the token the app already holds.
  *
  * GET /v5/pins/{pin_id}/analytics?start_date&end_date&metric_types=IMPRESSION,SAVE,PIN_CLICK,OUTBOUND_CLICK

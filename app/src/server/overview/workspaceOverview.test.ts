@@ -28,7 +28,7 @@ const NOW = new Date("2026-11-10T15:00:00.000Z");
 
 type GroupArgs = { by: string[]; where: Record<string, unknown> };
 type PostJobKind = "scheduled" | "approval" | "clientChanges";
-type ResultKind = "month";
+type ResultKind = "month" | "failed";
 
 /** Which post count a `postJob.groupBy` call is. */
 const postJobKind = (args: GroupArgs): PostJobKind =>
@@ -69,9 +69,10 @@ function servePostJobGroups(rows: Partial<Record<PostJobKind, unknown[]>>) {
   db.postJobGroupBy.mockImplementation(async (args: GroupArgs) => rows[postJobKind(args)] ?? []);
 }
 function serveResultGroups(rows: Partial<Record<ResultKind, unknown[]>>) {
-  // The one result query: posts this month.
-  db.resultGroupBy.mockImplementation(async () => rows.month ?? []);
+  // Two result queries: posts this month (successes) and the week's failed results.
+  db.resultGroupBy.mockImplementation(async (args: GroupArgs) => rows[resultKind(args)] ?? []);
 }
+const resultKind = (args: GroupArgs): ResultKind => (args.where.status === "failed" ? "failed" : "month");
 
 function postJobCall(kind: PostJobKind): GroupArgs {
   const call = db.postJobGroupBy.mock.calls.find(([args]) => postJobKind(args) === kind);
@@ -79,7 +80,7 @@ function postJobCall(kind: PostJobKind): GroupArgs {
   return call[0];
 }
 function resultCall(kind: ResultKind): GroupArgs {
-  const call = db.resultGroupBy.mock.calls[0];
+  const call = db.resultGroupBy.mock.calls.find(([args]) => resultKind(args) === kind);
   if (!call) throw new Error(`no ${kind} query`);
   return call[0];
 }
@@ -149,7 +150,8 @@ describe("getWorkspacesOverview", () => {
     await getWorkspacesOverview("user-1", NOW);
 
     expect(db.postJobGroupBy).toHaveBeenCalledTimes(3);
-    expect(db.resultGroupBy).toHaveBeenCalledTimes(1);
+    // Posts this month and the week's failed results.
+    expect(db.resultGroupBy).toHaveBeenCalledTimes(2);
     // The failed posts and the Story jobs; no Story matched, so no feed look-up.
     expect(db.postJobFindMany).toHaveBeenCalledTimes(2);
     expect(db.connectionFindMany).toHaveBeenCalledTimes(1);
@@ -254,8 +256,31 @@ describe("getWorkspacesOverview", () => {
       // A post that changed 7 days and a moment ago is outside this range.
       updatedAt: { gte: new Date("2026-11-03T15:00:00.000Z") },
       status: { not: "cancelled" },
-      OR: [{ status: "failed" }, { results: { some: { status: "failed" } } }],
+      OR: [{ status: "failed" }, { id: { in: [] } }],
     });
+  });
+
+  // R118-S polish a: `results: { some }` became a subquery over every result,
+  // and the week's range has no PostJob index, so each dashboard load read
+  // every post of every workspace. Now the week's failed results come from
+  // PostJobResult's [workspaceId, updatedAt] index and the failed posts from
+  // PostJob's [workspaceId, status, createdAt] one.
+  it("finds the week's failures from the week's failed results and the failed posts, never every post", async () => {
+    serveResultGroups({ failed: [{ postJobId: "p1" }, { postJobId: "p2" }] });
+
+    await getWorkspacesOverview("user-1", NOW);
+
+    expect(resultCall("failed")).toEqual({
+      by: ["postJobId"],
+      where: {
+        workspaceId: { in: ["ws-calm", "ws-busy"] },
+        status: "failed",
+        updatedAt: { gte: new Date("2026-11-03T15:00:00.000Z") },
+      },
+    });
+    const call = db.postJobFindMany.mock.calls.find(([args]) => findKind(args) === "failed");
+    expect(call?.[0].where.OR).toEqual([{ status: "failed" }, { id: { in: ["p1", "p2"] } }]);
+    expect(JSON.stringify(call?.[0].where)).not.toMatch(/some/);
   });
 
   it("counts waiting for approval exactly as Needs you: a held draft or scheduled post", async () => {
@@ -555,7 +580,8 @@ describe("getWorkspacesNeedingAttention", () => {
 
     await getWorkspacesNeedingAttention("user-1", NOW);
 
-    expect(db.resultGroupBy).not.toHaveBeenCalled();
+    // Only the week's failed results (R118-S polish a), never the month's.
+    expect(db.resultGroupBy.mock.calls.map(([args]) => resultKind(args))).toEqual(["failed"]);
     expect(db.postJobGroupBy.mock.calls.map(([args]) => postJobKind(args)).sort()).toEqual(["approval", "clientChanges"]);
     expect(db.postJobFindMany.mock.calls.map(([args]) => findKind(args))).toEqual(["failed"]);
     expect(db.connectionFindMany).toHaveBeenCalledTimes(1);

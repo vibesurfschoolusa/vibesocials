@@ -119,8 +119,8 @@ export async function GET(request: Request) {
       // R77-L: what the retention sweep reads of the file's posts, so the card
       // counts down only for a file the sweep will remove. Read for the whole
       // page with the rows (a post with several photos uses its later photos
-      // through PostJobMedia), never one query per file.
-      _count: { select: { postJobs: true, postJobMedia: true } },
+      // through PostJobMedia), never one query per file. Whether any post
+      // refers to it at all is read below, for the page's ids.
       postJobs: { where: { status: { notIn: [...TERMINAL_POST_JOB_STATUSES] } }, select: { id: true }, take: 1 },
       postJobMedia: {
         where: { postJob: { status: { notIn: [...TERMINAL_POST_JOB_STATUSES] } } },
@@ -135,11 +135,25 @@ export async function GET(request: Request) {
   const last = page[page.length - 1];
   const nextCursor = hasMore && last ? encodePostsCursor(last.createdAt, last.id) : null;
 
-  const items = page.map(({ _count, postJobs, postJobMedia, ...row }) =>
+  // R118-S polish b: which of the page's files any post refers to, as its file
+  // or as a later photo: two grouped reads of the page's ids on the
+  // mediaItemId indexes, as the posts route counts photos. A `_count` in the
+  // page query is rendered as a join on an aggregate over the whole table.
+  const pageIds = { mediaItemId: { in: page.map((row) => row.id) } };
+  const [jobUses, photoUses] =
+    page.length > 0
+      ? await Promise.all([
+          prisma.postJob.groupBy({ by: ["mediaItemId"], where: pageIds }),
+          prisma.postJobMedia.groupBy({ by: ["mediaItemId"], where: pageIds }),
+        ])
+      : [[], []];
+  const usedByAPost = new Set<string | null>([...jobUses, ...photoUses].map((use) => use.mediaItemId));
+
+  const items = page.map(({ postJobs, postJobMedia, ...row }) =>
     toMediaItemDto({
       ...row,
       postUse: {
-        hasAnyJob: _count.postJobs + _count.postJobMedia > 0,
+        hasAnyJob: usedByAPost.has(row.id),
         hasNonTerminalJob: postJobs.length > 0 || postJobMedia.length > 0,
       },
     }),
