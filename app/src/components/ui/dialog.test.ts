@@ -293,3 +293,13 @@ describe("DialogTitle", () => {
     expect(title).toContain("tabIndex={-1}");
   });
 });
+
+// R111 "names" polish: a long workspace name wraps the title onto two lines,
+// and leading-none made the lines touch.
+describe("DialogTitle line height", () => {
+  it("uses a normal line height, not leading-none", () => {
+    const title = classesOf("id={titleId}");
+    expect(title.split(/\s+/)).not.toContain("leading-none");
+    expect(title.split(/\s+/)).toContain("leading-snug");
+  });
+});

@@ -483,8 +483,8 @@ describe("DELETE /api/workspaces/active", () => {
     expect(response.status).toBe(400);
   });
 
-  it("returns 400 when confirmName does not match exactly", async () => {
-    for (const confirmName of ["old name", "Old name ", "", undefined]) {
+  it("returns 400 when confirmName does not match", async () => {
+    for (const confirmName of ["old name", "Old nam", "Oldname", "", undefined]) {
       const response = await DELETE(deleteRequest({ confirmName }));
       expect(response.status).toBe(400);
     }
@@ -500,6 +500,22 @@ describe("DELETE /api/workspaces/active", () => {
 
     expect(response.status).toBe(200);
     expect(m.workspaceDeleteMany).toHaveBeenCalled();
+  });
+
+  // R111 "names" L: the dialog's rule (lib/workspaceNameMatch.ts): an iPhone's
+  // curly apostrophe either way, a keyboard suggestion's trailing space, NFD.
+  it("deletes when the name is typed with a curly apostrophe, a trailing space or decomposed letters", async () => {
+    const cases = [
+      { stored: "Joe's Surf Shop", typed: "Joe\u2019s Surf Shop" },
+      { stored: "Joe\u2019s Surf Shop", typed: "Joe's Surf Shop" },
+      { stored: "Old name", typed: "Old name " },
+      { stored: "Caf\u00e9 Surf", typed: "Cafe\u0301 Surf" },
+    ];
+    for (const { stored, typed } of cases) {
+      requireOwnerContextMock.mockResolvedValue({ ...OWNER_CONTEXT, workspace: { ...OWNER_CONTEXT.workspace, name: stored } });
+      const response = await DELETE(deleteRequest({ confirmName: typed }));
+      expect(response.status, `${stored} / ${typed}`).toBe(200);
+    }
   });
 
   it("still refuses a wrong name for a name stored with a double space", async () => {

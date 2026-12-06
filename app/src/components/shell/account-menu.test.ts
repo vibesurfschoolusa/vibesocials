@@ -411,3 +411,16 @@ describe("AccountMenu: unsent work on the page", () => {
     expect(source).toMatch(/rearmGuards: \(\) => void = rearmLeaveGuards/);
   });
 });
+
+// R111 "names" L: two clients "Island Water Sports - Deerfield Beach" and
+// "... - Delray Beach" truncate alike, so each truncated workspace name shows
+// the full name on hover.
+describe("AccountMenu: full workspace names", () => {
+  const source = readFileSync(fileURLToPath(new URL("./account-menu.tsx", import.meta.url)), "utf8");
+
+  it("the top bar's workspace line, the active line and each switch row carry a title", () => {
+    expect(source).toMatch(/<span title=\{workspaceLine\} className="max-w-\[11rem\] truncate/);
+    expect(source).toMatch(/<p title=\{activeWorkspace\.name\} className="truncate/);
+    expect(source).toMatch(/<span title=\{workspace\.name\} className="min-w-0 flex-1 truncate">/);
+  });
+});

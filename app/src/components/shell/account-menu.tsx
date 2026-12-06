@@ -408,7 +408,7 @@ export function AccountMenu() {
               <span className="max-w-[11rem] truncate font-medium text-foreground">{accountLabel(name, email)}</span>
               {/* Only with several workspaces (one per client): which one you are posting in. */}
               {workspaceLine ? (
-                <span className="max-w-[11rem] truncate text-xs text-muted-foreground">{workspaceLine}</span>
+                <span title={workspaceLine} className="max-w-[11rem] truncate text-xs text-muted-foreground">{workspaceLine}</span>
               ) : null}
             </span>
             <ChevronDown
@@ -446,7 +446,7 @@ export function AccountMenu() {
                 {workspacesLoading ? (
                   <Skeleton className="mt-1.5 h-5 w-32" />
                 ) : activeWorkspace ? (
-                  <p className="truncate text-sm font-medium text-foreground">
+                  <p title={activeWorkspace.name} className="truncate text-sm font-medium text-foreground">
                     {activeWorkspace.name}
                   </p>
                 ) : null}
@@ -482,7 +482,7 @@ export function AccountMenu() {
                           workspace.isActive ? "text-foreground" : "text-muted-foreground",
                         )}
                       >
-                        <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
+                        <span title={workspace.name} className="min-w-0 flex-1 truncate">{workspace.name}</span>
                         <span className="shrink-0 text-xs text-muted-foreground">
                           {workspace.role === "owner" ? "Owner" : "Member"}
                         </span>
