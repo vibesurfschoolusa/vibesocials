@@ -102,8 +102,11 @@ describe.each(CALLBACKS)("$platform callback: the Google account signed in to", 
     expect(h.save.mock.calls[0][0]).toMatchObject({ platform, googleAccountId: "g-1", viaConnectLink: true });
   });
 
-  it("tokeninfo failing: the connect still succeeds, with no account id (nothing shared)", async () => {
-    h.fetch.mockImplementation(provider(() => json({ error: "invalid_token" }, 400)));
+  it.each([
+    ["a 400 (definitely no id)", () => json({ error: "invalid_token" }, 400)],
+    ["a 503 (transient)", () => json({}, 503)],
+  ])("tokeninfo %s: the connect still succeeds, with no account id (nothing shared)", async (_label, tokeninfo) => {
+    h.fetch.mockImplementation(provider(tokeninfo));
     const res = await GET(request(platform));
     expect(res.headers.get("location")).toContain(`success=${platform}_connected`);
     expect(h.save.mock.calls[0][0]).toMatchObject({ platform, googleAccountId: null });

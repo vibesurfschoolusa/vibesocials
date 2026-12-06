@@ -138,12 +138,20 @@ export function googleTokenCovers(platform: Platform, scopes: unknown): boolean 
 }
 
 /**
- * The Google account id behind an access token, from Google's tokeninfo
- * endpoint, or null when Google gives none (refused, no answer, no `sub`).
- * Null is logged once here (status or error kind only; never the token or the
- * address, which holds it) and the caller carries on without sharing.
+ * What Google's tokeninfo endpoint says about an access token:
+ *  - `id`: the account's stable id (`sub`);
+ *  - `none`: Google answered and definitely gave no id (a 4xx other than 429,
+ *    or a 200 without `sub`);
+ *  - `unavailable`: no usable answer this time (timeout, network, 429, 5xx).
+ * A miss is logged once here (status or whether our time limit ended it;
+ * never the token or the address, which holds it).
  */
-export async function readGoogleAccountId(accessToken: string, timeoutMs: number = GOOGLE_ACCOUNT_ID_TIMEOUT_MS): Promise<string | null> {
+export type GoogleAccountLookup = { kind: "id"; id: string } | { kind: "none" } | { kind: "unavailable" };
+
+export async function lookupGoogleAccountId(
+  accessToken: string,
+  timeoutMs: number = GOOGLE_ACCOUNT_ID_TIMEOUT_MS,
+): Promise<GoogleAccountLookup> {
   const url = new URL(GOOGLE_TOKENINFO_URL);
   url.searchParams.set("access_token", accessToken);
   try {
@@ -151,19 +159,30 @@ export async function readGoogleAccountId(accessToken: string, timeoutMs: number
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       logger.warn("[GoogleAccount] Google did not say which account the token is for", { status: response.status });
-      return null;
+      const transient = response.status === 429 || response.status >= 500;
+      return transient ? { kind: "unavailable" } : { kind: "none" };
     }
     const body = (await response.json()) as { sub?: unknown };
-    if (typeof body.sub === "string" && body.sub) return body.sub;
+    if (typeof body.sub === "string" && body.sub) return { kind: "id", id: body.sub };
     logger.warn("[GoogleAccount] Google did not say which account the token is for", { status: response.status, noSub: true });
-    return null;
+    return { kind: "none" };
   } catch (error) {
     // Only whether our time limit ended it: the error itself could quote the address.
     logger.warn("[GoogleAccount] Google did not say which account the token is for", {
       timedOut: (error as { code?: unknown } | null)?.code === FETCH_TIMEOUT_CODE,
     });
-    return null;
+    return { kind: "unavailable" };
   }
+}
+
+/**
+ * The Google account id behind an access token, or null when Google gives
+ * none, for whatever reason (lookupGoogleAccountId); the caller carries on
+ * without sharing (a connect still succeeds).
+ */
+export async function readGoogleAccountId(accessToken: string, timeoutMs: number = GOOGLE_ACCOUNT_ID_TIMEOUT_MS): Promise<string | null> {
+  const lookup = await lookupGoogleAccountId(accessToken, timeoutMs);
+  return lookup.kind === "id" ? lookup.id : null;
 }
 
 type ShareClient = {
