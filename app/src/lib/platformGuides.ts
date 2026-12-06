@@ -36,7 +36,10 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
       "If you manage several Pages, Vibe Socials asks which one to post to.",
     ],
     tips: [
-      "If the Page you want is not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. Facebook then asks which Pages to share.",
+      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose Edit previous settings, tick the Page and continue.",
+      // Removing the app on Facebook ends the grant for every workspace that
+      // one Facebook login connected, so it is the last resort.
+      "If it is still not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. This disconnects Facebook and Instagram in every workspace connected with that Facebook login, so reconnect each of them afterwards.",
       "Photos and videos are supported; videos are posted as Reels.",
     ],
   },
@@ -52,7 +55,10 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
     ],
     tips: [
       "A personal Instagram account cannot be connected.",
-      "If the Page you want is not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. Facebook then asks which Pages to share.",
+      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose Edit previous settings, tick the Page and continue.",
+      // Removing the app on Facebook ends the grant for every workspace that
+      // one Facebook login connected, so it is the last resort.
+      "If it is still not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. This disconnects Facebook and Instagram in every workspace connected with that Facebook login, so reconnect each of them afterwards.",
       "Photos are fitted to Instagram's allowed shapes automatically.",
     ],
   },

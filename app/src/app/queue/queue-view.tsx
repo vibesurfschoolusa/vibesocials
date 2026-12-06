@@ -1282,9 +1282,10 @@ export function ReviewLinkPanelView({
       <CardHeader>
         <CardTitle className="text-base">Client review link</CardTitle>
         <CardDescription>
-          Give this link to a client. Without an account, they see the posts scheduled for the
-          next 60 days and can approve each one or ask for a change. A change request takes the
-          post out of the schedule and emails the owners.
+          Give this link to a client. Without an account, they see each post scheduled for the
+          next 60 days before it goes out, and can approve it or ask for a change. A post goes out
+          at its time unless they ask for a change before then. A change request takes the post
+          out of the schedule and emails the owners.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">

@@ -23,12 +23,19 @@ describe("PLATFORM_GUIDES", () => {
   });
 
   // R53 new-customer L2: Instagram's Pages come from the same Facebook sign-in, so the same fix.
-  it("gives Instagram the Business integrations tip Facebook Page has, in the same words", () => {
-    const tip = PLATFORM_GUIDES.facebook_page.tips.find((line) => line.includes("Business integrations"));
-    expect(tip).toBe(
-      "If the Page you want is not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. Facebook then asks which Pages to share.",
-    );
-    expect(PLATFORM_GUIDES.instagram.tips).toContain(tip);
+  // R118-T item 3: one Facebook login can serve many workspaces, and removing
+  // the app on Facebook ends it for all of them, so the safe step comes first.
+  it("gives Instagram the Page tips Facebook Page has, in the same words, the safe step first", () => {
+    const safe =
+      "If the Page you want is not offered: click Connect again (Switch account if one is connected). On Facebook's screen choose Edit previous settings, tick the Page and continue.";
+    const last =
+      "If it is still not offered: on Facebook open Settings, Business integrations, remove Vibe Socials, then connect again. This disconnects Facebook and Instagram in every workspace connected with that Facebook login, so reconnect each of them afterwards.";
+    for (const platform of ["facebook_page", "instagram"] as const) {
+      const tips = PLATFORM_GUIDES[platform].tips;
+      expect(tips, platform).toContain(safe);
+      expect(tips, platform).toContain(last);
+      expect(tips.indexOf(safe), platform).toBeLessThan(tips.indexOf(last));
+    }
   });
 
   it("gives every platform its own anchor", () => {
