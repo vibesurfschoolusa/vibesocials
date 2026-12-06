@@ -47,7 +47,7 @@ describe("Settings, Account: your name", () => {
 
   it("says plainly what the save did, and what shows it later", () => {
     expect(NAME_SAVED_MESSAGE).toBe(
-      "Name saved. Others see it on Team and on your posts now. The greeting and the account menu show it after you sign in again.",
+      "Name saved. Others see it on Team and on your posts now.",
     );
     expect(NAME_NOT_LOADED_MESSAGE).toBe("We couldn't load your name. Reload the page to change it.");
   });

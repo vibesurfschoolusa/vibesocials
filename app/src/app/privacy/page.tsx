@@ -358,7 +358,8 @@ export default function PrivacyPage() {
           business&apos;s own record of posts it published remains. If you sent photos, videos, your
           name or notes to a business through its upload or review link, ask the business to delete
           them, or email {mail} with the business&apos;s name and roughly when you sent them, and we
-          remove them. You can change your name and sign-in email yourself in Settings, Account. To
+          remove them. You can change your name and sign-in email yourself in Settings, Account (an
+          account that signs in only with Google sets a password there first). To
           ask for a copy of your information, or for us to correct it, email {mail} and we answer
           within 30 days.
         </p>

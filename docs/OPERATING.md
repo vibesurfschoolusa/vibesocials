@@ -31,7 +31,7 @@ Workspace limits: an operator (an `ADMIN_EMAILS` address, verified) can own and 
 | `email-cap` | The service-wide daily cap on account emails was reached: sign-up and verification emails, change-email confirmations and password resets are being skipped until 00:00 UTC. | Check Resend for a flood from one address or IP. If the traffic is real, raise `LIMIT_ACCOUNT_EMAILS_PER_DAY` in Vercel (default 80), but keep it below `EMAIL_DAILY_LIMIT` (what the Resend plan sends a day for all email together, 100 on the free plan, which also stops at 3,000 a month), or upgrade Resend first. |
 | `ai-new-pool` | Accounts whose email is not confirmed used up their shared daily AI allowance. | Look in /admin for a burst of new workspaces. |
 | `security-notice-failed` | Someone confirmed a change of sign-in email, and the notice to the previous address, which carries the only undo link, did not go after three tries. Names the user id. The change itself is made. | Check Resend (the key, the day's quota, the sending domain) and the Vercel logs for `/api/auth/change-email/confirm` at that time. Security notices are never held by `EMAIL_DAILY_LIMIT`, so this is Resend or the network. If someone writes to the support address that their sign-in email was changed without them, that user id is the account to check first. |
-| `operator-email-changed` | An operator (a confirmed `ADMIN_EMAILS` address) confirmed a change of sign-in email to an address that is not in `ADMIN_EMAILS`. Names the user id. Settings warned them when they asked for the link. | That account is no longer an operator: no /admin, and the workspaces it owns fall under the free limits. If the change was meant, add the new sign-in address (find it in /admin, Members, or with the first query under "Requests about a person's information" by the user id) to `ADMIN_EMAILS` in Vercel and redeploy production. If it was not, the previous address has the undo link (72 hours). |
+| `operator-email-changed` | An operator (a confirmed `ADMIN_EMAILS` address) confirmed a change of sign-in email to an address that is not in `ADMIN_EMAILS`. Names the user id. Settings warned them when they asked for the link. | That account is no longer an operator: no /admin, and the workspaces it owns that aren't marked Exempt fall under the free limits. If the change was meant, add the new sign-in address (find it in /admin, Members, or with the first query under "Requests about a person's information" by the user id) to `ADMIN_EMAILS` in Vercel and redeploy production. If it was not, the previous address has the undo link (72 hours). |
 | `storage-high` | The service's stored files are at or above 70% of `BLOB_STORAGE_LIMIT_BYTES` (default 1,000,000,000 bytes, Vercel Hobby's 1 GB). Sent by the daily self-check, and by an upload it refuses. Names the total, the ceiling and the share. | See "File storage is filling" below. Uploads to self-serve workspaces are being refused (they read "Vibe Socials' file storage is full for now ... use photos and videos already in Media, or try again later"); your own and Exempt workspaces still upload. |
 | `storage-unmeasured` | The daily self-check (07:35 UTC) found no finished measurement in 48 hours of the file store, or none at all. Names when it was last measured. | Uploads are not held back by the storage ceiling until the store is measured again. Open Inngest and look at `orphan-blob-sweep`'s runs (daily, 00:01 UTC): it measures only when it finishes listing every file, so check whether it ran, ran out of time or could not list storage (its log says which). |
 | `youtube-uploads-high` | The upload that reaches 80% of the day's YouTube uploads (`YOUTUBE_DAILY_UPLOAD_LIMIT`, default 100, for every client together) since midnight Pacific. Once a day. Names the count and the limit. | See "YouTube's daily allowances" below. |
@@ -254,6 +254,16 @@ WHERE "userId" = 'USER_ID' AND ("metadata"->>'source') IS DISTINCT FROM 'upload_
 ```sql
 SELECT "id", "workspaceId", "platform", "accountIdentifier", "createdAt"
 FROM "SocialConnection" WHERE "userId" = 'USER_ID';
+```
+
+6a. **Sign-in email changes they made** (the new and the previous address), and **posts they approved** as an owner:
+
+```sql
+SELECT "newEmail", "previousEmail", "createdAt", "usedAt"
+FROM "EmailChangeRequest" WHERE "userId" = 'USER_ID' ORDER BY "createdAt";
+
+SELECT "id", "workspaceId", "status", "scheduledFor", "approvedAt"
+FROM "PostJob" WHERE "approvedByUserId" = 'USER_ID' ORDER BY "approvedAt";
 ```
 
 7. **What a client sent through an upload link**, by the name they typed, in the business's workspace (its id is in /admin):

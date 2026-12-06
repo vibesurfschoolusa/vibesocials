@@ -209,7 +209,7 @@ export async function POST(request: Request) {
         "operator-email-changed",
         "An operator's sign-in email changed to an address not in ADMIN_EMAILS",
         [
-          `User: ${record.userId}. This operator confirmed a change of sign-in email to an address that is not in ADMIN_EMAILS, so the account is no longer an operator: it can't open /admin, and the workspaces it owns fall under the free limits.`,
+          `User: ${record.userId}. This operator confirmed a change of sign-in email to an address that is not in ADMIN_EMAILS, so the account is no longer an operator: it can't open /admin, and the workspaces it owns that aren't marked Exempt fall under the free limits.`,
           "If the change was meant, add the account's new sign-in address to ADMIN_EMAILS in Vercel and redeploy production. If it wasn't, the previous address has an email with an undo link that works for 72 hours.",
         ],
       );

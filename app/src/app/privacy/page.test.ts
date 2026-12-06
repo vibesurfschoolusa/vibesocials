@@ -407,7 +407,7 @@ describe("Privacy: requests about your information", () => {
 
   it("says where a copy or correction request goes and that it is answered within 30 days", () => {
     expect(seven()).toContain(
-      "You can change your name and sign-in email yourself in Settings, Account. To ask for a copy of your information, or for us to correct it, email hello@vibesocials.wtf and we answer within 30 days.",
+      "You can change your name and sign-in email yourself in Settings, Account (an account that signs in only with Google sets a password there first). To ask for a copy of your information, or for us to correct it, email hello@vibesocials.wtf and we answer within 30 days.",
     );
     expect(seven()).not.toContain("You can also ask us for a copy of your information or to correct it.");
   });

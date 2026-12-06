@@ -414,7 +414,7 @@ describe("POST /api/auth/change-email: an operator moving off ADMIN_EMAILS", () 
     await expect(response.json()).resolves.toEqual({
       ok: true,
       operatorWarning:
-        "You're an operator because your current address is in ADMIN_EMAILS. Once you open the link, you stop being one until new@example.com is added to ADMIN_EMAILS in Vercel and production is redeployed: until then you have no operator access, and the client workspaces you own fall under the free limits. To keep it, add new@example.com to ADMIN_EMAILS before you open the link.",
+        "You're an operator because your current address is in ADMIN_EMAILS. Once you open the link, you stop being one until new@example.com is added to ADMIN_EMAILS in Vercel and production is redeployed: until then you have no operator access, and the client workspaces you own that aren't marked Exempt fall under the free limits. To keep it, add new@example.com to ADMIN_EMAILS before you open the link.",
     });
   });
 

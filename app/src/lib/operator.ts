@@ -62,7 +62,7 @@ export function emailChangeEndsOperator(
 /** What Settings, Account shows an operator whose new address is not in ADMIN_EMAILS, before they open the link. */
 export function operatorEmailChangeWarning(newEmail: string): string {
   const address = normalizeEmail(newEmail);
-  return `You're an operator because your current address is in ADMIN_EMAILS. Once you open the link, you stop being one until ${address} is added to ADMIN_EMAILS in Vercel and production is redeployed: until then you have no operator access, and the client workspaces you own fall under the free limits. To keep it, add ${address} to ADMIN_EMAILS before you open the link.`;
+  return `You're an operator because your current address is in ADMIN_EMAILS. Once you open the link, you stop being one until ${address} is added to ADMIN_EMAILS in Vercel and production is redeployed: until then you have no operator access, and the client workspaces you own that aren't marked Exempt fall under the free limits. To keep it, add ${address} to ADMIN_EMAILS before you open the link.`;
 }
 
 /**

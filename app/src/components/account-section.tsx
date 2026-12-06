@@ -141,7 +141,7 @@ export function useClearedOnClose(clear: () => void, startOpen = false): [boolea
  * the name the sign-in session was made with, so they change at the next sign-in.
  */
 export const NAME_SAVED_MESSAGE =
-  "Name saved. Others see it on Team and on your posts now. The greeting and the account menu show it after you sign in again.";
+  "Name saved. Others see it on Team and on your posts now.";
 export const NAME_NOT_LOADED_MESSAGE = "We couldn't load your name. Reload the page to change it.";
 const NAME_NOT_SAVED = "Couldn't save your name. Try again.";
 /** A save whose answer was lost may have been made. */
