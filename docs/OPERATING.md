@@ -82,95 +82,57 @@ When a release breaks the live site and a fix will take longer than a rollback:
 
 ## When something is lost or leaked
 
-### Rows deleted by mistake, or a bad migration: restoring the database
+### Rows deleted by mistake, or a bad migration
 
-Neon can put the whole database back to an earlier moment (call it T), but only within the project's history window: 6 hours on the Free plan, 1 day by default on Launch (up to 7), up to 30 days on Scale (https://neon.com/docs/postgres/backup-restore/history-window). Neon describes no add-on that lengthens Free's 6 hours. The project's own window is in the Neon console, Settings, Postgres, History window: look now, not on the day you need it. Past the window nothing can be restored.
+Never roll the production branch back to an earlier time (Neon's Restore on the production branch). It puts every table, for every workspace, back as it was, so:
 
-A restore replaces every table, for every workspace, with its state at T (https://neon.com/docs/introduction/branch-restore). The connection string stays the same, so Vercel needs no change, and Neon keeps the state just before the restore as a branch named `<branch>_old_<time>` on the Branches page. What that means here, unless the steps below correct it:
+- Posts that already went out are scheduled again, and the scanner sends them a second time to clients' public accounts.
+- Access that was taken away comes back: removed members, revoked links and invites, disconnected platforms, passwords that were reset.
+- Accounts and workspaces that people asked to delete come back.
+- Sign-ups, connections, uploads and edits made since are lost.
+- A bad migration that is still in the repo runs again at the next release.
 
-- A scheduled post that went out after T is `scheduled` again. If its time is less than 2 hours ago, the scanner sends it again (`claimDueScheduledJobs`): a duplicate on the client's public account. If it is older, the scanner fails it (`giveUpLateScheduledJobs`) and its owner is emailed "This post was not sent ... use Send again" for a post that did go out.
-- A post cancelled, deleted, rescheduled or edited after T is back as it was at T, so a cancelled or deleted one would go out.
-- Posts made after T (Post now included) are gone from Activity, though they went out.
-- Media deleted after T comes back as rows whose files are gone from storage.
-- Connections, sign-ups, workspaces and uploads made after T are gone. A file uploaded after T is still in storage but on no row, and the orphan sweep deletes it: a signed-in upload 7 days after its upload, a file sent through a client upload link 1 day after (`app/src/lib/orphanAges.ts`). A connection whose token was refreshed after T may hold a token the platform no longer takes: it is flagged for reconnect and its owners get the reconnect email, as usual.
-- Accounts and workspaces deleted after T come back, which undoes a person's deletion request.
-- Access taken away after T comes back: a member removed (or an owner made a member) is back as they were; an upload, review or connect link or an invite revoked after T works again; a password reset after T is undone, so the old password and every session signed in before the reset work again (`passwordHash` and `sessionVersion` go back).
-- A platform disconnected after T is connected again. Google and TikTok were usually asked to withdraw access at the disconnect, so those may come back with a token that fails; Meta, LinkedIn, Pinterest and X get no such call, so their tokens still work and the scanner would publish through an account its owner disconnected.
+Neon keeps history only within the project's history window: 6 hours on the Free plan, 1 day by default on Launch (up to 7), up to 30 days on Scale (https://neon.com/docs/postgres/backup-restore/history-window). Neon describes no add-on that lengthens Free's 6 hours. The project's own window is in the Neon console, Settings, Postgres, History window: look now, not on the day you need it. Past the window nothing can be recovered, so act the same day.
 
-A bad migration: roll back the deployment first ("A bad deploy" above), because a restore to before the migration also takes its columns away from the code that uses them. The next release runs the migration again.
+#### Recover what was lost
 
-Steps, in this order:
+Copy the lost rows back from a recovery branch; production keeps everything else. In the SQL Editor (the production project, as in "Requests about a person's information") the branch is chosen in the editor: check it before every statement.
 
-1. **Pause the scanner.** In the Inngest dashboard, open the app's `scheduled-post-scanner` function and choose Pause from All actions (https://www.inngest.com/docs/guides/pause-functions). Then look at the Runs of `publish-to-all-platforms` and of `retry-platforms` and wait until none of either is running, so nothing publishes while the data changes under it. Note the time.
-2. **Pick T.** In the Neon console open the production branch, Backup & Restore, Restore from history. Before restoring, Time Travel Assist runs read-only queries at a chosen time: use it to find a moment just before the mistake (for example, that the deleted rows are still there). The database stores times in UTC, so write T down in UTC.
-3. **Restore** to T (Next, check the summary, Restore). Open the site once to see it works.
-4. **Correct the posts.** In the SQL Editor (as in "Requests about a person's information": the production project, choosing the branch in the editor), replace `T_UTC` in every query with the time in UTC (for example `2026-12-06 14:00:00`). On the restored production branch, list what the scanner would act on: the scheduled posts, and the posts in progress with no platform results (on resume the scanner puts those back to `scheduled` and sends them while their time is less than 2 hours ago):
+1. **Make a recovery branch.** In the Neon console: Branches, New branch, parent the production branch, Past data, and a date and time just before the mistake, then Create (https://neon.com/docs/manage/branches). Neon's page does not say which time zone the picker uses: check what the picker shows before you choose. The time must fall inside the history window.
+2. **Find the lost rows.** Run the same read-only query on the recovery branch and on production and compare; ids on the recovery branch that production lacks are the lost rows. For example, a workspace's posts:
 
 ```sql
-SELECT j."id", j."workspaceId", j."status", j."scheduledFor" FROM "PostJob" j
-WHERE j."status" = 'scheduled'
-   OR (j."status" = 'in_progress' AND NOT EXISTS (SELECT 1 FROM "PostJobResult" r WHERE r."postJobId" = j."id"))
-ORDER BY j."scheduledFor";
+SELECT "id", "status", "scheduledFor", "createdAt" FROM "PostJob" WHERE "workspaceId" = 'WORKSPACE_ID' ORDER BY "id";
 ```
 
-   Then on the `_old` branch, look the same ids up (paste them into the list), with how many platforms each went out to:
+3. **Make the INSERT statements, on the recovery branch.** This query writes one INSERT per lost row, holding the whole row. Put the table's name in both places and the lost ids in the list:
 
 ```sql
-SELECT j."id", j."status", j."scheduledFor",
-  (SELECT count(*) FROM "PostJobResult" r WHERE r."postJobId" = j."id" AND r."status" = 'success') AS "sentTo"
-FROM "PostJob" j WHERE j."id" IN ('POST_ID_1', 'POST_ID_2');
+SELECT format('INSERT INTO %I SELECT * FROM json_populate_record(NULL::%I, %L) ON CONFLICT DO NOTHING;', 'Workspace', 'Workspace', to_jsonb(t))
+FROM "Workspace" t WHERE t."id" IN ('ID_1', 'ID_2');
 ```
 
-   For each post that differs, run ONE of these on the restored production branch, one post at a time. **This writes to the live database: check the branch and the id twice before you run it.**
-   - Went out (`sentTo` above 0): mark it posted, so it is neither sent again nor reported as not sent. It shows as done in Activity, without its platform links.
+   Tested on Postgres 16 with this schema's kinds of columns: enums, the `platforms` list of a connect link, `timestamp(3)` times (milliseconds kept), Json columns, and captions with quotes, line breaks and emoji all come back unchanged. One difference: a Json column that held a JSON `null` comes back empty (SQL NULL). For posts, use the version in step 5 instead.
+4. **Run them on production**, in one go between `BEGIN;` and `COMMIT;`, so an error leaves nothing half done. **This writes to the live database: check the branch first.** Parents before children: `User`, then `Workspace`, then `WorkspaceMember`, the links and invites (`WorkspaceUploadLink`, `WorkspaceReviewLink`, `WorkspaceConnectLink`, `WorkspaceInvite`), `SocialConnection`, `MediaItem` and `LocationMetricDaily`, then `PostJob`, then `PostJobMedia` and `PostJobResult`, then `PostMetric`. A row whose id (or another unique value, such as an email already signed up again, or a platform the workspace has connected since) is already there is skipped. An error naming a foreign key means a parent row was skipped or not copied: find out why before going on. A post result whose connection is not there can be copied with `jsonb_set(to_jsonb(t), '{socialConnectionId}', 'null')` in place of `to_jsonb(t)`; it then shows as published through a connection that was removed. Do not copy sign-in tokens, email-change requests or pending connections: they are short-lived.
+5. **Posts whose time has passed come back as drafts.** A copied post that is `scheduled` with its time passed, or `pending` or `in_progress`, would be sent late or failed by the scanner. Make them drafts as they are copied:
 
 ```sql
-UPDATE "PostJob" SET "status" = 'completed', "updatedAt" = now() AT TIME ZONE 'UTC'
-WHERE "id" = 'POST_ID' AND "status" IN ('scheduled', 'in_progress');
+SELECT format('INSERT INTO %I SELECT * FROM json_populate_record(NULL::%I, %L) ON CONFLICT DO NOTHING;', 'PostJob', 'PostJob',
+  CASE WHEN t."status" IN ('pending', 'in_progress') OR (t."status" = 'scheduled' AND t."scheduledFor" <= now() AT TIME ZONE 'UTC')
+       THEN jsonb_set(to_jsonb(t), '{status}', to_jsonb('draft'::text)) ELSE to_jsonb(t) END)
+FROM "PostJob" t WHERE t."id" IN ('ID_1', 'ID_2');
 ```
 
-   - Cancelled on `_old`, or missing from it (deleted after T): use the same UPDATE with `'cancelled'` in place of `'completed'`. Its owner then sees it as cancelled, not sent.
-   - Back to `draft` on `_old`: the same UPDATE with `'draft'`.
-   - Still `scheduled` on `_old` but at another time: copy that time.
+   A copied post still `scheduled` for a later time goes out at that time. Tell the owner which posts came back as drafts, so they schedule them again.
+6. **Files.** A copied media row whose file was deleted from storage (the workspace or the media was deleted) has no file: stored files have no copy (below). It shows in Media without its file; the owner deletes it there and uploads the file again.
+7. **Connections.** Removing a connection, a workspace or an account asks Google and TikTok to withdraw the app's access (see "Access withdrawn at the platform" under "A deletion or disconnect request"), so a copied YouTube, Business Profile or TikTok connection may not work: its owner reconnects it. The others keep working.
+8. **Clean up.** Delete the recovery branch (Branches, the branch, the ⋮ menu, Delete) and any file you exported from it.
 
-```sql
-UPDATE "PostJob" SET "scheduledFor" = TIMESTAMP 'YYYY-MM-DD HH:MM:SS', "updatedAt" = now() AT TIME ZONE 'UTC'
-WHERE "id" = 'POST_ID' AND "status" IN ('scheduled', 'in_progress');
-```
+**A bad migration.** Fix it forward with a new migration (additive, as CLAUDE.md says), and copy lost values back from a recovery branch the same way. Remove or fix the bad migration's folder in `app/prisma/migrations` before the next release.
 
-   - Failed on `_old` with `sentTo` 0: leave it. It is sent if its time is less than 2 hours ago, otherwise given up as usual.
+#### When copying back is not practical
 
-   A post `in_progress` on the restored branch that has platform results was being published at T: leave it (the scanner closes it), and tell its owner it may well have gone out, so they check the platform before any Retry.
-5. **Find what else changed after T.** On `_old`, list what was made after T, for the owners' messages in step 6:
-
-```sql
-SELECT "id", "workspaceId", "status", "createdAt" FROM "PostJob" WHERE "createdAt" > TIMESTAMP 'T_UTC' ORDER BY "workspaceId";
-SELECT "id", "workspaceId", "platform", "createdAt" FROM "SocialConnection" WHERE "createdAt" > TIMESTAMP 'T_UTC' ORDER BY "workspaceId";
-SELECT "id", "workspaceId", "originalFilename", "createdAt", "deletedAt" FROM "MediaItem" WHERE "createdAt" > TIMESTAMP 'T_UTC' OR "deletedAt" > TIMESTAMP 'T_UTC' ORDER BY "workspaceId";
-```
-
-   Then run each of these on both branches and compare the results (the SQL Editor exports each as a CSV):
-
-```sql
-SELECT "id", "email", "sessionVersion", "createdAt" FROM "User" WHERE "createdAt" <= TIMESTAMP 'T_UTC' ORDER BY "id";
-SELECT "id", "name", "createdAt" FROM "Workspace" WHERE "createdAt" <= TIMESTAMP 'T_UTC' ORDER BY "id";
-SELECT "workspaceId", "userId", "role" FROM "WorkspaceMember" ORDER BY "workspaceId", "userId";
-SELECT "id", "workspaceId", "platform", "createdAt" FROM "SocialConnection" WHERE "createdAt" <= TIMESTAMP 'T_UTC' ORDER BY "id";
-SELECT 'upload link' AS "kind", "id", "workspaceId", "revokedAt" FROM "WorkspaceUploadLink"
-UNION ALL SELECT 'review link', "id", "workspaceId", "revokedAt" FROM "WorkspaceReviewLink"
-UNION ALL SELECT 'connect link', "id", "workspaceId", "revokedAt" FROM "WorkspaceConnectLink"
-UNION ALL SELECT 'invite', "id", "workspaceId", "revokedAt" FROM "WorkspaceInvite"
-ORDER BY "id";
-```
-
-   What a difference means, and what to do:
-   - A user or workspace on the restored branch that `_old` lacks was deleted after T. Nothing here deletes them by hand: write to the person, explain, and ask them to delete it again in Settings ("A deletion or disconnect request", step 2).
-   - A user whose `sessionVersion` is higher on `_old` reset their password after T: ask them to reset it again (Forgot password? on the sign-in page), which also signs out the sessions from before.
-   - A member row on the restored branch that `_old` lacks, or a different role: the owners removed that member or changed the role after T.
-   - A link or invite with `revokedAt` set on `_old` but empty on the restored branch was revoked after T and works again.
-   - A connection on the restored branch that `_old` lacks was disconnected after T. **Disconnect it again before step 7**, or the scanner may publish through it: ask its owners to press Disconnect in Settings; if one cannot be reached in time, use /admin's Disconnect a platform ("A deletion or disconnect request", step 3), and tell them first, because its email says it was done at the request of the person who connected the account.
-6. **Tell the owners**, by workspace, plainly: the database was put back to T (say the time in their zone); posts made after T went out but are no longer in Activity; changes to posts after T are gone, so check the Queue; reconnect any platform connected after T (the second list); upload again the media added after T (the third list), and delete again in Media anything they had deleted (it shows without its file); remove again any member they removed and revoke again any link or invite they revoked after T (Settings).
-7. **Resume the scanner**: All actions, Resume. Do not replay the runs it skipped while paused: the next tick, within 10 minutes, claims whatever is due. The next morning, read the self-check.
+If the damage is too wide to copy back row by row: this guide doesn't cover rolling the whole branch back; everything listed above would come back. Pause every Inngest function first, then plan it with help.
 
 ### A secret leaked
 
