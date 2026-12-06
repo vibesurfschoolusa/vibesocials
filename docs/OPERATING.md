@@ -92,21 +92,25 @@ A restore replaces every table, for every workspace, with its state at T (https:
 - A post cancelled, deleted, rescheduled or edited after T is back as it was at T, so a cancelled or deleted one would go out.
 - Posts made after T (Post now included) are gone from Activity, though they went out.
 - Media deleted after T comes back as rows whose files are gone from storage.
-- Connections, sign-ups, workspaces and uploads made after T are gone. A file uploaded after T is still in storage but on no row, and the orphan sweep deletes it 7 days after its upload. A connection whose token was refreshed after T may hold a token the platform no longer takes: it is flagged for reconnect and its owners get the reconnect email, as usual.
+- Connections, sign-ups, workspaces and uploads made after T are gone. A file uploaded after T is still in storage but on no row, and the orphan sweep deletes it: a signed-in upload 7 days after its upload, a file sent through a client upload link 1 day after (`app/src/lib/orphanAges.ts`). A connection whose token was refreshed after T may hold a token the platform no longer takes: it is flagged for reconnect and its owners get the reconnect email, as usual.
 - Accounts and workspaces deleted after T come back, which undoes a person's deletion request.
+- Access taken away after T comes back: a member removed (or an owner made a member) is back as they were; an upload, review or connect link or an invite revoked after T works again; a password reset after T is undone, so the old password and every session signed in before the reset work again (`passwordHash` and `sessionVersion` go back).
+- A platform disconnected after T is connected again. Google and TikTok were usually asked to withdraw access at the disconnect, so those may come back with a token that fails; Meta, LinkedIn, Pinterest and X get no such call, so their tokens still work and the scanner would publish through an account its owner disconnected.
 
 A bad migration: roll back the deployment first ("A bad deploy" above), because a restore to before the migration also takes its columns away from the code that uses them. The next release runs the migration again.
 
 Steps, in this order:
 
-1. **Pause the scanner.** In the Inngest dashboard, open the app's `scheduled-post-scanner` function and choose Pause from All actions (https://www.inngest.com/docs/guides/pause-functions). Then look at the Runs of `publish-to-all-platforms` and wait until none is running, so nothing publishes while the data changes under it. Note the time.
+1. **Pause the scanner.** In the Inngest dashboard, open the app's `scheduled-post-scanner` function and choose Pause from All actions (https://www.inngest.com/docs/guides/pause-functions). Then look at the Runs of `publish-to-all-platforms` and of `retry-platforms` and wait until none of either is running, so nothing publishes while the data changes under it. Note the time.
 2. **Pick T.** In the Neon console open the production branch, Backup & Restore, Restore from history. Before restoring, Time Travel Assist runs read-only queries at a chosen time: use it to find a moment just before the mistake (for example, that the deleted rows are still there). The database stores times in UTC, so write T down in UTC.
 3. **Restore** to T (Next, check the summary, Restore). Open the site once to see it works.
-4. **Correct the posts.** In the SQL Editor (as in "Requests about a person's information": the production project, choosing the branch in the editor), replace `T` with the time in UTC (for example `2026-12-06 14:00:00`). On the restored production branch, list what the scanner would act on:
+4. **Correct the posts.** In the SQL Editor (as in "Requests about a person's information": the production project, choosing the branch in the editor), replace `T_UTC` in every query with the time in UTC (for example `2026-12-06 14:00:00`). On the restored production branch, list what the scanner would act on: the scheduled posts, and the posts in progress with no platform results (on resume the scanner puts those back to `scheduled` and sends them while their time is less than 2 hours ago):
 
 ```sql
-SELECT "id", "workspaceId", "scheduledFor" FROM "PostJob"
-WHERE "status" = 'scheduled' ORDER BY "scheduledFor";
+SELECT j."id", j."workspaceId", j."status", j."scheduledFor" FROM "PostJob" j
+WHERE j."status" = 'scheduled'
+   OR (j."status" = 'in_progress' AND NOT EXISTS (SELECT 1 FROM "PostJobResult" r WHERE r."postJobId" = j."id"))
+ORDER BY j."scheduledFor";
 ```
 
    Then on the `_old` branch, look the same ids up (paste them into the list), with how many platforms each went out to:
@@ -121,7 +125,8 @@ FROM "PostJob" j WHERE j."id" IN ('POST_ID_1', 'POST_ID_2');
    - Went out (`sentTo` above 0): mark it posted, so it is neither sent again nor reported as not sent. It shows as done in Activity, without its platform links.
 
 ```sql
-UPDATE "PostJob" SET "status" = 'completed', "updatedAt" = now() WHERE "id" = 'POST_ID' AND "status" = 'scheduled';
+UPDATE "PostJob" SET "status" = 'completed', "updatedAt" = now() AT TIME ZONE 'UTC'
+WHERE "id" = 'POST_ID' AND "status" IN ('scheduled', 'in_progress');
 ```
 
    - Cancelled on `_old`, or missing from it (deleted after T): use the same UPDATE with `'cancelled'` in place of `'completed'`. Its owner then sees it as cancelled, not sent.
@@ -129,29 +134,43 @@ UPDATE "PostJob" SET "status" = 'completed', "updatedAt" = now() WHERE "id" = 'P
    - Still `scheduled` on `_old` but at another time: copy that time.
 
 ```sql
-UPDATE "PostJob" SET "scheduledFor" = TIMESTAMP 'YYYY-MM-DD HH:MM:SS', "updatedAt" = now() WHERE "id" = 'POST_ID' AND "status" = 'scheduled';
+UPDATE "PostJob" SET "scheduledFor" = TIMESTAMP 'YYYY-MM-DD HH:MM:SS', "updatedAt" = now() AT TIME ZONE 'UTC'
+WHERE "id" = 'POST_ID' AND "status" IN ('scheduled', 'in_progress');
 ```
 
    - Failed on `_old` with `sentTo` 0: leave it. It is sent if its time is less than 2 hours ago, otherwise given up as usual.
 
-   A post `in_progress` on the restored branch was being published at T: leave it, and tell its owner it may well have gone out, so they check the platform before any Retry. Then, on `_old`, list what was made after T, for the owners' messages in step 5:
+   A post `in_progress` on the restored branch that has platform results was being published at T: leave it (the scanner closes it), and tell its owner it may well have gone out, so they check the platform before any Retry.
+5. **Find what else changed after T.** On `_old`, list what was made after T, for the owners' messages in step 6:
 
 ```sql
-SELECT "id", "workspaceId", "status", "createdAt" FROM "PostJob" WHERE "createdAt" > TIMESTAMP 'T' ORDER BY "workspaceId";
-SELECT "id", "workspaceId", "platform", "createdAt" FROM "SocialConnection" WHERE "createdAt" > TIMESTAMP 'T' ORDER BY "workspaceId";
-SELECT "id", "workspaceId", "originalFilename", "createdAt", "deletedAt" FROM "MediaItem" WHERE "createdAt" > TIMESTAMP 'T' OR "deletedAt" > TIMESTAMP 'T' ORDER BY "workspaceId";
+SELECT "id", "workspaceId", "status", "createdAt" FROM "PostJob" WHERE "createdAt" > TIMESTAMP 'T_UTC' ORDER BY "workspaceId";
+SELECT "id", "workspaceId", "platform", "createdAt" FROM "SocialConnection" WHERE "createdAt" > TIMESTAMP 'T_UTC' ORDER BY "workspaceId";
+SELECT "id", "workspaceId", "originalFilename", "createdAt", "deletedAt" FROM "MediaItem" WHERE "createdAt" > TIMESTAMP 'T_UTC' OR "deletedAt" > TIMESTAMP 'T_UTC' ORDER BY "workspaceId";
 ```
 
-   **Deletions after T.** Run on both branches and compare: an id on the restored branch that `_old` lacks was deleted after T.
+   Then run each of these on both branches and compare the results (the SQL Editor exports each as a CSV):
 
 ```sql
-SELECT "id", "email", "createdAt" FROM "User" WHERE "createdAt" <= TIMESTAMP 'T' ORDER BY "id";
-SELECT "id", "name", "createdAt" FROM "Workspace" WHERE "createdAt" <= TIMESTAMP 'T' ORDER BY "id";
+SELECT "id", "email", "sessionVersion", "createdAt" FROM "User" WHERE "createdAt" <= TIMESTAMP 'T_UTC' ORDER BY "id";
+SELECT "id", "name", "createdAt" FROM "Workspace" WHERE "createdAt" <= TIMESTAMP 'T_UTC' ORDER BY "id";
+SELECT "workspaceId", "userId", "role" FROM "WorkspaceMember" ORDER BY "workspaceId", "userId";
+SELECT "id", "workspaceId", "platform", "createdAt" FROM "SocialConnection" WHERE "createdAt" <= TIMESTAMP 'T_UTC' ORDER BY "id";
+SELECT 'upload link' AS "kind", "id", "workspaceId", "revokedAt" FROM "WorkspaceUploadLink"
+UNION ALL SELECT 'review link', "id", "workspaceId", "revokedAt" FROM "WorkspaceReviewLink"
+UNION ALL SELECT 'connect link', "id", "workspaceId", "revokedAt" FROM "WorkspaceConnectLink"
+UNION ALL SELECT 'invite', "id", "workspaceId", "revokedAt" FROM "WorkspaceInvite"
+ORDER BY "id";
 ```
 
-   Redo each as in "A deletion or disconnect request": a disconnect in /admin (step 3); an account or workspace its owner deletes again in Settings (step 2), since nothing here deletes them by hand. Tell the person why.
-5. **Tell the owners**, by workspace, plainly: the database was put back to T (say the time in their zone); posts made after T went out but are no longer in Activity; changes to posts after T are gone, so check the Queue; reconnect any platform connected after T (the second list); upload again the media added after T (the third list), and delete again in Media anything they had deleted (it shows without its file).
-6. **Resume the scanner**: All actions, Resume. Do not replay the runs it skipped while paused: the next tick, within 10 minutes, claims whatever is due. The next morning, read the self-check.
+   What a difference means, and what to do:
+   - A user or workspace on the restored branch that `_old` lacks was deleted after T. Nothing here deletes them by hand: write to the person, explain, and ask them to delete it again in Settings ("A deletion or disconnect request", step 2).
+   - A user whose `sessionVersion` is higher on `_old` reset their password after T: ask them to reset it again (Forgot password? on the sign-in page), which also signs out the sessions from before.
+   - A member row on the restored branch that `_old` lacks, or a different role: the owners removed that member or changed the role after T.
+   - A link or invite with `revokedAt` set on `_old` but empty on the restored branch was revoked after T and works again.
+   - A connection on the restored branch that `_old` lacks was disconnected after T. **Disconnect it again before step 7**, or the scanner may publish through it: ask its owners to press Disconnect in Settings; if one cannot be reached in time, use /admin's Disconnect a platform ("A deletion or disconnect request", step 3), and tell them first, because its email says it was done at the request of the person who connected the account.
+6. **Tell the owners**, by workspace, plainly: the database was put back to T (say the time in their zone); posts made after T went out but are no longer in Activity; changes to posts after T are gone, so check the Queue; reconnect any platform connected after T (the second list); upload again the media added after T (the third list), and delete again in Media anything they had deleted (it shows without its file); remove again any member they removed and revoke again any link or invite they revoked after T (Settings).
+7. **Resume the scanner**: All actions, Resume. Do not replay the runs it skipped while paused: the next tick, within 10 minutes, claims whatever is due. The next morning, read the self-check.
 
 ### A secret leaked
 
