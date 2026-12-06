@@ -175,11 +175,15 @@ describe("requested permissions (least privilege)", () => {
     ]);
   });
 
-  it("YouTube: upload + read-only, never youtube.force-ssl", async () => {
+  // openid: Google's tokeninfo names the account (`sub`) only for a sign-in
+  // that includes it (seen live 6 Dec 2026: a 200 without `sub`), and one
+  // live sign-in per Google account (googleAccount.ts) needs that name.
+  it("YouTube: upload + read-only + openid, never youtube.force-ssl", async () => {
     const scope = await scopesOf(youtubeStart, "youtube", envOf("youtube"));
     expect(scope.split(" ")).toEqual([
       "https://www.googleapis.com/auth/youtube.upload",
       "https://www.googleapis.com/auth/youtube.readonly",
+      "openid",
     ]);
   });
 
@@ -192,9 +196,9 @@ describe("requested permissions (least privilege)", () => {
     expect(scope.split(" ")).toEqual(["w_organization_social", "rw_organization_admin"]);
   });
 
-  it("Google Business Profile: business.manage only", async () => {
+  it("Google Business Profile: business.manage + openid only", async () => {
     const scope = await scopesOf(gbpStart, "google_business_profile", envOf("google_business_profile"));
-    expect(scope).toBe("https://www.googleapis.com/auth/business.manage");
+    expect(scope).toBe("https://www.googleapis.com/auth/business.manage openid");
   });
 
   // Pinterest lists boards:write as required for POST /pins (API description

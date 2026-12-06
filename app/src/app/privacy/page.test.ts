@@ -457,3 +457,12 @@ describe("Privacy: people shown in photos, and children", () => {
     expect(nine).not.toContain("we remove the file from Vibe Socials and tell the business");
   });
 });
+
+describe("Privacy: the Google permissions, each with its use", () => {
+  // Every YouTube and Business Profile sign-in asks for openid (lib/oauthScopes.ts).
+  it("names the Google account id and says what it is kept for", () => {
+    expect(text()).toContain(
+      "Your Google account's id: which Google account you connected, so that connections of the same Google account share one sign-in. We keep only this id, not your name or email address.",
+    );
+  });
+});

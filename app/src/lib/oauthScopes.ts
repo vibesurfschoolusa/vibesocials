@@ -67,6 +67,20 @@ export const LINKEDIN_SCOPES = ["w_organization_social", "rw_organization_admin"
 export const GOOGLE_BUSINESS_PROFILE_SCOPES = ["https://www.googleapis.com/auth/business.manage"] as const;
 
 /**
+ * Asked with every YouTube and Business Profile sign-in, not part of what a
+ * connection needs (googleTokenCovers): Google's tokeninfo names the account
+ * (`sub`) only for a sign-in that includes openid (seen live on 6 Dec 2026:
+ * a 200 without `sub`), and one live sign-in per Google account
+ * (server/platforms/googleAccount.ts) needs that name. A non-sensitive scope.
+ */
+export const GOOGLE_ACCOUNT_ID_SCOPE = "openid";
+
+/** The `scope` a Google sign-in asks for: the product's own scopes, then openid. */
+export function googleSignInScope(scopes: readonly string[]): string {
+  return [...scopes, GOOGLE_ACCOUNT_ID_SCOPE].join(" ");
+}
+
+/**
  * Pinterest (API v5): pins:write and pins:read (POST /pins, POST /media and
  * GET /media/{id} for a video's processing status), boards:read (GET /boards,
  * to choose the board at connect), boards:write (Pinterest lists it as required

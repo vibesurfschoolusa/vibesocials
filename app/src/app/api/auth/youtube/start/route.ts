@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { YOUTUBE_SCOPES } from "@/lib/oauthScopes";
+import { YOUTUBE_SCOPES, googleSignInScope } from "@/lib/oauthScopes";
 
 import { createOAuthState } from "@/lib/oauthState";
 import { requireOwnerContextForOAuthStart } from "@/lib/workspace";
@@ -36,7 +36,8 @@ export async function GET(request: NextRequest) {
   authUrl.searchParams.set("response_type", "code");
   // Only what the app uses (2026-11-09, for Google verification): upload, and
   // read-only for the channel name and view counts. Not youtube.force-ssl.
-  authUrl.searchParams.set("scope", YOUTUBE_SCOPES.join(" "));
+  // Plus openid, so Google names the account (lib/oauthScopes.ts).
+  authUrl.searchParams.set("scope", googleSignInScope(YOUTUBE_SCOPES));
   authUrl.searchParams.set("access_type", "offline");
   authUrl.searchParams.set("include_granted_scopes", "true");
   authUrl.searchParams.set("prompt", "consent");

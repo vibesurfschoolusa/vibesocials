@@ -200,6 +200,11 @@ export default function PrivacyPage() {
             reviews and posting the replies you write or approve, and reading the listing numbers
             described in section 1.
           </li>
+          <li>
+            <strong className="text-foreground">Your Google account&apos;s id:</strong> which Google
+            account you connected, so that connections of the same Google account share one sign-in.
+            We keep only this id, not your name or email address.
+          </li>
         </ul>
         <p className="mt-2">
           {PRODUCT_NAME}&apos;s use and transfer of information received from Google APIs adheres

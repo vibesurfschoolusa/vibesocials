@@ -12,6 +12,7 @@ import {
   INSTAGRAM_SCOPES,
   LINKEDIN_SCOPES,
   YOUTUBE_SCOPES,
+  googleSignInScope,
 } from "@/lib/oauthScopes";
 import { buildPinterestAuthorizeUrl, pinterestConfig } from "@/lib/pinterestApi";
 
@@ -53,7 +54,7 @@ export function buildLinkAuthorizeUrl(platform: Exclude<Platform, "x">, state: s
       url.searchParams.set("client_id", clientId);
       url.searchParams.set("redirect_uri", redirectUri);
       url.searchParams.set("response_type", "code");
-      url.searchParams.set("scope", scopes.join(" "));
+      url.searchParams.set("scope", googleSignInScope(scopes));
       url.searchParams.set("access_type", "offline");
       url.searchParams.set("include_granted_scopes", "true");
       url.searchParams.set("prompt", "consent");
