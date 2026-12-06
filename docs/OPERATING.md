@@ -403,7 +403,7 @@ Every environment variable the app reads, set in Vercel (project `vibesocials`, 
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REDIRECT_URI` | the secret | TikTok's app and callback address. | TikTok cannot be connected | Connecting and token refresh fail at TikTok. |
 | `X_CONSUMER_KEY`, `X_CONSUMER_SECRET`, `X_CALLBACK_URL` | the secret | X's app (OAuth 1.0a) and callback address. | X cannot be connected | Connecting fails at X; credits or access refused bring the `x-access` notice. |
 | `BILLING_ENABLED`, `BILLING_TRIAL_DAYS`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | the Stripe ones | Billing: see "Switching billing on (and off)". | billing off; 14 trial days | See that section. |
-| `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_GROWTH`, `STRIPE_PRICE_PRO` and their `_YEARLY` twins | no | The Stripe price ids of each plan, monthly and yearly. | that plan can't be bought | See "Switching billing on (and off)". |
+| `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_GROWTH`, `STRIPE_PRICE_PRO` and their `_YEARLY` twins | no | The Stripe price ids of each plan, monthly and yearly. | a monthly one unset: that plan can't be bought; a yearly one unset: that plan is offered monthly only | See "Switching billing on (and off)". |
 | `SENTRY_DSN`, `NEXT_PUBLIC_SENTRY_DSN` | no | Error reports to Sentry, server and browser. | no Sentry | Nothing else depends on it. |
 | `LOG_LEVEL` | no | Log verbosity: error, warn, info or debug. | info in production | An unknown value uses the default. |
 | `MEDIA_UPLOAD_ROOT` | no | Self-hosting only: the folder of the local file store. Not used on Vercel. | the app's uploads folder | Not used in production. |
