@@ -57,6 +57,7 @@ import { hashtagsIn } from "@/lib/hashtags";
 import { classifyRateLimit, isRateLimitedError, readGoogleErrorBody } from "./rateLimited";
 import { isNeverConnectedFetchError } from "./transientRetry";
 import type { PlatformClient, PublishContext, PublishResult } from "./types";
+import { recordYouTubeUnits, YOUTUBE_COVER_UNITS } from "./youtubeQuota";
 
 // Minimal shape of the YouTube `videos.insert` request body we construct.
 // No recordingDetails: YouTube's videos reference marks locationDescription
@@ -906,6 +907,14 @@ const YOUTUBE_THUMBNAILS_SET_URL = "https://www.googleapis.com/upload/youtube/v3
 export const YOUTUBE_COVER_UNVERIFIED_NOTE = "Cover not set: YouTube only allows custom covers on verified channels.";
 export const YOUTUBE_COVER_FAILED_NOTE =
   "Cover not set: YouTube did not accept the cover image. You can set it in YouTube Studio.";
+/**
+ * R115-Y: YouTube refused the cover for its daily quota (`quotaExceeded`,
+ * `dailyLimitExceeded`): the app's 10,000 units a day are used up. The image
+ * is not the cause, and the cover is sent once, so YouTube Studio is the step.
+ */
+export const YOUTUBE_COVER_QUOTA_NOTE =
+  "Cover not set: YouTube's daily allowance for Vibe Socials was used up, so YouTube refused the cover. The video is posted; set its cover in YouTube Studio.";
+const COVER_QUOTA_REASONS: ReadonlySet<string> = new Set(["quotaexceeded", "dailylimitexceeded"]);
 export const YOUTUBE_COVER_FRAME_ONLY_NOTE =
   "Cover not set: YouTube needs the cover as an image, and the chosen frame could not be saved as one.";
 
@@ -970,6 +979,8 @@ async function setYouTubeCover(
       },
       budgetedTimeout(COVER_REQUEST_TIMEOUT_MS, ctx.deadline),
     );
+    // R115-Y: YouTube answered, so the call counts in the day's units (never throws).
+    await recordYouTubeUnits(YOUTUBE_COVER_UNITS, "other");
     if (response.ok) {
       void response.body?.cancel().catch(() => {});
       console.log("[YouTube] Cover set", { videoId });
@@ -978,7 +989,8 @@ async function setYouTubeCover(
     const reason = await thumbnailRefusalReason(response);
     console.warn("[YouTube] Cover refused", { videoId, status: response.status, reason });
     // Only 403 `forbidden` is the channel that may not set custom thumbnails (an
-    // unverified one); a quota or rate refusal, a bad image or a 5xx is not.
+    // unverified one); a rate refusal, a bad image or a 5xx is not.
+    if (reason !== null && COVER_QUOTA_REASONS.has(reason.toLowerCase())) return YOUTUBE_COVER_QUOTA_NOTE;
     return response.status === 403 && reason === "forbidden" ? YOUTUBE_COVER_UNVERIFIED_NOTE : YOUTUBE_COVER_FAILED_NOTE;
   } catch (error) {
     console.warn("[YouTube] Cover not sent", { videoId, code: (error as { code?: unknown } | null)?.code });

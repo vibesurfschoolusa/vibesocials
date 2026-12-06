@@ -6,11 +6,18 @@ import type { PublishContext } from "./types";
 import {
   YOUTUBE_COVER_FAILED_NOTE,
   YOUTUBE_COVER_FRAME_ONLY_NOTE,
+  YOUTUBE_COVER_QUOTA_NOTE,
   YOUTUBE_COVER_UNVERIFIED_NOTE,
   youtubeClient,
 } from "./youtubeClient";
 
 vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { update: vi.fn() } } }));
+// R115-Y: a cover's 50 units are counted in the day's YouTube units (youtubeQuota.test.ts).
+const recordUnitsMock = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./youtubeQuota", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./youtubeQuota")>()),
+  recordYouTubeUnits: recordUnitsMock,
+}));
 
 const COVER_URL = "https://blob.example.com/cover.jpg";
 const INSERT = "googleapis.com/upload/youtube/v3/videos";
@@ -122,8 +129,40 @@ describe("youtubeClient - the video's cover (thumbnails.set)", () => {
       headers: { "Content-Type": "application/json" },
     });
 
+  // R115-Y item 2: once YouTube's 10,000 daily units are used up the cover is
+  // refused for quota; the image is not the cause, so the note does not blame it.
   it.each([
     ["403 quotaExceeded", () => googleError(403, "quotaExceeded")],
+    ["403 dailyLimitExceeded", () => googleError(403, "dailyLimitExceeded")],
+  ])("%s: the note says YouTube's daily allowance is used up and where to set the cover", async (_label, reply) => {
+    stub(reply);
+    expect(await youtubeClient.publishVideo(ctx({ cover: { imageUrl: COVER_URL } }))).toEqual({
+      externalPostId: "vid-1",
+      note: YOUTUBE_COVER_QUOTA_NOTE,
+    });
+    expect(YOUTUBE_COVER_QUOTA_NOTE).toBe(
+      "Cover not set: YouTube's daily allowance for Vibe Socials was used up, so YouTube refused the cover. The video is posted; set its cover in YouTube Studio.",
+    );
+  });
+
+  it("a cover sent counts its 50 units toward the day's YouTube units; none sent, none counted", async () => {
+    recordUnitsMock.mockClear();
+    stub();
+    await youtubeClient.publishVideo(ctx({ cover: { imageUrl: COVER_URL } }));
+    expect(recordUnitsMock).toHaveBeenCalledWith(50, "other");
+
+    recordUnitsMock.mockClear();
+    stub(() => googleError(403, "quotaExceeded"));
+    await youtubeClient.publishVideo(ctx({ cover: { imageUrl: COVER_URL } }));
+    expect(recordUnitsMock).toHaveBeenCalledWith(50, "other");
+
+    recordUnitsMock.mockClear();
+    stub();
+    await youtubeClient.publishVideo(ctx({ cover: { timeMs: 1200 } }));
+    expect(recordUnitsMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["403 without a reason", () => new Response("nope", { status: 403 })],
     ["400 invalidImage", () => googleError(400, "invalidImage")],
     ["429 uploadRateLimitExceeded", () => googleError(429, "uploadRateLimitExceeded")],

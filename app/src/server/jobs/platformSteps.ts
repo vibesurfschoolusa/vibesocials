@@ -3,6 +3,7 @@ import type { Platform } from "@prisma/client";
 
 import type { inngest } from "@/lib/inngest";
 import { platformLabel } from "@/lib/platforms";
+import { LINKEDIN_DAILY_LIMIT_TEXT } from "@/lib/publishFailureText";
 import { DAILY_LIMIT_CODE } from "@/lib/resultDeferral";
 import {
   RATE_LIMITED_CODE,
@@ -136,7 +137,11 @@ export function giveUpFailure(
   return kind === "rate_limited"
     ? {
         errorCode: RATE_LIMITED_CODE,
-        errorMessage: `${label} kept rate-limiting this post. Retry this platform later.`,
+        // R115-Y: LinkedIn's limits are a day's, per connected account (publishFailureText.ts).
+        errorMessage:
+          platform === "linkedin"
+            ? LINKEDIN_DAILY_LIMIT_TEXT
+            : `${label} kept rate-limiting this post. Retry this platform later.`,
       }
     : {
         errorCode: DAILY_LIMIT_CODE,

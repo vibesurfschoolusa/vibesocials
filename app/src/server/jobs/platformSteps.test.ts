@@ -11,6 +11,7 @@ import {
   MIN_CONTINUATION_SLEEP_MS,
   MIN_RATE_LIMIT_WAIT_MS,
   RATE_LIMIT_BACKOFF_MS,
+  giveUpFailure,
   resolveContinuation,
   resolveDeferral,
   runPlatformStepsWithDeferrals,
@@ -714,5 +715,27 @@ describe("runPlatformStepsWithDeferrals replay (memoization)", () => {
     expect(x.run).toHaveBeenCalledTimes(1);
     expect(x.run).toHaveBeenCalledWith(0, 1);
     expect(outcomes).toEqual([ok("x")]);
+  });
+});
+
+// R115-Y item 3: LinkedIn counts calls per person per app a day and resets at
+// midnight UTC (learn.microsoft.com/en-us/linkedin/shared/api-guide/concepts/rate-limits),
+// so after the waits the limit is the day's, and the step is after that midnight.
+describe("giveUpFailure", () => {
+  it("LinkedIn's final 429: its daily limit for the connected login is used up; retry after midnight UTC", () => {
+    const failure = giveUpFailure("linkedin", "rate_limited");
+    expect(failure).toEqual({
+      errorCode: "RATE_LIMITED",
+      errorMessage:
+        "LinkedIn's daily limit for the connected LinkedIn account is used up, so nothing was posted. Retry this platform after midnight UTC, when LinkedIn resets it.",
+    });
+    expect(failure.errorMessage).not.toContain("kept rate-limiting");
+  });
+
+  it("other platforms keep their sentences", () => {
+    expect(giveUpFailure("x", "rate_limited").errorMessage).toBe("X kept rate-limiting this post. Retry this platform later.");
+    expect(giveUpFailure("youtube", "youtube_quota").errorMessage).toBe(
+      "YouTube's daily limit is still reached. Retry this platform later.",
+    );
   });
 });

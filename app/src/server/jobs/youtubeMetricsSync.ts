@@ -5,6 +5,7 @@ import { fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
 import {
   METRICS_PAGE_SIZE,
+  METRICS_UNITS_PER_PACIFIC_DAY,
   YOUTUBE_STATS_IDS_PER_CALL,
   selectYouTubeMetricEligibleResults,
   type EligibleMetricResult,
@@ -14,6 +15,7 @@ import { SOCIAL_METRICS_TIMEOUT_MS } from "@/server/platforms/facebookMetrics";
 import { refreshGoogleToken, refreshGoogleTokenEarly } from "@/server/platforms/googleTokens";
 import { classifyRateLimit } from "@/server/platforms/rateLimited";
 import { fetchYouTubeVideoStatisticsBatch, hasAnyStatistic } from "@/server/platforms/youtubeMetrics";
+import { recordYouTubeUnits, youtubeNumbersUnitsSpent } from "@/server/platforms/youtubeQuota";
 
 // Server-only: touches prisma.
 //
@@ -58,6 +60,15 @@ export interface MetricsPageResult {
   stop: boolean;
   /** R77-Y: of `attempted`, the videos past the 60-day cap (the daily run reads them). */
   older: number;
+}
+
+/**
+ * R115-Y: the units the job may still spend: the run's `unitsLeft`, and no more
+ * than what is left of its share of the Pacific day of `now`.
+ */
+async function unitsLeftToday(unitsLeft: number, now: Date): Promise<number> {
+  if (unitsLeft <= 0) return 0;
+  return Math.min(unitsLeft, METRICS_UNITS_PER_PACIFIC_DAY - (await youtubeNumbersUnitsSpent(now)));
 }
 
 interface ResolvedConnection {
@@ -172,6 +183,12 @@ export async function syncYouTubeMetricsPage(opts: {
   }
 
   const now = opts.now ?? new Date();
+  // R115-Y: at the day's share the job stops until midnight Pacific, leaving
+  // the rest of YouTube's units to covers and connects.
+  const unitsLeft = await unitsLeftToday(opts.unitsLeft, now);
+  if (unitsLeft <= 0) {
+    return result;
+  }
   const eligible = await selectYouTubeMetricEligibleResults(METRICS_PAGE_SIZE, now, {
     includeOlder: opts.includeOlder ?? false,
   });
@@ -197,7 +214,7 @@ export async function syncYouTubeMetricsPage(opts: {
   // Checked before each call, and before resolving a workspace's connection (a
   // token refresh is not worth doing for a call that will not be made).
   const budgetSpent = () =>
-    result.unitsUsed >= opts.unitsLeft || Date.now() - startedAt >= METRICS_PAGE_BUDGET_MS;
+    result.unitsUsed >= unitsLeft || Date.now() - startedAt >= METRICS_PAGE_BUDGET_MS;
 
   workspaces: for (const [workspaceId, group] of byWorkspace) {
     if (budgetSpent()) {
@@ -310,6 +327,8 @@ export async function syncYouTubeMetricsPage(opts: {
       }
     }
   }
+
+  await recordYouTubeUnits(result.unitsUsed, "numbers", now);
 
   if (attemptedIds.length > 0) {
     // Raw UPDATE, not `updateMany`: Prisma's `@updatedAt` would bump
@@ -480,7 +499,9 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
   /** Connections whose title YouTube confirmed this run (written or not): never cleared this run. */
   const readNow = new Set<string>();
 
-  if (opts.unitsLeft > 0) {
+  // R115-Y: from the numbers job's share of the Pacific day too.
+  const unitsLeft = await unitsLeftToday(opts.unitsLeft, now);
+  if (unitsLeft > 0) {
     const due = rows
       .filter((row) => !row.needsReconnect)
       .sort((a, b) => (readAt(a) ?? -Infinity) - (readAt(b) ?? -Infinity));
@@ -488,7 +509,7 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
     const tokens = new Map<string, ResolvedConnection | null>();
     for (const loaded of due) {
       const { workspaceId } = loaded;
-      if (result.unitsUsed >= opts.unitsLeft || Date.now() - startedAt >= METRICS_PAGE_BUDGET_MS) break;
+      if (result.unitsUsed >= unitsLeft || Date.now() - startedAt >= METRICS_PAGE_BUDGET_MS) break;
       try {
         const connection = await resolveConnection(workspaceId, tokens);
         if (!connection) continue;
@@ -540,6 +561,7 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
         logger.warn("[Inngest] YouTube channel title: refresh failed (title kept)", { workspaceId, error });
       }
     }
+    await recordYouTubeUnits(result.unitsUsed, "numbers", now);
   }
 
   // Then every title not read for over 30 days goes, whatever the reason: a

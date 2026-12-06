@@ -13,6 +13,7 @@ import {
   METRICS_MAX_PAGES_PER_RUN,
   METRICS_MIN_REFRESH_MS,
   METRICS_PAGE_SIZE,
+  METRICS_UNITS_PER_PACIFIC_DAY,
   METRICS_UNITS_PER_RUN,
   YOUTUBE_STATS_IDS_PER_CALL,
   isDailyFullMetricsRun,
@@ -26,11 +27,14 @@ beforeEach(() => {
 });
 
 describe("metrics sync constants (2026-11-01 scale audit, jobs)", () => {
-  it("pages 200 results, at most 10 pages and 300 quota units a run, re-checking a video after 50 minutes", () => {
+  it("pages 200 results, at most 10 pages and 187 quota units a run, re-checking a video after 50 minutes", () => {
     expect(METRICS_PAGE_SIZE).toBe(200);
     expect(METRICS_MAX_PAGES_PER_RUN).toBe(10);
-    // 300 units x 24 runs = 7,200 of the shared 10,000-unit daily bucket.
-    expect(METRICS_UNITS_PER_RUN).toBe(300);
+    // R115-Y: the day's share spread over the 24 hourly runs, rounded down, so
+    // the share lasts the whole Pacific day: 187 x 24 = 4,488 of 4,500.
+    expect(METRICS_UNITS_PER_RUN).toBe(Math.floor(METRICS_UNITS_PER_PACIFIC_DAY / 24));
+    expect(METRICS_UNITS_PER_RUN).toBe(187);
+    expect(METRICS_UNITS_PER_RUN * 24).toBeLessThanOrEqual(METRICS_UNITS_PER_PACIFIC_DAY);
     expect(METRICS_MIN_REFRESH_MS).toBe(3_000_000);
     expect(YOUTUBE_STATS_IDS_PER_CALL).toBe(50);
   });

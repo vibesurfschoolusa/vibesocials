@@ -17,7 +17,11 @@ const {
   connectionFindManyMock,
   connectionUpdateManyMock,
   connectionUpdateMock,
+  unitsSpentMock,
+  recordUnitsMock,
 } = vi.hoisted(() => ({
+  unitsSpentMock: vi.fn(),
+  recordUnitsMock: vi.fn(),
   connectionFindManyMock: vi.fn(),
   connectionUpdateManyMock: vi.fn(),
   connectionUpdateMock: vi.fn(),
@@ -52,6 +56,12 @@ vi.mock("@/server/platforms/youtubeMetrics", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/platforms/youtubeMetrics")>()),
   fetchYouTubeVideoStatisticsBatch: fetchBatchMock,
 }));
+// R115-Y: the day's units are counted in the quota store (youtubeQuota.test.ts).
+vi.mock("@/server/platforms/youtubeQuota", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/platforms/youtubeQuota")>()),
+  youtubeNumbersUnitsSpent: unitsSpentMock,
+  recordYouTubeUnits: recordUnitsMock,
+}));
 // The lock helper has its own suite (connectionRefresh.test.ts).
 vi.mock("@/server/platforms/connectionRefresh", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/platforms/connectionRefresh")>()),
@@ -63,7 +73,7 @@ vi.mock("@/server/platforms/googleTokens", async (importOriginal) => ({
   refreshGoogleToken: refreshGoogleTokenMock,
 }));
 
-import { METRICS_PAGE_SIZE } from "@/server/jobs/metricsScanner";
+import { METRICS_PAGE_SIZE, METRICS_UNITS_PER_PACIFIC_DAY } from "@/server/jobs/metricsScanner";
 import {
   METRICS_PAGE_BUDGET_MS,
   refreshYouTubeChannelTitles,
@@ -146,9 +156,13 @@ beforeEach(() => {
     connectionFindManyMock,
     connectionUpdateManyMock,
     connectionUpdateMock,
+    unitsSpentMock,
+    recordUnitsMock,
   ]) {
     mock.mockReset();
   }
+  unitsSpentMock.mockResolvedValue(0);
+  recordUnitsMock.mockResolvedValue(undefined);
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "info").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -356,6 +370,50 @@ describe("syncYouTubeMetricsPage — unit budget", () => {
     expect(idsPerCall()).toEqual([50]);
     expect(page.unitsUsed).toBe(1);
     expect(page.updated).toBe(50);
+  });
+});
+
+// R115-Y item 2: the numbers job may spend only its share of YouTube's 10,000
+// units a Pacific day, so covers and connects keep the rest.
+describe("syncYouTubeMetricsPage — the Pacific day's share", () => {
+  it("is 4,500 units: 10,000 less a cover (50) for each of the day's 100 uploads, less 500 for connects", () => {
+    expect(METRICS_UNITS_PER_PACIFIC_DAY).toBe(4_500);
+  });
+
+  it("with the share spent, no call is made and nothing is selected", async () => {
+    unitsSpentMock.mockResolvedValue(METRICS_UNITS_PER_PACIFIC_DAY);
+    selectMock.mockResolvedValue(results("A", 70));
+
+    const page = await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW });
+
+    expect(unitsSpentMock).toHaveBeenCalledWith(NOW);
+    expect(fetchBatchMock).not.toHaveBeenCalled();
+    expect(selectMock).not.toHaveBeenCalled();
+    expect(page.unitsUsed).toBe(0);
+    expect(recordUnitsMock).not.toHaveBeenCalled();
+  });
+
+  it("one unit of the share left: one call, though the run could spend more, and that unit is recorded", async () => {
+    unitsSpentMock.mockResolvedValue(METRICS_UNITS_PER_PACIFIC_DAY - 1);
+    selectMock.mockResolvedValue([...results("A", 70), ...results("B", 50)]);
+
+    const page = await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW });
+
+    expect(idsPerCall()).toEqual([50]);
+    expect(page.unitsUsed).toBe(1);
+    expect(recordUnitsMock).toHaveBeenCalledWith(1, "numbers", NOW);
+  });
+
+  it("the next Pacific day's count starts again, so the job reads again", async () => {
+    const nextDay = new Date("2026-11-03T13:00:00.000Z");
+    unitsSpentMock.mockImplementation(async (now: Date) => (now.getTime() < nextDay.getTime() ? METRICS_UNITS_PER_PACIFIC_DAY : 0));
+    selectMock.mockResolvedValue([...results("A", 70), ...results("B", 50)]);
+
+    expect((await syncYouTubeMetricsPage({ unitsLeft: 300, now: NOW })).unitsUsed).toBe(0);
+    const page = await syncYouTubeMetricsPage({ unitsLeft: 300, now: nextDay });
+
+    expect(page.unitsUsed).toBe(3);
+    expect(recordUnitsMock).toHaveBeenCalledWith(3, "numbers", nextDay);
   });
 });
 
@@ -675,6 +733,19 @@ describe("refreshYouTubeChannelTitles", () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("R115-Y: the titles spend from the numbers job's share of the Pacific day, and record what they spent", async () => {
+    serve([connection("a", "A"), connection("b", "B"), connection("c", "C")]);
+    answerOwnChannel();
+    unitsSpentMock.mockResolvedValue(METRICS_UNITS_PER_PACIFIC_DAY - 2);
+
+    const result = await refresh(10);
+
+    expect(unitsSpentMock).toHaveBeenCalledWith(NOW_R);
+    expect(result.unitsUsed).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(recordUnitsMock).toHaveBeenCalledWith(2, "numbers", NOW_R);
   });
 
   it("writes a changed title and when it was read, with one channels.list call of 1 unit", async () => {
