@@ -372,9 +372,49 @@ async function waitingChanges(args: ClientChangeNotice, now: Date): Promise<{ po
   return { posts, more: rows.length >= CHANGE_ROWS_TAKE };
 }
 
+/**
+ * R124-F review: each owner's "named up to" mark for a link: the time the
+ * posts in the last email that went to them were read. Kept in one
+ * RateLimitEntry row, the time in its expiry less the keep (as
+ * STORAGE_MEASUREMENT_KEY in usage/storageCeiling.ts; no schema change), and
+ * kept as long as a request is listed (REVIEW_CHANGE_SHOWN_DAYS).
+ */
+const NAMED_MARK_KEEP_MS = REVIEW_CHANGE_SHOWN_DAYS * DAY_MS;
+
+function namedMarkKey(ownerId: string, workspaceId: string, linkId: string): string {
+  return `${ownerId}:client-change-email-named/${workspaceId}/${linkId}`;
+}
+
+/** The mark, or null when there is none or it can't be read: then every waiting request is new. */
+async function namedUpTo(key: string): Promise<Date | null> {
+  try {
+    const row = await prisma.rateLimitEntry.findUnique({ where: { key }, select: { expiresAt: true } });
+    const at = row?.expiresAt ? new Date(row.expiresAt).getTime() - NAMED_MARK_KEEP_MS : NaN;
+    return Number.isFinite(at) ? new Date(at) : null;
+  } catch (error) {
+    logger.warn("[review-link] Couldn't read when an owner was last emailed about change requests; all count as new", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+/** Never throws: a failed write only makes the next email count more requests as new. */
+async function markNamed(key: string, readAt: Date): Promise<void> {
+  const expiresAt = new Date(readAt.getTime() + NAMED_MARK_KEEP_MS);
+  try {
+    await prisma.rateLimitEntry.upsert({ where: { key }, create: { key, count: 1, expiresAt }, update: { expiresAt } });
+  } catch (error) {
+    logger.warn("[review-link] Couldn't record that an owner was emailed about change requests", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 async function sendClientChangeEmails(args: ClientChangeNotice): Promise<void> {
   const { postJobId, workspaceId } = args;
-  const { posts, more } = await waitingChanges(args, new Date());
+  const readAt = new Date();
+  const { posts, more } = await waitingChanges(args, readAt);
   // Nothing waiting (the post was scheduled again or deleted already): nothing to say.
   if (posts.length === 0) return;
 
@@ -382,16 +422,6 @@ async function sendClientChangeEmails(args: ClientChangeNotice): Promise<void> {
     where: { workspaceId, role: "owner" },
     select: { user: { select: { id: true, email: true, timeZone: true } } },
   });
-  // One email per owner: the posts' times are shown in each owner's own zone (F4).
-  const emailFor = (timeZone: string | null) =>
-    buildClientChangeRequestEmail({
-      workspaceId,
-      workspaceName: args.workspaceName,
-      timeZone,
-      posts,
-      ...(more ? { more: true } : {}),
-      appUrl: process.env.NEXTAUTH_URL ?? "",
-    });
   // R74's rule: a used window holds this email back only while another post
   // asked about within the window is still waiting (this one's Story is
   // folded into it); otherwise the owner would have nothing to open.
@@ -400,12 +430,33 @@ async function sendClientChangeEmails(args: ClientChangeNotice): Promise<void> {
     posts.some((post) => post.id !== postJobId && post.requestedAt.getTime() >= windowStart);
   const requestKey = args.requestedAt.toISOString();
   for (const owner of owners) {
-    await sendWithinWindow(owner.user.id, `client-change-email/${workspaceId}/${args.linkId}`, othersWaiting, () =>
-      sendEmail(
-        { to: owner.user.email, ...emailFor(owner.user.timeZone ?? null) },
+    const markKey = namedMarkKey(owner.user.id, workspaceId, args.linkId);
+    await sendWithinWindow(owner.user.id, `client-change-email/${workspaceId}/${args.linkId}`, othersWaiting, async () => {
+      // New: asked after this owner's last email was read, the held ones
+      // included. The rest still waiting were named before and are counted.
+      const since = await namedUpTo(markKey);
+      const fresh = since ? posts.filter((post) => post.requestedAt.getTime() > since.getTime()) : posts;
+      // Nothing new for this owner: no email, and the window is given back.
+      if (fresh.length === 0) return false;
+      const sent = await sendEmail(
+        {
+          to: owner.user.email,
+          // One email per owner: the posts' times are shown in each owner's own zone (F4).
+          ...buildClientChangeRequestEmail({
+            workspaceId,
+            workspaceName: args.workspaceName,
+            timeZone: owner.user.timeZone ?? null,
+            posts: fresh,
+            earlier: posts.length - fresh.length,
+            ...(more ? { more: true } : {}),
+            appUrl: process.env.NEXTAUTH_URL ?? "",
+          }),
+        },
         { idempotencyKey: `client-change/${postJobId}/${requestKey}/${owner.user.id}` },
-      ),
-    );
+      );
+      if (sent) await markNamed(markKey, readAt);
+      return sent;
+    });
   }
 }
 
@@ -416,13 +467,14 @@ async function sendClientChangeEmails(args: ClientChangeNotice): Promise<void> {
  * seconds. The decision route runs it after the response, so it never delays
  * or fails the client's request.
  *
- * R124-F: at most one email per owner, per link, per 10 minutes
- * (sendWithinWindow, as approval requests). Change requests are essential
- * email with no per-workspace share of the day's allowance, so one email per
- * request let one client's 25 requests use the day for every customer. The
- * first request is emailed at once; the email names every post still waiting
- * on a change, so the ones asked while the window was used are named in the
- * next. The Queue shows each one as soon as it is asked.
+ * R124-F: grouped per owner and link by the approval requests' 10-minute
+ * window (sendWithinWindow). Change requests are essential email with no
+ * per-workspace share of the day's allowance, so one email per request let
+ * one client's 25 requests use the day for every customer. The first request
+ * is emailed at once; one made while the window is used and another request
+ * of it still waits gets no email of its own. Each email names the requests
+ * since the owner's previous one (the held ones fold in) and counts the
+ * earlier ones still waiting. The Queue shows each one as soon as it is asked.
  */
 export async function notifyOwnersOfClientChange(args: ClientChangeNotice): Promise<void> {
   const { postJobId, workspaceId } = args;

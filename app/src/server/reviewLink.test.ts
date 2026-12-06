@@ -11,8 +11,9 @@ const {
   workspaceFindUniqueMock,
   rateLimitRows,
 } = vi.hoisted(() => ({
-  // R124-F: the owners' email window (consumeFixedWindow) runs for real on this store.
-  rateLimitRows: new Map<string, number>(),
+  // R124-F: the owners' email window (consumeFixedWindow) and each owner's
+  // "named up to" mark run for real on this store.
+  rateLimitRows: new Map<string, { count: number; expiresAt?: Date }>(),
   workspaceFindUniqueMock: vi.fn(),
   linkFindUniqueMock: vi.fn(),
   postFindManyMock: vi.fn(),
@@ -32,10 +33,27 @@ vi.mock("@/lib/db", () => ({
     workspaceMember: { findMany: memberFindManyMock },
     workspace: { findUnique: workspaceFindUniqueMock },
     rateLimitEntry: {
-      upsert: async ({ where }: { where: { key: string } }) => {
-        const count = (rateLimitRows.get(where.key) ?? 0) + 1;
-        rateLimitRows.set(where.key, count);
-        return { key: where.key, count };
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { key: string };
+        create: { count: number; expiresAt?: Date };
+        update: { count?: { increment: number }; expiresAt?: Date };
+      }) => {
+        const row = rateLimitRows.get(where.key);
+        if (!row) {
+          rateLimitRows.set(where.key, { count: create.count, expiresAt: create.expiresAt });
+        } else {
+          if (update.count) row.count += update.count.increment;
+          if (update.expiresAt) row.expiresAt = update.expiresAt;
+        }
+        return { key: where.key, ...rateLimitRows.get(where.key)! };
+      },
+      findUnique: async ({ where }: { where: { key: string } }) => {
+        const row = rateLimitRows.get(where.key);
+        return row ? { key: where.key, ...row } : null;
       },
       deleteMany: async ({ where }: { where: { key?: string } }) => ({
         count: where.key !== undefined && rateLimitRows.delete(where.key) ? 1 : 0,
@@ -548,6 +566,8 @@ describe("notifyOwnersOfClientChange", () => {
     expect(params.html).toContain("Note on post-1");
     expect(params.html).toContain("Caption of post-1");
     expect(params.html).toContain('href="https://app.example/go?w=ws-1&amp;to=%2Fqueue"');
+    // Only new requests: no line for earlier ones.
+    expect(params.html).not.toContain("earlier request");
     // Best-effort: never the retrying mode.
     expect(options).not.toHaveProperty("throwOnRetryable");
   });
@@ -561,7 +581,7 @@ describe("notifyOwnersOfClientChange", () => {
     expect(sentTo("a@example.com")[0].subject).toBe("Surf Co: your client asked for a change");
   });
 
-  it("requests across two windows: the next window's email names every post still waiting", async () => {
+  it("requests across two windows: the held ones count as new in the next email; the one already named is 'earlier'", async () => {
     for (let i = 1; i <= 25; i += 1) {
       await request(`post-${i}`, new Date(T0.getTime() + i * 2_000));
     }
@@ -569,10 +589,48 @@ describe("notifyOwnersOfClientChange", () => {
 
     const owner = sentTo("a@example.com");
     expect(owner).toHaveLength(2);
-    expect(owner[1].subject).toBe("Surf Co: your client asked for changes to 26 posts");
+    expect(owner[1].subject).toBe("Surf Co: your client asked for changes to 25 posts");
     expect(owner[1].html).toContain("Caption of post-26");
-    expect(owner[1].html).toContain("And 16 more: open the Queue to see them.");
+    expect(owner[1].html).toContain("Caption of post-17<");
+    expect(owner[1].html).not.toContain("Caption of post-1<");
+    expect(owner[1].html).toContain("And 15 more: open the Queue to see them.");
+    expect(owner[1].html).toContain("1 earlier request is still waiting in the Queue.");
     expect(sentTo("b@example.com")).toHaveLength(2);
+  });
+
+  it("one new request and 3 earlier ones still waiting: the email is about the new one", async () => {
+    await request("post-1", T0);
+    await request("post-2", new Date("2026-11-10T17:55:00Z"));
+    await request("post-3", new Date("2026-11-10T18:05:00Z"));
+    await request("post-4", new Date("2026-11-10T18:15:00Z"));
+
+    const owner = sentTo("a@example.com");
+    expect(owner).toHaveLength(4);
+    expect(owner[3].subject).toBe("Surf Co: your client asked for a change");
+    expect(owner[3].html).toContain("Caption of post-4");
+    expect(owner[3].html).not.toContain("Caption of post-1");
+    expect(owner[3].html).toContain("3 earlier requests are still waiting in the Queue.");
+  });
+
+  it("nothing new for the owner (the new post was dealt with at once, only earlier ones wait): no email", async () => {
+    await request("post-1", T0);
+    vi.setSystemTime(new Date("2026-11-10T17:55:00Z"));
+    await notifyOwnersOfClientChange({
+      postJobId: "post-2",
+      workspaceId: "ws-1",
+      workspaceName: "Surf Co",
+      linkId: "link-1",
+      note: "x",
+      requestedAt: new Date("2026-11-10T17:55:00Z"),
+    });
+    expect(sentTo("a@example.com")).toHaveLength(1);
+  });
+
+  it("when the owner's previous email can't be read, every waiting request counts as new", async () => {
+    await request("post-1", T0);
+    for (const [key, row] of rateLimitRows) if (key.includes("client-change-email-named")) row.expiresAt = undefined;
+    await request("post-2", new Date("2026-11-10T17:55:00Z"));
+    expect(sentTo("a@example.com")[1].subject).toBe("Surf Co: your client asked for changes to 2 posts");
   });
 
   it("two owners keep their own windows: a new owner's first request is not held by the other's", async () => {
@@ -603,10 +661,12 @@ describe("notifyOwnersOfClientChange", () => {
     await request("post-3", new Date("2026-11-10T17:55:00Z"));
 
     const last = sentTo("a@example.com").at(-1)!;
-    expect(last.subject).toBe("Surf Co: your client asked for changes to 2 posts");
+    expect(last.subject).toBe("Surf Co: your client asked for a change");
     expect(last.html).toContain("Caption of post-3");
-    expect(last.html).toContain("Caption of post-1");
     expect(last.html).not.toContain("Caption of post-2");
+    // post-1, named in the first email and still waiting, is counted, not listed.
+    expect(last.html).not.toContain("Caption of post-1");
+    expect(last.html).toContain("1 earlier request is still waiting in the Queue.");
   });
 
   it("sends nothing when the post is no longer waiting and nothing else is", async () => {

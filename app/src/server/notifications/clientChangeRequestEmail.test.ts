@@ -88,11 +88,30 @@ describe("buildClientChangeRequestEmail", () => {
     expect(html).toContain("No time set");
   });
 
-  // R124-F: one email per owner per 10 minutes, so it says the Queue may hold more.
-  it("says it comes at most every 10 minutes and the Queue shows every post asked about", () => {
+  // R124-F: later requests may fold into a later email; no promise about how often.
+  it("says later requests may not get their own email and the Queue shows every one", () => {
     const { html } = buildClientChangeRequestEmail(base);
     expect(html).toContain("to see every post your client asked to change");
-    expect(html).toContain("at most one of these emails every 10 minutes");
+    expect(html).toContain("Changes your client asks for soon after this one may not get their own email. The Queue shows every one.");
+    expect(html).not.toMatch(/at most one|every 10 minutes/);
+  });
+
+  // R124-F review: requests from before the previous email are counted apart, never as new.
+  it("one new request and 3 earlier ones: the post reads as one, with a line for the rest", () => {
+    const { subject, html } = buildClientChangeRequestEmail({ ...base, earlier: 3 });
+    expect(subject).toBe("Surf Co: your client asked for a change");
+    expect(html).toContain("a change to a post in <strong>Surf Co</strong>");
+    expect(html).toContain("3 earlier requests are still waiting in the Queue.");
+  });
+
+  it("one earlier request: the line is singular", () => {
+    const { html } = buildClientChangeRequestEmail({ ...base, earlier: 1 });
+    expect(html).toContain("1 earlier request is still waiting in the Queue.");
+  });
+
+  it("no earlier requests: no such line", () => {
+    const { html } = buildClientChangeRequestEmail({ ...base, earlier: 0 });
+    expect(html).not.toContain("earlier request");
   });
 });
 
@@ -138,6 +157,12 @@ describe("buildClientChangeRequestEmail for several posts", () => {
     const { subject, html } = buildClientChangeRequestEmail({ ...shell, posts: posts(25), more: true });
     expect(subject).toBe("Surf Co: your client asked for changes to at least 25 posts");
     expect(html).toContain("changes to at least 25 posts in");
+  });
+
+  it("with earlier requests past what it could read, the 'at least' goes on the earlier line", () => {
+    const { subject, html } = buildClientChangeRequestEmail({ ...shell, posts: posts(2), earlier: 498, more: true });
+    expect(subject).toBe("Surf Co: your client asked for changes to 2 posts");
+    expect(html).toContain("At least 498 earlier requests are still waiting in the Queue.");
   });
 
   it("escapes every listed value", () => {
