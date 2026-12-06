@@ -3,7 +3,13 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { PUBLISH_UNCONFIRMED_CODE, PUBLISH_UNCONFIRMED_MESSAGE } from "@/lib/publishOutcomes";
-import { finishPostJob, PUBLISH_STALLED_FAILURE, stampPostMediaLastUsed } from "@/server/jobs/failPendingResults";
+import {
+  finishPostJob,
+  PUBLISH_STALLED_FAILURE,
+  RECOMPUTE_TX_MAX_WAIT_MS,
+  RECOMPUTE_TX_TIMEOUT_MS,
+  stampPostMediaLastUsed,
+} from "@/server/jobs/failPendingResults";
 import { recomputePostJobStatus } from "@/server/jobs/postStatus";
 import {
   buildPublishEvent,
@@ -511,6 +517,19 @@ export type ClosedJobNotification = {
  * still announced, which no later pass could do. A job left in progress by the
  * throw is a candidate again on the next tick. One send per pass, as before.
  */
+/**
+ * R111-J: finishPostJob writes the status, then stamps the media. In one short
+ * transaction a stamp that throws rolls the status back too, so the job stays
+ * stuck for the next pass, which closes and announces it. Outside one the job was
+ * failed but never announced, and no later pass found it.
+ */
+function finishStuckJob(args: Parameters<typeof finishPostJob>[1]): Promise<number> {
+  return prisma.$transaction((tx) => finishPostJob(tx, args), {
+    maxWait: RECOMPUTE_TX_MAX_WAIT_MS,
+    timeout: RECOMPUTE_TX_TIMEOUT_MS,
+  });
+}
+
 export async function reconcileStuckInProgressJobs(
   now: Date,
   take: number = STUCK_RECONCILE_BATCH,
@@ -542,7 +561,7 @@ export async function reconcileStuckInProgressJobs(
       });
 
       if (results.length === 0) {
-        const count = await finishPostJob(prisma, {
+        const count = await finishStuckJob({
           where: { id: job.id, status: "in_progress" },
           data: { status: "failed" },
           now,
@@ -583,7 +602,7 @@ export async function reconcileStuckInProgressJobs(
       const count =
         finalStatus === "in_progress"
           ? (await prisma.postJob.updateMany(write)).count
-          : await finishPostJob(prisma, { ...write, now });
+          : await finishStuckJob({ ...write, now });
       if (count === 1) reconciled += 1;
       if (count === 1 && finalStatus !== "in_progress") {
         closed.push({

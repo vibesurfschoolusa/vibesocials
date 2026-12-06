@@ -179,7 +179,13 @@ vi.mock("@/server/jobs/failPendingResults", async (importOriginal) => {
 });
 
 import { EmailRetryableError } from "@/server/notifications/email";
-import { connectionGoneFailure, PUBLISH_STALLED_FAILURE } from "./failPendingResults";
+import {
+  connectionGoneFailure,
+  PUBLISH_STALLED_FAILURE,
+  RECOMPUTE_TX_MAX_WAIT_MS,
+  RECOMPUTE_TX_TIMEOUT_MS,
+} from "./failPendingResults";
+import { prisma } from "@/lib/db";
 import {
   failInterruptedPublishRun,
   failInterruptedRetryRun,
@@ -4538,6 +4544,60 @@ describe("stalePostJobSweep - deferral exclusion and singleton", () => {
           errorSpy.mockRestore();
         }
       });
+    });
+
+    // R111-J follow-up: finishPostJob writes the status, then stamps the media.
+    // Outside a transaction a stamp that threw left the job failed, untold, and
+    // no longer stale for any later sweep. In one transaction the status change
+    // rolls back too.
+    it("a media stamp that throws rolls the status change back, so a later sweep fails and announces the job", async () => {
+      const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      /** Job status writes that stand: through the transaction only when it committed, or straight to the table. */
+      const saved: string[] = [];
+      let stampFails = true;
+      const txSpy = vi.spyOn(prisma, "$transaction").mockImplementation((async (
+        callback: (tx: unknown) => unknown,
+        options: unknown,
+      ) => {
+        expect(options).toEqual({ maxWait: RECOMPUTE_TX_MAX_WAIT_MS, timeout: RECOMPUTE_TX_TIMEOUT_MS });
+        const staged: string[] = [];
+        const out = await callback({ stage: (id: string) => staged.push(id) });
+        saved.push(...staged);
+        return out;
+      }) as never);
+      try {
+        db.postJobFindMany.mockResolvedValue([{ id: "stale-1", userId: "user-1", updatedAt: STALE }]);
+        finishSpy.mockReset();
+        // finishPostJob's two writes: the status on the client it is given, then the stamp.
+        finishSpy.mockImplementation(async (client: { stage?: (id: string) => void }, args: { where: { id: string } }) => {
+          if (client.stage) client.stage(args.where.id);
+          else saved.push(args.where.id);
+          if (stampFails) throw new Error("stamp failed");
+          return 1;
+        });
+
+        const first = await sweep();
+
+        expect(saved).toEqual([]);
+        expect(first.sendEvent).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+
+        // Still stale, so the next sweep takes it again.
+        stampFails = false;
+        const second = await sweep();
+
+        expect(saved).toEqual(["stale-1"]);
+        expect(second.sendEvent).toHaveBeenCalledWith("notify-stale-closed", [
+          {
+            id: `notify-stale-stale-1-${STALE.getTime()}`,
+            name: "notification.requested",
+            data: { userId: "user-1", postJobId: "stale-1" },
+          },
+        ]);
+      } finally {
+        txSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
     });
 
     it("a failed send is logged and the sweep still completes", async () => {

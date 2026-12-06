@@ -20,6 +20,8 @@ import {
   failPendingResultsIfStillStale,
   finishPostJob,
   PUBLISH_STALLED_FAILURE,
+  RECOMPUTE_TX_MAX_WAIT_MS,
+  RECOMPUTE_TX_TIMEOUT_MS,
   recomputeAndStorePostJobStatus,
   type PendingResultFailure,
 } from "@/server/jobs/failPendingResults";
@@ -2388,7 +2390,13 @@ export const stalePostJobSweep = inngest.createFunction(
             });
             failed = marked.marked && marked.failedCount + marked.unconfirmedCount > 0 && marked.status !== "in_progress" ? 1 : 0;
           } else {
-            failed = await finishPostJob(prisma, { where: { id, ...stale }, data: { status: "failed" }, now });
+            // R111-J: the status and the media stamp commit together, so a stamp
+            // that throws leaves the job stale for the next sweep, which fails and
+            // announces it, instead of failed and never announced.
+            failed = await prisma.$transaction(
+              (tx) => finishPostJob(tx, { where: { id, ...stale }, data: { status: "failed" }, now }),
+              { maxWait: RECOMPUTE_TX_MAX_WAIT_MS, timeout: RECOMPUTE_TX_TIMEOUT_MS },
+            );
           }
           count += failed;
           // The id carries the stale heartbeat: a re-run of this sweep for the same
