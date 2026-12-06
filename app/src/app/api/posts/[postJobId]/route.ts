@@ -4,7 +4,13 @@ import { Prisma } from "@prisma/client";
 import type { Platform } from "@prisma/client";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { prisma } from "@/lib/db";
-import { CLIENT_APPROVAL_WITHDRAWN, editApprovalEffect, holdForApprovalData, UNAPPROVED_DATA } from "@/lib/approval";
+import {
+  CLIENT_APPROVAL_WITHDRAWN,
+  editApprovalEffect,
+  holdForApprovalData,
+  otherHalfEditEffect,
+  UNAPPROVED_DATA,
+} from "@/lib/approval";
 import { findOverlongCaption, pickPlatformOverrides } from "@/lib/captionLimits";
 import { captionTooLongResponse, invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -392,6 +398,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     row: CaptionFacts & Parameters<typeof editApprovalEffect>[0]["job"],
     edits: Prisma.PostJobUpdateInput,
     overrides: typeof perPlatformOverrides,
+    otherHalf = false,
   ) => {
     const rowData: Prisma.PostJobUpdateManyMutationInput = { ...edits };
     // Client review link: the client approved this text at this time. An edit
@@ -403,7 +410,9 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     if (changesPublished) {
       Object.assign(rowData, CLIENT_APPROVAL_WITHDRAWN);
     }
-    const effect = effectOf(row, changesPublished);
+    // R112-A: the other half of a pair follows this post's approval (one approval for one post).
+    const ownEffect = effectOf(row, changesPublished);
+    const effect = otherHalf ? otherHalfEditEffect(approvalEffect, ownEffect, row) : ownEffect;
     if (effect === "rehold") {
       Object.assign(rowData, holdForApprovalData(new Date()));
     } else if (effect === "restamp") {
@@ -418,7 +427,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   const readHalf = await readPairHalf(workspaceId, { id: postJobId, ...existing }, wantsPair(parsedBody));
   // An edit with nothing for the other half (only per-platform captions, by an
   // owner) leaves it out of the write and the answer.
-  const half = readHalf && Object.keys(dataFor(readHalf, pairEdits, undefined)).length > 0 ? readHalf : null;
+  const half = readHalf && Object.keys(dataFor(readHalf, pairEdits, undefined, true)).length > 0 ? readHalf : null;
   // A new time only fits a half that is scheduled too (a draft has none to move).
   const blocker = (other: PairHalf) =>
     data.scheduledFor instanceof Date && other.status !== "scheduled" ? "is a draft" : null;
@@ -468,7 +477,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
             ...(shownVersion && row !== half ? { updatedAt: shownVersion } : {}),
           },
           data: {
-            ...(row === half ? dataFor(row, pairEdits, undefined) : dataFor(row, data, perPlatformOverrides)),
+            ...(row === half ? dataFor(row, pairEdits, undefined, true) : dataFor(row, data, perPlatformOverrides)),
             ...writtenAt,
           },
         })

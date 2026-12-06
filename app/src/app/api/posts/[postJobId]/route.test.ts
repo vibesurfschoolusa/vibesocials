@@ -1155,6 +1155,49 @@ describe("PATCH and DELETE /api/posts/[postJobId] - a Feed and Story card", () =
     expect(updateManyMock.mock.calls[0][0].where.id).toBe("job-1");
   });
 
+  // R112-A: a Feed and Story post is one post. With approval off, a member's
+  // edit of only the feed post's own Instagram caption clears the feed post's
+  // approval, and the Story's goes with it, so approval on later holds both.
+  it("approval off: a member's edit that clears the feed post's approval clears the Story's too", async () => {
+    getWorkspaceContextMock.mockResolvedValue(
+      makeWorkspaceContext({ userId: "member-1", role: "member", requireApproval: false }),
+    );
+    const APPROVED = new Date("2026-11-30T09:00:00Z");
+    findFirstMock
+      .mockResolvedValueOnce(feedRow({ submittedForApprovalAt: APPROVED, approvedAt: APPROVED }))
+      .mockResolvedValueOnce(storyRow({ submittedForApprovalAt: APPROVED, approvedAt: APPROVED }));
+
+    const res = await PATCH(req({ perPlatformOverrides: { instagram: "New Instagram text" }, includePair: true }), ctx("job-1"));
+
+    expect(res.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledTimes(2);
+    expect(updateManyMock.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({ submittedForApprovalAt: null, approvedAt: null, approvedByUserId: null }),
+    );
+    expect(updateManyMock.mock.calls[1][0]).toEqual({
+      where: { id: "story-1", workspaceId: "ws-1", status: { in: ["scheduled", "draft"] } },
+      data: { submittedForApprovalAt: null, approvedAt: null, approvedByUserId: null, updatedAt: expect.any(Date) },
+    });
+    // Neither half is held while approval stays off.
+    expect(updateManyMock.mock.calls[1][0].data).not.toHaveProperty("status");
+  });
+
+  it("approval off: a member's edit that keeps the feed post's approval leaves the Story's alone", async () => {
+    getWorkspaceContextMock.mockResolvedValue(
+      makeWorkspaceContext({ userId: "member-1", role: "member", requireApproval: false }),
+    );
+    const APPROVED = new Date("2026-11-30T09:00:00Z");
+    findFirstMock
+      .mockResolvedValueOnce(feedRow({ submittedForApprovalAt: APPROVED, approvedAt: APPROVED }))
+      .mockResolvedValueOnce(storyRow({ submittedForApprovalAt: APPROVED, approvedAt: APPROVED }));
+
+    await PATCH(req({ baseCaption: "Dawn patrol", includePair: true }), ctx("job-1"));
+
+    for (const [call] of updateManyMock.mock.calls) {
+      expect(call.data).not.toHaveProperty("approvedAt");
+    }
+  });
+
   // R4 lows, item 3: the owners' email describes the feed post, whichever half the edit came from.
   it("a member's re-hold sent from the Story: the owners' email lists the feed post's platforms and texts, with the Story line", async () => {
     getWorkspaceContextMock.mockResolvedValue(
