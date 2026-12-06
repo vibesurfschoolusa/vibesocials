@@ -1,6 +1,6 @@
 import { Platform, type Prisma } from "@prisma/client";
 
-import { CONNECT_CALL_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
+import { CONNECT_CALL_TIMEOUT_MS, FETCH_TIMEOUT_CODE, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
 import { GOOGLE_BUSINESS_PROFILE_SCOPES, YOUTUBE_SCOPES } from "@/lib/oauthScopes";
 
@@ -96,9 +96,9 @@ export async function readGoogleAccountId(accessToken: string, timeoutMs: number
     logger.warn("[GoogleAccount] Google did not say which account the token is for", { status: response.status, noSub: true });
     return null;
   } catch (error) {
+    // Only whether our time limit ended it: the error itself could quote the address.
     logger.warn("[GoogleAccount] Google did not say which account the token is for", {
-      error: error instanceof Error ? error.name : typeof error,
-      code: (error as { code?: unknown } | null)?.code,
+      timedOut: (error as { code?: unknown } | null)?.code === FETCH_TIMEOUT_CODE,
     });
     return null;
   }

@@ -94,7 +94,7 @@ afterEach(() => {
 });
 
 describe("refreshGoogleToken", () => {
-  it("updates ONLY accessToken and expiresAt, never refreshToken, and computes expiry", async () => {
+  it("updates ONLY accessToken and expiresAt, and no refreshToken when Google sends none, and computes expiry", async () => {
     const expiresIn = 3600;
     const fetchMock = vi
       .fn()
@@ -122,8 +122,8 @@ describe("refreshGoogleToken", () => {
     expect(arg.where).toEqual({ id: "conn-42" });
 
     // The success write persists the new token + expiry and clears the
-    // reconnect-health flags. THE program-level constraint: it must NEVER touch
-    // refreshToken (or metadata).
+    // reconnect-health flags. THE program-level constraint: it never touches
+    // refreshToken when Google's answer has none (nor metadata).
     expect(Object.keys(arg.data).sort()).toEqual([
       "accessToken",
       "expiresAt",
@@ -515,7 +515,8 @@ describe("refreshGoogleToken — step deadline", () => {
     vi.stubGlobal("fetch", okFetch());
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
-    await refreshGoogleToken(makeConnection(), { deadline: NOW + 8_000 });
+    // R115-G: a connection whose Google account is known (no tokeninfo call, so one timer).
+    await refreshGoogleToken(makeConnection({ metadata: { googleAccountId: "g-1" } }), { deadline: NOW + 8_000 });
 
     const timeouts = requestTimeouts(setTimeoutSpy);
     expect(timeouts).toHaveLength(1);
@@ -527,8 +528,9 @@ describe("refreshGoogleToken — step deadline", () => {
     vi.stubGlobal("fetch", okFetch());
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
-    await refreshGoogleToken(makeConnection(), { deadline: NOW + 200_000 });
-    await refreshGoogleToken(makeConnection());
+    // R115-G: a connection whose Google account is known (no tokeninfo call).
+    await refreshGoogleToken(makeConnection({ metadata: { googleAccountId: "g-1" } }), { deadline: NOW + 200_000 });
+    await refreshGoogleToken(makeConnection({ metadata: { googleAccountId: "g-1" } }));
 
     expect(requestTimeouts(setTimeoutSpy)).toEqual([30_000, 30_000]);
   });

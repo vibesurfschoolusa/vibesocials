@@ -141,6 +141,23 @@ describe("revokesAfterRemoval: when the grant may be shared", () => {
     ).toHaveLength(1);
   });
 
+  // R115-G: connections of one Google account may hold the very same refresh token now.
+  it("the same Google account (by its id) connected elsewhere by someone else, even through a link: skipped", async () => {
+    const linkMade = removed({ metadata: { channelId: "UC-client", viaConnectLink: true, googleAccountId: "g-1" } });
+    const sameAccount = row({ id: "conn-gbp-9", userId: "user-9", workspaceId: "ws-9", metadata: { locationName: "accounts/5/locations/5", googleAccountId: "g-1" } });
+
+    expect(await revokesAfterRemoval(liveTx([sameAccount]) as never, [linkMade])).toEqual([]);
+    expect(
+      await revokesAfterRemoval(liveTx([{ ...sameAccount, metadata: { locationName: "accounts/5/locations/5", googleAccountId: "g-2" } }]) as never, [linkMade]),
+    ).toHaveLength(1);
+  });
+
+  it("the same Google account connected since the commit: the look right before the call skips the revoke", async () => {
+    const [target] = await revokesAfterRemoval(liveTx([]) as never, [removed({ metadata: { channelId: "UC-x", googleAccountId: "g-1" } })]);
+    const later = row({ id: "conn-new", platform: "google_business_profile", userId: "user-9", workspaceId: "ws-9", metadata: { googleAccountId: "g-1" } });
+    expect(matches(later, target.sharedWhere as Record<string, unknown>)).toBe(true);
+  });
+
   it("TikTok with the same TikTok account (open_id) connected in another workspace: skipped", async () => {
     const tiktok = removed({ id: "conn-tt", platform: "tiktok", accountIdentifier: "open-1", metadata: { username: "surf" }, refreshToken: "tt-refresh" });
 

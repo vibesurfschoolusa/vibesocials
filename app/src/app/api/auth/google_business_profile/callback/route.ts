@@ -104,9 +104,9 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       ? new Date(now + tokenJson.expires_in * 1000)
       : null;
 
-    // Only business.manage is asked, so the token names no Google account:
-    // a reconnect is checked against the chosen location instead
-    // (saveConnection.ts gbpVerdict, R6 second review 1).
+    // Only business.manage is asked, so there is no account name to show (the
+    // id below is a number, not a name): a reconnect is checked against the
+    // chosen location instead (saveConnection.ts gbpVerdict, R6 second review 1).
     const accountIdentifier = "google_business_profile";
 
     // R115-G: which Google account signed in (tokeninfo, no scope needed), so

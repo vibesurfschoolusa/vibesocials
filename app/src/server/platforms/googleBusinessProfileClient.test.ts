@@ -455,7 +455,8 @@ describe("googleBusinessProfileClient.publishVideo — step deadline", () => {
       socialConnection: {
         ...base.socialConnection,
         expiresAt: overrides.expired ? new Date("2020-01-01T00:00:00Z") : null,
-        metadata: { locationName: overrides.locationName ?? "accounts/111/locations/999" },
+        // R115-G: its Google account is known, so a refresh makes no tokeninfo call.
+        metadata: { locationName: overrides.locationName ?? "accounts/111/locations/999", googleAccountId: "g-1" },
       } as SocialConnection,
     };
   }
@@ -758,7 +759,9 @@ describe("googleBusinessProfileClient — serialized token refresh", () => {
     );
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
-    await googleBusinessProfileClient.refreshToken!(makeContext().socialConnection, {
+    // R115-G: its Google account is known, so the refresh makes no tokeninfo call.
+    const known = { ...makeContext().socialConnection, metadata: { locationName: "accounts/111/locations/999", googleAccountId: "g-1" } };
+    await googleBusinessProfileClient.refreshToken!(known as SocialConnection, {
       deadline: Date.now() + 8_000,
     });
 
