@@ -10,6 +10,7 @@ import { Platform } from "@prisma/client";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
 import { CONNECT_CALL_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
+import { readGoogleAccountId } from "@/server/platforms/googleAccount";
 
 export const runtime = "nodejs";
 
@@ -103,10 +104,15 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       ? new Date(now + tokenJson.expires_in * 1000)
       : null;
 
-    // Only business.manage is asked, so the token names no Google account:
-    // a reconnect is checked against the chosen location instead
-    // (saveConnection.ts gbpVerdict, R6 second review 1).
+    // Only business.manage is asked, so there is no account name to show (the
+    // id below is a number, not a name): a reconnect is checked against the
+    // chosen location instead (saveConnection.ts gbpVerdict, R6 second review 1).
     const accountIdentifier = "google_business_profile";
+
+    // R115-G: which Google account signed in (tokeninfo, no scope needed), so
+    // its connections share one refresh token (googleAccount.ts). Null when
+    // Google doesn't say; the connect goes ahead.
+    const googleAccountId = await readGoogleAccountId(tokenJson.access_token);
 
     const saved = await saveSocialConnection({
       userId,
@@ -114,6 +120,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       viaConnectLink: link !== null,
       platform: Platform.google_business_profile,
       signedInName: null,
+      googleAccountId,
       create: {
         accessToken: tokenJson.access_token,
         refreshToken: tokenJson.refresh_token ?? null,

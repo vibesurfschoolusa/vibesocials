@@ -10,6 +10,7 @@ import { isWorkspaceOwner } from "@/lib/workspace";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
 import { CONNECT_CALL_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
+import { readGoogleAccountId } from "@/server/platforms/googleAccount";
 
 interface GoogleTokenResponse {
   access_token: string;
@@ -151,6 +152,11 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       return oauthErrorRedirect("youtube", "no_channel", request.url);
     }
 
+    // R115-G: which Google account signed in, so its connections share one
+    // refresh token (googleAccount.ts). Null when Google doesn't say; the
+    // connect goes ahead.
+    const googleAccountId = await readGoogleAccountId(tokenJson.access_token);
+
     const accountIdentifier = channel.snippet?.title || channel.id;
     const expiresAt = tokenJson.expires_in
       ? new Date(Date.now() + tokenJson.expires_in * 1000)
@@ -170,6 +176,7 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
       viaConnectLink: link !== null,
       platform: "youtube",
       signedInName: channel.snippet?.title || channel.id,
+      googleAccountId,
       create: {
         accessToken: tokenJson.access_token,
         refreshToken: tokenJson.refresh_token ?? null,

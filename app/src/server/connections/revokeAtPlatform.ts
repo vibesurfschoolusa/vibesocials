@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { FETCH_TIMEOUT_CODE, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
 import { madeThroughConnectLink } from "@/server/connections/saveConnection";
+import { GOOGLE_ACCOUNT_ID_KEY, googleAccountIdOf } from "@/server/platforms/googleAccount";
 
 /**
  * R100-V: removing a connection also withdraws the app's access at the
@@ -29,6 +30,10 @@ import { madeThroughConnectLink } from "@/server/connections/saveConnection";
  * A connection saved before R101 has no mark and counts as the person's own,
  * so its revoke is skipped as before whenever that person has another Google
  * connection.
+ *
+ * R115-G: connections of one Google account (the id googleAccount.ts records)
+ * may now hold the very same refresh token, so the same Google account, by its
+ * id, shares the grant too, wherever and however it was connected.
  *
  * Meta (Facebook Page, Instagram): we keep Page tokens only, and Meta's
  * permission delete needs the person's user token. LinkedIn, Pinterest and X:
@@ -147,9 +152,9 @@ function businessProfileAccount(metadata: unknown): string | null {
 
 /**
  * The live connections that may hold the same grant. Google: any YouTube or
- * Business Profile connection in the same workspace, or of the same channel or
- * Business Profile account (a Business Profile token names no Google account,
- * so this is as near as we can tell); the same person's are sameUserWhere.
+ * Business Profile connection in the same workspace, of the same Google account
+ * (R115-G, by its id), or of the same channel or Business Profile account (for
+ * rows whose Google account was never read); the same person's are sameUserWhere.
  * TikTok: the same TikTok account (open_id) anywhere.
  */
 function sharedGrantWhere(row: RemovedConnection): Prisma.SocialConnectionWhereInput {
@@ -160,6 +165,10 @@ function sharedGrantWhere(row: RemovedConnection): Prisma.SocialConnectionWhereI
   const channelId = row.platform === Platform.youtube ? metadataString(row.metadata, "channelId") : null;
   if (channelId) {
     sameAccount.push({ platform: Platform.youtube, metadata: { path: ["channelId"], equals: channelId } });
+  }
+  const googleAccountId = googleAccountIdOf(row.metadata);
+  if (googleAccountId) {
+    sameAccount.push({ metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: googleAccountId } });
   }
   const account = row.platform === Platform.google_business_profile ? businessProfileAccount(row.metadata) : null;
   if (account) {

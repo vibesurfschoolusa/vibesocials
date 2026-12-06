@@ -10,6 +10,7 @@ import { LARGE_UPLOAD_CHUNK_WINDOW_MS, LARGE_VIDEO_THRESHOLD_BYTES } from "./lar
 import { MIN_REQUEST_WINDOW_MS, PUBLISH_BUDGET_EXCEEDED_CODE, PUBLISH_STEP_BUDGET_MS } from "./publishBudget";
 import { nextPacificMidnight, PACIFIC_RESET_GRACE_MS } from "./rateLimited";
 import { withTransientRetries } from "./transientRetry";
+import { withGoogleAccountId } from "./googleAccount";
 import type { PublishContext } from "./types";
 import {
   buildYouTubeVideoResource,
@@ -508,7 +509,8 @@ describe("youtubeClient.publishVideo — step deadline", () => {
     const base = ytCtx(overrides);
     return {
       ...base,
-      socialConnection: { ...base.socialConnection, expiresAt: new Date("2020-01-01T00:00:00Z") },
+      // R115-G: its Google account is known, so the refresh makes no tokeninfo call.
+      socialConnection: { ...base.socialConnection, expiresAt: new Date("2020-01-01T00:00:00Z"), metadata: withGoogleAccountId({}, "g-1", "refresh-token") },
     } as PublishContext;
   };
   const tokenOk = () =>
@@ -799,7 +801,9 @@ describe("youtubeClient — serialized token refresh", () => {
     vi.stubGlobal("fetch", fetchMock);
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
-    await youtubeClient.refreshToken!(ytCtx().socialConnection, { deadline: Date.now() + 8_000 });
+    // R115-G: its Google account is known, so the refresh makes no tokeninfo call.
+    const known = { ...ytCtx().socialConnection, metadata: withGoogleAccountId({}, "g-1", "refresh-token") } as SocialConnection;
+    await youtubeClient.refreshToken!(known, { deadline: Date.now() + 8_000 });
 
     const timeouts = setTimeoutSpy.mock.calls.map((c) => c[1] as number);
     expect(timeouts).toHaveLength(1);

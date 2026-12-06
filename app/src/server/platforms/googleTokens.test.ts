@@ -1,4 +1,4 @@
-import type { SocialConnection } from "@prisma/client";
+import type { Prisma, SocialConnection } from "@prisma/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -9,6 +9,7 @@ import {
 } from "@/server/platforms/googleTokens";
 import { DEFAULT_FETCH_TIMEOUT_MS, FETCH_TIMEOUT_CODE } from "@/lib/fetchWithTimeout";
 import { logger } from "@/lib/logger";
+import { withGoogleAccountId } from "@/server/platforms/googleAccount";
 import { abortSignalTimeoutOnFakeClock, bodyNeverEnds } from "@/lib/stallingFetch.testkit";
 
 // A missing bound must be a quick red test, never a hung run.
@@ -94,7 +95,7 @@ afterEach(() => {
 });
 
 describe("refreshGoogleToken", () => {
-  it("updates ONLY accessToken and expiresAt, never refreshToken, and computes expiry", async () => {
+  it("updates ONLY accessToken and expiresAt, and no refreshToken when Google sends none, and computes expiry", async () => {
     const expiresIn = 3600;
     const fetchMock = vi
       .fn()
@@ -122,8 +123,8 @@ describe("refreshGoogleToken", () => {
     expect(arg.where).toEqual({ id: "conn-42" });
 
     // The success write persists the new token + expiry and clears the
-    // reconnect-health flags. THE program-level constraint: it must NEVER touch
-    // refreshToken (or metadata).
+    // reconnect-health flags. THE program-level constraint: it never touches
+    // refreshToken when Google's answer has none (nor metadata).
     expect(Object.keys(arg.data).sort()).toEqual([
       "accessToken",
       "expiresAt",
@@ -515,7 +516,8 @@ describe("refreshGoogleToken — step deadline", () => {
     vi.stubGlobal("fetch", okFetch());
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
-    await refreshGoogleToken(makeConnection(), { deadline: NOW + 8_000 });
+    // R115-G: a connection whose Google account is known (no tokeninfo call, so one timer).
+    await refreshGoogleToken(makeConnection({ metadata: withGoogleAccountId({}, "g-1", "refresh-abc") as Prisma.JsonValue }), { deadline: NOW + 8_000 });
 
     const timeouts = requestTimeouts(setTimeoutSpy);
     expect(timeouts).toHaveLength(1);
@@ -527,8 +529,9 @@ describe("refreshGoogleToken — step deadline", () => {
     vi.stubGlobal("fetch", okFetch());
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
 
-    await refreshGoogleToken(makeConnection(), { deadline: NOW + 200_000 });
-    await refreshGoogleToken(makeConnection());
+    // R115-G: a connection whose Google account is known (no tokeninfo call).
+    await refreshGoogleToken(makeConnection({ metadata: withGoogleAccountId({}, "g-1", "refresh-abc") as Prisma.JsonValue }), { deadline: NOW + 200_000 });
+    await refreshGoogleToken(makeConnection({ metadata: withGoogleAccountId({}, "g-1", "refresh-abc") as Prisma.JsonValue }));
 
     expect(requestTimeouts(setTimeoutSpy)).toEqual([30_000, 30_000]);
   });
