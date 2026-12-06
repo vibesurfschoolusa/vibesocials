@@ -138,10 +138,10 @@ export default async function SettingsPage({
       accountIdentifier: true,
       metadata: true,
       // platform and the connection-health flag (Roadmap Phase 4), plus
-      // R6-pages M1's expiry columns for the warning-window rule. Still never
-      // accessToken/scopes/raw metadata beyond the display fields
-      // toConnectionSummary reads; the refresh token is only tested for
-      // presence here, on the server, and only the platform list goes on.
+      // R6-pages M1's expiry columns for the warning-window rule. Never
+      // scopes/raw metadata beyond the display fields toConnectionSummary
+      // reads. R124-T: the tokens stay on the server, read only so one that
+      // can't be opened shows Reconnect (lib/db.ts); only the platform list goes on.
       ...CONNECTION_EXPIRY_SELECT,
     },
   });

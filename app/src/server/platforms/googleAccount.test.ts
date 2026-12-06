@@ -263,6 +263,20 @@ describe("shareGoogleToken", () => {
     expect(tx.socialConnection.updateMany.mock.calls[0][0].data).not.toHaveProperty("needsReconnect");
   });
 
+  // R124-T: a connection of the same account whose token can't be opened reads
+  // refreshToken null (lib/db.ts). Its tag can't be checked, so it is not
+  // trusted: it gets nothing (it keeps its sealed token and is reconnected on
+  // its own), and the share does not fail for the others.
+  it("a connection whose token can't be opened (reads null) gets nothing; the others still do", async () => {
+    const unopened = { ...row("conn-x", "old-x"), refreshToken: null as unknown as string };
+    const rows = [row("conn-a", "old-a"), unopened];
+    const tx = client(rows);
+    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(1);
+    expect(rows[0].refreshToken).toBe("new-refresh");
+    expect(unopened.refreshToken).toBeNull();
+    expect(tx.socialConnection.updateMany.mock.calls[0][0].where).toEqual(guard([["conn-a", "old-a"]]));
+  });
+
   it("a YouTube connection keeps its own token when the new one lacks the YouTube permissions", async () => {
     const tx = client([row("conn-a", "old-a")]);
     await shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: [...GOOGLE_BUSINESS_PROFILE_SCOPES], ...token });

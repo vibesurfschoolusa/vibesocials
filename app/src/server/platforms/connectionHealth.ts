@@ -103,8 +103,12 @@ export async function markConnectionNeedsReconnect(
         where: { id: connectionId },
         select: { accessToken: true, refreshToken: true },
       });
+      // R124-T: an access token that reads null could not be opened (the
+      // column is never null): the call sent none, so its refusal proves
+      // nothing, and the row already reads as needing a reconnect.
       if (
         !stored ||
+        stored.accessToken === null ||
         stored.accessToken !== expected.accessToken ||
         stored.refreshToken !== expected.refreshToken
       ) {

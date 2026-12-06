@@ -99,7 +99,7 @@ describe("GET /api/connections", () => {
 
     expect(findManyMock).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1" },
-      select: { platform: true, needsReconnect: true, expiresAt: true, refreshToken: true, refreshExpiresAt: true },
+      select: { platform: true, needsReconnect: true, expiresAt: true, accessToken: true, refreshToken: true, refreshExpiresAt: true },
     });
     expect(body.connections.find((c) => c.platform === "youtube")).toEqual({
       platform: "youtube",

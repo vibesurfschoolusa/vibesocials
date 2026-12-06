@@ -18,10 +18,17 @@ import { EXPIRY_WARNING_LEAD_MS, connectionEndsAt } from "@/server/jobs/connecti
  * a date the platform said (LinkedIn, TikTok) is covered too.
  */
 
-/** The columns {@link inExpiryWarningWindow} reads. */
+/**
+ * The columns {@link inExpiryWarningWindow} reads. R124-T: and `accessToken`,
+ * which the rule does not read: lib/db.ts makes a row whose token can't be
+ * opened read `needsReconnect: true`, and Facebook and Instagram rows have no
+ * refresh token to show it. Server side only, like `refreshToken`; every
+ * caller passes on booleans and names, never the row.
+ */
 export const CONNECTION_EXPIRY_SELECT = {
   platform: true,
   expiresAt: true,
+  accessToken: true,
   refreshToken: true,
   refreshExpiresAt: true,
   needsReconnect: true,

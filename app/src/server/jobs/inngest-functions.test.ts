@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCaptionWithFooter } from "@/lib/captionFooter";
 import { buildPlatformPreview } from "@/lib/platformPreview";
 import { logger } from "@/lib/logger";
+import { openTokenFields, sealSecret } from "@/lib/tokenCrypto";
 import { notReachedMessage } from "@/lib/publishFailureText";
 import { nextPacificMidnight, rateLimitedError } from "@/server/platforms/rateLimited";
 import { instagramClient } from "@/server/platforms/instagramClient";
@@ -1378,6 +1379,39 @@ describe("retryPlatforms — a result whose connection was removed (Task 5)", ()
     ]);
     expect(JSON.stringify(resultWrites())).not.toContain("no longer connected");
     expect(out.results).toEqual([{ platform: "x", status: "failed", error: "Reconnect required" }]);
+  });
+
+  // R124-T: a connection whose saved token can't be opened (TOKEN_ENCRYPTION_KEY
+  // changed) is read through lib/db.ts as tokens null, needing a reconnect: the
+  // post fails with the ordinary reconnect sentence, the platform is never
+  // called with no token, and nothing throws.
+  it("a connection whose token can't be opened: the reconnect failure, no platform call, no throw", async () => {
+    const prev = process.env.TOKEN_ENCRYPTION_KEY;
+    const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    try {
+      process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+      const stored = { ...connectionRow("x"), accessToken: sealSecret("token"), refreshToken: sealSecret("secret") };
+      process.env.TOKEN_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
+      db.connectionFindMany.mockResolvedValue([{ id: "conn-x", platform: "x" }]);
+      db.connectionFindUnique.mockResolvedValue(openTokenFields(stored));
+      db.resultFindUnique.mockResolvedValue({ status: "pending", socialConnectionId: "conn-x" });
+
+      const out = await retryRun(["x"]);
+
+      expect(publishCtxs).toHaveLength(0);
+      expect(resultWrites()).toEqual([
+        expect.objectContaining({
+          status: "failed",
+          errorCode: "RECONNECT_REQUIRED",
+          errorMessage: "This platform needs to be reconnected in Settings before publishing.",
+        }),
+      ]);
+      expect(out.results).toEqual([{ platform: "x", status: "failed", error: "Reconnect required" }]);
+    } finally {
+      errorSpy.mockRestore();
+      if (prev === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
+      else process.env.TOKEN_ENCRYPTION_KEY = prev;
+    }
   });
 });
 

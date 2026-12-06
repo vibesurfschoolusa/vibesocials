@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { aggregateMock, countMock, resultGroupByMock, connectionGroupByMock, rateLimitFindManyMock, notifyOperatorMock, queryRawMock, measurementMock } = vi.hoisted(() => ({
+const { aggregateMock, countMock, resultGroupByMock, connectionGroupByMock, connectionFindManyMock, rateLimitFindManyMock, notifyOperatorMock, queryRawMock, measurementMock } = vi.hoisted(() => ({
   queryRawMock: vi.fn(),
+  connectionFindManyMock: vi.fn(),
   measurementMock: vi.fn(),
   aggregateMock: vi.fn(),
   countMock: vi.fn(),
@@ -15,7 +16,8 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     postJob: { aggregate: aggregateMock, count: countMock },
     postJobResult: { groupBy: resultGroupByMock },
-    socialConnection: { groupBy: connectionGroupByMock },
+    // R124-T: findMany reads every saved sign-in, to count those the key can't open.
+    socialConnection: { groupBy: connectionGroupByMock, findMany: connectionFindManyMock },
     // R92-E: yesterday's held and refused email counts.
     // R106-L: findUnique reads the sweep's storage measurement (storageCeiling.ts).
     rateLimitEntry: { findMany: rateLimitFindManyMock, findUnique: (...args: unknown[]) => measurementMock(...args) },
@@ -76,6 +78,8 @@ function quiet() {
     group("x", "failed", "X_TWEET_FAILED", 2),
   ]);
   connectionGroupByMock.mockResolvedValue([{ platform: "linkedin", _count: { _all: 2 } }]);
+  // Every saved sign-in opens (lib/db.ts reads one that can't as null).
+  connectionFindManyMock.mockResolvedValue([{ platform: "linkedin", accessToken: "opened" }]);
   rateLimitFindManyMock.mockResolvedValue([]);
   storedTotal(100_000_000);
 }
@@ -97,6 +101,7 @@ beforeEach(() => {
   countMock.mockReset();
   resultGroupByMock.mockReset();
   connectionGroupByMock.mockReset();
+  connectionFindManyMock.mockReset();
   rateLimitFindManyMock.mockReset();
   queryRawMock.mockReset();
   measurementMock.mockReset();
@@ -109,6 +114,48 @@ beforeEach(() => {
   notifyOperatorMock.mockResolvedValue(true);
   pinnedState.real = false;
   quiet();
+});
+
+// R124-T: a saved sign-in TOKEN_ENCRYPTION_KEY can't open reads as null
+// (lib/db.ts) and its connection shows Reconnect. Customers can't fix a
+// changed key; the operator can, by putting the old value back.
+describe("selfCheckLines - (i) saved sign-ins the key can't open", () => {
+  it("reads only each connection's platform and access token", async () => {
+    await selfCheckLines(NOW);
+    expect(connectionFindManyMock).toHaveBeenCalledTimes(1);
+    expect(connectionFindManyMock.mock.calls[0][0]).toEqual({ select: { platform: true, accessToken: true } });
+  });
+
+  it("every sign-in opens: no line", async () => {
+    connectionFindManyMock.mockResolvedValue([
+      { platform: "instagram", accessToken: "a" },
+      { platform: "x", accessToken: "" },
+    ]);
+    expect(await selfCheckLines(NOW)).toEqual([]);
+  });
+
+  it("some can't be opened: one line with the count per platform, naming the key and what to do, no token", async () => {
+    connectionFindManyMock.mockResolvedValue([
+      { platform: "instagram", accessToken: null },
+      { platform: "instagram", accessToken: null },
+      { platform: "x", accessToken: null },
+      { platform: "linkedin", accessToken: "still-opens" },
+    ]);
+
+    const found = await selfCheckLines(NOW);
+
+    expect(found).toHaveLength(1);
+    expect(found[0]).toBe(
+      `3 saved sign-ins can't be opened with TOKEN_ENCRYPTION_KEY (${platformLabel("instagram")} 2, ${platformLabel("x")} 1). Put the old key back and redeploy: see "The token key changed or was lost".`,
+    );
+    expect(found[0]).not.toContain("still-opens");
+    expect(scrubOperatorLine(found[0])).toBe(found[0]);
+  });
+
+  it("one: says sign-in", async () => {
+    connectionFindManyMock.mockResolvedValue([{ platform: "tiktok", accessToken: null }]);
+    expect((await selfCheckLines(NOW))[0]).toMatch(/^1 saved sign-in can't be opened /);
+  });
 });
 
 // R118-AI: a pinned API version or model that ends within 60 days is named

@@ -12,7 +12,9 @@ const globalForPrisma = globalThis as unknown as {
  * On create / update / upsert, `accessToken` and `refreshToken` are encrypted
  * before they hit Postgres (see tokenCrypto.ts). On find* results that include
  * those fields, values are decrypted in process so platform clients keep
- * consuming plaintext tokens.
+ * consuming plaintext tokens. R124-T: a token that can't be opened reads as
+ * null and its row as needing a reconnect (openTokenFields), so one such row
+ * never fails the whole read.
  *
  * Cast back to PrismaClient so the rest of the app's types stay unchanged.
  */
