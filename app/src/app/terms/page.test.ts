@@ -32,7 +32,7 @@ describe("Terms: the Service", () => {
   });
 
   it("carries the date of this change, once", () => {
-    expect(TERMS_LAST_UPDATED).toBe("December 3, 2026");
+    expect(TERMS_LAST_UPDATED).toBe("December 7, 2026");
     expect(text()).toContain(`Last updated: ${TERMS_LAST_UPDATED}`);
     expect(text().match(/Last updated:/g)).toHaveLength(1);
   });
