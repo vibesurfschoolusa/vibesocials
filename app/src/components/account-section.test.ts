@@ -125,9 +125,9 @@ describe("Settings, Account: errors are announced", () => {
     );
   });
 
-  it("uses it for Change email, Change password and Delete account", () => {
+  it("uses it for Change email, Change password, Delete account and (R118-P) the name", () => {
     const source = readFileSync(join(__dirname, "account-section.tsx"), "utf8");
-    expect(source.match(/<FormError message=\{error\} \/>/g)).toHaveLength(3);
+    expect(source.match(/<FormError message=\{error\} \/>/g)).toHaveLength(4);
     expect(source).not.toMatch(/<p className="text-sm text-destructive">/);
   });
 });

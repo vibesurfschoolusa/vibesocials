@@ -9,6 +9,7 @@ import { emailChangeLockedSentence } from "@/lib/displayDate";
 import { isEmailShaped, normalizeEmail } from "@/lib/email";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
+import { emailChangeEndsOperator, operatorEmailChangeWarning } from "@/lib/operator";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
@@ -50,6 +51,11 @@ const IP_RATE_LIMIT = { route: "auth/change-email-ip", limit: 10, windowMs: 60 *
  * leave the undo nothing to put back.
  *
  * The limiter fails closed: it guards a password check.
+ *
+ * R118-P item 4: an operator asking to move to an address not in
+ * ADMIN_EMAILS gets `operatorWarning` with the 200, whether or not a link
+ * went (so it tells nothing about the address), for the form to show before
+ * the link is opened.
  */
 export async function POST(request: Request) {
   const user = await getCurrentUser();
@@ -91,6 +97,9 @@ export async function POST(request: Request) {
   if (newEmail === user.email) {
     return NextResponse.json({ error: "That is already your sign-in email." }, { status: 400 });
   }
+  const accepted = emailChangeEndsOperator(user, newEmail)
+    ? { ok: true, operatorWarning: operatorEmailChangeWarning(newEmail) }
+    : { ok: true };
 
   if (typeof currentPassword !== "string" || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
     return NextResponse.json({ error: "Your current password is not correct." }, { status: 400 });
@@ -124,7 +133,7 @@ export async function POST(request: Request) {
       await prisma.emailChangeRequest.deleteMany({
         where: { userId: user.id, usedAt: null, newEmail: { not: newEmail } },
       });
-      return NextResponse.json({ ok: true }, { status: 200 });
+      return NextResponse.json(accepted, { status: 200 });
     }
 
     const { raw, hash } = generateAccountToken();
@@ -179,7 +188,7 @@ export async function POST(request: Request) {
       );
     }
 
-    return NextResponse.json({ ok: true }, { status: 200 });
+    return NextResponse.json(accepted, { status: 200 });
   } catch (error) {
     logger.error("[POST /api/auth/change-email] Unexpected error", { error });
     return NextResponse.json(

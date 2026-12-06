@@ -81,6 +81,9 @@ vi.mock("next/headers", () => ({
 vi.mock("@/server/billing/payerRefusal", () => ({ payerRefusal: payerRefusalMock }));
 // R5-security L1: the email itself is tested in ../members/formerOwnerNotice.test.ts.
 vi.mock("../members/formerOwnerNotice", () => ({ noticeOwnersOfFormerOwner: noticeMock }));
+// R118-P item 5: the email itself is tested in server/notifications/leaverConnectionsEmail.test.ts.
+const { leaverNoticeMock } = vi.hoisted(() => ({ leaverNoticeMock: vi.fn() }));
+vi.mock("@/server/notifications/leaverConnectionsEmail", () => ({ noticeOwnersOfLeaverConnections: leaverNoticeMock }));
 
 import { POST } from "./route";
 
@@ -462,5 +465,42 @@ describe("POST /api/workspaces/leave and the rendered workspace", () => {
     expect(response.status).toBe(400);
     expect(deleteManyMock).not.toHaveBeenCalled();
     expect(cookieSetMock).not.toHaveBeenCalled();
+  });
+});
+
+// R118-P item 5: the connections the leaver made with their own sign-in keep
+// posting on it, so the owners who remain are told (after the commit).
+describe("POST /api/workspaces/leave tells the owners left about the leaver's own connections", () => {
+  beforeEach(() => {
+    leaverNoticeMock.mockReset();
+    leaverNoticeMock.mockResolvedValue(undefined);
+  });
+
+  it("for a co-owner who leaves, once their row is gone", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+    expect((await POST(leaveReq())).status).toBe(200);
+    expect(leaverNoticeMock).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      workspaceName: "Acme",
+      leaverId: "user-1",
+      how: "left",
+      at: expect.any(Date),
+    });
+    expect(deleteMock.mock.invocationCallOrder[0]).toBeLessThan(leaverNoticeMock.mock.invocationCallOrder[0]);
+  });
+
+  it("for a member who leaves (a demoted owner may have connected accounts)", async () => {
+    expect((await POST(leaveReq())).status).toBe(200);
+    expect(leaverNoticeMock).toHaveBeenCalledWith(expect.objectContaining({ leaverId: "user-2", how: "left" }));
+  });
+
+  it("not when nothing was left: a sole owner refused, or a membership that raced away", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+    countMock.mockResolvedValue(0);
+    await POST(leaveReq());
+    getWorkspaceContextMock.mockResolvedValue(MEMBER_CONTEXT);
+    deleteManyMock.mockResolvedValue({ count: 0 });
+    await POST(leaveReq());
+    expect(leaverNoticeMock).not.toHaveBeenCalled();
   });
 });

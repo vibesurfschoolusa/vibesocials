@@ -1563,7 +1563,7 @@ function OwnerView({
         }}
         destructive
         title={`Remove ${removeTarget ? personLabel(removeTarget, true) : "this member"}?`}
-        description="They'll lose access to this workspace's accounts and posts. Their own account keeps working."
+        description={REMOVE_MEMBER_DESCRIPTION}
         confirmText="Remove"
         onConfirm={confirmRemove}
         unreachableText={MEMBER_MAYBE_REMOVED_MESSAGE}
@@ -1607,6 +1607,13 @@ function OwnerView({
     </Card>
   );
 }
+
+/**
+ * R118-P: a removal touches none of the person's posts, and publishing does not
+ * ask who wrote one, so what they scheduled still goes out.
+ */
+export const REMOVE_MEMBER_DESCRIPTION =
+  "They'll lose access to this workspace's accounts and posts. Posts they scheduled still go out as planned; to stop one, cancel it in Queue. Their own account keeps working.";
 
 /**
  * R23 new-customer L2: runs of spaces collapse, as creating a workspace does,

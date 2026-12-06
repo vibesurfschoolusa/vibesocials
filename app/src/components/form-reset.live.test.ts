@@ -88,6 +88,9 @@ async function type(id: string, value: string) {
 }
 
 const refused = (body: unknown) => Promise.resolve(Response.json(body, { status: 400 }));
+/** R118-P: the Account card reads the person's name on mount (api/me/name); every other request is refused. */
+const nameReadOrRefused = (body: unknown) => (url: unknown) =>
+  String(url) === "/api/me/name" ? Promise.resolve(Response.json({ name: "Owner" })) : refused(body);
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -121,12 +124,13 @@ function mountAccount() {
 
 describe("Cancel resets the form or dialog", () => {
   it("Change email: Cancel then Change email opens empty, with no old alert", async () => {
-    fetchMock.mockImplementation(() => refused({ error: "That password isn't right." }));
+    fetchMock.mockImplementation(nameReadOrRefused({ error: "That password isn't right." }));
     await mountAccount();
     await press("Change email");
     await type("new-email", "new@example.test");
     await type("change-email-password", "wrong");
-    const form = find(container, (n) => n.nodeName === "FORM")!;
+    // R118-P: the name form comes first; this is the one holding the new email.
+    const form = find(container, (n) => n.nodeName === "FORM" && find(n, (c) => c.attributes?.id === "new-email") !== null)!;
     await act(async () => {
       void props(form).onSubmit({ preventDefault() {} });
     });
@@ -141,7 +145,7 @@ describe("Cancel resets the form or dialog", () => {
   });
 
   it("Delete account: Cancel then Delete account opens empty, with no old alert", async () => {
-    fetchMock.mockImplementation(() => refused({ error: "That password isn't right." }));
+    fetchMock.mockImplementation(nameReadOrRefused({ error: "That password isn't right." }));
     await mountAccount();
     await press("Delete account");
     await type("delete-account-confirm", "wrong");

@@ -189,6 +189,26 @@ export default function DataDeletionPage() {
           </section>
 
           <section>
+            <h2 className="mb-1 text-sm font-semibold text-foreground">
+              6. If you sent files or notes through a link a business sent you
+            </h2>
+            <p>
+              A business can send you a link to upload photos and videos to them, or to approve their
+              posts or ask for changes. What you send that way (the files, the name you type and your
+              notes) is kept in that business&apos;s workspace. Ask the business to delete it. If they
+              don&apos;t, email{" "}
+              <a
+                className="underline underline-offset-2 hover:text-foreground"
+                href={`mailto:${SUPPORT_EMAIL}?subject=Delete%20what%20I%20sent%20to%20a%20business`}
+              >
+                {SUPPORT_EMAIL}
+              </a>{" "}
+              with the business&apos;s name and roughly when you sent it, and we remove the files you
+              sent and your name and notes. We may ask you to show that you sent them.
+            </p>
+          </section>
+
+          <section>
             <h2 className="mb-1 text-sm font-semibold text-foreground">Questions</h2>
             <p>
               Contact{" "}

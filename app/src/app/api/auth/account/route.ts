@@ -32,6 +32,7 @@ import {
 import { accountUndoWindowUntil } from "@/server/auth/undoWindow";
 import { payerRefusal } from "@/server/billing/payerRefusal";
 import { noticeOwnersOfFormerOwner } from "@/app/api/workspaces/members/formerOwnerNotice";
+import { noticeOwnersOfLeaverConnections, type LeaverConnectionRow } from "@/server/notifications/leaverConnectionsEmail";
 import { copyUsageBeforeDeletion } from "@/server/usage/usageLog";
 import {
   connectionsBeingRemoved,
@@ -138,8 +139,9 @@ export async function DELETE(request: Request) {
   let queued: QueuedFile[];
   let joinLinksRevoked: ReadonlyMap<string, number>;
   let revokes: RevokeTarget[];
+  let handedOver: HandedOverConnection[];
   try {
-    ({ queued, joinLinksRevoked, revokes } = await deleteInTransaction(user.id, plan));
+    ({ queued, joinLinksRevoked, revokes, handedOver } = await deleteInTransaction(user.id, plan));
   } catch (error) {
     if (error instanceof DeletionRefusedError) {
       const message = cancelled ? `${CANCELLED_ACCOUNT_KEPT_PREFIX} ${error.message}` : error.message;
@@ -177,6 +179,23 @@ export async function DELETE(request: Request) {
       deletedAccount: true,
     });
   }
+  // R118-P item 5: the connections they made with their own sign-in passed to
+  // an heir but still post on that sign-in, so the owners of each workspace
+  // that carries on (one the person was still in) are told. Never throws.
+  for (const workspace of workspaces) {
+    if (workspace.role === null || !survives.has(workspace.workspaceId)) continue;
+    const connections = handedOver.filter((row) => row.workspaceId === workspace.workspaceId);
+    if (connections.length === 0) continue;
+    await noticeOwnersOfLeaverConnections({
+      workspaceId: workspace.workspaceId,
+      workspaceName: workspace.name,
+      leaverId: user.id,
+      leaverName: formerOwnerName,
+      how: "deletedAccount",
+      at,
+      connections,
+    });
+  }
 
   // Best-effort: deliverAccountEmail logs and returns false on any failure.
   await deliverAccountEmail(user.email, buildAccountDeletedEmail(), "notice");
@@ -189,10 +208,18 @@ export async function DELETE(request: Request) {
  * again from fresh rows, queue the stored files, reassign, delete. Any failed
  * check throws DeletionRefusedError and the transaction rolls back.
  */
+/** A connection passing to an heir, as read before the handover (R118-P item 5). */
+type HandedOverConnection = LeaverConnectionRow & { id: string; workspaceId: string };
+
 async function deleteInTransaction(
   userId: string,
   plan: AccountDeletionPlan,
-): Promise<{ queued: QueuedFile[]; joinLinksRevoked: Map<string, number>; revokes: RevokeTarget[] }> {
+): Promise<{
+  queued: QueuedFile[];
+  joinLinksRevoked: Map<string, number>;
+  revokes: RevokeTarget[];
+  handedOver: HandedOverConnection[];
+}> {
   return prisma.$transaction(
     async (tx) => {
       // The same ws-owners lock the leave and demote paths take, on the union
@@ -242,9 +269,10 @@ async function deleteInTransaction(
           { userId, workspaceId: { notIn: handedOverWorkspaceIds } },
         ],
       });
+      // R118-P item 5: with what names them, for the owners' email after the commit.
       const handedOver = await tx.socialConnection.findMany({
         where: { userId, workspaceId: { in: handedOverWorkspaceIds } },
-        select: { id: true },
+        select: { id: true, workspaceId: true, platform: true, accountIdentifier: true, metadata: true, needsReconnect: true },
       });
       const revokes = await revokesAfterRemoval(tx, removing, { sameAccountIds: handedOver.map((c) => c.id) });
 
@@ -289,7 +317,7 @@ async function deleteInTransaction(
       });
 
       await tx.user.delete({ where: { id: userId } });
-      return { queued, joinLinksRevoked, revokes };
+      return { queued, joinLinksRevoked, revokes, handedOver };
     },
     { timeout: 15_000 },
   );

@@ -391,3 +391,26 @@ describe("Privacy: copies and how long they last (R109-C)", () => {
     expect(six).not.toContain("typically days");
   });
 });
+
+// R118-P items 2-3: where a request about a person's information goes, how
+// fast it is answered, and the route for a client who sent files or notes
+// through a business's upload or review link.
+describe("Privacy: requests about your information", () => {
+  const seven = () => {
+    const page = text();
+    return page.slice(page.indexOf("7. Your choices and deletion"), page.indexOf("8. Security"));
+  };
+
+  it("says where a copy or correction request goes and that it is answered within 30 days", () => {
+    expect(seven()).toContain(
+      "You can change your name and sign-in email yourself in Settings, Account. To ask for a copy of your information, or for us to correct it, email hello@vibesocials.wtf and we answer within 30 days.",
+    );
+    expect(seven()).not.toContain("You can also ask us for a copy of your information or to correct it.");
+  });
+
+  it("gives a client who sent files or notes through a business's link a route of their own", () => {
+    expect(seven()).toContain(
+      "If you sent photos, videos, your name or notes to a business through its upload or review link, ask the business to delete them, or email hello@vibesocials.wtf with the business's name and roughly when you sent them, and we remove them.",
+    );
+  });
+});
