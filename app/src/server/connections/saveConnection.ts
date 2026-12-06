@@ -13,6 +13,13 @@ import type { PinterestApiEnv, PinterestBoard } from "@/lib/pinterestApi";
 import type { PinterestAccount } from "@/server/connections/pinterestAccount";
 import { googleErrorFields, googleFailureKind, isGoogleScopeRefusal, type GoogleFailureKind } from "@/server/googleFailure";
 import { exactStoreCodeMatches, readGbpLocations, storeCodeFilter } from "@/server/platforms/gbpLocation";
+import {
+  GOOGLE_TOKEN_PLATFORMS,
+  googleAccountIdOf,
+  shareGoogleToken,
+  withGoogleAccountId,
+  type SharedGoogleToken,
+} from "@/server/platforms/googleAccount";
 import { readGoogleErrorBody } from "@/server/platforms/rateLimited";
 
 /**
@@ -277,6 +284,42 @@ function sameAccount(
 
 const SAVE_ATTEMPTS = 3;
 
+type ConnectionWriter = Pick<Prisma.TransactionClient, "socialConnection">;
+
+/**
+ * R115-G: a Google save with a refresh token and a known Google account writes
+ * the row and gives the token to the account's other connections in one
+ * transaction (shareGoogleToken); any other save writes the row alone.
+ */
+async function writeConnection<T>(
+  share: Omit<SharedGoogleToken, "fromId"> | null,
+  write: (client: ConnectionWriter) => Promise<{ result: T; savedId: string | null }>,
+): Promise<T> {
+  if (!share) return (await write(prisma)).result;
+  return prisma.$transaction(async (tx) => {
+    const { result, savedId } = await write(tx);
+    if (savedId) await shareGoogleToken(tx, { ...share, fromId: savedId });
+    return result;
+  });
+}
+
+/** The token a Google save gives to the account's other connections, or null when there is nothing to share. */
+function googleShare(
+  platform: Platform,
+  googleAccountId: string | null | undefined,
+  create: Omit<Prisma.SocialConnectionUncheckedCreateInput, "userId" | "workspaceId" | "platform">,
+): Omit<SharedGoogleToken, "fromId"> | null {
+  if (!GOOGLE_TOKEN_PLATFORMS.includes(platform) || !googleAccountId) return null;
+  if (typeof create.refreshToken !== "string" || !create.refreshToken) return null;
+  return {
+    googleAccountId,
+    accessToken: create.accessToken,
+    refreshToken: create.refreshToken,
+    expiresAt: create.expiresAt ? new Date(create.expiresAt) : null,
+    scopes: create.scopes,
+  };
+}
+
 function isUniqueViolation(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === "P2002";
 }
@@ -301,17 +344,26 @@ export async function saveSocialConnection({
   viaConnectLink = false,
   platform,
   signedInName,
+  googleAccountId,
   create,
   update,
 }: ConnectionOwner & {
   platform: Platform;
   /** The name of the account the person signed in to, for the refusal sentence. */
   signedInName: string | null;
+  /**
+   * R115-G, YouTube and Business Profile: the Google account signed in to
+   * (googleAccount.ts readGoogleAccountId), kept in the metadata; null when
+   * Google did not say, which removes an old one and shares nothing.
+   */
+  googleAccountId?: string | null;
   create: Omit<Prisma.SocialConnectionUncheckedCreateInput, "userId" | "workspaceId" | "platform">;
   update: Prisma.SocialConnectionUncheckedUpdateManyInput;
 }): Promise<SaveConnectionResult> {
   const where = { workspaceId_platform: { workspaceId, platform } };
   const incoming = { platform, accountIdentifier: create.accountIdentifier, metadata: create.metadata, accessToken: create.accessToken };
+  const google = googleAccountId !== undefined && GOOGLE_TOKEN_PLATFORMS.includes(platform);
+  const share = googleShare(platform, googleAccountId, create);
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
     const existing = await prisma.socialConnection.findUnique({
       where,
@@ -327,8 +379,13 @@ export async function saveSocialConnection({
     });
     if (!existing) {
       try {
-        const fields = viaConnectLink ? { ...create, metadata: withConnectLinkMark(create.metadata, true) } : create;
-        await prisma.socialConnection.create({ data: { userId, workspaceId, platform, ...fields } });
+        let fields = google ? { ...create, metadata: withGoogleAccountId(create.metadata, googleAccountId ?? null) } : create;
+        if (viaConnectLink) fields = { ...fields, metadata: withConnectLinkMark(fields.metadata, true) };
+        const created = fields;
+        await writeConnection(share, async (client) => {
+          const row = await client.socialConnection.create({ data: { userId, workspaceId, platform, ...created } });
+          return { result: undefined, savedId: row.id };
+        });
         return { ok: true };
       } catch (error) {
         // Another sign-in made the row meanwhile: compare against it.
@@ -366,10 +423,22 @@ export async function saveSocialConnection({
     if (data.refreshExpiresAt instanceof Date) {
       data = { ...data, refreshExpiresAt: keptRefreshEnd(existing.refreshExpiresAt, data.refreshExpiresAt) };
     }
+    if (google) {
+      // A sign-in may be another Google account (Business Profile is never
+      // refused as one), so the id is always the new sign-in's.
+      const metadata = data.metadata === undefined ? existing.metadata : data.metadata;
+      if (googleAccountIdOf(metadata) !== (googleAccountId ?? null)) {
+        data = { ...data, metadata: withGoogleAccountId(metadata, googleAccountId ?? null) };
+      }
+    }
     data = markedUpdate(data, existing.metadata, viaConnectLink);
-    const { count } = await prisma.socialConnection.updateMany({
-      where: { id: existing.id, updatedAt: existing.updatedAt },
-      data,
+    const written = data;
+    const count = await writeConnection(share, async (client) => {
+      const { count: updated } = await client.socialConnection.updateMany({
+        where: { id: existing.id, updatedAt: existing.updatedAt },
+        data: written,
+      });
+      return { result: updated, savedId: updated === 1 ? existing.id : null };
     });
     if (count === 1) return locationCleared === undefined ? { ok: true } : { ok: true, locationCleared };
     // The row changed after it was compared: read it again.
