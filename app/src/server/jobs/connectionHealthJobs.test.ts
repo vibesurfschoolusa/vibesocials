@@ -1670,9 +1670,11 @@ describe("youtubePostMetricsSync (cron) — least-recently-checked pages within 
   });
 
   it("stops when the run's unit budget is spent", async () => {
+    // Derived from the budget (R115-Y made it the daily share over 24 runs), so
+    // two pages together spend exactly one run's units.
     syncPageMock
-      .mockResolvedValueOnce(page({ unitsUsed: 200 }))
-      .mockResolvedValueOnce(page({ unitsUsed: 100 }))
+      .mockResolvedValueOnce(page({ unitsUsed: METRICS_UNITS_PER_RUN - 1 }))
+      .mockResolvedValueOnce(page({ unitsUsed: 1 }))
       .mockResolvedValue(page());
     const step = fakeStep();
 
