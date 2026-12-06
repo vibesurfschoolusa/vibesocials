@@ -6,7 +6,7 @@ import { META_GRAPH_BASE_URL } from "@/lib/metaGraph";
 import { classifyRateLimit } from "./rateLimited";
 
 /**
- * Facebook Page post numbers (2026-11-10), read once a day by
+ * Facebook Page post numbers (2026-11-10), read by the daily
  * socialPostMetricsSync (server/jobs/socialMetricsSync.ts) with the Page token
  * the app already holds (pages_read_engagement; no new scope). Also home to the
  * pieces the Instagram fetcher shares: the counts shape, the batch result and

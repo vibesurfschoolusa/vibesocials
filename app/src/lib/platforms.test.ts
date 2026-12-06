@@ -65,7 +65,7 @@ describe("platformCaptionEntries", () => {
 describe("metricsMaturityNote", () => {
   it("names Pinterest where the site offers it", () => {
     expect(metricsMaturityNote(PLATFORM_ORDER)).toBe(
-      "YouTube numbers update every hour (once a day for videos older than 60 days). Instagram, Facebook, LinkedIn and Pinterest numbers update once a day and show on each post in Activity.",
+      "YouTube numbers update every hour (once a day for videos older than 60 days). Instagram, Facebook, LinkedIn and Pinterest numbers update once a day for a post's first 7 days, then about once a week until it is 60 days old, and show on each post in Activity.",
     );
     expect(metricsMaturityNote(PLATFORM_ORDER)).not.toMatch(/not synced/i);
   });
@@ -73,7 +73,7 @@ describe("metricsMaturityNote", () => {
   it("leaves Pinterest out where it is not configured", () => {
     const withoutPinterest = PLATFORM_ORDER.filter((platform) => platform !== "pinterest");
     expect(metricsMaturityNote(withoutPinterest)).toBe(
-      "YouTube numbers update every hour (once a day for videos older than 60 days). Instagram, Facebook and LinkedIn numbers update once a day and show on each post in Activity.",
+      "YouTube numbers update every hour (once a day for videos older than 60 days). Instagram, Facebook and LinkedIn numbers update once a day for a post's first 7 days, then about once a week until it is 60 days old, and show on each post in Activity.",
     );
   });
 });
@@ -84,7 +84,7 @@ describe("platformsWithNumbers", () => {
   it("leaves Pinterest out while Pinterest is in test mode", () => {
     expect(platformsWithNumbers(PLATFORM_ORDER, true)).toEqual(PLATFORM_ORDER.filter((platform) => platform !== "pinterest"));
     expect(metricsMaturityNote(platformsWithNumbers(PLATFORM_ORDER, true))).toBe(
-      "YouTube numbers update every hour (once a day for videos older than 60 days). Instagram, Facebook and LinkedIn numbers update once a day and show on each post in Activity.",
+      "YouTube numbers update every hour (once a day for videos older than 60 days). Instagram, Facebook and LinkedIn numbers update once a day for a post's first 7 days, then about once a week until it is 60 days old, and show on each post in Activity.",
     );
   });
 

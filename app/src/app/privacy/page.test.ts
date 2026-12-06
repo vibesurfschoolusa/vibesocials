@@ -78,7 +78,11 @@ describe("Privacy: where the numbers show and how long they are kept", () => {
 
   it("says how often they are read and how long they are kept", () => {
     const page = text();
-    expect(page).toContain("once a day for posts published in the last 60 days");
+    // R118-S fix round 1: posts older than 7 days are read about weekly (socialMetricsSync.ts).
+    expect(page).toContain(
+      "Post numbers are read once a day for a post's first 7 days, then about once a week until it is 60 days old, and kept while that platform stays connected.",
+    );
+    expect(page).not.toContain("once a day for posts published in the last 60 days");
     expect(page).toContain(
       "Disconnecting a platform in Settings deletes the post numbers read from it; disconnecting Google Business Profile also deletes the listing's numbers.",
     );

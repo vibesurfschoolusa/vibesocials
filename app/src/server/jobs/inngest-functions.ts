@@ -3043,7 +3043,7 @@ export const googleListingMetricsSync = inngest.createFunction(
  * Post numbers for Instagram, Facebook Pages, LinkedIn and Pinterest
  * (2026-11-10), stored where the YouTube numbers are (logic in
  * socialMetricsSync.ts). Daily and one step, because the plan's monthly
- * executions are more than half used: the step reads for at most 150 s and its
+ * executions are more than half used: the step reads for at most 210 s and its
  * rows are upserts, so a re-run writes the same rows again. Reading changes
  * nothing on the platforms. SEC: the step output is counts only.
  */

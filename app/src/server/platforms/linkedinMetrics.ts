@@ -12,7 +12,7 @@ import {
 import { classifyRateLimit } from "./rateLimited";
 
 /**
- * LinkedIn company page post numbers (2026-11-10), read once a day by
+ * LinkedIn company page post numbers (2026-11-10), read by the daily
  * socialPostMetricsSync with the member token the app already holds.
  *
  * GET /rest/organizationalEntityShareStatistics?q=organizationalEntity

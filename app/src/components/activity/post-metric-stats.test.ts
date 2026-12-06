@@ -6,6 +6,10 @@ import type { PostJobResultDTO, PostMetricDTO } from "@/lib/postsDto";
 
 import { DailyMetricStats, PostMetricStats, dailyMetricResults } from "./post-metric-stats";
 
+// R118-S fix round 1: the sync reads a post daily for its first 7 days, then
+// about weekly until it is 60 days old (socialMetricsSync.ts).
+const FRESH = "Updated once a day for a post's first 7 days, then about once a week until it is 60 days old.";
+
 const metric = (over: Partial<PostMetricDTO> = {}): PostMetricDTO => ({
   views: null,
   likes: null,
@@ -29,7 +33,9 @@ const result = (over: Partial<PostJobResultDTO>): PostJobResultDTO => ({
   ...over,
 });
 
-const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+// The markup writes an apostrophe as &#x27;; the text a person reads has it plain.
+const text = (html: string) =>
+  html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
 
 describe("PostMetricStats (YouTube)", () => {
   it("is unchanged: views, likes, comments, with a dash for a missing count", () => {
@@ -83,8 +89,8 @@ describe("DailyMetricStats", () => {
     // R85: LinkedIn and Pinterest give impressions, not views.
     expect(shown).toContain("Pinterest 2,400 impressions 37 clicks 20 saves");
     expect(shown).toContain("LinkedIn 500 impressions 9 likes 0 comments 1 share 20 clicks");
-    expect(shown.endsWith("Updated once a day.")).toBe(true);
-    expect(shown.match(/Updated once a day\./g)).toHaveLength(1);
+    expect(shown.endsWith(FRESH)).toBe(true);
+    expect(shown.split(FRESH)).toHaveLength(2);
     expect(shown).not.toContain("—");
     // Instagram gives no views, shares, clicks or saves: none is shown.
     expect(shown).not.toMatch(/Instagram[^P]*views/);
@@ -199,9 +205,9 @@ describe("DailyMetricStats says how fresh the numbers are", () => {
     vi.useRealTimers();
   });
 
-  it("fresh (read within two days): Updated once a day.", () => {
+  it("fresh (read within two days): the schedule, daily for a week then weekly", () => {
     const shown = shownOn("2026-11-12T09:00:00.000Z", [result({ metric: metric({ likes: 3, fetchedAt: "2026-11-11T06:00:00.000Z" }) })]);
-    expect(shown.endsWith("Updated once a day.")).toBe(true);
+    expect(shown.endsWith(FRESH)).toBe(true);
     expect(shown).not.toContain("Last updated");
   });
 
@@ -228,12 +234,12 @@ describe("DailyMetricStats says how fresh the numbers are", () => {
     expect(shown.match(/last updated/gi)).toHaveLength(1);
   });
 
-  it("several platforms all fresh: Updated once a day.", () => {
+  it("several platforms all fresh: the schedule", () => {
     const shown = shownOn("2026-11-17T09:00:00.000Z", [
       result({ platform: "instagram", metric: metric({ likes: 3, fetchedAt: "2026-11-17T06:00:00.000Z" }) }),
       result({ platform: "pinterest", metric: metric({ saves: 2, fetchedAt: "2026-11-16T06:00:00.000Z" }) }),
     ]);
-    expect(shown.endsWith("Updated once a day.")).toBe(true);
+    expect(shown.endsWith(FRESH)).toBe(true);
     expect(shown).not.toMatch(/last updated/i);
   });
 

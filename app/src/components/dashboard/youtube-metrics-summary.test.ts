@@ -27,12 +27,12 @@ const render = (availablePlatforms: readonly (typeof PLATFORM_ORDER)[number][]) 
 // Go-live check 2026-11-11: the card named Pinterest on a site that does not offer it.
 describe("YouTubeMetricsSummary — the daily platforms it names", () => {
   it("names Pinterest when the site offers it", () => {
-    expect(render(PLATFORM_ORDER)).toContain("Instagram, Facebook, LinkedIn and Pinterest numbers update once a day");
+    expect(render(PLATFORM_ORDER)).toContain("Instagram, Facebook, LinkedIn and Pinterest numbers update once a day for a post&#x27;s first 7 days, then about once a week until it is 60 days old,");
   });
 
   it("does not name Pinterest when it is not configured", () => {
     const html = render(PLATFORM_ORDER.filter((platform) => platform !== "pinterest"));
-    expect(html).toContain("Instagram, Facebook and LinkedIn numbers update once a day");
+    expect(html).toContain("Instagram, Facebook and LinkedIn numbers update once a day for a post&#x27;s first 7 days, then about once a week until it is 60 days old,");
     expect(html).not.toContain("Pinterest");
   });
 });

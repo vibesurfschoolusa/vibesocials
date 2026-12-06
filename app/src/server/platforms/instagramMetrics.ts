@@ -9,7 +9,7 @@ import {
 } from "./facebookMetrics";
 
 /**
- * Instagram post numbers (2026-11-10), read once a day by socialPostMetricsSync
+ * Instagram post numbers (2026-11-10), read by the daily socialPostMetricsSync
  * with the Page token the app already holds. The IG Media node lists
  * `instagram_basic` and `pages_read_engagement` (both held) for Facebook Login
  * apps. Read: `like_count` ("Count of likes on the media"; omitted when the
