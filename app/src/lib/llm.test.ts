@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { reasoningParams, resolveLlmConfig } from "./llm";
+import { DEFAULT_OPENAI_MODELS, REASONING_ROOM_TOKENS, chatCompletionSettings, reasoningParams, resolveLlmConfig } from "./llm";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -54,5 +54,58 @@ describe("reasoningParams", () => {
     expect(reasoningParams("openai", "gpt-4o-mini")).toEqual({});
     expect(reasoningParams("openai", "gpt-4o")).toEqual({});
     expect(reasoningParams("openai", "grok-4.5")).toEqual({});
+  });
+});
+
+// R118-AI: OpenAI retires gpt-4o and gpt-4o-mini on 14 Jan 2027; their
+// replacements are reasoning models. One place decides the request settings
+// per model, so a reasoning model gets what OpenAI documents for it and a
+// classic model keeps what it always got.
+describe("chatCompletionSettings", () => {
+  it("an OpenAI reasoning model: max_completion_tokens with room to reason, low effort, no temperature or max_tokens", () => {
+    for (const model of ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.4-mini", "gpt-5", "o4-mini", "o3"]) {
+      expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 }), model).toEqual({
+        max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
+        reasoning_effort: "low",
+      });
+    }
+  });
+
+  it("a classic OpenAI model: temperature and max_tokens, exactly as before", () => {
+    for (const model of ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "grok-4.5"]) {
+      expect(chatCompletionSettings("openai", model, { temperature: 0.3, maxTokens: 200 }), model).toEqual({
+        temperature: 0.3,
+        max_tokens: 200,
+      });
+    }
+  });
+
+  it("xAI: temperature and max_tokens, with low effort for its reasoning models, exactly as before", () => {
+    expect(chatCompletionSettings("xai", "grok-4.5", { temperature: 0.7, maxTokens: 200 })).toEqual({
+      temperature: 0.7,
+      max_tokens: 200,
+      reasoning_effort: "low",
+    });
+    expect(chatCompletionSettings("xai", "grok-4.20-0309-non-reasoning", { temperature: 0.7, maxTokens: 200 })).toEqual({
+      temperature: 0.7,
+      max_tokens: 200,
+    });
+    // An OpenAI-looking id at xAI is not an OpenAI model.
+    expect(chatCompletionSettings("xai", "gpt-6-luna", { temperature: 0.7, maxTokens: 200 })).toEqual({
+      temperature: 0.7,
+      max_tokens: 200,
+    });
+  });
+});
+
+describe("the OpenAI default models", () => {
+  it("are the one constant pair resolveLlmConfig falls back to", () => {
+    vi.stubEnv("XAI_API_KEY", "");
+    vi.stubEnv("OPENAI_API_KEY", "openai-key");
+    vi.stubEnv("OPENAI_TEXT_MODEL", "");
+    vi.stubEnv("OPENAI_VISION_MODEL", "");
+    const cfg = resolveLlmConfig();
+    expect(cfg?.textModel).toBe(DEFAULT_OPENAI_MODELS.text);
+    expect(cfg?.visionModel).toBe(DEFAULT_OPENAI_MODELS.vision);
   });
 });

@@ -23,6 +23,13 @@ vi.mock("@/lib/db", () => ({
     $queryRaw: (...args: unknown[]) => queryRawMock(...args),
   },
 }));
+// R118-AI: the pinned-versions line is real only where a test asks for it, so
+// the other tests do not depend on how near today is to an end date.
+const pinnedState = vi.hoisted(() => ({ real: false }));
+vi.mock("@/lib/apiSunsets", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/apiSunsets")>();
+  return { ...actual, pinnedVersionLines: (now: Date) => (pinnedState.real ? actual.pinnedVersionLines(now) : []) };
+});
 // Only the send is mocked: the line cap and the scrub are the real ones.
 vi.mock("@/server/notifications/operatorNotice", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/notifications/operatorNotice")>()),
@@ -42,6 +49,7 @@ import {
   SELF_CHECK_STORAGE_READ_BOUND_MS,
   SELF_CHECK_WINDOW_MS,
   runSelfCheck,
+  selfCheckLines,
 } from "./selfCheck";
 
 // R82-OP: one daily pass that emails the operator ONLY when something crossed
@@ -99,7 +107,28 @@ beforeEach(() => {
   vi.stubEnv("EMAIL_DAILY_LIMIT", "");
   notifyOperatorMock.mockReset();
   notifyOperatorMock.mockResolvedValue(true);
+  pinnedState.real = false;
   quiet();
+});
+
+// R118-AI: a pinned API version or model that ends within 60 days is named
+// every morning until it is changed.
+describe("selfCheckLines - (h) pinned versions", () => {
+  const OPENAI_ENDS = new Date("2027-01-14T00:00:00Z").getTime();
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("61 days before OpenAI retires the default models: no line", async () => {
+    pinnedState.real = true;
+    expect(await selfCheckLines(new Date(OPENAI_ENDS - 61 * DAY))).toEqual([]);
+  });
+
+  it("59 days before: one line naming the models, the date and what to change", async () => {
+    pinnedState.real = true;
+    const found = await selfCheckLines(new Date(OPENAI_ENDS - 59 * DAY));
+    expect(found).toEqual([expect.stringContaining("2027-01-14")]);
+    expect(found[0]).toContain("gpt-4o-mini");
+    expect(found[0]).toContain("DEFAULT_OPENAI_MODELS");
+  });
 });
 
 // R115-C: a wrong setting is named, never silent.

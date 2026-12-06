@@ -324,6 +324,36 @@ describe("POST /api/reviews/draft-response", () => {
       expect(fetchMock.mock.calls[0][0]).toBe("https://api.openai.com/v1/chat/completions");
     });
 
+    // R118-AI: gpt-4o-mini's replacement is a reasoning model.
+    it("an OpenAI reasoning model: the settings OpenAI documents for it, and its answer is read", async () => {
+      vi.stubEnv("XAI_API_KEY", "");
+      vi.stubEnv("OPENAI_API_KEY", "openai-key");
+      vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-6-luna");
+      fetchMock.mockResolvedValue(providerOk("Thank you, Jane, see you soon!"));
+
+      const response = await post(validBody);
+
+      const body = sentBody();
+      expect(body.model).toBe("gpt-6-luna");
+      expect(body.reasoning_effort).toBe("low");
+      expect(body.max_completion_tokens).toBeGreaterThan(200);
+      expect(body).not.toHaveProperty("temperature");
+      expect(body).not.toHaveProperty("max_tokens");
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ draftResponse: "Thank you, Jane, see you soon!" });
+    });
+
+    it("a classic OpenAI model: temperature and max_tokens, as before", async () => {
+      vi.stubEnv("XAI_API_KEY", "");
+      vi.stubEnv("OPENAI_API_KEY", "openai-key");
+
+      await post(validBody);
+
+      const body = sentBody();
+      expect(body).toMatchObject({ model: "gpt-4o-mini", temperature: 0.7, max_tokens: 200 });
+      expect(body).not.toHaveProperty("max_completion_tokens");
+    });
+
     it("passes an abort signal to the provider fetch", async () => {
       await post(validBody);
 
@@ -565,6 +595,8 @@ describe("POST /api/reviews/draft-response - the provider refuses us", () => {
     ["OpenAI's 404 model_not_found", 404, { error: { message: "The model `grok-4.5` does not exist or you do not have access to it.", type: "invalid_request_error", param: null, code: "model_not_found" } }],
     ["xAI's 404 for a model", 404, { code: "Some requested entity was not found", error: "The model grok-4.5 does not exist or your team does not have access to it." }],
     ["a 400 invalid model", 400, { code: "Client specified an invalid argument", error: "Model not found: grok-4.5" }],
+    // R118-AI: the model does not take a setting we send (lib/llm.ts is behind for it).
+    ["OpenAI's 400 unsupported_parameter", 400, { error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", type: "invalid_request_error", param: "max_tokens", code: "unsupported_parameter" } }],
   ])("%s: the new sentence and a notice naming the model's setting", async (_name, status, answer) => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify(answer), { status: status as number }));
 

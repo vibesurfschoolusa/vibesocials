@@ -73,6 +73,17 @@ describe("every operator notice line fits OPERATOR_LINE_MAX", () => {
     expectEachFits([subject, ...lines], "ai-provider");
   });
 
+  // R118-AI: the same notice comes when the model refuses a request setting
+  // (OpenAI's unsupported_parameter / unsupported_value), so it names that cause too.
+  it("ai-provider, for a model: names the model, the setting, and a request setting the model may not take", () => {
+    const [, lines] = aiProviderNotice("/api/posts/enhance-caption", "OpenAI", 400, { setting: "OPENAI_TEXT_MODEL", value: "gpt-6-luna" });
+    const text = lines.join(" ");
+    expect(text).toContain("gpt-6-luna");
+    expect(text).toContain("OPENAI_TEXT_MODEL");
+    expect(text).toContain("app/src/lib/llm.ts");
+    expect(text).not.toContain("does not know the model gpt-6-luna,");
+  });
+
   it("platform-credentials, for both platforms that send it", () => {
     for (const [provider, platform, variables] of [
       ["Google", "google_business_profile", "GOOGLE_GBP_CLIENT_ID and GOOGLE_GBP_CLIENT_SECRET"],

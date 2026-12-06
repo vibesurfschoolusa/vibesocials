@@ -24,7 +24,7 @@ import {
 } from "@/lib/captionVariety";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
-import { LLM_NOT_CONFIGURED_MESSAGE, llmModelSetting, reasoningParams, resolveLlmConfig } from "@/lib/llm";
+import { LLM_NOT_CONFIGURED_MESSAGE, chatCompletionSettings, llmModelSetting, resolveLlmConfig } from "@/lib/llm";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { truncateUtf16AtWord } from "@/lib/truncate";
@@ -401,9 +401,7 @@ The media is a short social media video. You do not have direct access to the vi
       body: JSON.stringify({
         model,
         messages,
-        temperature: 0.8,
-        max_tokens: 150,
-        ...reasoningParams(llm.provider, model),
+        ...chatCompletionSettings(llm.provider, model, { temperature: 0.8, maxTokens: 150 }),
       }),
       signal: AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS),
     });
@@ -503,9 +501,7 @@ async function describePhoto(args: {
           ],
         },
       ],
-      temperature: 0.3,
-      max_tokens: 150,
-      ...reasoningParams(llm.provider, model),
+      ...chatCompletionSettings(llm.provider, model, { temperature: 0.3, maxTokens: 150 }),
     }),
     signal: AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS),
   });

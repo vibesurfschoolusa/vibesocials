@@ -332,7 +332,8 @@ export async function notifyOperatorAfterResponse(
  *  - xAI's 400 or 403 whose body says the key is invalid or the credits are
  *    used up.
  *  - R115-C: a 404 or 400 that says the model does not exist (aiModelRefused):
- *    a mistyped or retired *_TEXT_MODEL / *_VISION_MODEL setting.
+ *    a mistyped or retired *_TEXT_MODEL / *_VISION_MODEL setting; R118-AI: or
+ *    a 400 that says the model does not take a setting we send.
  * An ordinary 429 (tokens or requests per minute) and a 5xx are the provider's
  * own and pass, as does any other 400. `body` is the provider's parsed answer.
  */
@@ -360,10 +361,15 @@ function aiErrorText(body: unknown): string {
  * R115-C: the provider does not know the model we asked for (OpenAI's 404
  * model_not_found, xAI's 404 or 400 "model ... does not exist" / "Model not
  * found"). Every request fails the same way until the setting is corrected.
+ * R118-AI: and the model refuses a request setting we send for it (OpenAI's
+ * 400 unsupported_parameter / unsupported_value, such as max_tokens or a
+ * temperature on a reasoning model): equally ours, and equally every request.
  */
 export function aiModelRefused(status: number, body: unknown): boolean {
   if (status !== 404 && status !== 400) return false;
-  return /model_not_found|model not found|invalid model|unknown model|\bmodel\b.*?\b(?:does not exist|not found)/i.test(aiErrorText(body));
+  const text = aiErrorText(body);
+  if (status === 400 && /unsupported[_ ](?:parameter|value)/i.test(text)) return true;
+  return /model_not_found|model not found|invalid model|unknown model|\bmodel\b.*?\b(?:does not exist|not found)/i.test(text);
 }
 
 /**
@@ -403,7 +409,9 @@ export function aiProviderNotice(
 ): [string, string[]] {
   const advice = model
     ? [
-        `The provider does not know the model ${truncateGraphemesAtWord(model.value, 80)}, or this key cannot use it. Set ${model.setting} in Vercel to a model the provider offers (or remove it to use the default), then redeploy production.`,
+        // R118-AI: one notice for both causes aiModelRefused finds.
+        `The provider refused the model ${truncateGraphemesAtWord(model.value, 80)}: it does not know it, this key cannot use it, or it does not take a request setting that app/src/lib/llm.ts sends it.`,
+        `Set ${model.setting} in Vercel to a model the provider offers (or remove it to use the default), then redeploy production. If the model is the right one, update app/src/lib/llm.ts for it.`,
         "Customers read that AI is unavailable and write their own text meanwhile.",
       ]
     : ["Check the API key and the credits or quota at the provider. Customers read that AI is unavailable and write their own text meanwhile."];

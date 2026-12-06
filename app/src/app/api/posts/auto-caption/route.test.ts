@@ -447,6 +447,43 @@ describe("POST /api/posts/auto-caption", () => {
       expect(fetchMock.mock.calls[0][0]).toBe("https://api.openai.com/v1/chat/completions");
     });
 
+    // R118-AI: gpt-4o and gpt-4o-mini's replacement is a reasoning model.
+    it.each([
+      ["a photo's caption (vision model)", validBody, "OPENAI_VISION_MODEL", "caption"],
+      ["a video's caption without frames (text model)", { blobUrl: BLOB_URL, mimeType: "video/mp4" }, "OPENAI_TEXT_MODEL", "caption"],
+      ["a photo's description (vision model)", { ...validBody, purpose: "altText" }, "OPENAI_VISION_MODEL", "altText"],
+    ])("an OpenAI reasoning model, %s: the settings OpenAI documents for it, and its answer is read", async (_name, body, setting, key) => {
+      vi.stubEnv("XAI_API_KEY", "");
+      vi.stubEnv("OPENAI_API_KEY", "openai-key");
+      vi.stubEnv(setting, "gpt-6-luna");
+      fetchMock.mockResolvedValue(providerOk("Surfers waiting for a wave at sunrise."));
+
+      const response = await post(body);
+
+      const sent = sentBody();
+      expect(sent.model).toBe("gpt-6-luna");
+      expect(sent.reasoning_effort).toBe("low");
+      expect(sent.max_completion_tokens).toBeGreaterThan(150);
+      expect(sent).not.toHaveProperty("temperature");
+      expect(sent).not.toHaveProperty("max_tokens");
+      expect(response.status).toBe(200);
+      expect((await response.json())[key]).toBe("Surfers waiting for a wave at sunrise.");
+    });
+
+    it("a classic OpenAI model: temperature and max_tokens, as before (caption and description)", async () => {
+      vi.stubEnv("XAI_API_KEY", "");
+      vi.stubEnv("OPENAI_API_KEY", "openai-key");
+
+      await post(validBody);
+      expect(sentBody()).toMatchObject({ model: "gpt-4o", temperature: 0.8, max_tokens: 150 });
+      expect(sentBody()).not.toHaveProperty("max_completion_tokens");
+
+      fetchMock.mockClear();
+      await post({ ...validBody, purpose: "altText" });
+      expect(sentBody()).toMatchObject({ model: "gpt-4o", temperature: 0.3, max_tokens: 150 });
+      expect(sentBody()).not.toHaveProperty("max_completion_tokens");
+    });
+
     it("never sends reasoning_effort to OpenAI even when a grok-looking model id is configured", async () => {
       vi.stubEnv("XAI_API_KEY", "");
       vi.stubEnv("OPENAI_API_KEY", "openai-key");
@@ -1208,6 +1245,8 @@ describe("POST /api/posts/auto-caption - the provider refuses us", () => {
     ["OpenAI's 404 model_not_found", 404, { error: { message: "The model `grok-4.5` does not exist or you do not have access to it.", type: "invalid_request_error", param: null, code: "model_not_found" } }],
     ["xAI's 404 for a model", 404, { code: "Some requested entity was not found", error: "The model grok-4.5 does not exist or your team does not have access to it." }],
     ["a 400 invalid model", 400, { code: "Client specified an invalid argument", error: "Model not found: grok-4.5" }],
+    // R118-AI: the model does not take a setting we send (lib/llm.ts is behind for it).
+    ["OpenAI's 400 unsupported_value", 400, { error: { message: "Unsupported value: 'temperature' does not support 0.8 with this model. Only the default (1) value is supported.", type: "invalid_request_error", param: "temperature", code: "unsupported_value" } }],
   ])("%s: the new sentence and a notice naming the model's setting", async (_name, status, answer) => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify(answer), { status: status as number }));
 
