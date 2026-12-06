@@ -549,7 +549,7 @@ describe("checkReviewConnections at 90 and 150 listings", () => {
   /** Each listing's review read takes `ms`; returns the most read at once and the start order. */
   function slowListings(count: number, ms: number) {
     const ids = Array.from({ length: count }, (_, index) => `conn-${String(index).padStart(3, "0")}`);
-    useRows(ids.map((id) => row({ id })));
+    db.connectionFindUnique.mockImplementation(async ({ where }: { where: { id: string } }) => row({ id: where.id }));
     const seen = { inFlight: 0, most: 0, started: [] as string[] };
     listMock.mockImplementation(async (connection: { id: string }) => {
       seen.started.push(connection.id);

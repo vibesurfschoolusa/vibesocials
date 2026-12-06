@@ -73,9 +73,11 @@ vi.mock("@/lib/db", () => ({
 }));
 // R118-S 1: the account deletion is read once per load and handed to both readers.
 const deletion = vi.hoisted(() => ({
-  load: vi.fn(async (_userId: string) => ({ plan: { deleteWorkspaceIds: ["ws-1"], reassign: [], blocked: [] }, workspaces: [] })),
-  preview: vi.fn(async (..._args: unknown[]) => null),
-  cancelsPaidPlan: vi.fn(async (..._args: unknown[]) => false),
+  load: vi.fn<(userId: string) => Promise<{ plan: { deleteWorkspaceIds: string[]; reassign: []; blocked: [] }; workspaces: [] }>>(
+    async () => ({ plan: { deleteWorkspaceIds: ["ws-1"], reassign: [], blocked: [] }, workspaces: [] }),
+  ),
+  preview: vi.fn<(...args: unknown[]) => Promise<null>>(async () => null),
+  cancelsPaidPlan: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => false),
 }));
 vi.mock("@/server/account/accountDeletion", () => ({
   loadAccountDeletion: deletion.load,
