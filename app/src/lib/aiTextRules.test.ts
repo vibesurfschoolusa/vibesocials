@@ -74,6 +74,40 @@ describe("removeForeignAddresses", () => {
     expect(removeForeignAddresses("Try https://Surfdeal.Example/x now", null)).toBe("Try now");
   });
 
+  // R124-A review: a common ending counts in any case.
+  it('removes "Surfdeal.Com", "surfdeal.Com" and "SurfDeal.Com"', () => {
+    expect(removeForeignAddresses("Visit Surfdeal.Com today", null)).toBe("Visit today");
+    expect(removeForeignAddresses("Visit surfdeal.Com today", null)).toBe("Visit today");
+    expect(removeForeignAddresses("Visit SurfDeal.Com today", null)).toBe("Visit today");
+  });
+
+  it('keeps "great.So you", whose ending is a word', () => {
+    expect(removeForeignAddresses("That was great.So you know", null)).toBe("That was great.So you know");
+  });
+
+  it("removes a host with letters beyond a-z whole", () => {
+    expect(removeForeignAddresses("visit bücher.de now", null)).toBe("visit now");
+  });
+
+  it("removes a host followed by a query or a port whole", () => {
+    expect(removeForeignAddresses("Try surfdeal.com?ref=1 now", null)).toBe("Try now");
+    expect(removeForeignAddresses("Try surfdeal.com:8080/x now", null)).toBe("Try now");
+  });
+
+  it("keeps a markdown link's text, without brackets, when its address is removed", () => {
+    expect(removeForeignAddresses("See [our deals](https://surfdeal.example/x) now", null)).toBe("See our deals now");
+  });
+
+  it("keeps a markdown link to the business's own website", () => {
+    const text = "See [our times](https://vibesurfschool.com/times) now";
+    expect(removeForeignAddresses(text, "vibesurfschool.com")).toBe(text);
+  });
+
+  it("keeps a subdomain of the business's own website", () => {
+    const text = "Book at book.vibesurfschool.com today";
+    expect(removeForeignAddresses(text, "https://www.vibesurfschool.com")).toBe(text);
+  });
+
   it("keeps the own website written in another case", () => {
     expect(removeForeignAddresses("Book at VibeSurfSchool.com today", "vibesurfschool.com")).toBe(
       "Book at VibeSurfSchool.com today",
