@@ -9,6 +9,7 @@
  */
 
 import { answerLostText } from "./answerLost";
+import { appLinkBase } from "@/lib/siteOrigin";
 
 /** Shown for an unknown AND a revoked link, so the two cannot be told apart. */
 export const REVIEW_LINK_INACTIVE_MESSAGE = "This link is not active. Ask for a new one.";
@@ -78,7 +79,7 @@ export function reviewWindowEnd(now: Date): Date {
 }
 
 export function reviewLinkUrl(baseUrl: string | undefined, token: string): string {
-  return `${baseUrl ?? ""}/v/${token}`;
+  return `${appLinkBase(baseUrl)}/v/${token}`;
 }
 
 /** Tokens are 32 random bytes as base64url: anything else is not worth a lookup. */

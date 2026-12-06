@@ -93,9 +93,49 @@ beforeEach(() => {
   queryRawMock.mockReset();
   measurementMock.mockReset();
   vi.unstubAllEnvs();
+  // Production's settings: the (g) lines stay quiet unless a test changes one.
+  vi.stubEnv("NEXTAUTH_URL", "https://vibesocials.wtf");
+  vi.stubEnv("PINTEREST_API_ENV", "sandbox");
+  vi.stubEnv("EMAIL_DAILY_LIMIT", "");
   notifyOperatorMock.mockReset();
   notifyOperatorMock.mockResolvedValue(true);
   quiet();
+});
+
+// R115-C: a wrong setting is named, never silent.
+describe("runSelfCheck - (g) settings", () => {
+  it.each(["sandbx", "test"])("PINTEREST_API_ENV %j: the bad value and the two valid ones", async (value) => {
+    vi.stubEnv("PINTEREST_API_ENV", value);
+    await runSelfCheck(NOW);
+    expect(lines()).toEqual([expect.stringContaining(`PINTEREST_API_ENV is "${value}"`)]);
+    expect(lines()[0]).toContain(`"sandbox" or "live"`);
+  });
+
+  it.each(["", "live", "production"])("PINTEREST_API_ENV %j: no line", async (value) => {
+    vi.stubEnv("PINTEREST_API_ENV", value);
+    await runSelfCheck(NOW);
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
+
+  it("NEXTAUTH_URL unset: the line says links do not open and what to set", async () => {
+    vi.stubEnv("NEXTAUTH_URL", undefined);
+    await runSelfCheck(NOW);
+    expect(lines()).toEqual([expect.stringContaining("NEXTAUTH_URL is not set")]);
+  });
+
+  it("NEXTAUTH_URL not https: named", async () => {
+    vi.stubEnv("NEXTAUTH_URL", "http://vibesocials.wtf");
+    await runSelfCheck(NOW);
+    expect(lines()).toEqual([expect.stringContaining(`NEXTAUTH_URL is "http://vibesocials.wtf"`)]);
+  });
+
+  it("NEXTAUTH_URL with a trailing space or slash: no line (links are trimmed)", async () => {
+    for (const value of ["https://vibesocials.wtf ", "https://vibesocials.wtf/"]) {
+      vi.stubEnv("NEXTAUTH_URL", value);
+      await runSelfCheck(NOW);
+    }
+    expect(notifyOperatorMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("runSelfCheck", () => {
@@ -269,7 +309,7 @@ describe("runSelfCheck", () => {
       key: { in: ["emails-held:2026-12-03", "emails-held-essential:2026-12-03", "emails-refused:2026-12-03"] },
     });
     expect(lines()).toEqual([
-      "Yesterday 7 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 1 important email was held at the day's limit, and 2 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.",
+      "Yesterday 7 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 1 important email was held at the limit, and 2 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT (now 100).",
     ]);
     expect(scrubOperatorLine(lines()[0])).toBe(lines()[0]);
   });

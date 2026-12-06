@@ -1,7 +1,9 @@
 import type { Platform } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { pinterestApiEnvProblem } from "@/lib/pinterestApi";
 import { platformLabel } from "@/lib/platforms";
+import { nextAuthUrlProblem } from "@/lib/siteOrigin";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
 import { emailAllowanceSelfCheckLine } from "@/server/notifications/emailAllowance";
 import { OPERATOR_LINE_MAX, notifyOperator } from "@/server/notifications/operatorNotice";
@@ -54,7 +56,7 @@ function utcMinute(at: Date): string {
   return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
-/** The lines that crossed, in (a)-(f) order; empty when all is well. */
+/** The lines that crossed, in (a)-(g) order; empty when all is well. */
 export async function selfCheckLines(now: Date): Promise<string[]> {
   const since = new Date(now.getTime() - SELF_CHECK_WINDOW_MS);
   const [overdue, gaveUp, results, flagged] = await Promise.all([
@@ -158,6 +160,11 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
   // (f) R92-E: yesterday's (UTC) emails held for the day's allowance or refused by Resend.
   const emailLine = await emailAllowanceSelfCheckLine(now);
   if (emailLine) lines.push(emailLine);
+
+  // (g) R115-C: a setting that is wrong in a way nothing else reports.
+  for (const problem of [nextAuthUrlProblem(), pinterestApiEnvProblem()]) {
+    if (problem) lines.push(problem);
+  }
 
   return lines;
 }

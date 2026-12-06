@@ -438,7 +438,7 @@ describe("emailAllowanceSelfCheckLine", () => {
 
   const put = (kind: string, n: number) =>
     rows.set(`${kind}:${DAY}`, { key: `${kind}:${DAY}`, count: n, expiresAt: new Date("2026-12-07T00:00:00Z") });
-  const TAIL = " If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT.";
+  const TAIL = " If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT (now 100).";
 
   it("names yesterday's held routine emails, held important emails and Resend refusals", async () => {
     put("emails-held", 12);
@@ -448,7 +448,7 @@ describe("emailAllowanceSelfCheckLine", () => {
     rows.set("emails-held:2026-12-05", { key: "emails-held:2026-12-05", count: 99, expiresAt: new Date("2026-12-08T00:00:00Z") });
 
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 12 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 4 important emails were held at the day's limit, and 3 emails were refused by Resend." +
+      "Yesterday 12 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 4 important emails were held at the limit, and 3 emails were refused by Resend." +
         TAIL,
     );
   });
@@ -461,7 +461,7 @@ describe("emailAllowanceSelfCheckLine", () => {
     rows.clear();
     put("emails-held-essential", 1);
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 1 important email was held at the day's limit." + TAIL,
+      "Yesterday 1 important email was held at the limit." + TAIL,
     );
     rows.clear();
     put("emails-refused", 2);
@@ -472,6 +472,15 @@ describe("emailAllowanceSelfCheckLine", () => {
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
       "Yesterday 5 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, and 1 email was refused by Resend." +
         TAIL,
+    );
+  });
+
+  // R115-C: the line states the limit in force, so a raise that did not take is seen.
+  it("states the EMAIL_DAILY_LIMIT in force", async () => {
+    vi.stubEnv("EMAIL_DAILY_LIMIT", "300");
+    put("emails-refused", 2);
+    await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
+      "Yesterday 2 emails were refused by Resend. If this repeats, upgrade Resend and raise EMAIL_DAILY_LIMIT (now 300).",
     );
   });
 

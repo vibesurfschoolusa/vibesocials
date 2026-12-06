@@ -1,4 +1,5 @@
 import { safeCallbackPath } from "@/lib/safeRedirect";
+import { appLinkBase } from "@/lib/siteOrigin";
 
 /**
  * Links in notification emails (fix round 1, F4). The active workspace is one
@@ -29,7 +30,7 @@ export function workspaceLink(
   path: string,
   appBaseUrl: string | null | undefined = process.env.NEXTAUTH_URL,
 ): string {
-  const base = (appBaseUrl ?? "").replace(/\/+$/, "");
+  const base = appLinkBase(appBaseUrl);
   return `${base}/go?w=${encodeURIComponent(workspaceId)}&to=${encodeURIComponent(path)}`;
 }
 
@@ -48,7 +49,7 @@ export function emailSettingsLine(params: {
   workspaceId: string;
   appBaseUrl: string | null;
 }): string {
-  const base = params.appBaseUrl ? params.appBaseUrl.replace(/\/+$/, "") : null;
+  const base = appLinkBase(params.appBaseUrl) || null;
   const place = base
     ? `<a href="${escapeHtml(workspaceLink(params.workspaceId, EMAIL_SETTINGS_PATH, base))}">Settings, Posts and emails</a>`
     : "Settings, Posts and emails";
