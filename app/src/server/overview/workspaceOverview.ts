@@ -118,6 +118,41 @@ function readMemberships(userId: string): Promise<Membership[]> {
 }
 
 /**
+ * The week's failed posts, as the dashboard summary's problemsLast7Days counts
+ * them, row by row so the failed platforms come with them: a week's failures
+ * are a handful of posts.
+ *
+ * R118-S polish a: two indexed reads, never every post. `results: { some }`
+ * became a subquery over every result, and PostJob has no index on updatedAt,
+ * so the read walked every post of every workspace on each dashboard load.
+ * The week's failed results come from PostJobResult's [workspaceId, updatedAt]
+ * index (every result write sets workspaceId, posting.ts), and the posts that
+ * failed outright from PostJob's [workspaceId, status, createdAt]. A post whose
+ * result failed before the week, and that changed this week for another
+ * reason, is no longer counted: its failure is not of this week.
+ */
+async function failedThisWeek(scope: Scope, failedSince: Date) {
+  const failedResults = await prisma.postJobResult.groupBy({
+    by: ["postJobId"],
+    where: { workspaceId: scope, status: "failed", updatedAt: { gte: failedSince } },
+  });
+  return prisma.postJob.findMany({
+    where: {
+      workspaceId: scope,
+      updatedAt: { gte: failedSince },
+      status: { not: "cancelled" },
+      OR: [{ status: "failed" }, { id: { in: failedResults.map((result) => result.postJobId) } }],
+    },
+    select: {
+      id: true,
+      workspaceId: true,
+      storyOfPostJobId: true,
+      results: { where: { status: "failed" }, select: { platform: true } },
+    },
+  });
+}
+
+/**
  * The reads the needs-attention rule needs, for all the workspaces at once:
  * two grouped counts, the week's failures (a handful of posts) and the
  * connections (at most one per platform per workspace).
@@ -135,22 +170,7 @@ function attentionReads(scope: Scope, now: Date) {
       where: { workspaceId: scope, ...CLIENT_CHANGES },
       _count: { _all: true },
     }),
-    // The dashboard summary's problemsLast7Days, row by row so the failed
-    // platforms come with it: a week's failures are a handful of posts.
-    prisma.postJob.findMany({
-      where: {
-        workspaceId: scope,
-        updatedAt: { gte: failedSince },
-        status: { not: "cancelled" },
-        OR: [{ status: "failed" }, { results: { some: { status: "failed" } } }],
-      },
-      select: {
-        id: true,
-        workspaceId: true,
-        storyOfPostJobId: true,
-        results: { where: { status: "failed" }, select: { platform: true } },
-      },
-    }),
+    failedThisWeek(scope, failedSince),
     prisma.socialConnection.findMany({
       where: { workspaceId: scope },
       select: { workspaceId: true, metadata: true, ...CONNECTION_EXPIRY_SELECT },
@@ -225,8 +245,8 @@ function attentionOf(
  * R109-G: only which of the user's workspaces need attention, for the
  * dashboard's other-workspaces line on every load. The same mark as
  * getWorkspacesOverview, from attentionReads alone: one membership read and
- * four more, none of which grows with the posts of the month (no month,
- * scheduled or pair reads).
+ * five more, none of which grows with the posts of the month or the year (no
+ * month, scheduled or pair reads; the week's failures by index).
  */
 export async function getWorkspacesNeedingAttention(
   userId: string,
