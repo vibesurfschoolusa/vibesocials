@@ -113,22 +113,31 @@ FROM "Workspace" t WHERE t."id" IN ('ID_1', 'ID_2');
 ```
 
    Tested on Postgres 16 with this schema's kinds of columns: enums, the `platforms` list of a connect link, `timestamp(3)` times (milliseconds kept), Json columns, and captions with quotes, line breaks and emoji all come back unchanged. One difference: a Json column that held a JSON `null` comes back empty (SQL NULL). For posts, use the version in step 5 instead.
-4. **Run them on production**, in one go between `BEGIN;` and `COMMIT;`, so an error leaves nothing half done. **This writes to the live database: check the branch first.** Parents before children: `User`, then `Workspace`, then `WorkspaceMember`, the links and invites (`WorkspaceUploadLink`, `WorkspaceReviewLink`, `WorkspaceConnectLink`, `WorkspaceInvite`), `SocialConnection`, `MediaItem` and `LocationMetricDaily`, then `PostJob`, then `PostJobMedia` and `PostJobResult`, then `PostMetric`. A row whose id (or another unique value, such as an email already signed up again, or a platform the workspace has connected since) is already there is skipped. An error naming a foreign key means a parent row was skipped or not copied: find out why before going on. A post result whose connection is not there can be copied with `jsonb_set(to_jsonb(t), '{socialConnectionId}', 'null')` in place of `to_jsonb(t)`; it then shows as published through a connection that was removed. Do not copy sign-in tokens, email-change requests or pending connections: they are short-lived.
-5. **Posts whose time has passed come back as drafts.** A copied post that is `scheduled` with its time passed, or `pending` or `in_progress`, would be sent late or failed by the scanner. Make them drafts as they are copied:
+4. **Run them on production**, in one go between `BEGIN;` and `COMMIT;`, so an error leaves nothing half done. **This writes to the live database: check the branch first.** Parents before children: `User`, then `Workspace`, then `AdminAction`, `WorkspaceMember`, the links and invites (`WorkspaceUploadLink`, `WorkspaceReviewLink`, `WorkspaceConnectLink`, `WorkspaceInvite`), `SocialConnection`, `MediaItem` and `LocationMetricDaily`, then `PostJob`, then `PostJobMedia` and `PostJobResult`, then `PostMetric`. A row whose id (or another unique value, such as an email already signed up again, or a platform the workspace has connected since) is already there is skipped. An error naming a foreign key means a parent row was skipped or not copied: find out why before going on. A post result whose connection is not there can be copied with `jsonb_set(to_jsonb(t), '{socialConnectionId}', 'null')` in place of `to_jsonb(t)`; it then shows as published through a connection that was removed. Do not copy sign-in tokens, email-change requests or pending connections: they are short-lived. A deleted workspace that had a paid plan: deleting it cancelled the plan at Stripe, so copy it with `to_jsonb(t) - 'plan' - 'planStatus' - 'stripeSubscriptionId' - 'planPaidAt' - 'planEndsAt' - 'currentPeriodEnd'` in place of `to_jsonb(t)`, which leaves those empty, and tell the owner to choose a plan again.
+5. **Posts that cannot go out as they are come back as drafts.** A copied post that is `scheduled` with its time passed, or `pending` or `in_progress`, would be sent late or failed by the scanner. When a whole workspace was deleted, its files went with it, so its later posts with a photo, a video or a cover would fail at their time too. Make them drafts as they are copied (keep the last condition for a deleted workspace; remove it when the files are still there):
 
 ```sql
 SELECT format('INSERT INTO %I SELECT * FROM json_populate_record(NULL::%I, %L) ON CONFLICT DO NOTHING;', 'PostJob', 'PostJob',
-  CASE WHEN t."status" IN ('pending', 'in_progress') OR (t."status" = 'scheduled' AND t."scheduledFor" <= now() AT TIME ZONE 'UTC')
+  CASE WHEN t."status" IN ('pending', 'in_progress')
+         OR (t."status" = 'scheduled' AND t."scheduledFor" <= now() AT TIME ZONE 'UTC')
+         OR (t."status" = 'scheduled' AND (t."mediaItemId" IS NOT NULL OR t."coverImageUrl" IS NOT NULL))
        THEN jsonb_set(to_jsonb(t), '{status}', to_jsonb('draft'::text)) ELSE to_jsonb(t) END)
 FROM "PostJob" t WHERE t."id" IN ('ID_1', 'ID_2');
 ```
 
    A copied post still `scheduled` for a later time goes out at that time. Tell the owner which posts came back as drafts, so they schedule them again.
-6. **Files.** A copied media row whose file was deleted from storage (the workspace or the media was deleted) has no file: stored files have no copy (below). It shows in Media without its file; the owner deletes it there and uploads the file again.
+6. **Files.** A copied media row whose file was deleted from storage has no file: stored files have no copy (below). Deleting a workspace deletes all its files at once: its media, its posts' video covers and its report logo; deleting a draft deletes its cover unless another post shares it. A copied media row shows in Media without its file: the owner deletes it there and uploads the file again, and sets the cover or the report logo again.
 7. **Connections.** Removing a connection, a workspace or an account asks Google and TikTok to withdraw the app's access (see "Access withdrawn at the platform" under "A deletion or disconnect request"), so a copied YouTube, Business Profile or TikTok connection may not work: its owner reconnects it. The others keep working.
 8. **Clean up.** Delete the recovery branch (Branches, the branch, the ⋮ menu, Delete) and any file you exported from it.
 
-**A bad migration.** Fix it forward with a new migration (additive, as CLAUDE.md says), and copy lost values back from a recovery branch the same way. Remove or fix the bad migration's folder in `app/prisma/migrations` before the next release.
+**A bad migration.** Leave its folder in `app/prisma/migrations` as it is: production records it as applied, and `prisma migrate deploy` (run by `app/scripts/migrate-on-vercel-prod.mjs`) never runs an applied migration again, so an edited folder would only make CI's fresh test database (`.github/workflows/ci.yml`) differ from production. Fix it forward with a new migration (additive, as CLAUDE.md says) that works whether or not the bad change is there, for example `ADD COLUMN IF NOT EXISTS`. The lost values are in rows that still exist, so INSERTs would copy nothing back. Once the new migration is live, make UPDATEs on a recovery branch from before the bad migration, one column at a time (here `baseCaption`; put in the column that lost its values, in all three places):
+
+```sql
+SELECT format('UPDATE %I SET %I = %L WHERE "id" = %L;', 'PostJob', 'baseCaption', t."baseCaption", t."id")
+FROM "PostJob" t WHERE t."baseCaption" IS NOT NULL;
+```
+
+   Run them on production between `BEGIN;` and `COMMIT;`. **This writes to the live database: check the branch first.**
 
 #### When copying back is not practical
 
@@ -147,7 +156,7 @@ Every secret is in the Settings table below (Secret: yes). The general way, from
 ### Other losses
 
 - **Stored files have no copy.** Photos and videos live only in the one Vercel Blob store; the app keeps no second copy. A file deleted there, or an emptied store, is gone for good, and a database restore does not bring it back. The Terms, section 10, disclaim lost data.
-- **The operator's own Google or Meta login.** Connecting many clients with your own Google or Facebook login puts all of them on that one account, and Google tokens are shared per Google account (see "One Google sign-in per Google account" above). If that account is suspended or locked, every client's YouTube and Business Profile (Google) or Facebook and Instagram (Meta) connection it made stops at once. The way back is each client connecting their own account: send them a connect link (Settings, Client connect link).
+- **The operator's own Google or Meta login.** Connecting many clients with your own Google or Facebook login puts all of them on that one account, and Google tokens are shared per Google account (see "One Google sign-in per Google account" below). If that account is suspended or locked, every client's YouTube and Business Profile (Google) or Facebook and Instagram (Meta) connection it made stops at once. The way back is each client connecting their own account: send them a connect link (Settings, Client connect link).
 - **Inngest deleted, or its keys rotated.** Scheduled posts live in the database, not in Inngest, so none is lost. Put the app's keys in Vercel, redeploy and resync; posts more than 2 hours late by then are given up as usual (see "What a scheduled post does when it is late").
 
 ## File storage is filling
