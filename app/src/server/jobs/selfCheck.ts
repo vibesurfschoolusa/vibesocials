@@ -187,7 +187,7 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
     const total = [...unopened.values()].reduce((sum, count) => sum + count, 0);
     const named = [...unopened.entries()].map(([platform, count]) => `${platformLabel(platform)} ${count}`).join(", ");
     lines.push(
-      `${total} saved ${countWord(total, "sign-in", "sign-ins")} can't be opened with TOKEN_ENCRYPTION_KEY (${named}). Put the old key back and redeploy: see "The token key changed or was lost".`,
+      `TOKEN_ENCRYPTION_KEY can't open ${total} ${countWord(total, "sign-in", "sign-ins")} (${named}): put the old key back, or each of these connections needs a Reconnect ("The token key changed or was lost").`,
     );
   }
 

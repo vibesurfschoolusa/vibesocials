@@ -179,7 +179,9 @@ export async function refreshLinkedInOrganizationProfiles(
     const page = organizations[0];
     if (!page?.id) continue;
 
-    const tokenWorks = !row.expiresAt || row.expiresAt.getTime() > now.getTime();
+    // R124-T: a null token is one TOKEN_ENCRYPTION_KEY can't open (lib/db.ts): nothing to send.
+    const tokenWorks =
+      (row.accessToken as string | null) !== null && (!row.expiresAt || row.expiresAt.getTime() > now.getTime());
     // Past the cap or the budget, no LinkedIn call; the eight-week clean-up below still runs.
     const mayLookUp =
       tokenWorks &&

@@ -146,7 +146,7 @@ describe("selfCheckLines - (i) saved sign-ins the key can't open", () => {
 
     expect(found).toHaveLength(1);
     expect(found[0]).toBe(
-      `3 saved sign-ins can't be opened with TOKEN_ENCRYPTION_KEY (${platformLabel("instagram")} 2, ${platformLabel("x")} 1). Put the old key back and redeploy: see "The token key changed or was lost".`,
+      `TOKEN_ENCRYPTION_KEY can't open 3 sign-ins (${platformLabel("instagram")} 2, ${platformLabel("x")} 1): put the old key back, or each of these connections needs a Reconnect ("The token key changed or was lost").`,
     );
     expect(found[0]).not.toContain("still-opens");
     expect(scrubOperatorLine(found[0])).toBe(found[0]);
@@ -154,7 +154,7 @@ describe("selfCheckLines - (i) saved sign-ins the key can't open", () => {
 
   it("one: says sign-in", async () => {
     connectionFindManyMock.mockResolvedValue([{ platform: "tiktok", accessToken: null }]);
-    expect((await selfCheckLines(NOW))[0]).toMatch(/^1 saved sign-in can't be opened /);
+    expect((await selfCheckLines(NOW))[0]).toMatch(/^TOKEN_ENCRYPTION_KEY can't open 1 sign-in \(/);
   });
 });
 
