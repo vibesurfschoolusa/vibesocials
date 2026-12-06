@@ -15,7 +15,8 @@ export { SERVICE_STORAGE_FULL_CODE, SERVICE_STORAGE_FULL_MESSAGE };
  * uploads to self-serve workspaces (serviceCapApplies: not the operator's, not
  * Exempt, not paying) are refused, and the operator gets the storage-high
  * notice. The operator's own and Exempt workspaces are never refused: what to
- * pay for is the operator's decision. docs/OPERATING.md says what to do.
+ * pay for is the operator's decision; their uploads from 70% send the notice
+ * too (R124-F). docs/OPERATING.md says what to do.
  */
 
 /** Vercel Hobby's Blob storage, in Vercel's decimal bytes. */
@@ -254,15 +255,34 @@ export function serviceStorageLine(reading: StorageReading | null): string {
   return `File storage, all workspaces: ${formatStoredBytes(storage.storedBytes)} of the ${formatStoredBytes(storage.limitBytes)} ceiling (${percentOf(storage)}%): measured ${utcMinute(storage.measuredAt)}, plus uploads since. From 70%, uploads to self-serve workspaces are refused.`;
 }
 
+/**
+ * R124-F: an upload the ceiling never refuses still tells the operator when
+ * the total reaches 70%. Every client workspace is the operator's and one
+ * client link takes 20 GB a day, so the refusal and the 07:35 self-check alone
+ * could see the store pass Vercel's wall first. The same bounded read: one
+ * that fails or is late sends nothing and holds nothing up.
+ */
+async function noticeIfHigh(now: Date): Promise<void> {
+  const reading = await readServiceStorage(now);
+  if (!reading?.measured || !storageIsHigh(reading.storage)) return;
+  const [subject, lines] = storageHighNotice(reading.storage);
+  await notifyOperatorAfterResponse("storage-high", subject, lines);
+}
+
 /** The total when it is past 70% for a counted `workspaceId`, else null (see serviceStorageRefusal). */
 async function ceilingRefuses(workspaceId: string, now: Date): Promise<ServiceStorage | null> {
+  let counted: boolean;
   try {
-    if (!(await unconfirmedRuleFor(workspaceId, now)).counted) return null;
+    ({ counted } = await unconfirmedRuleFor(workspaceId, now));
   } catch (error) {
     logger.warn("[storage] Couldn't read whether the storage ceiling applies; nothing is refused", {
       workspaceId,
       error: error instanceof Error ? error.message : String(error),
     });
+    return null;
+  }
+  if (!counted) {
+    await noticeIfHigh(now);
     return null;
   }
   const reading = await readServiceStorage(now);
@@ -282,6 +302,8 @@ async function ceilingRefuses(workspaceId: string, now: Date): Promise<ServiceSt
  * hours, lets it through.
  * A refusal is logged with reason "service-storage-full" and tells the
  * operator (storage-high, after the response; its hour and day cap apply).
+ * Where the ceiling doesn't apply, a file that takes the total to 70% is let
+ * through and sends the same notice (R124-F).
  */
 export async function serviceStorageRefusal(
   workspaceId: string,

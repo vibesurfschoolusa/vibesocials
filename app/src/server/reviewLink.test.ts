@@ -9,7 +9,14 @@ const {
   memberFindManyMock,
   sendEmailMock,
   workspaceFindUniqueMock,
+  rateLimitRows,
+  createHook,
 } = vi.hoisted(() => ({
+  // R124-F: the owners' email window (consumeFixedWindow) and each owner's
+  // "named up to" mark run for real on this store.
+  rateLimitRows: new Map<string, { count: number; expiresAt?: Date }>(),
+  /** R124-F review: runs before a create, to stage another send's write in between. */
+  createHook: { fn: undefined as ((key: string) => void) | undefined },
   workspaceFindUniqueMock: vi.fn(),
   linkFindUniqueMock: vi.fn(),
   postFindManyMock: vi.fn(),
@@ -28,6 +35,52 @@ vi.mock("@/lib/db", () => ({
     socialConnection: { findMany: connectionFindManyMock },
     workspaceMember: { findMany: memberFindManyMock },
     workspace: { findUnique: workspaceFindUniqueMock },
+    rateLimitEntry: {
+      upsert: async ({
+        where,
+        create,
+        update,
+      }: {
+        where: { key: string };
+        create: { count: number; expiresAt?: Date };
+        update: { count?: { increment: number }; expiresAt?: Date };
+      }) => {
+        const row = rateLimitRows.get(where.key);
+        if (!row) {
+          rateLimitRows.set(where.key, { count: create.count, expiresAt: create.expiresAt });
+        } else {
+          if (update.count) row.count += update.count.increment;
+          if (update.expiresAt) row.expiresAt = update.expiresAt;
+        }
+        return { key: where.key, ...rateLimitRows.get(where.key)! };
+      },
+      findUnique: async ({ where }: { where: { key: string } }) => {
+        const row = rateLimitRows.get(where.key);
+        return row ? { key: where.key, ...row } : null;
+      },
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { key: string; expiresAt?: { lt: Date } };
+        data: { expiresAt: Date };
+      }) => {
+        const row = rateLimitRows.get(where.key);
+        if (!row) return { count: 0 };
+        if (where.expiresAt && !(row.expiresAt && row.expiresAt.getTime() < where.expiresAt.lt.getTime())) return { count: 0 };
+        row.expiresAt = data.expiresAt;
+        return { count: 1 };
+      },
+      create: async ({ data }: { data: { key: string; count: number; expiresAt: Date } }) => {
+        createHook.fn?.(data.key);
+        if (rateLimitRows.has(data.key)) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+        rateLimitRows.set(data.key, { count: data.count, expiresAt: data.expiresAt });
+        return data;
+      },
+      deleteMany: async ({ where }: { where: { key?: string } }) => ({
+        count: where.key !== undefined && rateLimitRows.delete(where.key) ? 1 : 0,
+      }),
+    },
   },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
@@ -90,6 +143,7 @@ beforeEach(() => {
   ]) {
     mock.mockReset();
   }
+  rateLimitRows.clear();
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "log").mockImplementation(() => {});
 
@@ -465,45 +519,294 @@ describe("listReviewPosts - the text that will be published", () => {
 });
 
 describe("notifyOwnersOfClientChange", () => {
-  const args = {
-    postJobId: "post-1",
-    workspaceId: "ws-1",
-    workspaceName: "Surf Co",
-    note: "Use the other photo",
-    requestedAt: new Date("2026-11-10T17:42:00Z"),
-  };
+  // R124-F: change requests are grouped as approval requests are: at most one
+  // email per owner, per link, per 10 minutes; the email names every post
+  // still waiting on a change, so the ones asked while the window was used
+  // fold into the next one.
+  const T0 = new Date("2026-11-10T17:41:00Z");
+  /** The rows still held as drafts for a change request (what the query reads). */
+  let pending: Array<Record<string, unknown>>;
 
-  beforeEach(() => {
-    postFindFirstMock.mockResolvedValue({
-      scheduledFor: new Date("2026-11-12T15:00:00Z"),
-      baseCaption: "Dawn patrol tomorrow",
-      mediaItem: { baseCaption: "media caption" },
-    });
+  const pendingRow = (id: string, at: Date, overrides: Record<string, unknown> = {}) => ({
+    id,
+    storyOfPostJobId: null,
+    scheduledFor: new Date("2026-11-12T15:00:00Z"),
+    baseCaption: `Caption of ${id}`,
+    clientNote: `Note on ${id}`,
+    clientChangeRequestedAt: at,
+    mediaItem: { baseCaption: "media caption" },
+    ...overrides,
   });
 
-  it("emails every owner, keyed on the post and the request time", async () => {
-    await notifyOwnersOfClientChange(args);
+  /** One change request at `at`: its row is now pending, then the owners are told. */
+  async function request(id: string, at: Date, extra: Record<string, unknown> = {}) {
+    vi.setSystemTime(at);
+    pending.unshift(pendingRow(id, at));
+    await notifyOwnersOfClientChange({
+      postJobId: id,
+      workspaceId: "ws-1",
+      workspaceName: "Surf Co",
+      linkId: "link-1",
+      note: `Note on ${id}`,
+      requestedAt: at,
+      ...extra,
+    });
+  }
 
-    expect(postFindFirstMock).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "post-1", workspaceId: "ws-1" } }),
+  const sentTo = (address: string) =>
+    sendEmailMock.mock.calls.filter((call) => call[0].to === address).map((call) => call[0] as { subject: string; html: string });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+    pending = [];
+    postFindManyMock.mockImplementation(async () => pending);
+    sendEmailMock.mockResolvedValue(true);
+  });
+
+  it("one request: emails every owner at once, keyed on the post and the request time", async () => {
+    await request("post-1", T0);
+
+    expect(postFindManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          workspaceId: "ws-1",
+          status: "draft",
+          clientChangeRequestedAt: { gte: new Date(T0.getTime() - 30 * DAY) },
+        },
+      }),
     );
     expect(memberFindManyMock).toHaveBeenCalledWith(
       expect.objectContaining({ where: { workspaceId: "ws-1", role: "owner" } }),
     );
     expect(sendEmailMock).toHaveBeenCalledTimes(2);
     expect(sendEmailMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: "a@example.com",
-        subject: "Surf Co: your client asked for a change",
-      }),
-      { idempotencyKey: "client-change/post-1/2026-11-10T17:42:00.000Z/owner-1" },
+      expect.objectContaining({ to: "a@example.com", subject: "Surf Co: your client asked for a change" }),
+      { idempotencyKey: "client-change/post-1/2026-11-10T17:41:00.000Z/owner-1" },
     );
     const [params, options] = sendEmailMock.mock.calls[1];
-    expect(params.html).toContain("Use the other photo");
-    expect(params.html).toContain("Dawn patrol tomorrow");
+    expect(params.html).toContain("Note on post-1");
+    expect(params.html).toContain("Caption of post-1");
     expect(params.html).toContain('href="https://app.example/go?w=ws-1&amp;to=%2Fqueue"');
+    // Only new requests: no line for earlier ones.
+    expect(params.html).not.toContain("earlier request");
     // Best-effort: never the retrying mode.
     expect(options).not.toHaveProperty("throwOnRetryable");
+  });
+
+  it("25 requests in a minute: one email per owner, the first one", async () => {
+    for (let i = 1; i <= 25; i += 1) {
+      await request(`post-${i}`, new Date(T0.getTime() + i * 2_000));
+    }
+    expect(sentTo("a@example.com")).toHaveLength(1);
+    expect(sentTo("b@example.com")).toHaveLength(1);
+    expect(sentTo("a@example.com")[0].subject).toBe("Surf Co: your client asked for a change");
+  });
+
+  it("requests across two windows: the held ones count as new in the next email; the one already named is 'earlier'", async () => {
+    for (let i = 1; i <= 25; i += 1) {
+      await request(`post-${i}`, new Date(T0.getTime() + i * 2_000));
+    }
+    await request("post-26", new Date("2026-11-10T17:55:00Z"));
+
+    const owner = sentTo("a@example.com");
+    expect(owner).toHaveLength(2);
+    expect(owner[1].subject).toBe("Surf Co: your client asked for changes to 25 posts");
+    expect(owner[1].html).toContain("Caption of post-26");
+    expect(owner[1].html).toContain("Caption of post-17<");
+    expect(owner[1].html).not.toContain("Caption of post-1<");
+    expect(owner[1].html).toContain("And 15 more: open the Queue to see them.");
+    expect(owner[1].html).toContain("1 earlier request is still waiting in the Queue.");
+    expect(sentTo("b@example.com")).toHaveLength(2);
+  });
+
+  it("one new request and 3 earlier ones still waiting: the email is about the new one", async () => {
+    await request("post-1", T0);
+    await request("post-2", new Date("2026-11-10T17:55:00Z"));
+    await request("post-3", new Date("2026-11-10T18:05:00Z"));
+    await request("post-4", new Date("2026-11-10T18:15:00Z"));
+
+    const owner = sentTo("a@example.com");
+    expect(owner).toHaveLength(4);
+    expect(owner[3].subject).toBe("Surf Co: your client asked for a change");
+    expect(owner[3].html).toContain("Caption of post-4");
+    expect(owner[3].html).not.toContain("Caption of post-1");
+    expect(owner[3].html).toContain("3 earlier requests are still waiting in the Queue.");
+  });
+
+  it("nothing new for the owner (the new post was dealt with at once, only earlier ones wait): no email", async () => {
+    await request("post-1", T0);
+    vi.setSystemTime(new Date("2026-11-10T17:55:00Z"));
+    await notifyOwnersOfClientChange({
+      postJobId: "post-2",
+      workspaceId: "ws-1",
+      workspaceName: "Surf Co",
+      linkId: "link-1",
+      note: "x",
+      requestedAt: new Date("2026-11-10T17:55:00Z"),
+    });
+    expect(sentTo("a@example.com")).toHaveLength(1);
+  });
+
+  // R124-F review 2, item 1: the cut-off is per owner and workspace, as the list is.
+  it("a request through a new link (the old one replaced) names only the new post", async () => {
+    await request("post-1", T0);
+    await request("post-2", new Date("2026-11-10T17:55:00Z"), { linkId: "link-2" });
+    const last = sentTo("a@example.com").at(-1)!;
+    expect(last.subject).toBe("Surf Co: your client asked for a change");
+    expect(last.html).toContain("Caption of post-2");
+    expect(last.html).toContain("1 earlier request is still waiting in the Queue.");
+  });
+
+  /** The stored cut-off of owner-1, from its row. */
+  const cutOff = () => {
+    const row = rateLimitRows.get("owner-1:client-change-email-named/ws-1");
+    return row?.expiresAt ? new Date(row.expiresAt.getTime() - 30 * DAY) : null;
+  };
+
+  // Item 3: the cut-off is the newest request the email named, not the read's time.
+  it("the cut-off is the newest request named, so one stamped before the read but committed after is named next", async () => {
+    pending.unshift(pendingRow("post-1", T0));
+    vi.setSystemTime(new Date(T0.getTime() + 3_000));
+    await notifyOwnersOfClientChange({
+      postJobId: "post-1",
+      workspaceId: "ws-1",
+      workspaceName: "Surf Co",
+      linkId: "link-1",
+      note: "x",
+      requestedAt: T0,
+    });
+    expect(cutOff()).toEqual(T0);
+
+    // Stamped at T0 + 1 s, committed after that read: the next email names it.
+    pending.unshift(pendingRow("post-late", new Date(T0.getTime() + 1_000)));
+    await request("post-3", new Date("2026-11-10T17:55:00Z"));
+    const last = sentTo("a@example.com").at(-1)!;
+    expect(last.subject).toBe("Surf Co: your client asked for changes to 2 posts");
+    expect(last.html).toContain("Caption of post-late");
+  });
+
+  // Item 2: overlapping sends never move the cut-off backwards.
+  it("a newer cut-off written by an overlapping send is kept", async () => {
+    const newer = new Date("2026-11-10T18:30:00Z");
+    sendEmailMock.mockImplementation(async (params: { to: string }) => {
+      if (params.to === "a@example.com") {
+        rateLimitRows.set(`owner-1:client-change-email-named/ws-1`, { count: 1, expiresAt: new Date(newer.getTime() + 30 * DAY) });
+      }
+      return true;
+    });
+    await request("post-1", T0);
+    expect(cutOff()).toEqual(newer);
+  });
+
+  it("a create that loses the race to another send's older cut-off moves it forward", async () => {
+    const older = new Date(T0.getTime() - 60_000);
+    createHook.fn = (key) => {
+      if (!rateLimitRows.has(key)) rateLimitRows.set(key, { count: 1, expiresAt: new Date(older.getTime() + 30 * DAY) });
+    };
+    try {
+      await request("post-1", T0);
+    } finally {
+      createHook.fn = undefined;
+    }
+    expect(cutOff()).toEqual(T0);
+  });
+
+  it("when the owner's previous email can't be read, every waiting request counts as new", async () => {
+    await request("post-1", T0);
+    for (const [key, row] of rateLimitRows) if (key.includes("client-change-email-named")) row.expiresAt = undefined;
+    await request("post-2", new Date("2026-11-10T17:55:00Z"));
+    expect(sentTo("a@example.com")[1].subject).toBe("Surf Co: your client asked for changes to 2 posts");
+  });
+
+  it("two owners keep their own windows: a new owner's first request is not held by the other's", async () => {
+    memberFindManyMock.mockResolvedValue([{ user: { id: "owner-1", email: "a@example.com" } }]);
+    await request("post-1", T0);
+    memberFindManyMock.mockResolvedValue([
+      { user: { id: "owner-1", email: "a@example.com" } },
+      { user: { id: "owner-2", email: "b@example.com" } },
+    ]);
+    await request("post-2", new Date(T0.getTime() + 60_000));
+
+    expect(sentTo("a@example.com")).toHaveLength(1);
+    expect(sentTo("b@example.com")).toHaveLength(1);
+    expect(sentTo("b@example.com")[0].subject).toBe("Surf Co: your client asked for changes to 2 posts");
+  });
+
+  it("each link keeps its own window", async () => {
+    await request("post-1", T0);
+    await request("post-2", new Date(T0.getTime() + 60_000), { linkId: "link-2" });
+    expect(sentTo("a@example.com")).toHaveLength(2);
+  });
+
+  it("a post approved or deleted before the window's email is not named in it", async () => {
+    await request("post-1", T0);
+    await request("post-2", new Date(T0.getTime() + 60_000));
+    // post-2 is scheduled again (or deleted) before the next window's request.
+    pending = pending.filter((row) => row.id !== "post-2");
+    await request("post-3", new Date("2026-11-10T17:55:00Z"));
+
+    const last = sentTo("a@example.com").at(-1)!;
+    expect(last.subject).toBe("Surf Co: your client asked for a change");
+    expect(last.html).toContain("Caption of post-3");
+    expect(last.html).not.toContain("Caption of post-2");
+    // post-1, named in the first email and still waiting, is counted, not listed.
+    expect(last.html).not.toContain("Caption of post-1");
+    expect(last.html).toContain("1 earlier request is still waiting in the Queue.");
+  });
+
+  it("sends nothing when the post is no longer waiting and nothing else is", async () => {
+    postFindManyMock.mockResolvedValue([]);
+    await notifyOwnersOfClientChange({
+      postJobId: "post-1",
+      workspaceId: "ws-1",
+      workspaceName: "Surf Co",
+      linkId: "link-1",
+      note: "x",
+      requestedAt: T0,
+    });
+    expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
+  it("a used window whose posts were all dealt with does not hold back the next request (as R74)", async () => {
+    await request("post-1", T0);
+    pending = [];
+    await request("post-2", new Date(T0.getTime() + 60_000));
+    expect(sentTo("a@example.com")).toHaveLength(2);
+    expect(sentTo("a@example.com")[1].subject).toBe("Surf Co: your client asked for a change");
+  });
+
+  it("a window's email that did not go (held at the day's allowance) leaves the window open for the next request", async () => {
+    sendEmailMock.mockResolvedValue(false);
+    await request("post-1", T0);
+    sendEmailMock.mockResolvedValue(true);
+    await request("post-2", new Date(T0.getTime() + 60_000));
+
+    const sent = sendEmailMock.mock.calls.filter((call) => call[0].to === "a@example.com");
+    expect(sent).toHaveLength(2);
+    // Nothing was lost: the email that went names both posts.
+    expect(sent[1][0].subject).toBe("Surf Co: your client asked for changes to 2 posts");
+  });
+
+  it("a post and its Story pulled back together are one post, said to take its Story", async () => {
+    pending = [pendingRow("story-1", T0, { storyOfPostJobId: "post-1" })];
+    await request("post-1", T0, { withStory: true });
+    const [email] = sentTo("a@example.com");
+    expect(email.subject).toBe("Surf Co: your client asked for a change");
+    expect(email.html).toContain("a change to a post and its Story");
+  });
+
+  it("the Story of the post just asked about does not count as another post waiting", async () => {
+    await request("post-1", T0);
+    // post-1 is dealt with; then post-2 and its Story are asked about in the same window.
+    pending = [];
+    pending.unshift(pendingRow("story-2", new Date(T0.getTime() + 60_000), { storyOfPostJobId: "post-2" }));
+    await request("post-2", new Date(T0.getTime() + 60_000), { withStory: true });
+
+    const sent = sentTo("a@example.com");
+    expect(sent).toHaveLength(2);
+    expect(sent[1].subject).toBe("Surf Co: your client asked for a change");
+    expect(sent[1].html).toContain("a change to a post and its Story");
   });
 
   it("shows the post's time in each owner's own zone, UTC when unknown (F4)", async () => {
@@ -512,7 +815,7 @@ describe("notifyOwnersOfClientChange", () => {
       { user: { id: "owner-2", email: "b@example.com", timeZone: null } },
     ]);
 
-    await notifyOwnersOfClientChange(args);
+    await request("post-1", T0);
 
     expect(memberFindManyMock).toHaveBeenCalledWith(
       expect.objectContaining({ select: { user: { select: { id: true, email: true, timeZone: true } } } }),
@@ -524,24 +827,19 @@ describe("notifyOwnersOfClientChange", () => {
 
   it("never throws when the lookup or the send fails", async () => {
     sendEmailMock.mockRejectedValue(new Error("resend down"));
-    await expect(notifyOwnersOfClientChange(args)).resolves.toBeUndefined();
+    await expect(request("post-1", T0)).resolves.toBeUndefined();
 
-    postFindFirstMock.mockRejectedValue(new Error("db down"));
-    await expect(notifyOwnersOfClientChange(args)).resolves.toBeUndefined();
-  });
-
-  it("sends nothing when the post is gone", async () => {
-    postFindFirstMock.mockResolvedValue(null);
-    await notifyOwnersOfClientChange(args);
-    expect(sendEmailMock).not.toHaveBeenCalled();
+    postFindManyMock.mockRejectedValue(new Error("db down"));
+    await expect(request("post-2", T0)).resolves.toBeUndefined();
   });
 
   it("gives up waiting after 5 seconds", async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(T0);
     sendEmailMock.mockReturnValue(new Promise(() => {}));
 
     let settled = false;
-    const done = notifyOwnersOfClientChange(args).then(() => {
+    const done = request("post-1", T0).then(() => {
       settled = true;
     });
     await vi.advanceTimersByTimeAsync(4_999);
@@ -853,16 +1151,19 @@ describe("storyPairWhere", () => {
 
 describe("notifyOwnersOfClientChange - a Feed and Story pair", () => {
   it("speaks of the post and its Story in one email per owner", async () => {
-    postFindFirstMock.mockResolvedValue({
-      scheduledFor: new Date("2026-11-12T15:00:00Z"),
-      baseCaption: "Dawn patrol tomorrow",
-      mediaItem: null,
-    });
+    // R124-F: the email reads the posts still waiting; the Story half is folded into its post.
+    const at = new Date("2026-11-10T17:42:00Z");
+    const row = { scheduledFor: new Date("2026-11-12T15:00:00Z"), baseCaption: "Dawn patrol tomorrow", clientNote: "Other photo", clientChangeRequestedAt: at, mediaItem: null };
+    postFindManyMock.mockResolvedValue([
+      { id: "feed-1", storyOfPostJobId: null, ...row },
+      { id: "story-1", storyOfPostJobId: "feed-1", ...row },
+    ]);
 
     await notifyOwnersOfClientChange({
       postJobId: "feed-1",
       workspaceId: "ws-1",
       workspaceName: "Surf Co",
+      linkId: "link-1",
       note: "Other photo",
       requestedAt: new Date("2026-11-10T17:42:00Z"),
       withStory: true,

@@ -25,8 +25,10 @@
  * 40 minutes, well inside the 2 h stuck-in_progress reconciler. At 5 (~450
  * steps an hour, ~2.7 h for that burst) queued runs, which write no heartbeat,
  * were failed PUBLISH_STALLED by `reconcileStuckInProgressJobs` before their run
- * got a slot, and then skipped every platform when it finally started. It still
- * caps one workspace at 25% of the global slots.
+ * got a slot, and then skipped every platform when it finally started. Against
+ * the default global 80 it caps one workspace at 25% of the slots; on Inngest's
+ * free plan both limits clamp to 5 (publishConcurrencyLimits), so there one
+ * workspace can take every slot.
  *
  * Per-account platform limits are not this limit's job: a rate-limited platform
  * (TikTok `video/init`: 6 requests per minute per user token,

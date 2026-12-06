@@ -238,6 +238,8 @@ describe("ask for a change", () => {
       postJobId: "post-1",
       workspaceId: "ws-1",
       workspaceName: "Surf Co",
+      // R124-F: each owner's email window is per link.
+      linkId: "link-1",
       note: "Use the other photo",
       requestedAt,
     });

@@ -3,20 +3,19 @@ import type { Platform } from "@prisma/client";
 import { AWAITING_APPROVAL } from "@/lib/approval";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { consumeFixedWindow, rateLimitWindow } from "@/lib/rateLimit";
 import { personLabel } from "@/lib/usageLimits";
 import { buildApprovalRequestedEmail } from "@/server/notifications/approvalEmail";
 import { sendEmail } from "@/server/notifications/email";
-import { releaseOnceADayKey } from "@/server/notifications/onceADay";
+import { OWNER_EMAIL_WINDOW_MS, sendWithinWindow } from "@/server/notifications/ownerEmailWindow";
 
 /**
  * R73: at most one approval email per owner, per submitter, per workspace, per
- * this window (lib/rateLimit.ts's fixed window). A member's Add many sends one
- * request per row, so 20 rows were 20 emails to each owner; the Queue lists
- * every waiting post. A skipped email is not an error, and a limiter that
- * fails lets the email go (consumeFixedWindow fails open).
+ * this window (ownerEmailWindow.ts). A member's Add many sends one request per
+ * row, so 20 rows were 20 emails to each owner; the Queue lists every waiting
+ * post. A skipped email is not an error, and a limiter that fails lets the
+ * email go (consumeFixedWindow fails open).
  */
-export const APPROVAL_EMAIL_WINDOW_MS = 10 * 60 * 1000;
+export const APPROVAL_EMAIL_WINDOW_MS = OWNER_EMAIL_WINDOW_MS;
 
 /** The post this email is about; see notifyOwnersOfApprovalRequest's `held`. */
 interface HeldPost {
@@ -57,32 +56,6 @@ async function hasOtherPostWaiting(workspaceId: string, submitterId: string, hel
   } catch (error) {
     logger.warn("[Notifications] Could not check for other posts waiting for approval; sending", { error, workspaceId });
     return false;
-  }
-}
-
-/**
- * Sends one owner's email if their slot is free, or (R74) if it is taken but
- * nothing else of this member's is still waiting (`othersWaiting`). Only an
- * email that went keeps the slot (R73 review): sendEmail answers false when
- * Resend refuses or fails, and then, as after a throw, the slot this call took
- * is given back (releaseOnceADayKey), so the member's next post tells the
- * owner instead of 10 silent minutes.
- */
-async function sendWithinWindow(
-  ownerId: string,
-  workspaceId: string,
-  submitterId: string,
-  othersWaiting: () => Promise<boolean>,
-  send: () => Promise<boolean>,
-): Promise<void> {
-  const slot = rateLimitWindow(ownerId, `approval-requested-email/${workspaceId}/${submitterId}`, APPROVAL_EMAIL_WINDOW_MS);
-  const claim = await consumeFixedWindow({ key: slot.key, limit: 1, resetAt: slot.resetAt });
-  if (!claim.allowed && (await othersWaiting())) return;
-  let sent = false;
-  try {
-    sent = await send();
-  } finally {
-    if (claim.allowed && !sent) await releaseOnceADayKey(slot.key);
   }
 }
 
@@ -155,7 +128,7 @@ export async function notifyOwnersOfApprovalRequest(params: {
     const othersWaiting = () => (waiting ??= hasOtherPostWaiting(params.workspaceId, params.submitter.id, params.held));
 
     await Promise.all(
-      owners.map((owner) => sendWithinWindow(owner.user.id, params.workspaceId, params.submitter.id, othersWaiting, () => sendEmail(
+      owners.map((owner) => sendWithinWindow(owner.user.id, `approval-requested-email/${params.workspaceId}/${params.submitter.id}`, othersWaiting, () => sendEmail(
           { to: owner.user.email, ...emailFor(owner.user.timeZone ?? null) },
           { label: "approval-requested" },
         ))),

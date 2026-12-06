@@ -226,6 +226,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
         postJobId,
         workspaceId: link.workspaceId,
         workspaceName: link.workspaceName,
+        linkId: link.id,
         note,
         requestedAt: now,
         ...(withStory ? { withStory: true } : {}),
