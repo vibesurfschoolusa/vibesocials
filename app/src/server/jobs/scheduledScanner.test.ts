@@ -99,6 +99,7 @@ import {
   STUCK_IN_PROGRESS_MS,
 } from "./scheduledScanner";
 import { PUBLISH_UNCONFIRMED_MESSAGE } from "@/lib/publishOutcomes";
+import { logger } from "@/lib/logger";
 
 const NOW = new Date("2026-07-10T12:00:00.000Z");
 
@@ -522,6 +523,68 @@ describe("reconcileStuckInProgressJobs", () => {
       await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
 
       expect(notify).not.toHaveBeenCalled();
+    });
+
+    // R111-J: the jobs are closed one by one, each write committing at once, and
+    // announced after the loop. A throw on one job used to skip the send, so the
+    // jobs already closed were never announced and no later pass finds them.
+    describe("one job's failure does not lose the others' notices", () => {
+      const jobs = ["stuck-1", "stuck-2", "stuck-3"].map((id, i) => ({ id, userId: `user-${i + 1}`, updatedAt: STALE }));
+      const eventFor = (n: number) => ({
+        id: `notify-reconciled-stuck-${n}-${STALE.getTime()}`,
+        name: "notification.requested",
+        data: { userId: `user-${n}`, postJobId: `stuck-${n}` },
+      });
+      /** Each job's first read finds a claimed pending row, the recompute read a failed one; `broken` reads throw. */
+      const serve = (broken: Set<string>) =>
+        resultFindManyMock.mockImplementation(async ({ where, select }: { where: { postJobId: string }; select: Record<string, boolean> }) => {
+          if (broken.has(where.postJobId)) throw new Error("db blip");
+          return select.claimRunId ? [{ id: `r-${where.postJobId}`, status: "pending", claimRunId: "run-dead" }] : [{ status: "failed" }];
+        });
+
+      beforeEach(() => {
+        resultUpdateManyMock.mockResolvedValue({ count: 1 });
+        updateManyMock.mockResolvedValue({ count: 1 });
+      });
+
+      it("job 2 of 3 throws: jobs 1 and 3 are announced in one send and the error is logged once", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          findManyMock.mockResolvedValue(jobs);
+          serve(new Set(["stuck-2"]));
+          const notify = vi.fn().mockResolvedValue(undefined);
+
+          const out = await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+          expect(out.reconciled).toBe(2);
+          expect(notify).toHaveBeenCalledTimes(1);
+          expect(notify).toHaveBeenCalledWith([eventFor(1), eventFor(3)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][1]).toMatchObject({ postJobIds: ["stuck-2"] });
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      it("the next pass (or a retried step) announces only the job left over: no notice is sent twice", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          const notify = vi.fn().mockResolvedValue(undefined);
+          findManyMock.mockResolvedValue(jobs);
+          serve(new Set(["stuck-2"]));
+          await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+          // Jobs 1 and 3 are no longer in_progress, so only job 2 is a candidate again.
+          findManyMock.mockResolvedValue([jobs[1]]);
+          serve(new Set());
+          await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+          const ids = notify.mock.calls.flatMap(([events]) => (events as Array<{ id: string }>).map((e) => e.id));
+          expect(ids).toEqual([eventFor(1).id, eventFor(3).id, eventFor(2).id]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
     });
 
     it("a failed send is logged, not thrown: the jobs stay closed and the count is returned", async () => {

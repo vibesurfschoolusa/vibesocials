@@ -505,6 +505,11 @@ export type ClosedJobNotification = {
  * pair shares one email with it (postOutcomeEmail.ts). The event id carries the
  * stuck job's last heartbeat, so a resend for the same stuck run is deduped by
  * Inngest. A failed send is logged, not thrown: the jobs are closed either way.
+ *
+ * R111-J: each job's writes commit as they go, so a throw on one job is caught
+ * and logged (once per pass) and the loop goes on: the jobs already closed are
+ * still announced, which no later pass could do. A job left in progress by the
+ * throw is a candidate again on the next tick. One send per pass, as before.
  */
 export async function reconcileStuckInProgressJobs(
   now: Date,
@@ -527,63 +532,77 @@ export async function reconcileStuckInProgressJobs(
 
   let reconciled = 0;
   const closed: ClosedJobNotification[] = [];
+  const brokenIds: string[] = [];
+  let firstError: unknown;
   for (const job of candidates) {
-    const results = await prisma.postJobResult.findMany({
-      where: { postJobId: job.id },
-      select: { id: true, status: true, claimRunId: true },
-    });
-
-    if (results.length === 0) {
-      const count = await finishPostJob(prisma, {
-        where: { id: job.id, status: "in_progress" },
-        data: { status: "failed" },
-        now,
+    try {
+      const results = await prisma.postJobResult.findMany({
+        where: { postJobId: job.id },
+        select: { id: true, status: true, claimRunId: true },
       });
+
+      if (results.length === 0) {
+        const count = await finishPostJob(prisma, {
+          where: { id: job.id, status: "in_progress" },
+          data: { status: "failed" },
+          now,
+        });
+        if (count === 1) reconciled += 1;
+        continue;
+      }
+
+      const pending = results.filter((r) => r.status === "pending");
+      const claimedIds = pending.filter((r) => r.claimRunId != null).map((r) => r.id);
+      const unclaimedIds = pending.filter((r) => r.claimRunId == null).map((r) => r.id);
+      // The claim state is re-asserted in each write, so a result claimed (or
+      // re-queued) since the read above is left to its run.
+      if (claimedIds.length > 0) {
+        await prisma.postJobResult.updateMany({
+          where: { id: { in: claimedIds }, status: "pending", claimRunId: { not: null } },
+          data: {
+            status: "failed",
+            errorCode: PUBLISH_UNCONFIRMED_CODE,
+            errorMessage: PUBLISH_UNCONFIRMED_MESSAGE,
+          },
+        });
+      }
+      if (unclaimedIds.length > 0) {
+        await prisma.postJobResult.updateMany({
+          where: { id: { in: unclaimedIds }, status: "pending", claimRunId: null },
+          data: { status: "failed", ...PUBLISH_STALLED_FAILURE },
+        });
+      }
+
+      const finalResults = await prisma.postJobResult.findMany({
+        where: { postJobId: job.id },
+        select: { status: true },
+      });
+      const finalStatus = recomputePostJobStatus(finalResults);
+      const write = { where: { id: job.id, status: "in_progress" as const }, data: { status: finalStatus } };
+      // F1 H2: a final status stamps the media's last use (finishPostJob).
+      const count =
+        finalStatus === "in_progress"
+          ? (await prisma.postJob.updateMany(write)).count
+          : await finishPostJob(prisma, { ...write, now });
       if (count === 1) reconciled += 1;
-      continue;
+      if (count === 1 && finalStatus !== "in_progress") {
+        closed.push({
+          id: `notify-reconciled-${job.id}-${new Date(job.updatedAt).getTime()}`,
+          name: "notification.requested",
+          data: { userId: job.userId, postJobId: job.id },
+        });
+      }
+    } catch (error) {
+      brokenIds.push(job.id);
+      firstError ??= error;
     }
+  }
 
-    const pending = results.filter((r) => r.status === "pending");
-    const claimedIds = pending.filter((r) => r.claimRunId != null).map((r) => r.id);
-    const unclaimedIds = pending.filter((r) => r.claimRunId == null).map((r) => r.id);
-    // The claim state is re-asserted in each write, so a result claimed (or
-    // re-queued) since the read above is left to its run.
-    if (claimedIds.length > 0) {
-      await prisma.postJobResult.updateMany({
-        where: { id: { in: claimedIds }, status: "pending", claimRunId: { not: null } },
-        data: {
-          status: "failed",
-          errorCode: PUBLISH_UNCONFIRMED_CODE,
-          errorMessage: PUBLISH_UNCONFIRMED_MESSAGE,
-        },
-      });
-    }
-    if (unclaimedIds.length > 0) {
-      await prisma.postJobResult.updateMany({
-        where: { id: { in: unclaimedIds }, status: "pending", claimRunId: null },
-        data: { status: "failed", ...PUBLISH_STALLED_FAILURE },
-      });
-    }
-
-    const finalResults = await prisma.postJobResult.findMany({
-      where: { postJobId: job.id },
-      select: { status: true },
+  if (brokenIds.length > 0) {
+    logger.error("[Inngest] Reconciling some stuck jobs failed; any still in progress are tried again next tick", {
+      postJobIds: brokenIds,
+      error: firstError,
     });
-    const finalStatus = recomputePostJobStatus(finalResults);
-    const write = { where: { id: job.id, status: "in_progress" as const }, data: { status: finalStatus } };
-    // F1 H2: a final status stamps the media's last use (finishPostJob).
-    const count =
-      finalStatus === "in_progress"
-        ? (await prisma.postJob.updateMany(write)).count
-        : await finishPostJob(prisma, { ...write, now });
-    if (count === 1) reconciled += 1;
-    if (count === 1 && finalStatus !== "in_progress") {
-      closed.push({
-        id: `notify-reconciled-${job.id}-${new Date(job.updatedAt).getTime()}`,
-        name: "notification.requested",
-        data: { userId: job.userId, postJobId: job.id },
-      });
-    }
   }
 
   if (closed.length > 0 && deps?.notify) {
