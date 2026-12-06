@@ -893,3 +893,24 @@ describe("describeOAuthResult — a Meta permission switched off", () => {
     expect(message("facebook_page_declined_email")).toBe("Facebook Page couldn't be connected. Please try again.");
   });
 });
+
+// R115: YouTube refused the connect because its daily allowance for the app is
+// used up; trying again before midnight Pacific can't work, so the sentence
+// says when to try, on Settings and on the client's connect page alike.
+describe("a connect refused because YouTube's daily allowance is used up (R115)", () => {
+  const sentence =
+    "YouTube can't be connected right now: its daily allowance for Vibe Socials is used up. Try again after midnight Pacific time.";
+  it("Settings says when to try again", () => {
+    expect(describeOAuthResult({ error: "youtube_quota_used_up", success: null })).toEqual({
+      variant: "danger",
+      message: sentence,
+      platform: "youtube",
+    });
+  });
+  it("the client's connect page says the same", () => {
+    expect(describeConnectLinkResult(new URLSearchParams({ error: "youtube_quota_used_up" }))).toEqual({
+      variant: "danger",
+      message: sentence,
+    });
+  });
+});

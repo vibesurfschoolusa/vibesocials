@@ -1,6 +1,7 @@
 import type { Platform } from "@prisma/client";
 
 import {
+  allowanceUsedUpMessage,
   causeMessage,
   googlePermissionMessage,
   isGooglePermissionCode,
@@ -256,6 +257,9 @@ export function describeConnectLinkResult(
     // R105-P: a Meta permission switched off on Facebook's screen names it and the row's button.
     const declined = platform ? metaPermissionDeclinedMessage(error, rowShown, "link") : null;
     if (declined) return { variant: "danger", message: declined };
+    // R115: the platform's daily allowance for the app is used up: says when to try.
+    const usedUp = allowanceUsedUpMessage(error, label);
+    if (usedUp) return { variant: "danger", message: usedUp };
     // R29 OO1 lead follow-up: the page shows Reconnect on a flagged or
     // ending-soon row, so the cause names the row's own button.
     const cause = platform && VISITOR_CAUSES.has(error) ? causeMessage(error, shown ? shown(platform) : "connect", "press") : null;

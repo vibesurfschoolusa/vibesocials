@@ -296,6 +296,19 @@ export function metaPermissionDeclinedMessage(code: string, shown: ShownControl,
  * (R28). Without it, a missing permission reads as before this rule:
  * YouTube's Connect, the Business Profile card's sign-in link.
  */
+/**
+ * R115: the code a callback sends when the platform refused the sign-in because
+ * the app's daily allowance there is used up (YouTube's `quotaExceeded`).
+ * Trying again before the allowance resets can't work, so the sentence says
+ * when to try, on Settings and on a client's connect page alike.
+ */
+export const ALLOWANCE_USED_UP_SUFFIX = "quota_used_up";
+
+export function allowanceUsedUpMessage(code: string, label: string | null): string | null {
+  if (!code.endsWith(`_${ALLOWANCE_USED_UP_SUFFIX}`)) return null;
+  return `${label ?? "This account"} can't be connected right now: its daily allowance for Vibe Socials is used up. Try again after midnight Pacific time.`;
+}
+
 export function describeOAuthResult(
   params: {
     error: string | null;
@@ -315,6 +328,8 @@ export function describeOAuthResult(
   const shown = platform && options.shown ? options.shown(platform) : "connect";
   const declined = params.error ? metaPermissionDeclinedMessage(params.error, shown, "settings") : null;
   if (declined && platform) return { variant: "danger", message: declined, platform };
+  const usedUp = params.error && platform ? allowanceUsedUpMessage(params.error, PLATFORM_LABELS[platform]) : null;
+  if (usedUp && platform) return { variant: "danger", message: usedUp, platform };
   const described = describeCode(params, shown);
   return described && code ? { ...described, platform } : null;
 }

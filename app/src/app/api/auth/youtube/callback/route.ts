@@ -9,6 +9,8 @@ import { YOUTUBE_SCOPES, YOUTUBE_UPLOAD_SCOPE } from "@/lib/oauthScopes";
 import { isWorkspaceOwner } from "@/lib/workspace";
 import { withConnectLink } from "@/server/connectLink/callback";
 import { oauthErrorRedirect } from "@/lib/oauthErrorRedirect";
+import { ALLOWANCE_USED_UP_SUFFIX } from "@/lib/oauthResult";
+import { readGoogleErrorBody } from "@/server/platforms/rateLimited";
 import { CONNECT_CALL_TIMEOUT_MS, fetchWithinLimit } from "@/lib/fetchWithTimeout";
 import { readGoogleAccountId } from "@/server/platforms/googleAccount";
 
@@ -134,6 +136,13 @@ async function handleCallback(request: NextRequest, link: ConnectLinkFlow | null
         "[YouTube OAuth] Failed to fetch channel info",
         channelResponse.status,
       );
+      // R115: YouTube's daily allowance for the app is used up; retrying before
+      // midnight Pacific can't work, so the page says when to try.
+      const { reasons } = await readGoogleErrorBody(channelResponse);
+      // readGoogleErrorBody lowercases the reasons and drops underscores.
+      if (reasons.some((reason) => reason === "quotaexceeded" || reason === "dailylimitexceeded")) {
+        return oauthErrorRedirect("youtube", ALLOWANCE_USED_UP_SUFFIX, request.url);
+      }
       return oauthErrorRedirect("youtube", "channel_fetch_failed", request.url);
     }
 

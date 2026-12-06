@@ -102,6 +102,22 @@ describe.each(CALLBACKS)("$platform callback: the Google account signed in to", 
     expect(h.save.mock.calls[0][0]).toMatchObject({ platform, googleAccountId: "g-1", viaConnectLink: true });
   });
 
+  // R115: YouTube's daily allowance for the app used up: the page says when to
+  // try again instead of "try again" (only YouTube reads its channel here).
+  if (platform === "youtube") {
+    it("the channel read refused for YouTube's daily allowance: redirects with the allowance code, nothing saved", async () => {
+      const base = provider(() => json({ sub: "g-1" }));
+      h.fetch.mockImplementation(async (input: string | URL) =>
+        String(input).includes("youtube/v3/channels")
+          ? json({ error: { code: 403, errors: [{ reason: "quotaExceeded" }] } }, 403)
+          : base(input),
+      );
+      const res = await GET(request(platform));
+      expect(res.headers.get("location")).toContain("error=youtube_quota_used_up");
+      expect(h.save).not.toHaveBeenCalled();
+    });
+  }
+
   it("tokeninfo failing: the connect still succeeds, with no account id (nothing shared)", async () => {
     h.fetch.mockImplementation(provider(() => json({ error: "invalid_token" }, 400)));
     const res = await GET(request(platform));
