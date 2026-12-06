@@ -307,14 +307,66 @@ describe("serviceStorageRefusal", () => {
     totals(990 * MB);
     m.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: OLD } }]);
     await expect(serviceStorageRefusal("ws-ops", "signed-in", NOW)).resolves.toBeNull();
-    expect(m.findUnique).not.toHaveBeenCalled();
   });
 
   it("never refuses an Exempt workspace", async () => {
     totals(990 * MB);
     m.workspaceFindUnique.mockResolvedValue({ billingExempt: true });
     await expect(serviceStorageRefusal("ws-exempt", "link", NOW)).resolves.toBeNull();
-    expect(m.findUnique).not.toHaveBeenCalled();
+  });
+
+  // R124-F item 2: every client workspace is the operator's, and a client link
+  // takes 20 GB a day, so their uploads must also tell the operator at 70%.
+  describe("an upload to the operator's or an Exempt workspace (never refused)", () => {
+    const operatorOwned = () =>
+      m.memberFindMany.mockResolvedValue([{ user: { email: "ops@example.com", emailVerifiedAt: OLD } }]);
+
+    it("that takes the total to 70% or more is let through and sends storage-high once", async () => {
+      operatorOwned();
+      totals(710 * MB);
+      for (let i = 0; i < 3; i += 1) {
+        await expect(serviceStorageRefusal("ws-ops", "link", NOW)).resolves.toBeNull();
+      }
+      expect(m.sendEmail).toHaveBeenCalledTimes(1);
+      expect(m.sendEmail.mock.calls[0][0].subject).toContain("File storage is at 71% of its ceiling");
+      expect(m.sendEmail.mock.calls[0][0].html).toContain("Notice: storage-high.");
+      expect(warn).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ reason: "service-storage-full" }));
+    });
+
+    it("in an Exempt workspace does the same", async () => {
+      m.workspaceFindUnique.mockResolvedValue({ billingExempt: true });
+      totals(800 * MB);
+      await expect(serviceStorageRefusal("ws-exempt", "signed-in", NOW)).resolves.toBeNull();
+      expect(m.sendEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it("below 70%: let through, nothing sent", async () => {
+      operatorOwned();
+      totals(699 * MB);
+      await expect(serviceStorageRefusal("ws-ops", "link", NOW)).resolves.toBeNull();
+      expect(m.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it("when the total can't be read: let through, nothing sent", async () => {
+      operatorOwned();
+      measured(990 * MB);
+      m.queryRaw.mockRejectedValue(new Error("db down"));
+      await expect(serviceStorageRefusal("ws-ops", "link", NOW)).resolves.toBeNull();
+      expect(m.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it(
+      "when the total read hangs: let through within the bound, nothing sent",
+      async () => {
+        operatorOwned();
+        m.findUnique.mockReturnValue(new Promise(() => {}));
+        const started = Date.now();
+        await expect(serviceStorageRefusal("ws-ops", "link", NOW)).resolves.toBeNull();
+        expect(Date.now() - started).toBeLessThan(SERVICE_STORAGE_READ_BOUND_MS + 500);
+        expect(m.sendEmail).not.toHaveBeenCalled();
+      },
+      5_000,
+    );
   });
 
   it("lets the file through when the total can't be read", async () => {
