@@ -25,10 +25,14 @@ const COMMON_ENDINGS = new Set([
   "com", "net", "org", "info", "biz", "io", "co", "app", "shop", "store", "online", "site", "xyz", "surf", "club", "page", "link",
 ]);
 
-function hostOf(address: string): string | null {
+/** An address's host (lowercase, no "www.") and path (lowercase, no trailing "/"), or null. */
+function siteOf(address: string): { host: string; path: string } | null {
   try {
     const url = new URL(/^https?:\/\//i.test(address) ? address : `https://${address}`);
-    return url.hostname.toLowerCase().replace(/^www\./, "");
+    return {
+      host: url.hostname.toLowerCase().replace(/^www\./, ""),
+      path: url.pathname.toLowerCase().replace(/\/+$/, ""),
+    };
   } catch {
     return null;
   }
@@ -54,15 +58,20 @@ function bareHostCounts(host: string, tail: string): boolean {
  * website set, every address is listed.
  */
 export function findForeignAddresses(text: string, ownWebsite: string | null | undefined): string[] {
-  const ownHost = ownWebsite?.trim() ? hostOf(ownWebsite.trim()) : null;
-  const isOwn = (host: string | null) =>
-    Boolean(host && ownHost && (host === ownHost || host.endsWith(`.${ownHost}`)));
+  const own = ownWebsite?.trim() ? siteOf(ownWebsite.trim()) : null;
+  // The own host and its subdomains. A website with a path (a profile on a
+  // shared host such as instagram.com/vibesurf) owns only that path and below.
+  const isOwn = (site: { host: string; path: string } | null) => {
+    if (!site || !own) return false;
+    if (site.host !== own.host && !site.host.endsWith(`.${own.host}`)) return false;
+    return !own.path || site.path === own.path || site.path.startsWith(`${own.path}/`);
+  };
 
   const found: string[] = [];
   const seen = new Set<string>();
-  const add = (address: string, host: string | null) => {
+  const add = (address: string, site: { host: string; path: string } | null) => {
     const key = address.toLowerCase();
-    if (isOwn(host) || seen.has(key)) return;
+    if (isOwn(site) || seen.has(key)) return;
     seen.add(key);
     found.push(address);
   };
@@ -71,17 +80,18 @@ export function findForeignAddresses(text: string, ownWebsite: string | null | u
   const blank = (match: string) => " ".repeat(match.length);
 
   let rest = text.replace(EMAIL, (email: string, domain: string) => {
-    add(email, hostOf(domain));
+    // An email has no path: on a shared host it is never the business's own profile.
+    add(email, siteOf(domain));
     return blank(email);
   });
   rest = rest.replace(SCHEME_LINK, (link: string) => {
     const address = link.replace(TRAILING_PUNCTUATION, "");
-    add(address, hostOf(address));
+    add(address, siteOf(address));
     return blank(link);
   });
   rest.replace(BARE_HOST, (match: string, host: string, tail: string | undefined) => {
     const cleanTail = (tail ?? "").replace(TRAILING_PUNCTUATION, "");
-    if (bareHostCounts(host, cleanTail)) add(host + cleanTail, hostOf(host));
+    if (bareHostCounts(host, cleanTail)) add(host + cleanTail, siteOf(host + cleanTail));
     return match;
   });
   return found;

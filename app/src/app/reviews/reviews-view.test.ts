@@ -27,6 +27,7 @@ import {
   DraftAddressWarning,
   draftAddressLine,
   draftAddressesAfterDraft,
+  draftAddressesStillShown,
   LocationsNotice,
   locationsSignIn,
   REPLY_ANSWER_LOST_MESSAGE,
@@ -615,10 +616,32 @@ describe("ReviewsView: a draft that names another website or email", () => {
     expect(draftAddressesAfterDraft(first, "r2", ["x.com"])).toEqual({ r1: ["surfdeal.com"], r2: ["x.com"] });
   });
 
-  it("reads the list from the draft answer and shows it by each review's card", () => {
+  // R124-A review 3: the line names only what the reply box still says.
+  it("a hand edit that removes the address leaves no line", () => {
+    expect(draftAddressesStillShown(["surfdeal.com"], "Thanks for visiting!")).toEqual([]);
+  });
+
+  it("Undo back to the owner's own text leaves no line", () => {
+    expect(draftAddressesStillShown(["surfdeal.com"], "My own reply, typed before the draft.")).toEqual([]);
+    expect(draftAddressesStillShown(["surfdeal.com"], undefined)).toEqual([]);
+  });
+
+  it("an address still in the reply keeps its line, in any case", () => {
+    expect(draftAddressesStillShown(["surfdeal.com", "a@b.example"], "Book at SurfDeal.com now")).toEqual([
+      "surfdeal.com",
+    ]);
+    expect(draftAddressesStillShown(undefined, "Book at surfdeal.com")).toEqual([]);
+  });
+
+  it("reads the list from the draft answer and shows what the reply still names, with its own review", () => {
     const draft = source.slice(at("const handleDraftAI"), at("const needsReplyReviews"));
     expect(draft).toContain("draftAddressesAfterDraft(prev, review.reviewId, data.foreignAddresses)");
     const card = source.slice(at("const renderReviewCard"), at("if (loadingLocations)"));
-    expect(card).toContain("<DraftAddressWarning addresses={draftAddresses[review.reviewId]} />");
+    expect(card).toContain(
+      "<DraftAddressWarning addresses={draftAddressesStillShown(draftAddresses[review.reviewId], replyText[review.reviewId])} />",
+    );
+    // Card and line share one wrapper, so the list's spacing never separates them.
+    expect(card).toContain('<div key={review.reviewId} className="space-y-2">');
+    expect(card).not.toContain("<Fragment");
   });
 });

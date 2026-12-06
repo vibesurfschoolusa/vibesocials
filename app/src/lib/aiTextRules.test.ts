@@ -68,6 +68,28 @@ describe("findForeignAddresses", () => {
     ).toEqual([]);
   });
 
+  // R124-A review 3: a website on a shared host is only the business's own path.
+  it("lists another path on a shared host when the own website has a path", () => {
+    expect(findForeignAddresses("See instagram.com/surfdeal and instagram.com/vibesurfdeals", "instagram.com/vibesurf")).toEqual([
+      "instagram.com/surfdeal",
+      "instagram.com/vibesurfdeals",
+    ]);
+    expect(findForeignAddresses("See instagram.com or x@instagram.com", "https://www.instagram.com/vibesurf/")).toEqual([
+      "x@instagram.com",
+      "instagram.com",
+    ]);
+  });
+
+  it("does not list the own path or a path below it", () => {
+    expect(
+      findForeignAddresses("See instagram.com/vibesurf/reels and https://www.instagram.com/VibeSurf", "instagram.com/vibesurf"),
+    ).toEqual([]);
+  });
+
+  it("a bare own host with no path keeps the whole host", () => {
+    expect(findForeignAddresses("See vibesurfschool.com/x", OWN)).toEqual([]);
+  });
+
   it("finds look-alikes of the business's own domain", () => {
     expect(
       findForeignAddresses("See vibesurfschool.com.surfdeal.example and vibesurfschoo1.com", OWN),

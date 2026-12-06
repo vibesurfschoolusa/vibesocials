@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, MessageSquare } from "lucide-react";
 
 import { SignInAgainLink } from "@/components/gbp-sign-in-link";
@@ -127,6 +127,19 @@ export function draftAddressesAfterDraft(
   if (listed.length > 0) next[reviewId] = listed;
   else delete next[reviewId];
   return next;
+}
+
+/**
+ * R124-A review 3: of the addresses a draft named, those the reply box still
+ * says (case-insensitive), so a hand edit or Undo that took them out leaves no
+ * warning behind.
+ */
+export function draftAddressesStillShown(
+  addresses: readonly string[] | undefined,
+  replyText: string | undefined,
+): string[] {
+  const text = (replyText ?? "").toLowerCase();
+  return (addresses ?? []).filter((address) => text.includes(address.toLowerCase()));
 }
 
 export function DraftAddressWarning({ addresses }: { addresses: readonly string[] | undefined }) {
@@ -608,7 +621,8 @@ export function ReviewsView({
 
   // R60 pages-b L2: `position` is the card's place in the list shown, from 1.
   const renderReviewCard = (review: GoogleReview, needsReply: boolean, position: number) => (
-    <Fragment key={review.reviewId}>
+    // One wrapper per review, so the list's spacing never parts a card from its line.
+    <div key={review.reviewId} className="space-y-2">
       <ReviewCard
         review={review}
         position={position}
@@ -640,8 +654,8 @@ export function ReviewsView({
         onSubmitReply={() => requestReply(review)}
         onDraftAI={() => handleDraftAI(review)}
       />
-      <DraftAddressWarning addresses={draftAddresses[review.reviewId]} />
-    </Fragment>
+      <DraftAddressWarning addresses={draftAddressesStillShown(draftAddresses[review.reviewId], replyText[review.reviewId])} />
+    </div>
   );
 
   if (loadingLocations) {
