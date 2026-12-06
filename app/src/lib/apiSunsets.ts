@@ -6,15 +6,49 @@
  * The daily self-check (server/jobs/selfCheck.ts) names an entry every morning
  * from PINNED_VERSION_WARN_DAYS before its end date until the code moves on;
  * docs/OPERATING.md "Pinned versions" shows the same table (a test keeps the
- * two equal, and checks each pinned value is still in its file). When a
+ * two equal, and checks each pinned value against the code). When a
  * provider announces a date, or the code moves to a new version, change the
  * entry here and paste pinnedVersionsTable() into OPERATING.md.
  */
 
+import { llmModelSetting, resolveLlmConfig } from "./llm";
+
+/**
+ * OpenAI's deprecations page: these shut down on 2027-01-14 (replacement
+ * gpt-6-luna). The undated names are the aliases of those snapshots.
+ */
+export const OPENAI_RETIRING_MODELS: readonly string[] = [
+  "gpt-4o",
+  "gpt-4o-2024-08-06",
+  "gpt-4o-2024-11-20",
+  "gpt-4o-mini",
+  "gpt-4o-mini-2024-07-18",
+];
+
+/**
+ * Fix round 1: the retiring OpenAI models production would call today, each
+ * with the setting that chose it, or null when none is in use (xAI is the
+ * provider, no AI key is set, or both settings name a current model).
+ */
+function retiringOpenAiModelsInUse(): string | null {
+  const llm = resolveLlmConfig();
+  if (llm?.provider !== "openai") return null;
+  const named: string[] = [];
+  for (const [kind, model] of [
+    ["text", llm.textModel],
+    ["vision", llm.visionModel],
+  ] as const) {
+    if (!OPENAI_RETIRING_MODELS.includes(model)) continue;
+    const setting = llmModelSetting("openai", kind);
+    named.push(`${model} (${setting}${process.env[setting]?.trim() ? "" : ", unset: the default"})`);
+  }
+  return named.length > 0 ? `OpenAI's ${named.join(" and ")}` : null;
+}
+
 export type PinnedVersion = {
   /** What is pinned, as the operator reads it. */
   what: string;
-  /** The values in the code; each must appear in `file` as written. */
+  /** The values in the code (tests check them against the code). */
   pinned: readonly string[];
   /** The file that pins it, from the repository root. */
   file: string;
@@ -24,6 +58,11 @@ export type PinnedVersion = {
   change: string;
   /** The page the date comes from. */
   source: string;
+  /**
+   * For a pin a setting can override: what is actually in use, as the line's
+   * subject, or null when nothing ending is in use (then no line).
+   */
+  inUse?: () => string | null;
 };
 
 export const PINNED_VERSIONS: readonly PinnedVersion[] = [
@@ -33,8 +72,9 @@ export const PINNED_VERSIONS: readonly PinnedVersion[] = [
     file: "app/src/lib/llm.ts",
     ends: "2027-01-14",
     change:
-      "AI captions, Improve, descriptions and replies stop then. Change DEFAULT_OPENAI_MODELS to models OpenAI still offers (it names gpt-6-luna), then redeploy.",
+      "AI stops then. Set them in Vercel to a current OpenAI model, or for unset ones change DEFAULT_OPENAI_MODELS in app/src/lib/llm.ts. Redeploy.",
     source: "https://developers.openai.com/api/docs/deprecations",
+    inUse: retiringOpenAiModelsInUse,
   },
   {
     what: "Node.js in CI",
@@ -80,7 +120,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The self-check's lines: one per entry that ends within
- * PINNED_VERSION_WARN_DAYS of `now` (whole days, rounded up), or has ended.
+ * PINNED_VERSION_WARN_DAYS of `now` (whole days, rounded up), or has ended,
+ * and, for an entry with `inUse`, only while that names something in use.
  */
 export function pinnedVersionLines(now: Date, list: readonly PinnedVersion[] = PINNED_VERSIONS): string[] {
   const lines: string[] = [];
@@ -88,8 +129,10 @@ export function pinnedVersionLines(now: Date, list: readonly PinnedVersion[] = P
     if (item.ends === null) continue;
     const days = Math.ceil((Date.parse(`${item.ends}T00:00:00Z`) - now.getTime()) / DAY_MS);
     if (days > PINNED_VERSION_WARN_DAYS) continue;
+    const subject = item.inUse ? item.inUse() : `${item.what} (${item.pinned.join(", ")}, in ${item.file})`;
+    if (subject === null) continue;
     const when = days > 0 ? `end date ${item.ends}, in ${days} ${days === 1 ? "day" : "days"}` : `ended on ${item.ends}`;
-    lines.push(`${item.what} (${item.pinned.join(", ")}, in ${item.file}): ${when}. ${item.change}`);
+    lines.push(`${subject}: ${when}. ${item.change}`);
   }
   return lines;
 }

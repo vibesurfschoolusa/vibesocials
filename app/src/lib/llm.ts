@@ -105,9 +105,15 @@ export function reasoningParams(
  * max_completion_tokens, which also counts the reasoning tokens) and says
  * parameter support differs for newer reasoning models, so they get no
  * temperature: the model's default is always accepted. Anything else at
- * OpenAI (gpt-4o, gpt-4o-mini, gpt-4.1...) is a classic model.
+ * OpenAI (gpt-4o, gpt-4o-mini, gpt-4.1...) is a classic model. A fine-tuned
+ * id (ft:<base>:<org>:<name>:<id>) is read by its base model.
+ *
+ * Decided by name, with no list of exceptions: the pages read for R118 name
+ * none. A model whose name puts it on the wrong path is refused with a 400
+ * unsupported_parameter / unsupported_value, which reaches the operator as the
+ * ai-provider notice naming the model and its setting (aiModelRefused).
  */
-const OPENAI_REASONING_MODEL = /^(?:o\d+|gpt-[5-9])(?:[.-]|$)/;
+const OPENAI_REASONING_MODEL = /^(?:ft:)?(?:o\d+|gpt-[5-9])(?:[.:-]|$)/;
 
 /**
  * R118-AI: what a reasoning model may spend thinking before it writes. These

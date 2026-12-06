@@ -80,6 +80,20 @@ describe("chatCompletionSettings", () => {
     }
   });
 
+  // Fix round 1: a fine-tuned id (ft:<base>:<org>:<name>:<id>) takes its base model's path.
+  it("a fine-tuned OpenAI model: its base model's settings", () => {
+    expect(chatCompletionSettings("openai", "ft:gpt-4o-mini-2024-07-18:acme::abc123", { temperature: 0.8, maxTokens: 150 })).toEqual({
+      temperature: 0.8,
+      max_tokens: 150,
+    });
+    for (const model of ["ft:gpt-6-luna:acme:captions:abc123", "ft:o4-mini-2025-04-16:acme::abc123"]) {
+      expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 }), model).toEqual({
+        max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
+        reasoning_effort: "low",
+      });
+    }
+  });
+
   it("xAI: temperature and max_tokens, with low effort for its reasoning models, exactly as before", () => {
     expect(chatCompletionSettings("xai", "grok-4.5", { temperature: 0.7, maxTokens: 200 })).toEqual({
       temperature: 0.7,

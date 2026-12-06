@@ -117,6 +117,21 @@ describe("selfCheckLines - (h) pinned versions", () => {
   const OPENAI_ENDS = new Date("2027-01-14T00:00:00Z").getTime();
   const DAY = 24 * 60 * 60 * 1000;
 
+  // Production's AI setup: OpenAI, both models left to the defaults.
+  beforeEach(() => {
+    vi.stubEnv("XAI_API_KEY", "");
+    vi.stubEnv("OPENAI_API_KEY", "openai-key");
+    vi.stubEnv("OPENAI_TEXT_MODEL", "");
+    vi.stubEnv("OPENAI_VISION_MODEL", "");
+  });
+
+  it("59 days before, with the models moved to a current one: no line", async () => {
+    pinnedState.real = true;
+    vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-6-luna");
+    vi.stubEnv("OPENAI_VISION_MODEL", "gpt-6-luna");
+    expect(await selfCheckLines(new Date(OPENAI_ENDS - 59 * DAY))).toEqual([]);
+  });
+
   it("61 days before OpenAI retires the default models: no line", async () => {
     pinnedState.real = true;
     expect(await selfCheckLines(new Date(OPENAI_ENDS - 61 * DAY))).toEqual([]);
@@ -126,7 +141,7 @@ describe("selfCheckLines - (h) pinned versions", () => {
     pinnedState.real = true;
     const found = await selfCheckLines(new Date(OPENAI_ENDS - 59 * DAY));
     expect(found).toEqual([expect.stringContaining("2027-01-14")]);
-    expect(found[0]).toContain("gpt-4o-mini");
+    expect(found[0]).toContain("gpt-4o-mini (OPENAI_TEXT_MODEL, unset: the default)");
     expect(found[0]).toContain("DEFAULT_OPENAI_MODELS");
   });
 });
