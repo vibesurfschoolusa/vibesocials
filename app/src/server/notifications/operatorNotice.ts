@@ -6,7 +6,7 @@ import { parseAdminEmails } from "@/lib/operator";
 import { consumeFixedWindow } from "@/lib/rateLimit";
 import { redactLinkTokens } from "@/lib/sentryRedaction";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
-import { truncateGraphemesAtWord } from "@/lib/truncate";
+import { truncateGraphemes, truncateGraphemesAtWord } from "@/lib/truncate";
 import { sendEmail } from "@/server/notifications/email";
 import { giveBackOneUse, sendOncePer } from "@/server/notifications/onceADay";
 
@@ -400,7 +400,7 @@ export function aiProviderNotice(
 ): [string, string[]] {
   const advice = model
     ? [
-        `The provider does not know the model ${model.value.slice(0, 80)}, or this key cannot use it. Set ${model.setting} in Vercel to a model the provider offers (or remove it to use the default), then redeploy production.`,
+        `The provider does not know the model ${truncateGraphemes(model.value, 80)}, or this key cannot use it. Set ${model.setting} in Vercel to a model the provider offers (or remove it to use the default), then redeploy production.`,
         "Customers read that AI is unavailable and write their own text meanwhile.",
       ]
     : ["Check the API key and the credits or quota at the provider. Customers read that AI is unavailable and write their own text meanwhile."];
