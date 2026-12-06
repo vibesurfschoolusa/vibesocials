@@ -248,6 +248,20 @@ export function editApprovalEffect(input: {
   return "none";
 }
 
+/**
+ * R112-A: a Feed and Story post is one post, so its approval is one approval.
+ * When an edit clears one half's (`unapprove`), the other half's goes too, even
+ * where that half's own text did not change (the edit touched only the feed
+ * post's own platform captions, which the Story does not take).
+ */
+export function otherHalfEditEffect(
+  thisHalf: ReturnType<typeof editApprovalEffect>,
+  otherHalf: ReturnType<typeof editApprovalEffect>,
+  other: Pick<ApprovalFacts, "approvedAt">,
+): ReturnType<typeof editApprovalEffect> {
+  return otherHalf === "none" && thisHalf === "unapprove" && other.approvedAt != null ? "unapprove" : otherHalf;
+}
+
 /** R111-A: the approval marks an `unapprove` edit clears; the post reads as never submitted. */
 export const UNAPPROVED_DATA = {
   submittedForApprovalAt: null,
@@ -370,16 +384,47 @@ export async function holdMembersScheduledPosts(
   });
   const memberUserIds = members.map((member) => member.userId);
   if (memberUserIds.length === 0) return [];
-  const { count } = await db.postJob.updateMany({
+  const qualifying = await db.postJob.findMany({
     where: postsToHoldWhere(workspaceId, memberUserIds),
+    select: { id: true, storyOfPostJobId: true },
+  });
+  if (qualifying.length === 0) return [];
+  // R112-A: a Feed and Story post is one post (the Story names its feed post
+  // in storyOfPostJobId). When either half qualifies, both are held with the
+  // same marks, so a Story the owner approved never publishes alone while its
+  // feed post waits; a half that already went out or was cancelled is left alone.
+  const pairs = pairHalvesWhere(qualifying);
+  const { count } = await db.postJob.updateMany({
+    where: {
+      workspaceId,
+      OR: [
+        { ...postsToHoldWhere(workspaceId, memberUserIds), id: { in: qualifying.map((row) => row.id) } },
+        { status: "scheduled", OR: pairs },
+      ],
+    },
     data: holdForApprovalData(now),
   });
   if (count === 0) return [];
   return db.postJob.findMany({
-    where: { workspaceId, userId: { in: memberUserIds }, status: "draft", submittedForApprovalAt: now, approvedAt: null },
+    where: {
+      workspaceId,
+      status: "draft",
+      submittedForApprovalAt: now,
+      approvedAt: null,
+      OR: [{ userId: { in: memberUserIds } }, ...pairs],
+    },
     orderBy: [{ scheduledFor: "asc" }, { id: "asc" }],
     select: HELD_POST_SELECT,
   });
+}
+
+/**
+ * R112-A: both halves of the pairs these posts belong to: each pair's feed post
+ * (the post itself, or the one its Story names) and every Story naming it.
+ */
+function pairHalvesWhere(rows: ReadonlyArray<{ id: string; storyOfPostJobId: string | null }>): Prisma.PostJobWhereInput[] {
+  const feedIds = [...new Set(rows.map((row) => row.storyOfPostJobId ?? row.id))];
+  return [{ id: { in: feedIds } }, { storyOfPostJobId: { in: feedIds } }];
 }
 
 /** How many posts the Queue shows for these: a Feed and Story post is one card. */

@@ -111,8 +111,15 @@ describe("PATCH /api/workspaces/members/[userId]: made a member while approval i
       where: { workspaceId: "ws-1", role: "member", userId: { in: ["owner-2"] } },
       select: { userId: true },
     });
-    expect(mocks.postJobUpdateMany).toHaveBeenCalledWith({
+    // The posts that qualify, then one write that holds them and the other
+    // half of any Feed and Story pair among them (R112-A; the pair rule is
+    // tested in lib/approval.hold.test.ts).
+    expect(mocks.postJobFindMany).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1", status: "scheduled", approvedAt: null, userId: { in: ["owner-2"] } },
+      select: { id: true, storyOfPostJobId: true },
+    });
+    expect(mocks.postJobUpdateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ workspaceId: "ws-1" }),
       data: holdForApprovalData(NOW),
     });
     await expect(response.json()).resolves.toEqual({ ok: true, role: "member", joinLinksRevoked: 0, postsHeld: 2 });

@@ -53,7 +53,11 @@ function same(value: unknown, expected: unknown): boolean {
 }
 
 function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
-  return Object.entries(where).every(([key, expected]) => same(row[key], expected));
+  return Object.entries(where).every(([key, expected]) => {
+    if (key === "OR") return (expected as Record<string, unknown>[]).some((branch) => matches(row, branch));
+    if (key === "AND") return (expected as Record<string, unknown>[]).every((branch) => matches(row, branch));
+    return same(row[key], expected);
+  });
 }
 
 function fakeDb(rows: Row[], members: Member[]) {
@@ -194,6 +198,95 @@ describe("holdMembersScheduledPosts", () => {
 
     expect(held).toHaveLength(8);
     expect(series.every((post) => post.status === "draft" && post.submittedForApprovalAt === NOW)).toBe(true);
+  });
+});
+
+// R112-A: a Feed and Story post is one post. When either half qualifies to be
+// held, both are held together with the same marks, so a Story never
+// publishes alone while its feed post waits.
+describe("holdMembersScheduledPosts: a Feed and Story pair", () => {
+  const APPROVED = new Date("2026-12-02T08:00:00Z");
+  const approved = { submittedForApprovalAt: EARLIER_SUBMISSION, approvedAt: APPROVED, approvedByUserId: "owner-1" };
+  const feed = (overrides: Partial<Row> = {}) => row({ id: "feed", ...overrides });
+  const story = (overrides: Partial<Row> = {}) =>
+    row({ id: "story", storyOfPostJobId: "feed", publishMetadata: { instagram: { placement: "story" } }, ...overrides });
+
+  it("the reader's sequence: approved pair, feed approval cleared by an edit with approval off, approval on: both halves held", async () => {
+    // The pair as an owner approved it.
+    const feedPost = feed(approved);
+    const storyPost = story(approved);
+    // Approval off: the member edits only the feed post's Instagram caption.
+    expect(editApprovalEffect({ role: "member", requireApproval: false, job: feedPost as never, changesPublished: true })).toBe("unapprove");
+    Object.assign(feedPost, UNAPPROVED_DATA);
+    // An old tab sent the edit without the pair, so the Story kept its approval.
+    expect(storyPost.approvedAt).toEqual(APPROVED);
+
+    const held = await holdMembersScheduledPosts(asDb(fakeDb([feedPost, storyPost], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(held.map((h) => h.id).sort()).toEqual(["feed", "story"]);
+    expect(feedPost).toMatchObject(holdForApprovalData(NOW));
+    expect(storyPost).toMatchObject(holdForApprovalData(NOW));
+    // Nothing of the pair is left for the scanner to publish alone.
+    expect([feedPost, storyPost].some((post) => post.status === "scheduled")).toBe(false);
+    expect(heldPostCount(held)).toBe(1);
+  });
+
+  it("the Story qualifies and the feed post was approved: both halves held", async () => {
+    const feedPost = feed(approved);
+    const storyPost = story();
+
+    await holdMembersScheduledPosts(asDb(fakeDb([feedPost, storyPost], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(feedPost).toMatchObject(holdForApprovalData(NOW));
+    expect(storyPost).toMatchObject(holdForApprovalData(NOW));
+  });
+
+  it("a pair where neither half qualifies is untouched", async () => {
+    const feedPost = feed(approved);
+    const storyPost = story(approved);
+
+    const held = await holdMembersScheduledPosts(asDb(fakeDb([feedPost, storyPost], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(held).toEqual([]);
+    expect(feedPost).toMatchObject({ status: "scheduled", ...approved });
+    expect(storyPost).toMatchObject({ status: "scheduled", ...approved });
+  });
+
+  it("a half already published or cancelled is left alone", async () => {
+    const feedPost = feed();
+    const storyPost = story({ ...approved, status: "completed" });
+
+    await holdMembersScheduledPosts(asDb(fakeDb([feedPost, storyPost], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(feedPost.status).toBe("draft");
+    expect(storyPost).toMatchObject({ status: "completed", ...approved });
+  });
+
+  it("a single post that is not a pair is unchanged by the pair rule", async () => {
+    const single = row({ id: "single", ...approved });
+    const feedPost = feed();
+    const storyPost = story(approved);
+
+    await holdMembersScheduledPosts(asDb(fakeDb([single, feedPost, storyPost], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(single).toMatchObject({ status: "scheduled", ...approved });
+    expect(storyPost.status).toBe("draft");
+  });
+
+  it("the role-change path: the person's pair is held whole", async () => {
+    const feedPost = feed({ userId: "member-1" });
+    const storyPost = story({ userId: "member-1", ...approved });
+    const someoneElses = row({ id: "other", userId: "member-2" });
+
+    const held = await holdMembersScheduledPosts(asDb(fakeDb([feedPost, storyPost, someoneElses], MEMBERS)), {
+      workspaceId: "ws-1",
+      userIds: ["member-1"],
+      now: NOW,
+    });
+
+    expect(held.map((h) => h.id).sort()).toEqual(["feed", "story"]);
+    expect(storyPost).toMatchObject(holdForApprovalData(NOW));
+    expect(someoneElses.status).toBe("scheduled");
   });
 });
 

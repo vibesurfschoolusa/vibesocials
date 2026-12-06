@@ -120,8 +120,15 @@ describe("POST /api/settings: approval switched on", () => {
     expect(mocks.workspaceUpdate).toHaveBeenCalledWith({ where: { id: "ws-1" }, data: { requireApproval: true } });
     // Only members: the owners' own posts are never in the list.
     expect(mocks.memberFindMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", role: "member" }, select: { userId: true } });
-    expect(mocks.postJobUpdateMany).toHaveBeenCalledWith({
+    // The posts that qualify, then one write that holds them and the other
+    // half of any Feed and Story pair among them (R112-A; the pair rule is
+    // tested in lib/approval.hold.test.ts).
+    expect(mocks.postJobFindMany).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1", status: "scheduled", approvedAt: null, userId: { in: ["member-1", "member-2"] } },
+      select: { id: true, storyOfPostJobId: true },
+    });
+    expect(mocks.postJobUpdateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ workspaceId: "ws-1" }),
       data: holdForApprovalData(NOW),
     });
     await expect(response.json()).resolves.toEqual({
