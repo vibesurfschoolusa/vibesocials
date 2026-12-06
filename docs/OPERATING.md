@@ -80,6 +80,87 @@ When a release breaks the live site and a fix will take longer than a rollback:
 3. **If the bad release changed how posts are published** (the `publish-to-all-platforms` function's retries, or the scanner), read the Rollback steps in `docs/STAGING_SETUP.md` first: they pause `scheduled-post-scanner` before the rollback and resume it after the resync.
 4. **Undo the rollback once the fix is out.** By Vercel's documentation, after an Instant Rollback the production domains are no longer moved to new deployments: a push to `main` builds a deployment but does not make it live until the rollback is undone in Vercel (Undo Rollback on the project's overview, or Promote to Production on the fixed deployment). Check Vercel's documentation on Instant Rollback for the current steps when you do it. **Then resync Inngest by hand**, the step-2 way, and check in the Inngest dashboard that the functions list is the fixed release's. Why: the `Inngest sync` workflow runs when GitHub reports a successful Production deployment, and the push to `main` made during the rollback reports one while the domain still serves the rolled-back deployment, so that sync registered the old release's functions again; and Undo Rollback or Promote may report no new deployment, so the workflow may not run at all (check in Vercel what it reports). Do not count on the workflow here.
 
+## When something is lost or leaked
+
+### Rows deleted by mistake, or a bad migration
+
+Never roll the production branch back to an earlier time (Neon's Restore on the production branch). It puts every table, for every workspace, back as it was, so:
+
+- Posts that already went out are scheduled again, and the scanner sends them a second time to clients' public accounts.
+- Access that was taken away comes back: removed members, revoked links and invites, disconnected platforms, passwords that were reset.
+- Accounts and workspaces that people asked to delete come back.
+- Sign-ups, connections, uploads and edits made since are lost.
+- A bad migration that is still in the repo runs again at the next release.
+
+Neon keeps history only within the project's history window: 6 hours on the Free plan, 1 day by default on Launch (up to 7), up to 30 days on Scale (https://neon.com/docs/postgres/backup-restore/history-window). Neon describes no add-on that lengthens Free's 6 hours. The project's own window is in the Neon console, Settings, Postgres, History window: look now, not on the day you need it. Past the window nothing can be recovered, so act the same day.
+
+#### Recover what was lost
+
+Copy the lost rows back from a recovery branch; production keeps everything else. In the SQL Editor (the production project, as in "Requests about a person's information") the branch is chosen in the editor: check it before every statement.
+
+1. **Make a recovery branch.** In the Neon console: Branches, New branch, parent the production branch, Past data, and a date and time just before the mistake, then Create (https://neon.com/docs/manage/branches). Neon's page does not say which time zone the picker uses: check what the picker shows before you choose. The time must fall inside the history window.
+2. **Find the lost rows.** Run the same read-only query on the recovery branch and on production and compare; ids on the recovery branch that production lacks are the lost rows. For example, a workspace's posts:
+
+```sql
+SELECT "id", "status", "scheduledFor", "createdAt" FROM "PostJob" WHERE "workspaceId" = 'WORKSPACE_ID' ORDER BY "id";
+```
+
+3. **Make the INSERT statements, on the recovery branch.** This query writes one INSERT per lost row, holding the whole row. Put the table's name in both places and the lost ids in the list:
+
+```sql
+SELECT format('INSERT INTO %I SELECT * FROM json_populate_record(NULL::%I, %L) ON CONFLICT DO NOTHING;', 'Workspace', 'Workspace', to_jsonb(t))
+FROM "Workspace" t WHERE t."id" IN ('ID_1', 'ID_2');
+```
+
+   Tested on Postgres 16 with this schema's kinds of columns: enums, the `platforms` list of a connect link, `timestamp(3)` times (milliseconds kept), Json columns, and captions with quotes, line breaks and emoji all come back unchanged. One difference: a Json column that held a JSON `null` comes back empty (SQL NULL). For posts, use the version in step 5 instead.
+4. **Run them on production**, in one go between `BEGIN;` and `COMMIT;`, so an error leaves nothing half done. **This writes to the live database: check the branch first.** Parents before children: `User`, then `Workspace`, then `AdminAction`, `WorkspaceMember`, the links and invites (`WorkspaceUploadLink`, `WorkspaceReviewLink`, `WorkspaceConnectLink`, `WorkspaceInvite`), `SocialConnection`, `MediaItem` and `LocationMetricDaily`, then `PostJob`, then `PostJobMedia` and `PostJobResult`, then `PostMetric`. A row whose id (or another unique value, such as an email already signed up again, or a platform the workspace has connected since) is already there is skipped. An error naming a foreign key means a parent row was skipped or not copied: find out why before going on. A post result whose connection is not there can be copied with `jsonb_set(to_jsonb(t), '{socialConnectionId}', 'null')` in place of `to_jsonb(t)`; it then shows as published through a connection that was removed. Do not copy sign-in tokens, email-change requests or pending connections: they are short-lived. A deleted workspace that had a paid plan: deleting it cancelled the plan at Stripe, so copy it with `to_jsonb(t) - 'plan' - 'planStatus' - 'stripeSubscriptionId' - 'planPaidAt' - 'planEndsAt' - 'currentPeriodEnd'` in place of `to_jsonb(t)`, which leaves those empty, and tell the owner to choose a plan again.
+5. **Posts that cannot go out as they are come back as drafts.** A copied post that is `scheduled` with its time passed, or `pending` or `in_progress`, would be sent late or failed by the scanner. When a whole workspace was deleted, its files went with it, so its later posts with a photo, a video or a cover would fail at their time too. Make them drafts as they are copied (keep the last condition for a deleted workspace; remove it when the files are still there):
+
+```sql
+SELECT format('INSERT INTO %I SELECT * FROM json_populate_record(NULL::%I, %L) ON CONFLICT DO NOTHING;', 'PostJob', 'PostJob',
+  CASE WHEN t."status" IN ('pending', 'in_progress')
+         OR (t."status" = 'scheduled' AND t."scheduledFor" <= now() AT TIME ZONE 'UTC')
+         OR (t."status" = 'scheduled' AND (t."mediaItemId" IS NOT NULL OR t."coverImageUrl" IS NOT NULL))
+       THEN jsonb_set(to_jsonb(t), '{status}', to_jsonb('draft'::text)) ELSE to_jsonb(t) END)
+FROM "PostJob" t WHERE t."id" IN ('ID_1', 'ID_2');
+```
+
+   A copied post still `scheduled` for a later time goes out at that time. Tell the owner which posts came back as drafts, so they schedule them again.
+6. **Files.** A copied media row whose file was deleted from storage has no file: stored files have no copy (below). Deleting a workspace deletes all its files at once: its media, its posts' video covers and its report logo; deleting a draft deletes its cover unless another post shares it. A copied media row shows in Media without its file: the owner deletes it there and uploads the file again, and sets the cover or the report logo again.
+7. **Connections.** Removing a connection, a workspace or an account asks Google and TikTok to withdraw the app's access (see "Access withdrawn at the platform" under "A deletion or disconnect request"), so a copied YouTube, Business Profile or TikTok connection may not work: its owner reconnects it. The others keep working.
+8. **Clean up.** Delete the recovery branch (Branches, the branch, the ⋮ menu, Delete) and any file you exported from it.
+
+**A bad migration.** Leave its folder in `app/prisma/migrations` as it is: production records it as applied, and `prisma migrate deploy` (run by `app/scripts/migrate-on-vercel-prod.mjs`) never runs an applied migration again, so an edited folder would only make CI's fresh test database (`.github/workflows/ci.yml`) differ from production. Fix it forward with a new migration (additive, as CLAUDE.md says) that works whether or not the bad change is there, for example `ADD COLUMN IF NOT EXISTS`. The lost values are in rows that still exist, so INSERTs would copy nothing back. Once the new migration is live, make UPDATEs on a recovery branch from before the bad migration, one column at a time (here `baseCaption`; put in the column that lost its values, in all four places). Each UPDATE fills the column only where it is still empty, so a value someone typed after the new migration went live is kept:
+
+```sql
+SELECT format('UPDATE %I SET %I = %L WHERE "id" = %L AND %I IS NULL;', 'PostJob', 'baseCaption', t."baseCaption", t."id", 'baseCaption')
+FROM "PostJob" t WHERE t."baseCaption" IS NOT NULL;
+```
+
+   That guard fits a column that was emptied or dropped. It does not fit one the bad migration filled with wrong values, which this does not touch: there, compare the values on both branches first and decide row by row.
+
+   Run them on production between `BEGIN;` and `COMMIT;`. **This writes to the live database: check the branch first.**
+
+#### When copying back is not practical
+
+If the damage is too wide to copy back row by row: this guide doesn't cover rolling the whole branch back; everything listed above would come back. Pause every Inngest function first, then plan it with help.
+
+### A secret leaked
+
+Every secret is in the Settings table below (Secret: yes). The general way, from Vercel's page on rotating secrets (https://vercel.com/docs/environment-variables/rotating-secrets): make a new one at the provider and keep the old one working; put the new one in Vercel (project `vibesocials`, Settings, Environment Variables, the variable, Edit, Production); redeploy production; check the site; only then revoke the old one at the provider. Revoking first breaks whatever uses it until the redeploy is live. Where a provider ends the old one the moment you make a new one, do the Vercel change and the redeploy straight away.
+
+- `NEXTAUTH_SECRET`: there is no old and new at once. Changing it signs everyone out, makes every platform sign-in under way at that moment fail (its signed state no longer checks, `app/src/lib/oauthState.ts`), and makes an Instagram photo being published at that moment fail, because the signed address Instagram is fetching stops checking (`app/src/server/platforms/instagramPhoto.ts`; its Retry works). It also resets the email limit rows' keys. So change it when no post is due in the next half hour (the Queue shows them), then redeploy.
+- `DATABASE_URL`: reset the role's password in Neon (the project, Connect, Reset password). The old one stops at once, so every page and job fails until `DATABASE_URL` in Vercel holds the new connection string and production is redeployed: do both straight away.
+- The platform apps' secrets (`FACEBOOK_APP_SECRET`, `GOOGLE_GBP_CLIENT_SECRET`, `GOOGLE_SSO_CLIENT_SECRET`, `LINKEDIN_CLIENT_SECRET`, `PINTEREST_APP_SECRET`, `TIKTOK_CLIENT_SECRET`, `X_CONSUMER_SECRET`), `META_WEBHOOK_VERIFY_TOKEN` (change it at Meta's webhook settings too), `RESEND_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `BLOB_READ_WRITE_TOKEN` and the Stripe ones: the general way. Between the revoke and a live redeploy, Google and LinkedIn refreshes bring the `platform-credentials` notice; connections are kept, so nobody reconnects.
+- `INNGEST_EVENT_KEY`: make a new event key in Inngest (Manage, Event keys), the general way, then resync. `INNGEST_SIGNING_KEY`: follow Inngest's Rotate key steps on the Signing Key tab (https://www.inngest.com/docs/platform/signing-keys; during the change the library also reads `INNGEST_SIGNING_KEY_FALLBACK`), then redeploy and resync ("A bad deploy", step 2).
+- `TOKEN_ENCRYPTION_KEY`: see "The token key changed or was lost".
+
+### Other losses
+
+- **Stored files have no copy.** Photos and videos live only in the one Vercel Blob store; the app keeps no second copy. A file deleted there, or an emptied store, is gone for good, and a database restore does not bring it back. The Terms, section 10, disclaim lost data.
+- **The operator's own Google or Meta login.** Connecting many clients with your own Google or Facebook login puts all of them on that one account, and Google tokens are shared per Google account (see "One Google sign-in per Google account" below). If that account is suspended or locked, every client's YouTube and Business Profile (Google) or Facebook and Instagram (Meta) connection it made stops at once. The way back is each client connecting their own account: send them a connect link (Settings, Client connect link).
+- **Inngest deleted, or its keys rotated.** Scheduled posts live in the database, not in Inngest, so none is lost. Put the app's keys in Vercel, redeploy and resync; posts more than 2 hours late by then are given up as usual (see "What a scheduled post does when it is late").
+
 ## File storage is filling
 
 Every workspace's photos and videos share one Vercel Blob store. On Vercel's Hobby plan it holds 1 GB, with 10 GB of transfer and 2,000 uploads a month; past any of these Vercel makes Blob unavailable for every customer for 30 days (every upload and every post with a photo or video fails). Each workspace may hold 5 GB and a confirmed person may upload 20 GB a day, both more than the whole store, so the app keeps its own ceiling (`app/src/server/usage/storageCeiling.ts`):
@@ -416,3 +497,4 @@ These services email the account owner directly. Keep those emails on and read t
 2. **Neon**: compute hours used (the database stopped on 21-22 Nov when the free hours ran out) and storage.
 3. **Inngest** (Free): 50,000 executions a month (each run and each step); at the quota Inngest pauses every function: scheduled posts stop going out, retries and the daily jobs stop, this self-check included. Nothing here reports the month's use. Watch: the Inngest dashboard's usage page, weekly. When the month looks short, consider the paid plan before the quota is reached; if it was reached, posts more than 2 hours late are given up when it resumes (see "What a scheduled post does when it is late").
 4. **Resend** (free): 100 emails a day AND 3,000 a month, for all email together, and bounces. The app counts the day (`EMAIL_DAILY_LIMIT`) but not the month. When Resend stops, none of the notices above arrive either. Watch: Resend's dashboard, Usage; consider a paid plan when the "Emails held or refused" line repeats or the monthly quota email arrives.
+5. **The domain, vibesocials.wtf**, at the registrar: if it lapses, the site, sign-in, every platform's sign-in return address, the email sending domain, every link already emailed and hello@vibesocials.wtf all stop, and the registrar's own warning cannot arrive at that address. Keep auto-renew on with a card that will not expire before the renewal, make sure the registrar's emails go to an address outside vibesocials.wtf, and check the renewal date once a year.
