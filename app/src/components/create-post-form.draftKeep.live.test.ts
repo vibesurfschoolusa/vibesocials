@@ -212,7 +212,12 @@ beforeEach(() => {
   );
   Object.assign(made.doc.defaultView as object, {
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
-    location: { href: "http://localhost/posts/new" },
+    // R111-N: the live address names what the page reads (the hand-off is taken only then).
+    location: {
+      get href() {
+        return `http://localhost/posts/new${query.search ? `?${query.search}` : ""}`;
+      },
+    },
     history: { state: null, replaceState() {} },
     confirm: () => false,
     setTimeout: (step: () => void, ms?: number) => setTimeout(step, ms),

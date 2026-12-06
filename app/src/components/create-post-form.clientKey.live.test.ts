@@ -60,7 +60,10 @@ let root: Root;
 let container: FakeNode;
 let body: FakeNode;
 let store: Map<string, string>;
-let replaced: string[];
+let replaced: { state: unknown; url: string }[];
+/** The live address when it differs from what the page reads (Next restored a cached page). */
+let liveAddress: string | null;
+let mediaFetches: number;
 /** The fake server: the post each key made. */
 let created: Map<string, Stored>;
 let postBodies: Record<string, unknown>[];
@@ -108,7 +111,10 @@ const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: 
     }
     return Response.json({ postJob: { id: "job-1" } }, { status: 201 });
   }
-  if (url.startsWith("/api/media/item-1")) return Response.json({ item: PHOTO });
+  if (url.startsWith("/api/media/item-1")) {
+    mediaFetches += 1;
+    return Response.json({ item: PHOTO });
+  }
   return Response.json({});
 });
 
@@ -186,6 +192,8 @@ beforeEach(() => {
   body = made.doc.body as FakeNode;
   store = new Map();
   replaced = [];
+  liveAddress = null;
+  mediaFetches = 0;
   created = new Map();
   postBodies = [];
   refuseNext = null;
@@ -209,13 +217,15 @@ beforeEach(() => {
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
     location: {
       get href() {
-        return `http://localhost/posts/new${query.search ? `?${query.search}` : ""}`;
+        return liveAddress ?? `http://localhost/posts/new${query.search ? `?${query.search}` : ""}`;
       },
     },
     history: {
-      state: null,
-      replaceState: (_state: unknown, _title: string, next: string) => {
-        replaced.push(next);
+      // Next's own entry state, which its patched replaceState passes straight through.
+      state: { __NA: true },
+      replaceState: (state: unknown, _title: string, next: string) => {
+        replaced.push({ state, url: next });
+        liveAddress = null;
         query.search = new URL(next, "http://localhost").search.replace(/^\?/, "");
       },
     },
@@ -264,7 +274,7 @@ describe("Create from Media: the address's item is dropped once attached", () =>
     query.search = "mediaItemId=item-1&utm=x";
     await mount();
     expect(pageSays("beach.jpg")).toBe(true);
-    expect(replaced).toEqual(["/posts/new?utm=x"]);
+    expect(replaced).toEqual([{ state: null, url: "/posts/new?utm=x" }]);
     await typeCaption("A new caption");
     expect(pageSays("beach.jpg")).toBe(true);
   });
@@ -280,6 +290,15 @@ describe("Create from Media: the address's item is dropped once attached", () =>
     await saveDraft();
     expect(postBodies).toHaveLength(1);
   }, 15_000);
+
+  it("a cached page that still reads ?mediaItemId= on a cleaned address: nothing is attached", async () => {
+    query.search = "mediaItemId=item-1";
+    liveAddress = "http://localhost/posts/new";
+    await mount();
+    expect(mediaFetches).toBe(0);
+    expect(pageSays("beach.jpg")).toBe(false);
+    expect(replaced).toEqual([]);
+  });
 
   it("opened from Media with a kept draft: the offer still shows and the kept draft is not replaced", async () => {
     store.set(KEY, JSON.stringify({ savedAt: Date.now(), caption: "Old post", overrides: null, deselected: [], media: null }));
@@ -365,6 +384,50 @@ describe("Create: a lost answer, then sending again, makes one post", () => {
     expect(keysSent()[1]).toBe(keysSent()[0]);
     expect(created.size).toBe(1);
     expect(pageSays("It is saved as a draft.")).toBe(true);
+  }, 15_000);
+});
+
+describe("Create's key: a different post gets a new one (fix round 2)", () => {
+  it("a lost answer that saved, then the caption cleared and a new post written: the new post is made", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    loseNext = true;
+    await saveDraft();
+    await typeCaption("");
+    await typeCaption("Another post");
+    await saveDraft();
+    expect(keysSent()).toHaveLength(2);
+    expect(keysSent()[1]).not.toBe(keysSent()[0]);
+    expect(created.size).toBe(2);
+    expect(pageSays("This post was already created")).toBe(false);
+  }, 15_000);
+
+  it("a lost answer that saved, then the photo removed and a new post written: the new post is made", async () => {
+    query.search = "mediaItemId=item-1";
+    await mount();
+    await typeCaption("My own words");
+    loseNext = true;
+    await saveDraft();
+    await run(() => props(button("Use a different file instead")).onClick());
+    expect(pageSays("beach.jpg")).toBe(false);
+    await typeCaption("A post without a photo");
+    await saveDraft();
+    expect(keysSent()).toHaveLength(2);
+    expect(keysSent()[1]).not.toBe(keysSent()[0]);
+    expect(created.size).toBe(2);
+    expect(pageSays("This post was already created")).toBe(false);
+  }, 15_000);
+
+  it("a lost answer, then the same post edited and sent: the same key, and it says the post exists", async () => {
+    await mount();
+    await typeCaption("Surf lesson today");
+    loseNext = true;
+    await saveDraft();
+    await typeCaption("Surf lesson today, edited");
+    await saveDraft();
+    expect(keysSent()[1]).toBe(keysSent()[0]);
+    expect(created.size).toBe(1);
+    expect(pageSays("This post was already created")).toBe(true);
   }, 15_000);
 });
 

@@ -7,9 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * Once its rows are made the parameter leaves the address, so Back, a reload
  * or a restored tab open Add many without them: no fresh rows (with fresh
  * keys the server can't match), no second round of AI captions, and no second
- * set of posts. The page reads ?media= from the address it is opened on
- * (page.tsx), so each mount below gets the items only while the address
- * still names them.
+ * set of posts.
+ * Fix round 2: on Back, Next can restore the page as it was rendered with
+ * ?media= without asking the server again, so the form gets the same items
+ * as props. It takes rows only while the live address still names them, and
+ * drops the parameter with a null history state so Next's router updates too.
  */
 
 vi.mock("next/link", async () => {
@@ -48,7 +50,7 @@ let container: FakeNode;
 let store: Map<string, string>;
 /** The page's address, as the browser holds it. */
 let address: string;
-let replaced: string[];
+let replaced: { state: unknown; url: string }[];
 let captionAsks: number;
 /** The fake server: the keys it made a post for. */
 let created: Set<string>;
@@ -98,9 +100,8 @@ async function run(step: () => unknown) {
   await settle();
 }
 
-/** Opens Add many on the current address: the items come only while it names them (page.tsx). */
-async function open() {
-  const named = new URL(address).searchParams.has("media");
+/** Opens Add many with the hand-off props page.tsx gave (a restored page keeps the first ones). */
+async function open(handoff: { media?: typeof ITEMS; skipped?: number } = { media: ITEMS }) {
   root = createRoot(container as unknown as HTMLElement);
   await act(async () => {
     root.render(
@@ -111,17 +112,18 @@ async function open() {
           workspaceId: "ws-1",
           draftUserId: "user-1",
           keptUploadMaxAgeMs: MAX_AGE,
-          initialMedia: named ? (ITEMS as never) : [],
+          initialMedia: (handoff.media ?? []) as never,
+          skippedMedia: handoff.skipped ?? 0,
         }),
       ),
     );
   });
   await settle();
 }
-/** Back, a reload or a restored tab. */
-async function reopen() {
+/** Back or a restored tab: the page as Next cached it, the same props, on the address it now has. */
+async function reopen(handoff: { media?: typeof ITEMS; skipped?: number } = { media: ITEMS }) {
   await act(async () => root.unmount());
-  await open();
+  await open(handoff);
 }
 
 beforeEach(() => {
@@ -163,9 +165,10 @@ beforeEach(() => {
       },
     },
     history: {
-      state: null,
-      replaceState: (_state: unknown, _title: string, next: string) => {
-        replaced.push(next);
+      // Next's own entry state, which its patched replaceState passes straight through.
+      state: { __NA: true },
+      replaceState: (state: unknown, _title: string, next: string) => {
+        replaced.push({ state, url: next });
         address = new URL(next, address).href;
       },
     },
@@ -182,10 +185,29 @@ afterEach(async () => {
 });
 
 describe("Add many from Media: ?media= leaves the address once its rows are made", () => {
-  it("the rows are made, and the address keeps everything but ?media=", async () => {
+  it("the rows are made, and the address keeps everything but ?media=, with a null state", async () => {
     await open();
     expect(rows()).toHaveLength(2);
-    expect(replaced).toEqual(["/posts/bulk#top"]);
+    expect(replaced).toEqual([{ state: null, url: "/posts/bulk#top" }]);
+  });
+
+  it("restored with the same props on the cleaned address: no rows and no skipped note", async () => {
+    await open({ media: ITEMS, skipped: 1 });
+    expect(rows()).toHaveLength(2);
+    expect((container.textContent as string).includes("1 selected item was skipped")).toBe(true);
+    await reopen({ media: ITEMS, skipped: 1 });
+    expect(rows()).toHaveLength(0);
+    expect((container.textContent as string).includes("selected item was skipped")).toBe(false);
+  });
+
+  it("a fresh hand-off from Media after that still makes its rows", async () => {
+    await open();
+    await reopen();
+    expect(rows()).toHaveLength(0);
+    address = "http://localhost/posts/bulk?media=m1";
+    await reopen({ media: [ITEMS[0]!] });
+    expect(rows()).toHaveLength(1);
+    expect(address).toBe("http://localhost/posts/bulk");
   });
 
   it("Back or a reload: no handed-over rows and no second round of captions", async () => {

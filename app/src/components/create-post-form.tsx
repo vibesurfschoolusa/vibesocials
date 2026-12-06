@@ -123,6 +123,7 @@ import {
   textPostsEnabled,
 } from "@/lib/platformLimits";
 import { shouldTakeSharedFile, takeSharedFile } from "@/lib/sharedFile";
+import { addressHas, dropAddressParam } from "@/lib/addressParam";
 import { TIKTOK_DISCLOSURE_INCOMPLETE_TEXT, tiktokPublishBlock } from "@/lib/tiktokPostRules";
 import {
   composerPlacements,
@@ -1976,7 +1977,7 @@ function CreatePostFormInner({
         : draftPickedFile
           ? { kind: "file", name: draftPickedFile.name, type: draftPickedFile.type }
           : (draftFileAgain?.media ?? null);
-  const draftNow = draftToKeep({
+  const draftState = {
     caption: uploadCaption,
     // R72 RA-6: every connected platform's own caption, selectable now or not:
     // after Restore of a file draft the platforms needing the file are greyed
@@ -1984,10 +1985,25 @@ function CreatePostFormInner({
     overrides: cleanPlatformOverrides(platformOverrides, uploadCaption, connectedPlatforms, placements.storyOnly),
     deselected: [...deselected],
     media: draftMedia,
-    sending: uploadLoading,
     savedAt: 0,
     clientKey,
-  });
+  };
+  const draftNow = draftToKeep({ ...draftState, sending: uploadLoading });
+  // R111-N fix round 2: a different post gets a new key. The form went back to
+  // empty, or its media was removed or changed: a post an earlier, unanswered
+  // send made must not swallow it. Edits of the same post, a retry and a
+  // Restore (media arriving where there was none) keep the key.
+  const keyPost = {
+    media: draftMedia ? JSON.stringify(draftMedia) : null,
+    hasWork: draftToKeep({ ...draftState, sending: false }) !== null,
+  };
+  const [keyPostSeen, setKeyPostSeen] = useState(keyPost);
+  if (keyPost.media !== keyPostSeen.media || keyPost.hasWork !== keyPostSeen.hasWork) {
+    const otherPost =
+      (keyPostSeen.media !== null && keyPost.media !== keyPostSeen.media) || (keyPostSeen.hasWork && !keyPost.hasWork);
+    setKeyPostSeen(keyPost);
+    if (otherPost) setClientKey(newCreateClientKey());
+  }
   // What the person did here sets the offer aside, and the new work is kept
   // instead. Opened from the address, the item, its own captions, the shared
   // file and the caption written for it are not their doing: only typing is.
@@ -2128,6 +2144,12 @@ function CreatePostFormInner({
     let cancelled = false;
 
     (async () => {
+      // R111-N: the address's item only while the live address still names it:
+      // Back can restore this page as it was rendered with ?mediaItemId=.
+      if (!restoredMediaItemId && !addressHas("mediaItemId")) {
+        setReuseLoading(false);
+        return;
+      }
       try {
         // R32: the workspace this page was drawn for; a refusal's sentence is toasted below.
         const response = await fetch(withWorkspaceId(`/api/media/${encodeURIComponent(reuseMediaItemId)}`, workspaceId));
@@ -2161,11 +2183,7 @@ function CreatePostFormInner({
         // R111-N: attached, ?mediaItemId= leaves the address (as ?shared= does),
         // so Back, a reload or a restored tab after the send don't bring the
         // post back filled and looking unsent.
-        const url = new URL(window.location.href);
-        if (url.searchParams.has("mediaItemId")) {
-          url.searchParams.delete("mediaItemId");
-          window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-        }
+        dropAddressParam("mediaItemId");
         // R37 pages L1: no automatic caption here. The item can arrive before
         // "Generate a caption when media is added" is on screen, or while Create
         // shows only "Connect a platform"; Caption from media captions it.
@@ -2182,7 +2200,7 @@ function CreatePostFormInner({
     return () => {
       cancelled = true;
     };
-  }, [reuseMediaItemId, setSingleAltText, setUploadCaption, toast, workspaceId]);
+  }, [reuseMediaItemId, restoredMediaItemId, setSingleAltText, setUploadCaption, toast, workspaceId]);
 
   // Build (and clean up) an object URL for the attached file so we can render
   // an inline media preview without touching the upload flow.
@@ -2960,9 +2978,7 @@ function CreatePostFormInner({
       setSharedSettled(true);
       attachSharedFile(file);
       // Removed whether a file came or not, so a reload doesn't repeat the notice.
-      const url = new URL(window.location.href);
-      url.searchParams.delete("shared");
-      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      dropAddressParam("shared");
     })();
   }, [sharedParam, composerGate]);
 

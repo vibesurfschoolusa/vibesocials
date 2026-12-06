@@ -327,6 +327,11 @@ describe("R41: Add many asks nothing for a box the person has typed in, and typi
       createdAt: "2026-11-01T00:00:00.000Z",
       lastUsedAt: null,
     };
+    // R111-N: Media's hand-off is taken only while the live address names it.
+    Object.assign(window as object, {
+      location: { href: "http://localhost/posts/bulk?media=m1" },
+      history: { state: null, replaceState() {} },
+    });
     await act(async () => {
       root.render(
         createElement(
