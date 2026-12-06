@@ -2181,8 +2181,9 @@ export const sendNotification = inngest.createFunction(
  *  - `sync-page-<i>` is one page of up to 200 results, grouped per workspace
  *    connection and fetched 50 ids per call (1 quota unit a call, V9). The step id
  *    is the loop index, so it is deterministic on replay.
- *  - the run has a budget of 300 units (7,200 a day of the shared 10,000-unit
- *    general bucket) and at most 10 pages. It ends early on a page that attempted
+ *  - the run has a budget of METRICS_UNITS_PER_RUN (187 units: the 4,500-unit
+ *    daily share of the shared 10,000-unit general bucket spread over 24 runs,
+ *    R115-Y) and at most 10 pages, and stops for the Pacific day at the share. It ends early on a page that attempted
  *    fewer than a full page (the queue is drained), or on a quota refusal (`stop`), or when the
  *    units are spent. The units left come from the previous pages' step outputs,
  *    so a replay computes the same value.
