@@ -46,8 +46,9 @@ export function buildMonthlyReportEmail(params: {
     // The white backing keeps a dark logo on a transparent background visible when a
     // mail app darkens the email. Outlook for Windows ignores max-height but obeys the
     // height attribute; width is left out, as the stored logo's shape is not known here.
+    // The CSS height:auto overrides the attribute elsewhere, so a small logo is never enlarged.
     lines.push(
-      `<img src="${escapeHtml(report.logoUrl)}" alt="${name}" height="48" style="height:48px;max-height:48px;width:auto;background:#ffffff;padding:4px;border-radius:6px">`,
+      `<img src="${escapeHtml(report.logoUrl)}" alt="${name}" height="48" style="height:auto;max-height:48px;width:auto;background:#ffffff;padding:4px;border-radius:6px">`,
     );
   }
   lines.push(`<p>Here is the report for <strong>${name}</strong> for ${escapeHtml(month)}.</p>`);

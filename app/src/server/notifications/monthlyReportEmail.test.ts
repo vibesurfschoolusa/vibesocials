@@ -127,6 +127,9 @@ describe("buildMonthlyReportEmail", () => {
     const logo = "https://abc.public.blob.vercel-storage.com/logos/ws-1/0123456789abcdef.png";
     const img = build(report({ logoUrl: logo })).html.match(/<img [^>]*>/)![0];
     expect(img).toContain('height="48"');
+    // A client that reads CSS never enlarges a small logo (a 32px icon) to 48px.
+    expect(img).toContain("height:auto;max-height:48px;width:auto");
+    expect(img).not.toContain("height:48px;");
     expect(img).toContain("background:#ffffff");
     expect(img).toContain("padding:4px");
     expect(img).toContain("border-radius:6px");
