@@ -202,8 +202,9 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong className="text-foreground">Your Google account&apos;s id:</strong> which Google
-            account you connected, so that connections of the same Google account share one sign-in.
-            We keep only this id, not your name or email address.
+            account you connected, so that connections of the same Google account share one sign-in
+            and removing one does not end another&apos;s access. We keep only this id, not your name or
+            email address.
           </li>
         </ul>
         <p className="mt-2">

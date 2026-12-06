@@ -19,10 +19,10 @@ import { GOOGLE_BUSINESS_PROFILE_SCOPES, YOUTUBE_SCOPES } from "@/lib/oauthScope
  * end a live client's connection, then the next one on its Reconnect, and so on.
  *
  * So every Google connection records which Google account it is (the stable id
- * `sub` from Google's tokeninfo endpoint, which needs no scope beyond the ones
- * we ask: "sub: The authenticated principal, identified by their unique ID";
- * only `email` needs the email scope, docs.cloud.google.com/docs/authentication/
- * token-types), and when a new refresh token is saved, every other connection of
+ * `sub` from Google's tokeninfo endpoint; Google gives it only for a sign-in
+ * that includes openid, seen live on 6 Dec 2026 although its token-types page
+ * suggests otherwise, so every sign-in asks for GOOGLE_ACCOUNT_ID_SCOPE in
+ * lib/oauthScopes.ts), and when a new refresh token is saved, every other connection of
  * that account gets it too (shareGoogleToken). The tokens we discard are then
  * the only ones Google's limit can end.
  *
