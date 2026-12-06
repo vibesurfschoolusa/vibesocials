@@ -20,6 +20,8 @@ import {
   failPendingResultsIfStillStale,
   finishPostJob,
   PUBLISH_STALLED_FAILURE,
+  RECOMPUTE_TX_MAX_WAIT_MS,
+  RECOMPUTE_TX_TIMEOUT_MS,
   recomputeAndStorePostJobStatus,
   type PendingResultFailure,
 } from "@/server/jobs/failPendingResults";
@@ -30,6 +32,7 @@ import {
   materializeAndDispatchChunk,
   notifyGivenUpPosts,
   reconcileStuckInProgressJobs,
+  STUCK_PASS_MAX_ERRORS_IN_A_ROW,
   type ChunkDispatchResult,
 } from "@/server/jobs/scheduledScanner";
 import {
@@ -2354,43 +2357,86 @@ export const stalePostJobSweep = inngest.createFunction(
       });
       let count = 0;
       const closed: Array<{ id: string; name: "notification.requested"; data: { userId: string; postJobId: string } }> = [];
-      for (const { id, userId, updatedAt } of candidates) {
-        // R27 MM4: a job closed with results still pending kept them pending for
-        // good (the 2-hour reconciler takes only in_progress jobs, Retry only
-        // failed rows). They go through the shared transactional rule instead:
-        // unclaimed rows stalled (retryable), claimed ones PUBLISH_UNCONFIRMED
-        // (they may be live), the job recomputed and its media stamped in the same
-        // transaction. Each row write is conditional on `pending`, so rows the
-        // reconciler (or an earlier sweep) already marked are left as they are,
-        // and a job nothing was marked for is neither counted nor announced.
-        const stillPending = await prisma.postJobResult.findMany({
-          where: { postJobId: id, status: "pending" },
-          select: { id: true },
-          take: 1,
+      // R111-J: each job's write commits at once, and its notice is only in this
+      // step's output. A throw on one job used to fail the step, and its retry no
+      // longer found the jobs already failed, so their owners were never told.
+      // One job's error is now caught and logged (once per sweep) and the step
+      // returns what it closed; a job the throw left open is still stale for the
+      // next hourly sweep. No step retry, so no extra executions. After
+      // STUCK_PASS_MAX_ERRORS_IN_A_ROW errors in a row (a database that dropped)
+      // it stops, so it ends well inside Vercel's 300 s and still announces.
+      const brokenIds: string[] = [];
+      let firstError: unknown;
+      let errorsInARow = 0;
+      let lastErrorIndex = -2;
+      let left = 0;
+      for (const [index, { id, userId, updatedAt }] of candidates.entries()) {
+        try {
+          // R27 MM4: a job closed with results still pending kept them pending for
+          // good (the 2-hour reconciler takes only in_progress jobs, Retry only
+          // failed rows). They go through the shared transactional rule instead:
+          // unclaimed rows stalled (retryable), claimed ones PUBLISH_UNCONFIRMED
+          // (they may be live), the job recomputed and its media stamped in the same
+          // transaction. Each row write is conditional on `pending`, so rows the
+          // reconciler (or an earlier sweep) already marked are left as they are,
+          // and a job nothing was marked for is neither counted nor announced.
+          const stillPending = await prisma.postJobResult.findMany({
+            where: { postJobId: id, status: "pending" },
+            select: { id: true },
+            take: 1,
+          });
+          let failed = 0;
+          if (stillPending.length > 0) {
+            // R27 MM4 review: re-checked under locks before marking (a run may have
+            // woken since the read above): its pending rows, then the job, in a
+            // platform step's own lock order (failPendingResultsIfStillStale).
+            const marked = await failPendingResultsIfStillStale(id, PUBLISH_STALLED_FAILURE, {
+              cutoff,
+              job: { status: stale.status, updatedAt: stale.updatedAt },
+            });
+            failed = marked.marked && marked.failedCount + marked.unconfirmedCount > 0 && marked.status !== "in_progress" ? 1 : 0;
+          } else {
+            // R111-J: the status and the media stamp commit together, so a stamp
+            // that throws leaves the job stale for the next sweep, which fails and
+            // announces it, instead of failed and never announced.
+            failed = await prisma.$transaction(
+              (tx) => finishPostJob(tx, { where: { id, ...stale }, data: { status: "failed" }, now }),
+              { maxWait: RECOMPUTE_TX_MAX_WAIT_MS, timeout: RECOMPUTE_TX_TIMEOUT_MS },
+            );
+          }
+          count += failed;
+          // The id carries the stale heartbeat: a re-run of this sweep for the same
+          // stuck job sends the same id, which Inngest dedupes.
+          if (failed === 1) {
+            closed.push({
+              id: `notify-stale-${id}-${new Date(updatedAt).getTime()}`,
+              name: "notification.requested",
+              data: { userId, postJobId: id },
+            });
+          }
+        } catch (error) {
+          brokenIds.push(id);
+          firstError ??= error;
+          // A job that succeeded in between (index gap) starts the count again.
+          errorsInARow = lastErrorIndex === index - 1 ? errorsInARow + 1 : 1;
+          lastErrorIndex = index;
+          if (errorsInARow >= STUCK_PASS_MAX_ERRORS_IN_A_ROW) {
+            left = candidates.length - index - 1;
+            break;
+          }
+        }
+      }
+
+      if (left > 0) {
+        logger.error(
+          `[StaleSweep] stopped after ${STUCK_PASS_MAX_ERRORS_IN_A_ROW} errors in a row; the jobs left and any still open are tried again by the next sweep`,
+          { postJobIds: brokenIds, left, error: firstError },
+        );
+      } else if (brokenIds.length > 0) {
+        logger.error("[StaleSweep] could not finish some stale post jobs; any still open are tried again by the next sweep", {
+          postJobIds: brokenIds,
+          error: firstError,
         });
-        let failed = 0;
-        if (stillPending.length > 0) {
-          // R27 MM4 review: re-checked under locks before marking (a run may have
-          // woken since the read above): its pending rows, then the job, in a
-          // platform step's own lock order (failPendingResultsIfStillStale).
-          const marked = await failPendingResultsIfStillStale(id, PUBLISH_STALLED_FAILURE, {
-            cutoff,
-            job: { status: stale.status, updatedAt: stale.updatedAt },
-          });
-          failed = marked.marked && marked.failedCount + marked.unconfirmedCount > 0 && marked.status !== "in_progress" ? 1 : 0;
-        } else {
-          failed = await finishPostJob(prisma, { where: { id, ...stale }, data: { status: "failed" }, now });
-        }
-        count += failed;
-        // The id carries the stale heartbeat: a re-run of this sweep for the same
-        // stuck job sends the same id, which Inngest dedupes.
-        if (failed === 1) {
-          closed.push({
-            id: `notify-stale-${id}-${new Date(updatedAt).getTime()}`,
-            name: "notification.requested",
-            data: { userId, postJobId: id },
-          });
-        }
       }
 
       if (count > 0) {

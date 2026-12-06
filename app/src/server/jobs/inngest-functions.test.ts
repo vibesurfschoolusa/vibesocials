@@ -179,7 +179,13 @@ vi.mock("@/server/jobs/failPendingResults", async (importOriginal) => {
 });
 
 import { EmailRetryableError } from "@/server/notifications/email";
-import { connectionGoneFailure, PUBLISH_STALLED_FAILURE } from "./failPendingResults";
+import {
+  connectionGoneFailure,
+  PUBLISH_STALLED_FAILURE,
+  RECOMPUTE_TX_MAX_WAIT_MS,
+  RECOMPUTE_TX_TIMEOUT_MS,
+} from "./failPendingResults";
+import { prisma } from "@/lib/db";
 import {
   failInterruptedPublishRun,
   failInterruptedRetryRun,
@@ -4481,6 +4487,166 @@ describe("stalePostJobSweep - deferral exclusion and singleton", () => {
         handlerOf(stalePostJobSweep)({ event: { name: "inngest/scheduled.timer", data: {} }, step }),
       ).resolves.toMatchObject({ swept: 1 });
       expect(step.sendEvent).not.toHaveBeenCalled();
+    });
+
+    // R111-J: each job is failed by its own write, committed at once, but the
+    // notices went out only from the step's return. A throw on job k failed the
+    // step; its retry no longer saw jobs 1..k-1 (already failed), so their owners
+    // were never told.
+    describe("one job's failure does not lose the others' notices", () => {
+      const jobs = [1, 2, 3].map((n) => ({ id: `stale-${n}`, userId: `user-${n}`, updatedAt: STALE }));
+      const eventFor = (n: number) => ({
+        id: `notify-stale-stale-${n}-${STALE.getTime()}`,
+        name: "notification.requested",
+        data: { userId: `user-${n}`, postJobId: `stale-${n}` },
+      });
+
+      it("job 2 of 3 throws: the step completes, jobs 1 and 3 are announced, the error is logged once", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          db.postJobFindMany.mockResolvedValue(jobs);
+          finishSpy.mockReset();
+          finishSpy.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error("db blip")).mockResolvedValueOnce(1);
+          const step = fakeStep();
+
+          await expect(
+            handlerOf(stalePostJobSweep)({ event: { name: "inngest/scheduled.timer", data: {} }, step }),
+          ).resolves.toMatchObject({ swept: 2 });
+
+          expect(step.sendEvent).toHaveBeenCalledTimes(1);
+          expect(step.sendEvent).toHaveBeenCalledWith("notify-stale-closed", [eventFor(1), eventFor(3)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).toContain("[StaleSweep]");
+          expect(errorSpy.mock.calls[0][1]).toMatchObject({ postJobIds: ["stale-2"] });
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      // R111-J fix round 2: a database that drops mid-loop would make every job
+      // wait out its transaction limits, and 500 of them pass Vercel's 300 s cap.
+      const many = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ id: `stale-${i + 1}`, userId: `user-${i + 1}`, updatedAt: STALE }));
+      /** finishPostJob fails for the listed jobs and ends the others. */
+      const failFor = (broken: Set<string>) => {
+        finishSpy.mockReset();
+        finishSpy.mockImplementation(async (_client: unknown, args: { where: { id: string } }) => {
+          if (broken.has(args.where.id)) throw new Error("db blip");
+          return 1;
+        });
+      };
+      const triedIds = () => finishSpy.mock.calls.map(([, args]) => (args as { where: { id: string } }).where.id);
+
+      it("stops after 3 errors in a row: job 1 announced, job 5 not tried, one log says how many were left", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          db.postJobFindMany.mockResolvedValue(many(5));
+          failFor(new Set(["stale-2", "stale-3", "stale-4"]));
+
+          const step = await sweep();
+
+          expect(triedIds()).toEqual(["stale-1", "stale-2", "stale-3", "stale-4"]);
+          expect(step.sendEvent).toHaveBeenCalledWith("notify-stale-closed", [eventFor(1)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).toContain("stopped after 3 errors in a row");
+          expect(errorSpy.mock.calls[0][1]).toMatchObject({ postJobIds: ["stale-2", "stale-3", "stale-4"], left: 1 });
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      it("a success resets the count: errors that never come 3 in a row let every other job run", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          db.postJobFindMany.mockResolvedValue(many(7));
+          failFor(new Set(["stale-2", "stale-3", "stale-5", "stale-6"]));
+
+          const step = await sweep();
+
+          expect(triedIds()).toHaveLength(7);
+          expect(step.sendEvent).toHaveBeenCalledWith("notify-stale-closed", [eventFor(1), eventFor(4), eventFor(7)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).not.toContain("stopped");
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      it("the next sweep (or a replayed run) announces only the job left over: no notice is sent twice", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          db.postJobFindMany.mockResolvedValue(jobs);
+          finishSpy.mockReset();
+          finishSpy.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error("db blip")).mockResolvedValueOnce(1);
+          const first = await sweep();
+          // Jobs 1 and 3 are failed now, so only job 2 is still stale.
+          db.postJobFindMany.mockResolvedValue([jobs[1]]);
+          finishSpy.mockResolvedValue(1);
+          const second = await sweep();
+
+          const ids = [first, second].flatMap((step) =>
+            step.sendEvent.mock.calls.flatMap((call) => ((call as unknown[])[1] as Array<{ id: string }>).map((e) => e.id)),
+          );
+          expect(ids).toEqual([eventFor(1).id, eventFor(3).id, eventFor(2).id]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+    });
+
+    // R111-J follow-up: finishPostJob writes the status, then stamps the media.
+    // Outside a transaction a stamp that threw left the job failed, untold, and
+    // no longer stale for any later sweep. In one transaction the status change
+    // rolls back too.
+    it("a media stamp that throws rolls the status change back, so a later sweep fails and announces the job", async () => {
+      const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      /** Job status writes that stand: through the transaction only when it committed, or straight to the table. */
+      const saved: string[] = [];
+      let stampFails = true;
+      const txSpy = vi.spyOn(prisma, "$transaction").mockImplementation((async (
+        callback: (tx: unknown) => unknown,
+        options: unknown,
+      ) => {
+        expect(options).toEqual({ maxWait: RECOMPUTE_TX_MAX_WAIT_MS, timeout: RECOMPUTE_TX_TIMEOUT_MS });
+        const staged: string[] = [];
+        const out = await callback({ stage: (id: string) => staged.push(id) });
+        saved.push(...staged);
+        return out;
+      }) as never);
+      try {
+        db.postJobFindMany.mockResolvedValue([{ id: "stale-1", userId: "user-1", updatedAt: STALE }]);
+        finishSpy.mockReset();
+        // finishPostJob's two writes: the status on the client it is given, then the stamp.
+        finishSpy.mockImplementation(async (client: { stage?: (id: string) => void }, args: { where: { id: string } }) => {
+          if (client.stage) client.stage(args.where.id);
+          else saved.push(args.where.id);
+          if (stampFails) throw new Error("stamp failed");
+          return 1;
+        });
+
+        const first = await sweep();
+
+        expect(saved).toEqual([]);
+        expect(first.sendEvent).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+
+        // Still stale, so the next sweep takes it again.
+        stampFails = false;
+        const second = await sweep();
+
+        expect(saved).toEqual(["stale-1"]);
+        expect(second.sendEvent).toHaveBeenCalledWith("notify-stale-closed", [
+          {
+            id: `notify-stale-stale-1-${STALE.getTime()}`,
+            name: "notification.requested",
+            data: { userId: "user-1", postJobId: "stale-1" },
+          },
+        ]);
+      } finally {
+        txSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
     });
 
     it("a failed send is logged and the sweep still completes", async () => {

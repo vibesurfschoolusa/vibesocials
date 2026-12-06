@@ -13,6 +13,7 @@ const {
   prepareDeferredMock,
   stampMediaMock,
   mediaUpdateManyMock,
+  transactionMock,
   withdrawSendMock,
   deliverMock,
   partnerStillToSendMock,
@@ -32,6 +33,7 @@ const {
   prepareDeferredMock: vi.fn(),
   stampMediaMock: vi.fn(),
   mediaUpdateManyMock: vi.fn(),
+  transactionMock: vi.fn(),
   withdrawSendMock: vi.fn(),
 }));
 
@@ -68,6 +70,9 @@ vi.mock("@/lib/db", () => ({
     },
     // finishPostJob's media stamp (failPendingResults.ts) runs for real.
     mediaItem: { updateMany: mediaUpdateManyMock },
+    // R111-J: the reconciler ends a job in a transaction (by default its client
+    // writes through the same mocks; one test below models the rollback).
+    $transaction: transactionMock,
   },
 }));
 // The deferred-dispatch DB work is stubbed (posting.test.ts covers it); the REAL
@@ -99,6 +104,8 @@ import {
   STUCK_IN_PROGRESS_MS,
 } from "./scheduledScanner";
 import { PUBLISH_UNCONFIRMED_MESSAGE } from "@/lib/publishOutcomes";
+import { logger } from "@/lib/logger";
+import { RECOMPUTE_TX_MAX_WAIT_MS, RECOMPUTE_TX_TIMEOUT_MS } from "@/server/jobs/failPendingResults";
 
 const NOW = new Date("2026-07-10T12:00:00.000Z");
 
@@ -114,6 +121,13 @@ beforeEach(() => {
   stampMediaMock.mockResolvedValue(undefined);
   mediaUpdateManyMock.mockReset();
   mediaUpdateManyMock.mockResolvedValue({ count: 1 });
+  transactionMock.mockReset();
+  transactionMock.mockImplementation((callback: (tx: unknown) => unknown) =>
+    callback({
+      postJob: { updateMany: updateManyMock, findUnique: findUniqueMock },
+      mediaItem: { updateMany: mediaUpdateManyMock },
+    }),
+  );
   // The reconciler's two unsent-post statements find nothing unless a test says so.
   queryRawMock.mockResolvedValue([]);
   executeRawMock.mockReset();
@@ -522,6 +536,175 @@ describe("reconcileStuckInProgressJobs", () => {
       await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
 
       expect(notify).not.toHaveBeenCalled();
+    });
+
+    // R111-J: the jobs are closed one by one, each write committing at once, and
+    // announced after the loop. A throw on one job used to skip the send, so the
+    // jobs already closed were never announced and no later pass finds them.
+    describe("one job's failure does not lose the others' notices", () => {
+      const jobs = ["stuck-1", "stuck-2", "stuck-3"].map((id, i) => ({ id, userId: `user-${i + 1}`, updatedAt: STALE }));
+      const eventFor = (n: number) => ({
+        id: `notify-reconciled-stuck-${n}-${STALE.getTime()}`,
+        name: "notification.requested",
+        data: { userId: `user-${n}`, postJobId: `stuck-${n}` },
+      });
+      /** Each job's first read finds a claimed pending row, the recompute read a failed one; `broken` reads throw. */
+      const serve = (broken: Set<string>) =>
+        resultFindManyMock.mockImplementation(async ({ where, select }: { where: { postJobId: string }; select: Record<string, boolean> }) => {
+          if (broken.has(where.postJobId)) throw new Error("db blip");
+          return select.claimRunId ? [{ id: `r-${where.postJobId}`, status: "pending", claimRunId: "run-dead" }] : [{ status: "failed" }];
+        });
+
+      beforeEach(() => {
+        resultUpdateManyMock.mockResolvedValue({ count: 1 });
+        updateManyMock.mockResolvedValue({ count: 1 });
+      });
+
+      it("job 2 of 3 throws: jobs 1 and 3 are announced in one send and the error is logged once", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          findManyMock.mockResolvedValue(jobs);
+          serve(new Set(["stuck-2"]));
+          const notify = vi.fn().mockResolvedValue(undefined);
+
+          const out = await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+          expect(out.reconciled).toBe(2);
+          expect(notify).toHaveBeenCalledTimes(1);
+          expect(notify).toHaveBeenCalledWith([eventFor(1), eventFor(3)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][1]).toMatchObject({ postJobIds: ["stuck-2"] });
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      // R111-J fix round 2: a database that drops mid-loop would make every
+      // job wait out its transaction limits, delaying this tick's claim.
+      const many = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ id: `stuck-${i + 1}`, userId: `user-${i + 1}`, updatedAt: STALE }));
+
+      it("stops after 3 errors in a row: job 1 announced, job 5 not tried, one log says how many were left", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          findManyMock.mockResolvedValue(many(5));
+          serve(new Set(["stuck-2", "stuck-3", "stuck-4"]));
+          const notify = vi.fn().mockResolvedValue(undefined);
+
+          const out = await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+          expect(out.reconciled).toBe(1);
+          expect(notify).toHaveBeenCalledWith([eventFor(1)]);
+          const tried = new Set(resultFindManyMock.mock.calls.map(([args]) => (args as { where: { postJobId: string } }).where.postJobId));
+          expect(tried.has("stuck-5")).toBe(false);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).toContain("stopped after 3 errors in a row");
+          expect(errorSpy.mock.calls[0][1]).toMatchObject({ postJobIds: ["stuck-2", "stuck-3", "stuck-4"], left: 1 });
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      it("a success resets the count: errors that never come 3 in a row let every other job run", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          findManyMock.mockResolvedValue(many(7));
+          serve(new Set(["stuck-2", "stuck-3", "stuck-5", "stuck-6"]));
+          const notify = vi.fn().mockResolvedValue(undefined);
+
+          await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+          expect(notify).toHaveBeenCalledWith([eventFor(1), eventFor(4), eventFor(7)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).not.toContain("stopped");
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      it("the next pass (or a retried step) announces only the job left over: no notice is sent twice", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          const notify = vi.fn().mockResolvedValue(undefined);
+          findManyMock.mockResolvedValue(jobs);
+          serve(new Set(["stuck-2"]));
+          await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+          // Jobs 1 and 3 are no longer in_progress, so only job 2 is a candidate again.
+          findManyMock.mockResolvedValue([jobs[1]]);
+          serve(new Set());
+          await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+          const ids = notify.mock.calls.flatMap(([events]) => (events as Array<{ id: string }>).map((e) => e.id));
+          expect(ids).toEqual([eventFor(1).id, eventFor(3).id, eventFor(2).id]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+    });
+
+    // R111-J follow-up: finishPostJob writes the status, then stamps the media.
+    // Outside a transaction a stamp that threw left the job failed, untold, and
+    // out of every later pass. In one transaction the status change rolls back too.
+    it("a media stamp that throws rolls the status change back, so a later pass closes and announces the job", async () => {
+      const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      try {
+        /** Job status writes that stand: through the transaction only when it committed, or straight to the table. */
+        const saved: string[] = [];
+        let stampFails = true;
+        updateManyMock.mockImplementation(async ({ where }: { where: { id: string } }) => {
+          saved.push(where.id);
+          return { count: 1 };
+        });
+        transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown, options: unknown) => {
+          expect(options).toEqual({ maxWait: RECOMPUTE_TX_MAX_WAIT_MS, timeout: RECOMPUTE_TX_TIMEOUT_MS });
+          const staged: string[] = [];
+          const out = await callback({
+            postJob: {
+              updateMany: async ({ where }: { where: { id: string } }) => {
+                staged.push(where.id);
+                return { count: 1 };
+              },
+              findUnique: async () => ({ mediaItemId: "media-6", media: [] }),
+            },
+            mediaItem: {
+              updateMany: async () => {
+                if (stampFails) throw new Error("stamp failed");
+                return { count: 1 };
+              },
+            },
+          });
+          saved.push(...staged);
+          return out;
+        });
+        findManyMock.mockResolvedValue([{ id: "stuck-6", userId: "user-6", updatedAt: STALE }]);
+        resultFindManyMock.mockImplementation(async ({ select }: { select: Record<string, boolean> }) =>
+          select.claimRunId ? [{ id: "r1", status: "pending", claimRunId: "run-dead" }] : [{ status: "failed" }],
+        );
+        resultUpdateManyMock.mockResolvedValue({ count: 1 });
+        const notify = vi.fn().mockResolvedValue(undefined);
+
+        await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+        expect(saved).toEqual([]);
+        expect(notify).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+
+        // Still in progress, so the next tick takes it again.
+        stampFails = false;
+        await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+        expect(saved).toEqual(["stuck-6"]);
+        expect(notify).toHaveBeenCalledWith([
+          {
+            id: `notify-reconciled-stuck-6-${STALE.getTime()}`,
+            name: "notification.requested",
+            data: { userId: "user-6", postJobId: "stuck-6" },
+          },
+        ]);
+      } finally {
+        errorSpy.mockRestore();
+      }
     });
 
     it("a failed send is logged, not thrown: the jobs stay closed and the count is returned", async () => {
