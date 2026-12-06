@@ -393,7 +393,7 @@ describe("syncYouTubeMetricsPage — the Pacific day's share", () => {
     expect(recordUnitsMock).not.toHaveBeenCalled();
   });
 
-  it("one unit of the share left: one call, though the run could spend 300, and that unit is recorded", async () => {
+  it("one unit of the share left: one call, though the run could spend more, and that unit is recorded", async () => {
     unitsSpentMock.mockResolvedValue(METRICS_UNITS_PER_PACIFIC_DAY - 1);
     selectMock.mockResolvedValue([...results("A", 70), ...results("B", 50)]);
 

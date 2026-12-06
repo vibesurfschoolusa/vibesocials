@@ -24,14 +24,6 @@ export const METRICS_PAGE_SIZE = 200;
 export const METRICS_MAX_PAGES_PER_RUN = 10;
 
 /**
- * YouTube quota units one run may spend. `videos.list` costs 1 unit a call.
- * The day is bounded by {@link METRICS_UNITS_PER_PACIFIC_DAY}, not by this:
- * 300 x 24 runs would be 7,200. Quota resets at midnight Pacific Time.
- * https://developers.google.com/youtube/v3/determine_quota_cost
- */
-export const METRICS_UNITS_PER_RUN = 300;
-
-/**
  * R115-Y: the most units the numbers job (the hourly videos.list pages and the
  * daily channel titles) spends in one Pacific day, counted in the quota store
  * (youtubeQuota.ts); at it the job stops until midnight Pacific. YouTube gives
@@ -39,11 +31,21 @@ export const METRICS_UNITS_PER_RUN = 300;
  * (thumbnails.set), and at most 100 videos a day can carry one (the
  * videos.insert bucket, YOUTUBE_DAILY_UPLOAD_LIMIT): 5,000. 500 more stay for
  * connects (channels.list, 1 unit each) and calls Google counts that we do not.
- * That leaves 4,500: about 187 calls an hour, two an hour (100 videos) for each
- * of 90 clients. Before, above ~32 clients posting video daily every run spent
- * its 300 (7,200 a day), and covers and connects failed for want of units.
+ * That leaves 4,500: 187 calls an hour ({@link METRICS_UNITS_PER_RUN}), about
+ * two an hour (100 videos) for each of 90 clients. Before, above ~32 clients
+ * posting video daily every run spent its 300 (7,200 a day), and covers and
+ * connects failed for want of units.
  */
 export const METRICS_UNITS_PER_PACIFIC_DAY = 4_500;
+
+/**
+ * YouTube quota units one hourly run may spend (`videos.list` costs 1 unit a
+ * call): the day's share over the 24 runs, rounded down (187; 4,488 a day), so
+ * the share lasts until midnight Pacific and afternoon videos still get their
+ * numbers. At 300 a run, ~90 clients used the share up after 15 runs.
+ * https://developers.google.com/youtube/v3/determine_quota_cost
+ */
+export const METRICS_UNITS_PER_RUN = Math.floor(METRICS_UNITS_PER_PACIFIC_DAY / 24);
 
 /**
  * A result checked within this long is not selected again. It MUST stay below the
