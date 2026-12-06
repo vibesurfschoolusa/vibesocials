@@ -363,8 +363,7 @@ export default function PrivacyPage() {
           remove them, unless a post still waiting to go out uses a file; then we ask the business
           again. If you are shown in a photo or video a business has, ask the business to
           delete it. You can also email {mail} with the business&apos;s name, which photo or video it
-          is and roughly when it was sent or posted: we pass your request to the business and ask
-          them to delete it. If it came in through the business&apos;s upload link and they have not
+          is and roughly when it was sent or posted: we ask the business to delete it. If it came in through the business&apos;s upload link and they have not
           deleted it within 14 days, we delete it from {PRODUCT_NAME} ourselves, unless a post still
           waiting to go out uses it; then we ask the business again. A post the business already
           published is the business&apos;s to take down. You can change your name and sign-in email yourself in Settings, Account (an

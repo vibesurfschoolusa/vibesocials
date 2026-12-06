@@ -215,7 +215,7 @@ describe("Data deletion: a person shown in a photo or video", () => {
     const page = text();
     const six = page.slice(page.indexOf("6. If you sent files to a business"), page.indexOf("Questions"));
     expect(six).toContain(
-      "If you are shown in a photo or video a business has, ask the business to delete it, or email hello@vibesocials.wtf with the business's name, which photo or video it is and roughly when it was sent or posted. We ask the business to delete it, and if it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves, unless a post still waiting to go out uses it; then we ask the business again. A post the business already published is the business's to take down.",
+      "If you are shown in a photo or video a business has, ask the business to delete it. You can also email hello@vibesocials.wtf with the business's name, which photo or video it is and roughly when it was sent or posted. We ask the business to delete it. If it came in through the business's upload link and they have not deleted it within 14 days, we delete it from Vibe Socials ourselves, unless a post still waiting to go out uses it; then we ask the business again. A post the business already published is the business's to take down.",
     );
   });
 });
