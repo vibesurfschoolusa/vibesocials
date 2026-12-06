@@ -32,6 +32,7 @@ import {
   materializeAndDispatchChunk,
   notifyGivenUpPosts,
   reconcileStuckInProgressJobs,
+  STUCK_PASS_MAX_ERRORS_IN_A_ROW,
   type ChunkDispatchResult,
 } from "@/server/jobs/scheduledScanner";
 import {
@@ -2361,10 +2362,15 @@ export const stalePostJobSweep = inngest.createFunction(
       // longer found the jobs already failed, so their owners were never told.
       // One job's error is now caught and logged (once per sweep) and the step
       // returns what it closed; a job the throw left open is still stale for the
-      // next hourly sweep. No step retry, so no extra executions.
+      // next hourly sweep. No step retry, so no extra executions. After
+      // STUCK_PASS_MAX_ERRORS_IN_A_ROW errors in a row (a database that dropped)
+      // it stops, so it ends well inside Vercel's 300 s and still announces.
       const brokenIds: string[] = [];
       let firstError: unknown;
-      for (const { id, userId, updatedAt } of candidates) {
+      let errorsInARow = 0;
+      let lastErrorIndex = -2;
+      let left = 0;
+      for (const [index, { id, userId, updatedAt }] of candidates.entries()) {
         try {
           // R27 MM4: a job closed with results still pending kept them pending for
           // good (the 2-hour reconciler takes only in_progress jobs, Retry only
@@ -2411,10 +2417,22 @@ export const stalePostJobSweep = inngest.createFunction(
         } catch (error) {
           brokenIds.push(id);
           firstError ??= error;
+          // A job that succeeded in between (index gap) starts the count again.
+          errorsInARow = lastErrorIndex === index - 1 ? errorsInARow + 1 : 1;
+          lastErrorIndex = index;
+          if (errorsInARow >= STUCK_PASS_MAX_ERRORS_IN_A_ROW) {
+            left = candidates.length - index - 1;
+            break;
+          }
         }
       }
 
-      if (brokenIds.length > 0) {
+      if (left > 0) {
+        logger.error(
+          `[StaleSweep] stopped after ${STUCK_PASS_MAX_ERRORS_IN_A_ROW} errors in a row; the jobs left and any still open are tried again by the next sweep`,
+          { postJobIds: brokenIds, left, error: firstError },
+        );
+      } else if (brokenIds.length > 0) {
         logger.error("[StaleSweep] could not finish some stale post jobs; any still open are tried again by the next sweep", {
           postJobIds: brokenIds,
           error: firstError,

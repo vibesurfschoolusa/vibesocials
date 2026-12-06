@@ -579,6 +579,49 @@ describe("reconcileStuckInProgressJobs", () => {
         }
       });
 
+      // R111-J fix round 2: a database that drops mid-loop would make every
+      // job wait out its transaction limits, delaying this tick's claim.
+      const many = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ id: `stuck-${i + 1}`, userId: `user-${i + 1}`, updatedAt: STALE }));
+
+      it("stops after 3 errors in a row: job 1 announced, job 5 not tried, one log says how many were left", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          findManyMock.mockResolvedValue(many(5));
+          serve(new Set(["stuck-2", "stuck-3", "stuck-4"]));
+          const notify = vi.fn().mockResolvedValue(undefined);
+
+          const out = await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+          expect(out.reconciled).toBe(1);
+          expect(notify).toHaveBeenCalledWith([eventFor(1)]);
+          const tried = new Set(resultFindManyMock.mock.calls.map(([args]) => (args as { where: { postJobId: string } }).where.postJobId));
+          expect(tried.has("stuck-5")).toBe(false);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).toContain("stopped after 3 errors in a row");
+          expect(errorSpy.mock.calls[0][1]).toMatchObject({ postJobIds: ["stuck-2", "stuck-3", "stuck-4"], left: 1 });
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      it("a success resets the count: errors that never come 3 in a row let every other job run", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          findManyMock.mockResolvedValue(many(7));
+          serve(new Set(["stuck-2", "stuck-3", "stuck-5", "stuck-6"]));
+          const notify = vi.fn().mockResolvedValue(undefined);
+
+          await reconcileStuckInProgressJobs(NOW, undefined, undefined, { notify });
+
+          expect(notify).toHaveBeenCalledWith([eventFor(1), eventFor(4), eventFor(7)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).not.toContain("stopped");
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
       it("the next pass (or a retried step) announces only the job left over: no notice is sent twice", async () => {
         const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
         try {

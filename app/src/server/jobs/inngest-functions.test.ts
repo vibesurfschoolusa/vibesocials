@@ -4523,6 +4523,55 @@ describe("stalePostJobSweep - deferral exclusion and singleton", () => {
         }
       });
 
+      // R111-J fix round 2: a database that drops mid-loop would make every job
+      // wait out its transaction limits, and 500 of them pass Vercel's 300 s cap.
+      const many = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ id: `stale-${i + 1}`, userId: `user-${i + 1}`, updatedAt: STALE }));
+      /** finishPostJob fails for the listed jobs and ends the others. */
+      const failFor = (broken: Set<string>) => {
+        finishSpy.mockReset();
+        finishSpy.mockImplementation(async (_client: unknown, args: { where: { id: string } }) => {
+          if (broken.has(args.where.id)) throw new Error("db blip");
+          return 1;
+        });
+      };
+      const triedIds = () => finishSpy.mock.calls.map(([, args]) => (args as { where: { id: string } }).where.id);
+
+      it("stops after 3 errors in a row: job 1 announced, job 5 not tried, one log says how many were left", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          db.postJobFindMany.mockResolvedValue(many(5));
+          failFor(new Set(["stale-2", "stale-3", "stale-4"]));
+
+          const step = await sweep();
+
+          expect(triedIds()).toEqual(["stale-1", "stale-2", "stale-3", "stale-4"]);
+          expect(step.sendEvent).toHaveBeenCalledWith("notify-stale-closed", [eventFor(1)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).toContain("stopped after 3 errors in a row");
+          expect(errorSpy.mock.calls[0][1]).toMatchObject({ postJobIds: ["stale-2", "stale-3", "stale-4"], left: 1 });
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
+      it("a success resets the count: errors that never come 3 in a row let every other job run", async () => {
+        const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          db.postJobFindMany.mockResolvedValue(many(7));
+          failFor(new Set(["stale-2", "stale-3", "stale-5", "stale-6"]));
+
+          const step = await sweep();
+
+          expect(triedIds()).toHaveLength(7);
+          expect(step.sendEvent).toHaveBeenCalledWith("notify-stale-closed", [eventFor(1), eventFor(4), eventFor(7)]);
+          expect(errorSpy).toHaveBeenCalledTimes(1);
+          expect(errorSpy.mock.calls[0][0]).not.toContain("stopped");
+        } finally {
+          errorSpy.mockRestore();
+        }
+      });
+
       it("the next sweep (or a replayed run) announces only the job left over: no notice is sent twice", async () => {
         const errorSpy = vi.spyOn(logger, "error").mockImplementation(() => undefined);
         try {

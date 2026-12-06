@@ -469,6 +469,28 @@ export async function materializeAndDispatchChunk(
 
 }
 
+/**
+ * R111-J fix round 2: the stuck-job passes (this reconciler and the stale sweep)
+ * stop after this many job errors in a row. A database that drops mid-loop would
+ * otherwise make every job wait out its transaction limits (up to 5 s + 10 s
+ * each): the sweep could pass Vercel's 300 s cap and lose the notices it owes,
+ * and the reconciler would hold up the claim of due posts in the same step.
+ */
+export const STUCK_PASS_MAX_ERRORS_IN_A_ROW = 3;
+
+/**
+ * R111-J: finishPostJob writes the status, then stamps the media. In one short
+ * transaction a stamp that throws rolls the status back too, so the job stays
+ * stuck for the next pass, which closes and announces it. Outside one the job was
+ * failed but never announced, and no later pass found it.
+ */
+function finishStuckJob(args: Parameters<typeof finishPostJob>[1]): Promise<number> {
+  return prisma.$transaction((tx) => finishPostJob(tx, args), {
+    maxWait: RECOMPUTE_TX_MAX_WAIT_MS,
+    timeout: RECOMPUTE_TX_TIMEOUT_MS,
+  });
+}
+
 /** The `notification.requested` the reconciler sends for a job it closed. */
 export type ClosedJobNotification = {
   id: string;
@@ -516,20 +538,9 @@ export type ClosedJobNotification = {
  * and logged (once per pass) and the loop goes on: the jobs already closed are
  * still announced, which no later pass could do. A job left in progress by the
  * throw is a candidate again on the next tick. One send per pass, as before.
+ * After {@link STUCK_PASS_MAX_ERRORS_IN_A_ROW} errors in a row the pass stops
+ * and leaves the rest to the next tick.
  */
-/**
- * R111-J: finishPostJob writes the status, then stamps the media. In one short
- * transaction a stamp that throws rolls the status back too, so the job stays
- * stuck for the next pass, which closes and announces it. Outside one the job was
- * failed but never announced, and no later pass found it.
- */
-function finishStuckJob(args: Parameters<typeof finishPostJob>[1]): Promise<number> {
-  return prisma.$transaction((tx) => finishPostJob(tx, args), {
-    maxWait: RECOMPUTE_TX_MAX_WAIT_MS,
-    timeout: RECOMPUTE_TX_TIMEOUT_MS,
-  });
-}
-
 export async function reconcileStuckInProgressJobs(
   now: Date,
   take: number = STUCK_RECONCILE_BATCH,
@@ -553,7 +564,10 @@ export async function reconcileStuckInProgressJobs(
   const closed: ClosedJobNotification[] = [];
   const brokenIds: string[] = [];
   let firstError: unknown;
-  for (const job of candidates) {
+  let errorsInARow = 0;
+  let lastErrorIndex = -2;
+  let left = 0;
+  for (const [index, job] of candidates.entries()) {
     try {
       const results = await prisma.postJobResult.findMany({
         where: { postJobId: job.id },
@@ -614,10 +628,22 @@ export async function reconcileStuckInProgressJobs(
     } catch (error) {
       brokenIds.push(job.id);
       firstError ??= error;
+      // A job that succeeded in between (index gap) starts the count again.
+      errorsInARow = lastErrorIndex === index - 1 ? errorsInARow + 1 : 1;
+      lastErrorIndex = index;
+      if (errorsInARow >= STUCK_PASS_MAX_ERRORS_IN_A_ROW) {
+        left = candidates.length - index - 1;
+        break;
+      }
     }
   }
 
-  if (brokenIds.length > 0) {
+  if (left > 0) {
+    logger.error(
+      `[Inngest] Reconciling stuck jobs stopped after ${STUCK_PASS_MAX_ERRORS_IN_A_ROW} errors in a row; the jobs left and any still in progress are tried again next tick`,
+      { postJobIds: brokenIds, left, error: firstError },
+    );
+  } else if (brokenIds.length > 0) {
     logger.error("[Inngest] Reconciling some stuck jobs failed; any still in progress are tried again next tick", {
       postJobIds: brokenIds,
       error: firstError,
