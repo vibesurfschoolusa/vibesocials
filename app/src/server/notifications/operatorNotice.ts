@@ -47,7 +47,10 @@ export type OperatorNoticeKind =
   | "security-notice-failed"
   | "platform-credentials"
   | "storage-high"
-  | "storage-unmeasured";
+  | "storage-unmeasured"
+  | "youtube-uploads-high"
+  | "youtube-upload-waiting"
+  | "youtube-units-high";
 
 const NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;

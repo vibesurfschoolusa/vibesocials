@@ -24,13 +24,26 @@ export const METRICS_PAGE_SIZE = 200;
 export const METRICS_MAX_PAGES_PER_RUN = 10;
 
 /**
- * YouTube quota units one run may spend. `videos.list` costs 1 unit a call, so
- * 300 x 24 runs = 7,200 a day out of the shared 10,000-unit general bucket
- * (`videos.insert` has its own bucket of 100 calls/day), which leaves the rest
- * for other callers. Quota resets at midnight Pacific Time.
+ * YouTube quota units one run may spend. `videos.list` costs 1 unit a call.
+ * The day is bounded by {@link METRICS_UNITS_PER_PACIFIC_DAY}, not by this:
+ * 300 x 24 runs would be 7,200. Quota resets at midnight Pacific Time.
  * https://developers.google.com/youtube/v3/determine_quota_cost
  */
 export const METRICS_UNITS_PER_RUN = 300;
+
+/**
+ * R115-Y: the most units the numbers job (the hourly videos.list pages and the
+ * daily channel titles) spends in one Pacific day, counted in the quota store
+ * (youtubeQuota.ts); at it the job stops until midnight Pacific. YouTube gives
+ * the app 10,000 units a day for every client together. A cover costs 50
+ * (thumbnails.set), and at most 100 videos a day can carry one (the
+ * videos.insert bucket, YOUTUBE_DAILY_UPLOAD_LIMIT): 5,000. 500 more stay for
+ * connects (channels.list, 1 unit each) and calls Google counts that we do not.
+ * That leaves 4,500: about 187 calls an hour, two an hour (100 videos) for each
+ * of 90 clients. Before, above ~32 clients posting video daily every run spent
+ * its 300 (7,200 a day), and covers and connects failed for want of units.
+ */
+export const METRICS_UNITS_PER_PACIFIC_DAY = 4_500;
 
 /**
  * A result checked within this long is not selected again. It MUST stay below the

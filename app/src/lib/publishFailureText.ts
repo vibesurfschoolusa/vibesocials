@@ -130,6 +130,15 @@ export const YOUTUBE_UPLOAD_REFUSED_TEXT =
   "YouTube refused the upload, so nothing was posted. Check in YouTube Studio that this channel can upload videos, then retry.";
 
 /**
+ * R115-Y: LinkedIn's last rate-limit answer, after the waits. LinkedIn counts
+ * calls per person per app a day and resets at midnight UTC
+ * (learn.microsoft.com/en-us/linkedin/shared/api-guide/concepts/rate-limits),
+ * so the limit is the connected account's day, and waiting for it is the step.
+ */
+export const LINKEDIN_DAILY_LIMIT_TEXT =
+  "LinkedIn's daily limit for the connected LinkedIn account is used up, so nothing was posted. Retry this platform after midnight UTC, when LinkedIn resets it.";
+
+/**
  * R88-P item 8: a YouTube 400 that names the field it refused, by Google's
  * reason (rateLimited.ts googleErrorReasons: lower case, no underscores), as
  * the sentence that names the field and its rule; null for any other reason.
