@@ -803,6 +803,31 @@ describe("Create: the same post sent while its kept copy is offered", () => {
     expect(offerShown()).toBe(true);
   }, 15_000);
 
+  // R113: once the post from the address is sent, the form no longer holds
+  // anything the address brought, so Restore brings back the kept post's own
+  // Media item instead of assuming the address's item is still attached.
+  it("Restore after sending the address's post brings back the kept post's own Media item", async () => {
+    // As Next's router does with a null state: the page reads the cleaned address.
+    Object.assign(window as object, {
+      history: {
+        state: null,
+        replaceState: (_state: unknown, _title: string, next: string) => {
+          query.search = new URL(next, "http://localhost").search.replace(/^\?/, "");
+        },
+      },
+    });
+    keep({ caption: "Another post", media: { kind: "library", id: "item-other" } });
+    query.search = "mediaItemId=item-cap";
+    await mount();
+    expect(query.search).toBe("");
+    await sendSaved();
+    expect(offerShown()).toBe(true);
+    const before = fetched.length;
+    await run(() => props(button("Restore")).onClick());
+    expect(fetched.slice(before).some((url) => url.startsWith("/api/media/item-other"))).toBe(true);
+    expect(captionValue()).toBe("Another post");
+  }, 15_000);
+
   it("a failed send: kept, and still offered", async () => {
     postStatus = 500;
     keep({ caption: "Same post", media: { kind: "library", id: "item-cap" } });

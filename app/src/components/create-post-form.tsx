@@ -3221,6 +3221,10 @@ function CreatePostFormInner({
       setAlreadyCreated(existingPost);
       // The next post is a new one.
       setClientKey(newCreateClientKey());
+      // R113: and nothing in the form came from the address any more, so a
+      // Restore after this send brings back the kept post's own media.
+      setMediaItemIdInAddress(null);
+      setSharedInAddress(null);
       setNotSent(postNotSent);
       setDispatchFailed(outcome.kind === "dispatch_failed" ? outcome.toast : null);
       setAwaitingApproval(outcome.kind === "success" && outcome.heldForApproval);
