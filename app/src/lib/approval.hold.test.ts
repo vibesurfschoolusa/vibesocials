@@ -1,0 +1,285 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  footerChangesPublishedText,
+  heldPostCount,
+  holdForApprovalData,
+  holdMembersScheduledPosts,
+  notifyOwnersOfHeldPosts,
+  type HeldPost,
+} from "./approval";
+
+/**
+ * R111-A: turning approval on (or making an owner a member while it is on)
+ * holds the scheduled posts nobody approved, exactly as a new member post is
+ * held. The fake database below applies the helper's own where clauses to
+ * rows, so each case reads as "this row was held" or "this row was not".
+ */
+
+type Row = {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  status: string;
+  scheduledFor: Date | null;
+  submittedForApprovalAt: Date | null;
+  approvedAt: Date | null;
+  approvedByUserId: string | null;
+  storyOfPostJobId: string | null;
+  seriesId: string | null;
+  baseCaption: string | null;
+  perPlatformOverrides: unknown;
+  publishMetadata: unknown;
+  mediaItem: null;
+};
+
+type Member = { workspaceId: string; userId: string; role: "owner" | "member" };
+
+function same(value: unknown, expected: unknown): boolean {
+  if (expected === null) return value === null;
+  if (expected instanceof Date) return value instanceof Date && value.getTime() === expected.getTime();
+  if (typeof expected === "object") {
+    const condition = expected as { in?: unknown[]; not?: unknown };
+    if ("in" in condition) return (condition.in ?? []).includes(value);
+    if ("not" in condition) return !same(value, condition.not);
+  }
+  return value === expected;
+}
+
+function matches(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  return Object.entries(where).every(([key, expected]) => same(row[key], expected));
+}
+
+function fakeDb(rows: Row[], members: Member[]) {
+  return {
+    workspaceMember: {
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
+        members.filter((m) => matches(m, where)).map((m) => ({ userId: m.userId })),
+      ),
+    },
+    postJob: {
+      updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        const hit = rows.filter((row) => matches(row, where));
+        for (const row of hit) Object.assign(row, data);
+        return { count: hit.length };
+      }),
+      findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
+        rows
+          .filter((row) => matches(row, where))
+          .sort((a, b) => (a.scheduledFor?.getTime() ?? 0) - (b.scheduledFor?.getTime() ?? 0))
+          .map((row) => ({ ...row, user: { id: row.userId, name: null, email: `${row.userId}@example.com` } })),
+      ),
+    },
+  };
+}
+
+const NOW = new Date("2026-12-05T10:00:00Z");
+const LATER = new Date("2026-12-09T09:00:00Z");
+const EARLIER_SUBMISSION = new Date("2026-12-01T08:00:00Z");
+
+function row(overrides: Partial<Row> & { id: string }): Row {
+  return {
+    workspaceId: "ws-1",
+    userId: "member-1",
+    status: "scheduled",
+    scheduledFor: LATER,
+    submittedForApprovalAt: null,
+    approvedAt: null,
+    approvedByUserId: null,
+    storyOfPostJobId: null,
+    seriesId: null,
+    baseCaption: "Surf lesson at 9",
+    perPlatformOverrides: null,
+    publishMetadata: null,
+    mediaItem: null,
+    ...overrides,
+  };
+}
+
+const MEMBERS: Member[] = [
+  { workspaceId: "ws-1", userId: "owner-1", role: "owner" },
+  { workspaceId: "ws-1", userId: "member-1", role: "member" },
+  { workspaceId: "ws-1", userId: "member-2", role: "member" },
+];
+
+const asDb = (db: ReturnType<typeof fakeDb>) => db as unknown as Parameters<typeof holdMembersScheduledPosts>[0];
+
+describe("holdMembersScheduledPosts", () => {
+  it("holds a member's scheduled post with the same marks as a new submission, keeping its time", async () => {
+    const post = row({ id: "p1" });
+    const held = await holdMembersScheduledPosts(asDb(fakeDb([post], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(post).toMatchObject({ ...holdForApprovalData(NOW), scheduledFor: LATER });
+    expect(held.map((h) => h.id)).toEqual(["p1"]);
+  });
+
+  it("leaves an owner's own scheduled post alone", async () => {
+    const post = row({ id: "p1", userId: "owner-1" });
+    const held = await holdMembersScheduledPosts(asDb(fakeDb([post], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(post.status).toBe("scheduled");
+    expect(post.submittedForApprovalAt).toBeNull();
+    expect(held).toEqual([]);
+  });
+
+  it.each(["draft", "published", "cancelled", "in_progress", "failed"])("leaves a member's %s post alone", async (status) => {
+    const post = row({ id: "p1", status });
+    await holdMembersScheduledPosts(asDb(fakeDb([post], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(post.status).toBe(status);
+    expect(post.submittedForApprovalAt).toBeNull();
+  });
+
+  it("leaves a member's post an owner already approved alone", async () => {
+    const approved = new Date("2026-12-02T08:00:00Z");
+    const post = row({ id: "p1", submittedForApprovalAt: EARLIER_SUBMISSION, approvedAt: approved, approvedByUserId: "owner-1" });
+    await holdMembersScheduledPosts(asDb(fakeDb([post], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(post).toMatchObject({ status: "scheduled", approvedAt: approved, approvedByUserId: "owner-1" });
+  });
+
+  it("does not hold an already held post a second time", async () => {
+    const post = row({ id: "p1", status: "draft", submittedForApprovalAt: EARLIER_SUBMISSION });
+    const held = await holdMembersScheduledPosts(asDb(fakeDb([post], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(post.submittedForApprovalAt).toEqual(EARLIER_SUBMISSION);
+    expect(held).toEqual([]);
+  });
+
+  it("leaves another workspace's posts alone", async () => {
+    const post = row({ id: "p1", workspaceId: "ws-2" });
+    await holdMembersScheduledPosts(asDb(fakeDb([post], MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(post.status).toBe("scheduled");
+  });
+
+  it("with userIds, holds only that person's posts, and only while they are a member", async () => {
+    const theirs = row({ id: "p1", userId: "member-1" });
+    const someoneElses = row({ id: "p2", userId: "member-2" });
+    const ownerPost = row({ id: "p3", userId: "owner-1" });
+    const db = fakeDb([theirs, someoneElses, ownerPost], MEMBERS);
+
+    const held = await holdMembersScheduledPosts(asDb(db), { workspaceId: "ws-1", userIds: ["member-1", "owner-1"], now: NOW });
+
+    expect(held.map((h) => h.id)).toEqual(["p1"]);
+    expect(someoneElses.status).toBe("scheduled");
+    expect(ownerPost.status).toBe("scheduled");
+  });
+
+  it("holds every post of a weekly series", async () => {
+    const series = Array.from({ length: 8 }, (_, i) =>
+      row({ id: `s${i}`, seriesId: "series-1", scheduledFor: new Date(LATER.getTime() + i * 7 * 86_400_000) }),
+    );
+    const held = await holdMembersScheduledPosts(asDb(fakeDb(series, MEMBERS)), { workspaceId: "ws-1", now: NOW });
+
+    expect(held).toHaveLength(8);
+    expect(series.every((post) => post.status === "draft" && post.submittedForApprovalAt === NOW)).toBe(true);
+  });
+});
+
+describe("heldPostCount", () => {
+  it("counts a Feed and Story post once, as the Queue shows it", () => {
+    const rows = [
+      { id: "feed", storyOfPostJobId: null },
+      { id: "story", storyOfPostJobId: "feed" },
+      { id: "other", storyOfPostJobId: null },
+    ];
+    expect(heldPostCount(rows)).toBe(2);
+  });
+
+  it("counts a Story whose feed post was not held", () => {
+    expect(heldPostCount([{ id: "story", storyOfPostJobId: "feed-not-held" }])).toBe(1);
+  });
+});
+
+describe("notifyOwnersOfHeldPosts", () => {
+  const heldRow = (overrides: Partial<Row> & { id: string }) =>
+    ({
+      ...row(overrides),
+      status: "draft",
+      submittedForApprovalAt: NOW,
+      user: { id: overrides.userId ?? "member-1", name: null, email: `${overrides.userId ?? "member-1"}@example.com` },
+    }) as unknown as HeldPost;
+
+  it("sends one request per member whose posts were held, describing their earliest post", async () => {
+    const notify = vi.fn(async () => {});
+    const resolvePlatformCaptions = vi.fn(() => null);
+    await notifyOwnersOfHeldPosts(
+      { notify, resolvePlatformCaptions },
+      {
+        workspaceId: "ws-1",
+        workspaceName: "Acme",
+        held: [
+          heldRow({ id: "a1", userId: "member-1", baseCaption: "First" }),
+          heldRow({ id: "a2", userId: "member-1", baseCaption: "Second", scheduledFor: new Date(LATER.getTime() + 1) }),
+          heldRow({ id: "b1", userId: "member-2", baseCaption: "Theirs" }),
+        ],
+      },
+    );
+
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: "ws-1",
+        workspaceName: "Acme",
+        submitter: { id: "member-1", name: null, email: "member-1@example.com" },
+        caption: "First",
+        platformCaptions: null,
+        held: { feedPostJobId: "a1" },
+      }),
+    );
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ caption: "Theirs", held: { feedPostJobId: "b1" } }));
+  });
+
+  it("says how many posts a held series has, and names a held Story", async () => {
+    const notify = vi.fn(async () => {});
+    const second = new Date(LATER.getTime() + 7 * 86_400_000);
+    await notifyOwnersOfHeldPosts(
+      { notify, resolvePlatformCaptions: () => null },
+      {
+        workspaceId: "ws-1",
+        workspaceName: "Acme",
+        held: [
+          heldRow({ id: "s1", seriesId: "series-1" }),
+          heldRow({ id: "s1-story", storyOfPostJobId: "s1", publishMetadata: { instagram: { placement: "story" } } }),
+          heldRow({ id: "s2", seriesId: "series-1", scheduledFor: second }),
+        ],
+      },
+    );
+
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        held: { feedPostJobId: "s1", seriesId: "series-1" },
+        series: { count: 2, first: LATER, last: second },
+        alsoAsStory: ["instagram"],
+      }),
+    );
+  });
+
+  it("sends nothing when nothing was held", async () => {
+    const notify = vi.fn(async () => {});
+    await notifyOwnersOfHeldPosts({ notify, resolvePlatformCaptions: () => null }, { workspaceId: "ws-1", workspaceName: "Acme", held: [] });
+    expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe("footerChangesPublishedText", () => {
+  const BEFORE = { companyWebsite: "vibesurf.example", defaultHashtags: "#surf", websiteLine: null };
+
+  it("is true when the website, the Website line or the hashtags as published change", () => {
+    expect(footerChangesPublishedText(BEFORE, { ...BEFORE, companyWebsite: "new.example" })).toBe(true);
+    expect(footerChangesPublishedText(BEFORE, { ...BEFORE, defaultHashtags: "#waves" })).toBe(true);
+    expect(footerChangesPublishedText(BEFORE, { ...BEFORE, websiteLine: "Book at" })).toBe(true);
+  });
+
+  it("is false when the footer publishes the same", () => {
+    expect(footerChangesPublishedText(BEFORE, { ...BEFORE })).toBe(false);
+    // The default wording saved as itself reads the same.
+    expect(footerChangesPublishedText(BEFORE, { ...BEFORE, websiteLine: "For more info visit" })).toBe(false);
+    // Without a website the Website line shows nowhere.
+    expect(
+      footerChangesPublishedText({ ...BEFORE, companyWebsite: null }, { ...BEFORE, companyWebsite: null, websiteLine: "Book at" }),
+    ).toBe(false);
+  });
+});

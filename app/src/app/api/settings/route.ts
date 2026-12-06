@@ -10,7 +10,19 @@ import { normalizePostingSlots, readPostingSlots, type PostingSlot } from "@/lib
 import { Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { isYouTubePrivacy, type YouTubePrivacy } from "@/lib/youtubePrivacy";
-import { WEBSITE_LINE_MAX_LENGTH } from "@/lib/captionFooter";
+import { WEBSITE_LINE_MAX_LENGTH, type CaptionFooterUser } from "@/lib/captionFooter";
+import {
+  CLIENT_APPROVAL_WITHDRAWN,
+  CLIENT_APPROVED_SCHEDULED,
+  footerChangesPublishedText,
+  heldPostCount,
+  holdMembersScheduledPosts,
+  notifyOwnersOfHeldPosts,
+  type HeldPost,
+} from "@/lib/approval";
+import { countWord } from "@/lib/plural";
+import { notifyOwnersOfApprovalRequest } from "@/server/notifications/approvalRequested";
+import { resolvePlatformCaptions } from "@/server/jobs/posting";
 
 export const COMPANY_WEBSITE_MAX_LENGTH = 2048;
 export const DEFAULT_HASHTAGS_MAX_LENGTH = 1024;
@@ -364,6 +376,33 @@ export function touchesOwnerOnlyWorkspaceFields(data: ParsedSettingsInput): bool
 export const POSTING_SLOTS_CHANGED_ERROR =
   "Posting times were changed somewhere else. Reload this page to see them, then make your change again.";
 
+/**
+ * R111-A: what the save did beyond the settings themselves, in the toast:
+ * the posts approval now holds, and the client approvals a footer change took
+ * back. Empty when it did neither.
+ */
+export function settingsSaveNotice(counts: { postsHeld: number; clientApprovalsWithdrawn: number }): string {
+  const parts: string[] = [];
+  const held = counts.postsHeld;
+  if (held > 0) {
+    parts.push(
+      `${held} ${countWord(held, "post a member", "posts members")} had already scheduled now ${countWord(held, "waits", "wait")} for an owner's approval in the Queue.`,
+    );
+  }
+  const withdrawn = counts.clientApprovalsWithdrawn;
+  if (withdrawn > 0) {
+    parts.push(
+      `The footer changed, so ${withdrawn} scheduled ${countWord(withdrawn, "post", "posts")} your client had approved ${countWord(withdrawn, "needs", "need")} their approval again. The review link shows ${countWord(withdrawn, "it", "them")} with the new footer.`,
+    );
+  }
+  return parts.join(" ");
+}
+
+/** The footer every caption publishes with, as stored or as this save leaves it. */
+function footerOf(source: CaptionFooterUser): CaptionFooterUser {
+  return { companyWebsite: source.companyWebsite, defaultHashtags: source.defaultHashtags, websiteLine: source.websiteLine };
+}
+
 /** The posting times are not the list the page loaded: 409, nothing written. */
 function postingSlotsChangedResponse(): NextResponse {
   return NextResponse.json({ error: POSTING_SLOTS_CHANGED_ERROR }, { status: 409 });
@@ -425,6 +464,8 @@ export async function POST(request: Request) {
 
   // R42 pages-a L5: the two writes are separate, so a failure says which part was kept.
   let workspaceSaved = false;
+  let heldPosts: HeldPost[] = [];
+  let clientApprovalsWithdrawn = 0;
   try {
     if (updatesWorkspace) {
       const workspaceData: {
@@ -476,32 +517,65 @@ export async function POST(request: Request) {
             : Prisma.DbNull;
       }
 
-      if (basePostingSlots) {
-        // Compared as the page reads them (readPostingSlots), then written only
-        // while the column still holds exactly the value read: compare-and-set.
-        const row = await prisma.workspace.findUnique({
-          where: { id: context.workspace.id },
-          select: { postingSlots: true },
-        });
-        const stored = row?.postingSlots ?? null;
-        if (JSON.stringify(readPostingSlots(stored)) !== JSON.stringify(basePostingSlots)) {
-          return postingSlotsChangedResponse();
+      // R111-A: approval turned on holds the posts members already scheduled,
+      // and a footer that publishes differently takes back the client's
+      // approval of scheduled posts (the same withdrawal as the Queue's edit).
+      // Both in the settings' own transaction: the setting is never saved
+      // without them.
+      const workspaceId = context.workspace.id;
+      const switchesApprovalOn = data.requireApproval === true && !context.workspace.requireApproval;
+      const changesFooter =
+        touchesWorkspaceFooter(data) &&
+        footerChangesPublishedText(footerOf(context.workspace), footerOf({ ...context.workspace, ...workspaceData }));
+      const now = new Date();
+
+      const written = await prisma.$transaction(async (tx) => {
+        if (basePostingSlots) {
+          // Compared as the page reads them (readPostingSlots), then written only
+          // while the column still holds exactly the value read: compare-and-set.
+          const row = await tx.workspace.findUnique({
+            where: { id: workspaceId },
+            select: { postingSlots: true },
+          });
+          const stored = row?.postingSlots ?? null;
+          if (JSON.stringify(readPostingSlots(stored)) !== JSON.stringify(basePostingSlots)) {
+            return null;
+          }
+          const slotsWritten = await tx.workspace.updateMany({
+            where: {
+              id: workspaceId,
+              postingSlots: { equals: stored === null ? Prisma.DbNull : (stored as Prisma.InputJsonValue) },
+            },
+            data: workspaceData,
+          });
+          if (slotsWritten.count !== 1) return null;
+        } else {
+          await tx.workspace.update({
+            where: { id: workspaceId },
+            data: workspaceData,
+          });
         }
-        const written = await prisma.workspace.updateMany({
-          where: {
-            id: context.workspace.id,
-            postingSlots: { equals: stored === null ? Prisma.DbNull : (stored as Prisma.InputJsonValue) },
-          },
-          data: workspaceData,
-        });
-        if (written.count !== 1) return postingSlotsChangedResponse();
-      } else {
-        await prisma.workspace.update({
-          where: { id: context.workspace.id },
-          data: workspaceData,
-        });
-      }
+        const held = switchesApprovalOn ? await holdMembersScheduledPosts(tx, { workspaceId, now }) : [];
+        const withdrawn = changesFooter
+          ? (await tx.postJob.updateMany({
+              where: { workspaceId, ...CLIENT_APPROVED_SCHEDULED },
+              data: CLIENT_APPROVAL_WITHDRAWN,
+            })).count
+          : 0;
+        return { held, withdrawn };
+      });
+      if (!written) return postingSlotsChangedResponse();
       workspaceSaved = true;
+      heldPosts = written.held;
+      clientApprovalsWithdrawn = written.withdrawn;
+    }
+
+    // After the commit, as for a new submission. Never throws.
+    if (heldPosts.length > 0) {
+      await notifyOwnersOfHeldPosts(
+        { notify: notifyOwnersOfApprovalRequest, resolvePlatformCaptions },
+        { workspaceId: context.workspace.id, workspaceName: context.workspace.name, held: heldPosts },
+      );
     }
 
     // The email preferences are the caller's own, open to any member.
@@ -547,7 +621,18 @@ export async function POST(request: Request) {
       stored.postingSlots = data.postingSlots;
     }
 
-    return NextResponse.json({ success: true, ...stored }, { status: 200 });
+    const postsHeld = heldPostCount(heldPosts);
+    const notice = settingsSaveNotice({ postsHeld, clientApprovalsWithdrawn });
+    return NextResponse.json(
+      {
+        success: true,
+        ...stored,
+        ...(postsHeld > 0 ? { postsHeld } : {}),
+        ...(clientApprovalsWithdrawn > 0 ? { clientApprovalsWithdrawn } : {}),
+        ...(notice ? { notice } : {}),
+      },
+      { status: 200 },
+    );
   } catch (error) {
     logger.error("[POST /api/settings] Error", { error, userId: context.user.id });
     const sentence = workspaceSaved

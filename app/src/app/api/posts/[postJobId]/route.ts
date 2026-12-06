@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import type { Platform } from "@prisma/client";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { prisma } from "@/lib/db";
-import { editApprovalEffect, holdForApprovalData } from "@/lib/approval";
+import { CLIENT_APPROVAL_WITHDRAWN, editApprovalEffect, holdForApprovalData } from "@/lib/approval";
 import { findOverlongCaption, pickPlatformOverrides } from "@/lib/captionLimits";
 import { captionTooLongResponse, invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -397,7 +397,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     // the media item's, overrides narrowed to the targets), so re-saving the same
     // text and time, as the Queue's edit dialog does, leaves it alone.
     if (changesWhatClientApproved(row, edits, overrides)) {
-      rowData.clientApprovedAt = null;
+      Object.assign(rowData, CLIENT_APPROVAL_WITHDRAWN);
     }
     const effect = effectOf(row);
     if (effect === "rehold") {
@@ -483,7 +483,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   // from a post that had one, so the Queue card drops its "Client approved"
   // badge without a reload.
   const approvalAnswer =
-    existing.clientApprovedAt && changesWhatClientApproved(existing, data, perPlatformOverrides) ? { clientApprovedAt: null } : {};
+    existing.clientApprovedAt && changesWhatClientApproved(existing, data, perPlatformOverrides) ? { ...CLIENT_APPROVAL_WITHDRAWN } : {};
 
   if (approvalEffect === "rehold") {
     // 2026-11-01 audit (M1): the post as it is NOW - this request's edits laid

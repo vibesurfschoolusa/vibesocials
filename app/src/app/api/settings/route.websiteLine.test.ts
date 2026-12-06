@@ -9,12 +9,16 @@ const { workspaceUpdateMock, userUpdateMock, getWorkspaceContextMock } = vi.hois
   getWorkspaceContextMock: vi.fn(),
 }));
 
-vi.mock("@/lib/db", () => ({
-  prisma: {
+vi.mock("@/lib/db", () => {
+  // R111-A: the workspace write runs in a transaction; it replays on this same object.
+  const prisma: Record<string, unknown> = {
     workspace: { update: workspaceUpdateMock, updateMany: vi.fn(), findUnique: vi.fn() },
     user: { update: userUpdateMock },
-  },
-}));
+    postJob: { updateMany: async () => ({ count: 0 }) },
+    $transaction: (cb: (tx: unknown) => unknown) => cb(prisma),
+  };
+  return { prisma };
+});
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
 
 import { WEBSITE_LINE_MAX_LENGTH } from "@/lib/captionFooter";

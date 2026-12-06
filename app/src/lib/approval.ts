@@ -1,6 +1,11 @@
-import type { PostJobStatus, Prisma } from "@prisma/client";
+import type { Platform, PostJobStatus, Prisma } from "@prisma/client";
 
+import type { notifyOwnersOfApprovalRequest } from "@/server/notifications/approvalRequested";
+import type { resolvePlatformCaptions } from "@/server/jobs/posting";
+
+import { buildCaptionWithFooter, type CaptionFooterUser } from "./captionFooter";
 import type { PostJobIntent } from "./scheduling";
+import { storyPlatformsOf, withStoryCaptions } from "./storyPlacement";
 
 /**
  * Approval workflow (2026-07-26 plan). A held post is an ordinary `draft`
@@ -285,4 +290,148 @@ export function cancelData(
   return deriveApprovalState(job) === "pending"
     ? { status: "cancelled", submittedForApprovalAt: null }
     : { status: "cancelled" };
+}
+
+/*
+ * R111-A: approval also covers posts already scheduled. The create-time hold
+ * and the edit re-hold only catch a post as it is written, so a member's
+ * series scheduled before approval was turned on (or an owner's posts, once
+ * that owner is made a member) went out unreviewed. The helpers below hold
+ * those posts exactly as a new member post is held. They take the database
+ * (or a transaction) and the server-side pieces as arguments because this
+ * module is also bundled for the browser (lib/queueActions.ts), which must
+ * never load the database client.
+ */
+
+/**
+ * The posts approval now holds: scheduled, never approved, written by one of
+ * `memberUserIds`. Drafts (held ones included), posts that went out or were
+ * cancelled, and posts an owner approved are left alone.
+ */
+export function postsToHoldWhere(workspaceId: string, memberUserIds: readonly string[]): Prisma.PostJobWhereInput {
+  return { workspaceId, status: "scheduled", approvedAt: null, userId: { in: [...memberUserIds] } };
+}
+
+/** What the owners' approval email and the Settings count read off a held post. */
+export const HELD_POST_SELECT = {
+  id: true,
+  userId: true,
+  scheduledFor: true,
+  storyOfPostJobId: true,
+  seriesId: true,
+  baseCaption: true,
+  perPlatformOverrides: true,
+  publishMetadata: true,
+  mediaItem: { select: { baseCaption: true, perPlatformOverrides: true } },
+  user: { select: { id: true, name: true, email: true } },
+} satisfies Prisma.PostJobSelect;
+
+export type HeldPost = Prisma.PostJobGetPayload<{ select: typeof HELD_POST_SELECT }>;
+
+type HoldDb = {
+  workspaceMember: Pick<Prisma.TransactionClient["workspaceMember"], "findMany">;
+  postJob: Pick<Prisma.TransactionClient["postJob"], "updateMany" | "findMany">;
+};
+
+/**
+ * Holds the workspace's scheduled, unapproved posts written by people who are
+ * members now: every member, or only `userIds` among them (a person just made
+ * a member). One conditional write, so a post the scanner claimed meanwhile is
+ * not touched. Returns the posts it held, earliest first.
+ */
+export async function holdMembersScheduledPosts(
+  db: HoldDb,
+  input: { workspaceId: string; userIds?: readonly string[]; now: Date },
+): Promise<HeldPost[]> {
+  const { workspaceId, now } = input;
+  const members = await db.workspaceMember.findMany({
+    where: { workspaceId, role: "member", ...(input.userIds ? { userId: { in: [...input.userIds] } } : {}) },
+    select: { userId: true },
+  });
+  const memberUserIds = members.map((member) => member.userId);
+  if (memberUserIds.length === 0) return [];
+  const { count } = await db.postJob.updateMany({
+    where: postsToHoldWhere(workspaceId, memberUserIds),
+    data: holdForApprovalData(now),
+  });
+  if (count === 0) return [];
+  return db.postJob.findMany({
+    where: { workspaceId, userId: { in: memberUserIds }, status: "draft", submittedForApprovalAt: now, approvedAt: null },
+    orderBy: [{ scheduledFor: "asc" }, { id: "asc" }],
+    select: HELD_POST_SELECT,
+  });
+}
+
+/** How many posts the Queue shows for these: a Feed and Story post is one card. */
+export function heldPostCount(held: ReadonlyArray<{ id: string; storyOfPostJobId: string | null }>): number {
+  const ids = new Set(held.map((post) => post.id));
+  return held.filter((post) => !post.storyOfPostJobId || !ids.has(post.storyOfPostJobId)).length;
+}
+
+/**
+ * Tells the owners, as a new submission does: one request per member whose
+ * posts were held, so each owner gets at most one email per member for the
+ * whole batch (and notifyOwnersOfApprovalRequest's 10-minute window still
+ * applies). It describes that member's earliest held post, with its series
+ * and its Story when those were held too; the email says more may be waiting
+ * and links to the Queue, which lists them all.
+ */
+export async function notifyOwnersOfHeldPosts(
+  deps: {
+    notify: typeof notifyOwnersOfApprovalRequest;
+    resolvePlatformCaptions: typeof resolvePlatformCaptions;
+  },
+  input: { workspaceId: string; workspaceName: string; held: readonly HeldPost[] },
+): Promise<void> {
+  const bySubmitter = new Map<string, HeldPost[]>();
+  for (const post of input.held) {
+    bySubmitter.set(post.userId, [...(bySubmitter.get(post.userId) ?? []), post]);
+  }
+  for (const posts of bySubmitter.values()) {
+    const ids = new Set(posts.map((post) => post.id));
+    const cards = posts.filter((post) => !post.storyOfPostJobId || !ids.has(post.storyOfPostJobId));
+    const first = cards[0] ?? posts[0];
+    const story = posts.find((post) => post.storyOfPostJobId === first.id);
+    const series = first.seriesId ? cards.filter((post) => post.seriesId === first.seriesId) : [];
+    const times = series.map((post) => post.scheduledFor).filter((time): time is Date => time !== null);
+    await deps.notify({
+      workspaceId: input.workspaceId,
+      workspaceName: input.workspaceName,
+      submitter: first.user,
+      held: { feedPostJobId: first.storyOfPostJobId ?? first.id, ...(first.seriesId ? { seriesId: first.seriesId } : {}) },
+      // The caption the publisher reads: the post's own, else its file's.
+      caption: first.baseCaption ?? first.mediaItem?.baseCaption ?? "",
+      platformCaptions: withStoryCaptions(
+        deps.resolvePlatformCaptions(first, first.mediaItem),
+        storyPlatformsOf(first.publishMetadata),
+      ),
+      ...(story ? { alsoAsStory: storyPlatformsOf(story.publishMetadata) as Platform[] } : {}),
+      ...(times.length > 1 ? { series: { count: times.length, first: times[0], last: times[times.length - 1] } } : {}),
+    });
+  }
+}
+
+/**
+ * Client review link: what withdraws a client's approval. A change to what a
+ * scheduled post will publish clears it, so the review page asks the client
+ * again (the Queue's edit, and a footer change in Settings).
+ */
+export const CLIENT_APPROVAL_WITHDRAWN = { clientApprovedAt: null } as const;
+
+/** The posts a client approval can be withdrawn from: scheduled ones the client approved. */
+export const CLIENT_APPROVED_SCHEDULED: Prisma.PostJobWhereInput = {
+  status: "scheduled",
+  clientApprovedAt: { not: null },
+};
+
+/**
+ * Does this footer change what every caption publishes with? The publisher
+ * adds the footer (website after its Website line, then the hashtags) to every
+ * caption, and the review page shows the caption with it, so a footer that
+ * reads differently changes the text of every scheduled post. Compared as it
+ * is built, so a value saved as itself, or a Website line without a website,
+ * changes nothing.
+ */
+export function footerChangesPublishedText(before: CaptionFooterUser, after: CaptionFooterUser): boolean {
+  return buildCaptionWithFooter("", before) !== buildCaptionWithFooter("", after);
 }

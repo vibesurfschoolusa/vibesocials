@@ -15,12 +15,18 @@ const { workspaceUpdateMock, workspaceUpdateManyMock, workspaceFindUniqueMock, u
   getWorkspaceContextMock: vi.fn(),
 }));
 
-vi.mock("@/lib/db", () => ({
-  prisma: {
+vi.mock("@/lib/db", () => {
+  // R111-A: the workspace write runs in a transaction (with the approval hold
+  // and the client-approval withdrawal); it replays on this same object.
+  const prisma: Record<string, unknown> = {
     workspace: { update: workspaceUpdateMock, updateMany: workspaceUpdateManyMock, findUnique: workspaceFindUniqueMock },
     user: { update: userUpdateMock },
-  },
-}));
+    workspaceMember: { findMany: async () => [] },
+    postJob: { updateMany: async () => ({ count: 0 }), findMany: async () => [] },
+    $transaction: (cb: (tx: unknown) => unknown) => cb(prisma),
+  };
+  return { prisma };
+});
 
 vi.mock("@/lib/workspace", () => ({
   getWorkspaceContext: getWorkspaceContextMock,
