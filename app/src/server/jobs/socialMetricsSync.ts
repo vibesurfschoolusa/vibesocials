@@ -22,20 +22,22 @@ import { fetchPinterestPinMetricsBatch } from "@/server/platforms/pinterestMetri
 /**
  * Post numbers for Instagram, Facebook Pages, LinkedIn company pages and
  * Pinterest (2026-11-10). The daily `social-post-metrics-sync` cron runs one
- * step, `syncSocialPostMetrics`: it reads the numbers of recent published posts
- * with the scopes the app already holds (per platform: the fetchers in
+ * step, `syncSocialPostMetrics`: it reads the numbers of posts published in
+ * the last 60 days (the first 7 days daily, then weekly: R118-S 3) with the
+ * scopes the app already holds (per platform: the fetchers in
  * server/platforms/*Metrics.ts) and upserts one PostMetric row per post, where
  * the YouTube numbers live.
  *
  * Same contract as the hourly YouTube page (youtubeMetricsSync.ts): read-only
  * towards posting (no result status, no post is touched), keyed by
  * (platform, externalPostId) so a repeated run rewrites the same rows, and every
- * result looked at is stamped `metricsCheckedAt` in ONE raw statement at the
- * end, found, not found or failed alike. Not stamped, so they come first
- * tomorrow: results not reached in time and results a platform's rate limit
- * kept us from asking about. A result whose connection is gone, needs
- * reconnecting, or belongs to another workspace is stamped too: tomorrow asks
- * again, and it cannot starve the others meanwhile.
+ * result looked at is stamped `metricsCheckedAt` in one raw statement at the
+ * end, found, not found or failed alike (Stories and sandbox Pins, which have
+ * no numbers, in a second one that stamps them past the window). Not stamped,
+ * so they come first tomorrow: results not reached in time and results a
+ * platform's rate limit kept us from asking about. A result whose connection
+ * is gone, needs reconnecting, or belongs to another workspace is stamped too:
+ * it is asked again when next due, and it cannot starve the others meanwhile.
  *
  * The time bound is the review check's (reviewAlerts.ts): no new request starts
  * after SOCIAL_METRICS_BUDGET_MS.
@@ -47,14 +49,33 @@ import { fetchPinterestPinMetricsBatch } from "@/server/platforms/pinterestMetri
 export const SOCIAL_METRICS_PLATFORMS = ["instagram", "facebook_page", "linkedin", "pinterest"] as const;
 export type SocialMetricsPlatform = (typeof SOCIAL_METRICS_PLATFORMS)[number];
 
-/** No new request starts after this long; what is left waits for tomorrow. */
-export const SOCIAL_METRICS_BUDGET_MS = 150_000;
+/**
+ * No new request starts after this long; what is left waits for tomorrow.
+ * R118-S 3: sized for ~90 clients, about 270 connections of the four
+ * platforms: a day's share (below) is ~10 results each, so one request each,
+ * at ~0.5 s with its findUnique and ~10 upserts: ~135 to 180 s. A request
+ * started just before the end is cut at its own 20 s timeout
+ * (SOCIAL_METRICS_TIMEOUT_MS), so the step ends by ~232 s, inside the
+ * 300 s the Inngest route may run (vercel.json).
+ */
+export const SOCIAL_METRICS_BUDGET_MS = 210_000;
 /** Only posts published within this long are read. */
 export const SOCIAL_METRICS_MAX_AGE_MS = 60 * 86_400_000;
-/** A result checked within this long is not read again: below the daily cron, so start jitter never skips a day. */
+/** Posts published within this long are read daily; older ones within SOCIAL_METRICS_MAX_AGE_MS weekly. */
+export const SOCIAL_METRICS_RECENT_MS = 7 * 86_400_000;
+/** A recent result checked within this long is not read again: below the daily cron, so start jitter never skips a day. */
 export const SOCIAL_METRICS_MIN_REFRESH_MS = 20 * 3_600_000;
-/** Results selected per run: 60 days of a few posts a day for each of many workspaces. */
-export const SOCIAL_METRICS_SELECT_LIMIT = 2_000;
+/** An older result checked within this long is not read again: below a week, so start jitter never skips a week. */
+export const SOCIAL_METRICS_OLDER_REFRESH_MS = 7 * 86_400_000 - 4 * 3_600_000;
+/**
+ * Results selected per run. R118-S 3: at ~90 clients the four platforms get
+ * ~11,000 results in 60 days, ~183 a day. All of them daily (the rule before)
+ * was ~11,000 due against 2,000 selected, so each was read about weekly.
+ * Daily for 7 days and weekly after: 183 x 7 + 183 x 53 / 7 = ~2,670 a day,
+ * plus a day of new posts (~183): 3,000. Stories and sandbox Pins take no
+ * place: they are stamped past the window (syncSocialPostMetrics).
+ */
+export const SOCIAL_METRICS_SELECT_LIMIT = 3_000;
 /**
  * Pins read per connection per run: Pinterest takes one request per Pin. The
  * rest of a busy board's Pins are least recently checked tomorrow and go first.
@@ -82,8 +103,10 @@ export interface SocialMetricEligibleResult {
 
 /**
  * The results to read now: successful ones with an id on the four platforms,
- * finished within SOCIAL_METRICS_MAX_AGE_MS, never checked or checked more than
- * SOCIAL_METRICS_MIN_REFRESH_MS ago; least recently checked first, then newest.
+ * finished within SOCIAL_METRICS_MAX_AGE_MS, never checked, or checked more
+ * than SOCIAL_METRICS_MIN_REFRESH_MS ago when finished within
+ * SOCIAL_METRICS_RECENT_MS and more than SOCIAL_METRICS_OLDER_REFRESH_MS ago
+ * when older; least recently checked first, then newest.
  */
 export async function selectSocialMetricEligibleResults(
   now: Date,
@@ -97,7 +120,11 @@ export async function selectSocialMetricEligibleResults(
       updatedAt: { gte: new Date(now.getTime() - SOCIAL_METRICS_MAX_AGE_MS) },
       OR: [
         { metricsCheckedAt: null },
-        { metricsCheckedAt: { lt: new Date(now.getTime() - SOCIAL_METRICS_MIN_REFRESH_MS) } },
+        {
+          updatedAt: { gte: new Date(now.getTime() - SOCIAL_METRICS_RECENT_MS) },
+          metricsCheckedAt: { lt: new Date(now.getTime() - SOCIAL_METRICS_MIN_REFRESH_MS) },
+        },
+        { metricsCheckedAt: { lt: new Date(now.getTime() - SOCIAL_METRICS_OLDER_REFRESH_MS) } },
       ],
       // No condition on publishMetadata here: a feed post's job has no
       // placement path (often no snapshot at all), and a NOT over that NULL
@@ -253,14 +280,16 @@ export async function syncSocialPostMetrics(
   };
   if (eligible.length === 0) return result;
 
-  // A Story makes no request and gets no row. It is stamped with the rest, so
-  // it goes to the back of the queue instead of sorting first ("never checked")
-  // on every run for 60 days and taking real posts' places.
   const stamped: string[] = [];
+  // A Story makes no request and gets no row, and a sandbox Pin's numbers mean
+  // nothing: neither ever has a number to read. R118-S 3: they are stamped
+  // past the 60-day window (below), so they are never due again and never
+  // take a real post's place in the select limit.
+  const parked: string[] = [];
   for (const item of eligible) {
     if (!item.isStory) continue;
     result.stories += 1;
-    stamped.push(item.resultId);
+    parked.push(item.resultId);
   }
 
   // Grouped by the connection that published each result, in the order of each
@@ -384,11 +413,11 @@ export async function syncSocialPostMetrics(
     }
 
     // Pinterest test mode (lib/pinterestApi.ts): a sandbox Pin's numbers mean
-    // nothing, so nothing is asked. Stamped as "no number", so the Pins don't
-    // sort first again tomorrow.
+    // nothing, so nothing is asked. Counted as "no number" and parked, so the
+    // Pins never sort first or take places again.
     if (platform === "pinterest" && pinterestApiEnv() === "sandbox") {
       result.notFound += items.length;
-      stamped.push(...items.map((item) => item.resultId));
+      parked.push(...items.map((item) => item.resultId));
       continue;
     }
 
@@ -514,7 +543,16 @@ export async function syncSocialPostMetrics(
       SET "metricsCheckedAt" = (${now}::timestamptz AT TIME ZONE 'UTC')
       WHERE "id" = ANY(${stamped}::text[])`;
   }
-  result.attempted = stamped.length;
+  if (parked.length > 0) {
+    // Past the window: by then the result is older than SOCIAL_METRICS_MAX_AGE_MS
+    // and never selected again. Only this sync reads these four platforms' stamps.
+    const pastWindow = new Date(now.getTime() + SOCIAL_METRICS_MAX_AGE_MS);
+    await prisma.$executeRaw`
+      UPDATE "PostJobResult"
+      SET "metricsCheckedAt" = (${pastWindow}::timestamptz AT TIME ZONE 'UTC')
+      WHERE "id" = ANY(${parked}::text[])`;
+  }
+  result.attempted = stamped.length + parked.length;
   result.rateLimitedPlatforms = limited.size;
   return result;
 }

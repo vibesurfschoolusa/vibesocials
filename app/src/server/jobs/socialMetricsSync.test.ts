@@ -43,10 +43,15 @@ vi.mock("@/server/platforms/pinterestClient", () => ({ ensureFreshPinterestToken
 vi.mock("@/server/platforms/instagramClient", () => ({ ensureFreshInstagramToken: m.freshInstagram }));
 vi.mock("@/server/platforms/connectionHealth", () => ({ flagRejectedToken: m.flagRejected }));
 
+import { SOCIAL_METRICS_TIMEOUT_MS } from "@/server/platforms/facebookMetrics";
+
 import {
   SOCIAL_METRICS_BUDGET_MS,
   SOCIAL_METRICS_MAX_AGE_MS,
   SOCIAL_METRICS_MIN_REFRESH_MS,
+  SOCIAL_METRICS_OLDER_REFRESH_MS,
+  SOCIAL_METRICS_RECENT_MS,
+  SOCIAL_METRICS_SELECT_LIMIT,
   selectSocialMetricEligibleResults,
   syncSocialPostMetrics,
 } from "./socialMetricsSync";
@@ -113,6 +118,10 @@ function allFound(ids: string[], c = counts()) {
 }
 
 const stamped = (): string[] => m.executeRaw.mock.calls.flatMap((call) => call[2] as string[]);
+/** The ids each stamp statement wrote, by the time it wrote (the statement's first value). */
+const stampedAt = (): Map<number, string[]> =>
+  new Map(m.executeRaw.mock.calls.map((call) => [(call[1] as Date).getTime(), [...(call[2] as string[])].sort()]));
+const DAY = 86_400_000;
 
 beforeEach(() => {
   for (const fn of Object.values(m)) fn.mockReset();
@@ -141,7 +150,7 @@ beforeEach(() => {
 });
 
 describe("selectSocialMetricEligibleResults", () => {
-  it("asks for successful results with an id on the four platforms, published within 60 days, not checked in 20 hours, least recently checked first", async () => {
+  it("asks for successful results with an id on the four platforms, published within 60 days, due by their age, least recently checked first", async () => {
     m.findMany.mockResolvedValue([row("r1", "instagram", "m1"), { ...row("r2", "linkedin", "x"), externalPostId: null }]);
     const rows = await selectSocialMetricEligibleResults(NOW);
 
@@ -150,10 +159,16 @@ describe("selectSocialMetricEligibleResults", () => {
     expect(args.where.status).toBe("success");
     expect(args.where.externalPostId).toEqual({ not: null });
     expect(args.where.updatedAt).toEqual({ gte: new Date(NOW.getTime() - SOCIAL_METRICS_MAX_AGE_MS) });
+    // R118-S 3: the first 7 days daily, the rest of the 60 weekly.
     expect(args.where.OR).toEqual([
       { metricsCheckedAt: null },
-      { metricsCheckedAt: { lt: new Date(NOW.getTime() - SOCIAL_METRICS_MIN_REFRESH_MS) } },
+      {
+        updatedAt: { gte: new Date(NOW.getTime() - SOCIAL_METRICS_RECENT_MS) },
+        metricsCheckedAt: { lt: new Date(NOW.getTime() - SOCIAL_METRICS_MIN_REFRESH_MS) },
+      },
+      { metricsCheckedAt: { lt: new Date(NOW.getTime() - SOCIAL_METRICS_OLDER_REFRESH_MS) } },
     ]);
+    expect(args.take).toBe(SOCIAL_METRICS_SELECT_LIMIT);
     expect(args.orderBy[0]).toEqual({ metricsCheckedAt: { sort: "asc", nulls: "first" } });
     // No JSON condition in the query: a feed post's job has no placement path
     // (or no publishMetadata), and a NOT over a NULL comparison would drop it.
@@ -163,6 +178,9 @@ describe("selectSocialMetricEligibleResults", () => {
     expect(args.select.postJob.select.publishMetadata).toBe(true);
     expect(SOCIAL_METRICS_MAX_AGE_MS).toBe(60 * 86_400_000);
     expect(SOCIAL_METRICS_MIN_REFRESH_MS).toBe(20 * 3_600_000);
+    expect(SOCIAL_METRICS_RECENT_MS).toBe(7 * DAY);
+    // Below a week, as 20 hours is below a day: start jitter never skips a week.
+    expect(SOCIAL_METRICS_OLDER_REFRESH_MS).toBe(7 * DAY - 4 * 3_600_000);
 
     expect(rows).toEqual([
       {
@@ -176,6 +194,27 @@ describe("selectSocialMetricEligibleResults", () => {
         isStory: false,
       },
     ]);
+  });
+});
+
+// R118-S 3: at ~90 clients, ~11,000 results of the last 60 days were due every
+// day against a limit of 2,000: each was read about weekly. Daily for the first
+// 7 days and weekly after, a day's share fits the limit and the time budget.
+describe("the daily share at ~90 clients", () => {
+  // ~11,000 results in 60 days on the four platforms.
+  const perDay = 11_000 / 60;
+  const dueADay = perDay * 7 + (perDay * (60 - 7)) / 7;
+
+  it("fits the select limit, with room for a day of new posts", () => {
+    expect(dueADay).toBeCloseTo(2_670, -1);
+    expect(SOCIAL_METRICS_SELECT_LIMIT).toBe(3_000);
+    expect(SOCIAL_METRICS_SELECT_LIMIT).toBeGreaterThanOrEqual(dueADay + perDay);
+  });
+
+  it("a budget that leaves the last request and the stamp inside the 300 s function limit", () => {
+    expect(SOCIAL_METRICS_BUDGET_MS).toBe(210_000);
+    // One request may start just before the budget ends; it is cut at its own timeout.
+    expect(SOCIAL_METRICS_BUDGET_MS + SOCIAL_METRICS_TIMEOUT_MS).toBeLessThanOrEqual(240_000);
   });
 });
 
@@ -400,7 +439,7 @@ describe("syncSocialPostMetrics", () => {
     expect(out.skippedConnections).toBe(1);
   });
 
-  it("starts no new work after 150 seconds; what it did not reach stays unstamped", async () => {
+  it(`starts no new work after ${SOCIAL_METRICS_BUDGET_MS / 1000} seconds; what it did not reach stays unstamped`, async () => {
     m.findMany.mockResolvedValue([row("r1", "instagram", "m1"), row("r2", "pinterest", "555")]);
     let t = 0;
     const clock = () => t;
@@ -567,7 +606,7 @@ describe("syncSocialPostMetrics", () => {
     expect(out).toMatchObject({ left: 2, attempted: 25, updated: 25 });
   });
 
-  it("reads the feed posts, asks nothing for Stories, and stamps them all in the one update", async () => {
+  it("reads the feed posts, asks nothing for Stories, and stamps the Stories out of the window", async () => {
     const story = { instagram: { placement: "story" }, facebook: { placement: "story" } };
     m.findMany.mockResolvedValue([
       row("f1", "instagram", "m1", { publishMetadata: null }),
@@ -588,8 +627,15 @@ describe("syncSocialPostMetrics", () => {
     expect(asked).toEqual(["9_1", "9_2", "m1", "m2", "m3"]);
     expect(m.upsert).toHaveBeenCalledTimes(5);
     expect(m.upsert.mock.calls.map((call) => call[0].create.externalPostId)).not.toContain("m4");
-    expect(m.executeRaw).toHaveBeenCalledTimes(1);
-    expect(stamped().sort()).toEqual(["f1", "f2", "f3", "f4", "f5", "s1", "s2"]);
+    // R118-S 3: a Story has no numbers to read, ever: its stamp is set past
+    // the 60-day window, so it never takes a read place again.
+    expect(m.executeRaw).toHaveBeenCalledTimes(2);
+    expect(stampedAt()).toEqual(
+      new Map([
+        [NOW.getTime(), ["f1", "f2", "f3", "f4", "f5"]],
+        [NOW.getTime() + SOCIAL_METRICS_MAX_AGE_MS, ["s1", "s2"]],
+      ]),
+    );
     expect(out).toMatchObject({ selected: 7, stories: 2, updated: 5, attempted: 7 });
   });
 
@@ -598,7 +644,7 @@ describe("syncSocialPostMetrics", () => {
     const out = await syncSocialPostMetrics(NOW);
     expect(m.findUnique).not.toHaveBeenCalled();
     expect(m.instagram).not.toHaveBeenCalled();
-    expect(stamped()).toEqual(["s1"]);
+    expect(stampedAt()).toEqual(new Map([[NOW.getTime() + SOCIAL_METRICS_MAX_AGE_MS, ["s1"]]]));
     expect(out).toMatchObject({ stories: 1, attempted: 1 });
   });
 
@@ -666,8 +712,14 @@ describe("syncSocialPostMetrics in Pinterest test mode", () => {
       expect(m.freshPinterest).not.toHaveBeenCalled();
       expect(m.findUnique).toHaveBeenCalledTimes(1);
       expect(m.instagram).toHaveBeenCalledTimes(1);
-      // Stamped, so a Pin doesn't sort first again tomorrow; not an error.
-      expect(stamped().sort()).toEqual(["r1", "r5"]);
+      // Stamped past the 60-day window (R118-S 3), so a sandbox Pin never takes
+      // a read place again; not an error.
+      expect(stampedAt()).toEqual(
+        new Map([
+          [NOW.getTime(), ["r1"]],
+          [NOW.getTime() + SOCIAL_METRICS_MAX_AGE_MS, ["r5"]],
+        ]),
+      );
       expect(out).toMatchObject({ updated: 1, notFound: 1, errors: 0, skippedConnections: 0 });
       expect(vi.mocked(console.warn)).not.toHaveBeenCalled();
     } finally {
