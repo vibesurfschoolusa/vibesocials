@@ -70,6 +70,7 @@ import {
 import { initialPlacements, type PlacementChoice } from "@/lib/storyPlacement";
 import { coverRequestFields, type CoverChoice, type UploadedCoverImage } from "@/lib/videoCover";
 import type { GoogleBusinessPostMetadata } from "@/server/platforms/types";
+import { addressHas, dropAddressParam } from "@/lib/addressParam";
 import { pickFromMedia, skippedMediaMessage } from "@/lib/bulkMedia";
 import { splitDroppedFiles } from "@/lib/clientPage";
 import { cn } from "@/lib/cn";
@@ -1179,12 +1180,22 @@ export function BulkPostsForm({
   }
 
   // Items handed over from the Media page become rows once the page is up.
-  const startWithMedia = useEffectEvent(() => addMediaItems(initialMedia));
+  // R111-N: only while the live address still names them (Back can restore
+  // this page with its first props), and then ?media= leaves the address, so
+  // Back, a reload or a restored tab don't make the rows again with new keys
+  // the server can't match, which posted them twice.
+  const [handoffTaken, setHandoffTaken] = useState(false);
+  const startWithMedia = useEffectEvent(() => {
+    if (!addressHas("media")) return;
+    addMediaItems(initialMedia);
+    setHandoffTaken(true);
+    dropAddressParam("media");
+  });
   useEffect(() => {
-    if (initialMedia.length === 0) return;
+    if (initialMedia.length === 0 && skippedMedia === 0) return;
     const timer = setTimeout(() => startWithMedia(), 0);
     return () => clearTimeout(timer);
-  }, [initialMedia.length]);
+  }, [initialMedia.length, skippedMedia]);
 
   /** `byPerson` false: the page moved the default First day on by itself (tick). */
   function changeControls(patch: Partial<BulkScheduleControls>, byPerson = true) {
@@ -1523,7 +1534,7 @@ export function BulkPostsForm({
           <p className="text-sm text-muted-foreground">
             {rows.length} of {BULK_MAX_FILES} added.
           </p>
-          {skippedMediaMessage(skippedMedia) ? <Alert variant="warning">{skippedMediaMessage(skippedMedia)}</Alert> : null}
+          {handoffTaken && skippedMediaMessage(skippedMedia) ? <Alert variant="warning">{skippedMediaMessage(skippedMedia)}</Alert> : null}
           {duplicateNote > 0 ? (
             <Alert variant="warning">
               {duplicateNote === 1 ? "1 item was" : `${duplicateNote} items were`} already added and left out.

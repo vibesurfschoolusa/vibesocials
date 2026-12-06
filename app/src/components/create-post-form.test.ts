@@ -1354,7 +1354,7 @@ describe("the Post button's failure", () => {
     const catchBlock = submit.slice(submit.lastIndexOf("} catch (err: unknown) {"));
     expect(catchBlock.replace(/\s+/g, " ")).toBe(
       // R62 fix review L1: a file changed or removed while it sent has its own sentence first.
-      "} catch (err: unknown) { if (err instanceof SingleUploadAbortedError) { const stop = await err.stop; // The page was left: nothing to show, and nothing to set. if (stop === \"left\") return; setUploadLoading(false); toast.error( singleUploadStoppedText(stop, submitButtonLabel({ mode: publishMode, noFile: false, loading: false })), ); return; } // Nothing is cleared: the person's post stays as it was (lib/postSubmitFailure.ts). toast.error(submitErrorText(err, { mode: publishMode, holdsForApproval })); setUploadLoading(false); }",
+      "} catch (err: unknown) { if (err instanceof SingleUploadAbortedError) { const stop = await err.stop; // The page was left: nothing to show, and nothing to set. if (stop === \"left\") return; setUploadLoading(false); toast.error( singleUploadStoppedText(stop, submitButtonLabel({ mode: publishMode, noFile: false, loading: false })), ); return; } // Nothing is cleared: the person's post stays as it was (lib/postSubmitFailure.ts). toast.error(submitErrorText(err)); setUploadLoading(false); }",
     );
   });
 });
@@ -1637,7 +1637,7 @@ describe("a refused press shows its reason where the person is", () => {
     expect(bar).toContain("sticky top-0 z-20 flex h-16");
     expect(raw).toContain('<Alert ref={uploadErrorRef} tabIndex={-1} variant="danger" className="scroll-mt-24">');
     const banners = raw.match(/<div ref=\{successRef\}[^>]*>/g) ?? [];
-    expect(banners).toHaveLength(3);
+    expect(banners).toHaveLength(4);
     for (const banner of banners) expect(banner).toBe('<div ref={successRef} className="scroll-mt-24">');
   });
 

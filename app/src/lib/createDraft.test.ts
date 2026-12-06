@@ -7,6 +7,7 @@ import {
   draftFileAgainText,
   draftOfferText,
   draftToKeep,
+  newCreateClientKey,
   clearCreateDraftIfSavedAt,
   clearCreateDraftIfSent,
   draftMatchesSent,
@@ -395,5 +396,33 @@ describe("createDraft: removed once the same post is sent", () => {
     const kept = draftToKeep({ ...base, media: library })!;
     expect(draftMatchesSent(kept, { caption: base.caption, media: library })).toBe(true);
     expect(draftMatchesSent(kept, { caption: `${base.caption}!`, media: library })).toBe(false);
+  });
+});
+
+describe("createDraft: the post's key (R111-N)", () => {
+  it("a new key is in the server's form, and each one differs", () => {
+    const one = newCreateClientKey();
+    const two = newCreateClientKey();
+    expect(one).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(two).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(one).not.toBe(two);
+  });
+
+  it("is kept with the draft and read back", () => {
+    const storage = memoryStorage();
+    const key = createDraftKey("ws-1", "u-1");
+    const draft = draftToKeep({ ...base, clientKey: "abc_123-x" });
+    expect(draft?.clientKey).toBe("abc_123-x");
+    saveCreateDraft(storage, key, draft!);
+    expect(readCreateDraft(storage, key, NOW)?.clientKey).toBe("abc_123-x");
+  });
+
+  it("a kept key the server would refuse is not read back; the draft still is", () => {
+    const storage = memoryStorage();
+    const key = createDraftKey("ws-1", "u-1");
+    storage.setItem(key, JSON.stringify({ savedAt: NOW, caption: "Hi", overrides: null, deselected: [], media: null, clientKey: "no spaces!" }));
+    const read = readCreateDraft(storage, key, NOW);
+    expect(read?.caption).toBe("Hi");
+    expect(read?.clientKey).toBeUndefined();
   });
 });

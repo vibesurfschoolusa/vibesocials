@@ -216,7 +216,14 @@ beforeEach(async () => {
   );
   Object.assign(made.doc.defaultView as object, {
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
-    location: { href: "http://localhost/posts/new" },
+    // R111-N: the live address names what the page reads (the hand-off is taken only then).
+    location: {
+      get href() {
+        const search = nav.params.toString();
+        return `http://localhost/posts/new${search ? `?${search}` : ""}`;
+      },
+    },
+    history: { state: null, replaceState() {} },
     setTimeout: (step: () => void, ms?: number) => setTimeout(step, ms),
     clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
   });
