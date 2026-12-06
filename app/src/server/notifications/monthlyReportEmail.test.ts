@@ -121,6 +121,24 @@ describe("buildMonthlyReportEmail", () => {
     expect(build(report()).html).not.toContain("<img");
   });
 
+  // R111 "inbox": a dark-mode mail app darkens the email, and a black logo with
+  // a transparent background vanishes; Outlook for Windows ignores max-height.
+  it("gives the logo a light backing and a height attribute Outlook obeys", () => {
+    const logo = "https://abc.public.blob.vercel-storage.com/logos/ws-1/0123456789abcdef.png";
+    const img = build(report({ logoUrl: logo })).html.match(/<img [^>]*>/)![0];
+    expect(img).toContain('height="48"');
+    expect(img).toContain("background:#ffffff");
+    expect(img).toContain("padding:4px");
+    expect(img).toContain("border-radius:6px");
+  });
+
+  it("introduces the per-platform counts as a split, as the report page does", () => {
+    const { html } = build(report());
+    expect(html).toContain("<p>Posts published: 12</p>\n<p>Posts per platform:</p>\n<ul>");
+    const none = build(report({ totals: { resultsByPlatform: [], numbers: [] } })).html;
+    expect(none).not.toContain("Posts per platform");
+  });
+
   // R105-B: as the report page, so a post on the last evening of a month in the US is not a surprise.
   it("says months are counted in UTC, as the report page does", () => {
     expect(build(report()).html).toContain(`<p>${REPORT_UTC_NOTE}</p>`);

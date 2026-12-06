@@ -165,7 +165,10 @@ export function buildExpiryWarningEmail(params: {
   const moment = emailDateTime(params.expiresAt, params.timeZone);
 
   return {
-    subject: `${params.platformLabel} needs reconnecting by ${day} (${subjectText(params.workspaceName)})`,
+    // R111: a UTC date already ends in "(UTC)", so the workspace follows a colon, not a second bracket.
+    subject: day.endsWith(")")
+      ? `${params.platformLabel} needs reconnecting by ${day}: ${subjectText(params.workspaceName)}`
+      : `${params.platformLabel} needs reconnecting by ${day} (${subjectText(params.workspaceName)})`,
     html: [
       `<p>The ${platform} connection in <strong>${workspace}</strong> stops working on ${escapeHtml(moment)}. ${platform} does not let us renew this sign-in automatically, so it has to be connected again.</p>`,
       `<p>If it is not reconnected by then, new and scheduled posts to ${platform} will fail.</p>`,

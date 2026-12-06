@@ -43,7 +43,12 @@ export function buildMonthlyReportEmail(params: {
   const lines: string[] = [];
 
   if (report.logoUrl) {
-    lines.push(`<img src="${escapeHtml(report.logoUrl)}" alt="${name}" style="max-height:48px;width:auto">`);
+    // The white backing keeps a dark logo on a transparent background visible when a
+    // mail app darkens the email. Outlook for Windows ignores max-height but obeys the
+    // height attribute; width is left out, as the stored logo's shape is not known here.
+    lines.push(
+      `<img src="${escapeHtml(report.logoUrl)}" alt="${name}" height="48" style="height:48px;max-height:48px;width:auto;background:#ffffff;padding:4px;border-radius:6px">`,
+    );
   }
   lines.push(`<p>Here is the report for <strong>${name}</strong> for ${escapeHtml(month)}.</p>`);
   // R105-B: as the report page says it.
@@ -54,7 +59,7 @@ export function buildMonthlyReportEmail(params: {
     const items = report.totals.resultsByPlatform.map(
       (entry) => `<li>${escapeHtml(entry.platform)}: ${formatNumber(entry.count)}</li>`,
     );
-    lines.push(`<ul>\n${items.join("\n")}\n</ul>`);
+    lines.push(`<p>Posts per platform:</p>`, `<ul>\n${items.join("\n")}\n</ul>`);
   }
   if (report.totals.numbers.length > 0) {
     const items = report.totals.numbers.map((total) => `<li>${escapeHtml(numberLine(total))}</li>`);

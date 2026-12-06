@@ -36,6 +36,7 @@ import { removeBulkDrafts } from "@/lib/bulkDraft";
 import { browserDraftStorage, removeCreateDrafts } from "@/lib/createDraft";
 import { CLIENT_LINKS_NOT_MADE_MESSAGE, copiesWorkAgainWhen, type ClientLinkBlockKind } from "@/lib/clientLinkWording";
 import { formatDisplayDate } from "@/lib/displayDate";
+import { workspaceNameMatches } from "@/lib/workspaceNameMatch";
 import { focusAfterPress } from "@/lib/focusAfter";
 import { memberRemovalOutcome, type MemberRemovalOutcome } from "@/lib/memberRemoval";
 import { fetchOrNoAnswer, isNoConnection } from "@/lib/requestNoAnswer";
@@ -1606,13 +1607,9 @@ export function workspaceNameSavable(typed: string, saved: string): boolean {
   return next !== "" && next !== workspaceNameToSave(saved);
 }
 
-/**
- * The typed name against the stored one, spaces collapsed on both sides as
- * DELETE /api/workspaces/active compares them: a name stored with a double
- * space before renames collapsed them is typed as the dialog shows it.
- */
+/** The typed name against the stored one, by the rule DELETE /api/workspaces/active uses. */
 export function deleteConfirmMatches(typed: string, workspaceName: string): boolean {
-  return typed.replace(/\s+/g, " ") === workspaceName.replace(/\s+/g, " ");
+  return workspaceNameMatches(typed, workspaceName);
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -1713,6 +1710,9 @@ export function DeleteWorkspace({
               <Input
                 id="delete-workspace-confirm"
                 autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 value={confirmName}
                 onChange={(event) => setConfirmName(event.target.value)}
               />

@@ -40,7 +40,7 @@ function WorkspaceRowCard({ row }: { row: AdminWorkspaceRow }) {
       <div className="flex flex-wrap items-center gap-2">
         <Link
           href={`/admin/workspaces/${encodeURIComponent(row.id)}`}
-          className="truncate text-base font-semibold text-foreground underline-offset-4 hover:underline"
+          className="min-w-0 max-w-full truncate text-base font-semibold text-foreground underline-offset-4 hover:underline"
         >
           {row.name}
         </Link>

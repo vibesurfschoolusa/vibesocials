@@ -147,7 +147,8 @@ describe("buildExpiryWarningEmail", () => {
   it("dates it in the owner's time zone, and labels UTC when the zone is unknown", () => {
     expect(email.html).toContain("Fri, Nov 20, 2026, 10:30 AM EST");
     const utc = buildExpiryWarningEmail({ ...params, timeZone: null });
-    expect(utc.subject).toBe("LinkedIn needs reconnecting by Friday, November 20, 2026 (UTC) (Surf & Co)");
+    // R111 "inbox": no doubled brackets when the date is labelled UTC.
+    expect(utc.subject).toBe("LinkedIn needs reconnecting by Friday, November 20, 2026 (UTC): Surf & Co");
     expect(utc.html).toContain("3:30 PM UTC");
   });
 

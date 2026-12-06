@@ -12,6 +12,7 @@ import {
   requireOwnerContext,
 } from "@/lib/workspace";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
+import { workspaceNameMatches } from "@/lib/workspaceNameMatch";
 import {
   DeletionRefusedError,
   WORKSPACE_DELETE_FAILED_MESSAGE,
@@ -137,9 +138,8 @@ export async function DELETE(request: Request) {
   if (refusal) {
     return refusal;
   }
-  // Spaces compared collapsed: HTML shows a name stored with a double space
-  // (before renames collapsed them) with one, and that is what gets typed.
-  if (typeof body.confirmName !== "string" || collapseSpaces(body.confirmName) !== collapseSpaces(context.workspace.name)) {
+  // The dialog's rule (spaces, curly apostrophes, NFC), so its button and this check agree.
+  if (typeof body.confirmName !== "string" || !workspaceNameMatches(body.confirmName, context.workspace.name)) {
     return NextResponse.json(
       { error: "Type the workspace name exactly as it is shown to confirm." },
       { status: 400 },

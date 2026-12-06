@@ -92,6 +92,25 @@ describe("workspace names with runs of spaces", () => {
   });
 });
 
+// R111 "names" L: an iPhone's curly apostrophe or a keyboard suggestion's
+// trailing space still confirms; the rule is lib/workspaceNameMatch.ts, as on the server.
+describe("the delete confirmation on a phone", () => {
+  it("a curly apostrophe either way, a trailing space and NFD letters confirm", () => {
+    expect(deleteConfirmMatches("Joe\u2019s Surf Shop", "Joe's Surf Shop")).toBe(true);
+    expect(deleteConfirmMatches("Joe's Surf Shop", "Joe\u2019s Surf Shop")).toBe(true);
+    expect(deleteConfirmMatches("Joe's Surf Shop ", "Joe's Surf Shop")).toBe(true);
+    expect(deleteConfirmMatches("Cafe\u0301 Surf", "Caf\u00e9 Surf")).toBe(true);
+  });
+
+  it("the field turns off auto-capitalize, autocorrect and spell check", () => {
+    const input = dialog().match(/<input[^>]*id="delete-workspace-confirm"[^>]*>/);
+    expect(input).not.toBeNull();
+    expect(input![0]).toContain('autoCapitalize="off"');
+    expect(input![0]).toContain('autoCorrect="off"');
+    expect(input![0]).toContain('spellCheck="false"');
+  });
+});
+
 // R24 new-customer L1: Save is enabled exactly when pressing it saves something.
 describe("workspaceNameSavable", () => {
   it("nothing to save: the same name once spaces collapse, or no name", () => {

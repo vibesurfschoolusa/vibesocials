@@ -320,7 +320,7 @@ export const DialogTitle = forwardRef<HTMLHeadingElement, ComponentPropsWithoutR
         ref={ref}
         id={titleId}
         tabIndex={-1}
-        className={cn("text-lg font-semibold leading-none tracking-tight", className)}
+        className={cn("text-lg font-semibold leading-snug tracking-tight", className)}
         {...props}
       />
     );
