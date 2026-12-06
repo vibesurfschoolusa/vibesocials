@@ -31,7 +31,7 @@ export function nextAuthUrlProblem(env: Record<string, string | undefined> = pro
   const base = appLinkBase(env.NEXTAUTH_URL);
   const fix = "In Vercel set it to https://vibesocials.wtf, then redeploy production.";
   if (!base) {
-    return `NEXTAUTH_URL is not set, so the links in emails and the client, invite and review links are relative and do not open. ${fix}`;
+    return `NEXTAUTH_URL is not set, so the links in emails and the client, invite and review links are relative and do not open, and connecting LinkedIn or X fails. ${fix}`;
   }
   let https = false;
   try {
@@ -41,5 +41,5 @@ export function nextAuthUrlProblem(env: Record<string, string | undefined> = pro
   }
   if (https) return null;
   const shown = truncateGraphemesAtWord((env.NEXTAUTH_URL ?? "").trim().replace(/[\s"]+/g, " "), 60);
-  return `NEXTAUTH_URL is "${shown}", which is not an https:// address, so emailed links and the client, invite and review links may not open. ${fix}`;
+  return `NEXTAUTH_URL is "${shown}", which is not an https:// address, so emailed links and the client, invite and review links may not open, and connecting LinkedIn or X can fail. ${fix}`;
 }

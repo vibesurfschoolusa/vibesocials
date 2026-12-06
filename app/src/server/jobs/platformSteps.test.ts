@@ -727,7 +727,7 @@ describe("giveUpFailure", () => {
     expect(failure).toEqual({
       errorCode: "RATE_LIMITED",
       errorMessage:
-        "LinkedIn's daily limit for the connected LinkedIn account is used up, so nothing was posted. Retry this platform after midnight UTC, when LinkedIn resets it.",
+        "LinkedIn's daily limit was reached, so nothing was posted. Retry this platform after midnight UTC, when LinkedIn resets it.",
     });
     expect(failure.errorMessage).not.toContain("kept rate-limiting");
   });

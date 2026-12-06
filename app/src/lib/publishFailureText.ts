@@ -135,8 +135,10 @@ export const YOUTUBE_UPLOAD_REFUSED_TEXT =
  * (learn.microsoft.com/en-us/linkedin/shared/api-guide/concepts/rate-limits),
  * so the limit is the connected account's day, and waiting for it is the step.
  */
+// R116: LinkedIn also has an app-wide daily limit, which the reply doesn't tell
+// apart from the member's, so the sentence names neither.
 export const LINKEDIN_DAILY_LIMIT_TEXT =
-  "LinkedIn's daily limit for the connected LinkedIn account is used up, so nothing was posted. Retry this platform after midnight UTC, when LinkedIn resets it.";
+  "LinkedIn's daily limit was reached, so nothing was posted. Retry this platform after midnight UTC, when LinkedIn resets it.";
 
 /**
  * R88-P item 8: a YouTube 400 that names the field it refused, by Google's
