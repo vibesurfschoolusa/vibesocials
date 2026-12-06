@@ -670,7 +670,7 @@ describe("sendConnectionNotices", () => {
       subject: "LinkedIn needs reconnecting by Friday, November 20, 2026 (Acme)",
     });
     expect(sendEmailMock.mock.calls[1][0].subject).toBe(
-      "LinkedIn needs reconnecting by Friday, November 20, 2026 (UTC) (Acme)",
+      "LinkedIn needs reconnecting by Friday, November 20, 2026 (UTC): Acme",
     );
     expect(sendEmailMock.mock.calls.map((call) => call[1])).toEqual([
       { idempotencyKey: "expiry-warning/conn-1/2026-11-20T15:30:00.000Z/user-a", throwOnRetryable: true },
