@@ -24,6 +24,14 @@ export type LlmConfig = {
 };
 
 /**
+ * R118-AI: the OpenAI models used when OPENAI_TEXT_MODEL / OPENAI_VISION_MODEL
+ * are unset. OpenAI shuts gpt-4o and gpt-4o-mini down on 2027-01-14
+ * (lib/apiSunsets.ts); moving to another model is a change here only, since
+ * chatCompletionSettings picks the request settings each model takes.
+ */
+export const DEFAULT_OPENAI_MODELS = { text: "gpt-4o-mini", vision: "gpt-4o" } as const;
+
+/**
  * Resolve which OpenAI-compatible backend to call. Returns null when no key
  * is configured (callers map that to a 500 with a clear message).
  */
@@ -46,8 +54,8 @@ export function resolveLlmConfig(): LlmConfig | null {
       provider: "openai",
       apiKey: openai,
       baseUrl: "https://api.openai.com/v1",
-      textModel: process.env.OPENAI_TEXT_MODEL?.trim() || "gpt-4o-mini",
-      visionModel: process.env.OPENAI_VISION_MODEL?.trim() || "gpt-4o",
+      textModel: process.env.OPENAI_TEXT_MODEL?.trim() || DEFAULT_OPENAI_MODELS.text,
+      visionModel: process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_OPENAI_MODELS.vision,
       providerLabel: "OpenAI",
     };
   }
@@ -88,6 +96,53 @@ export function reasoningParams(
     return { reasoning_effort: "low" };
   }
   return {};
+}
+
+/**
+ * R118-AI: OpenAI's reasoning models: the o-series (o1, o3, o4-mini...) and
+ * GPT-5 onwards (gpt-5.4-mini, gpt-6-luna, gpt-6.1-terra...). Chat Completions
+ * documents max_tokens as "not compatible with o-series models" (use
+ * max_completion_tokens, which also counts the reasoning tokens) and says
+ * parameter support differs for newer reasoning models, so they get no
+ * temperature: the model's default is always accepted. Anything else at
+ * OpenAI (gpt-4o, gpt-4o-mini, gpt-4.1...) is a classic model. A fine-tuned
+ * id (ft:<base>:<org>:<name>:<id>) is read by its base model.
+ *
+ * Decided by name, with no list of exceptions: the pages read for R118 name
+ * none. A model whose name puts it on the wrong path is refused with a 400
+ * unsupported_parameter / unsupported_value, which reaches the operator as the
+ * ai-provider notice naming the model and its setting (aiModelRefused).
+ */
+const OPENAI_REASONING_MODEL = /^(?:ft:)?(?:o\d+|gpt-[5-9])(?:[.:-]|$)/;
+
+/**
+ * R118-AI: what a reasoning model may spend thinking before it writes. These
+ * are one-paragraph tasks at low effort; a cap the reasoning used up would end
+ * the answer empty (finish_reason "length"), which the routes treat as a
+ * failure. Tokens are billed as used, not as capped, and a longer run would
+ * meet the 20-second provider timeout (aiGuards.ts) first.
+ */
+export const REASONING_ROOM_TOKENS = 2_000;
+
+/**
+ * R118-AI: the length and sampling settings of one chat-completions request,
+ * spread into its body next to `model` and `messages`. The ONE place that
+ * decides them per provider and model, so a route says what it wants (how
+ * random, how long an answer) and never which parameter names a model takes.
+ *  - an OpenAI reasoning model: max_completion_tokens (the answer plus
+ *    REASONING_ROOM_TOKENS) and reasoning_effort "low"; no temperature;
+ *  - a classic OpenAI model, and every xAI model: temperature and max_tokens,
+ *    plus xAI's low effort where reasoningParams says so (unchanged).
+ */
+export function chatCompletionSettings(
+  provider: LlmProvider,
+  model: string,
+  wanted: { temperature: number; maxTokens: number },
+): { temperature?: number; max_tokens?: number; max_completion_tokens?: number; reasoning_effort?: "low" } {
+  if (provider === "openai" && OPENAI_REASONING_MODEL.test(model)) {
+    return { max_completion_tokens: wanted.maxTokens + REASONING_ROOM_TOKENS, reasoning_effort: "low" };
+  }
+  return { temperature: wanted.temperature, max_tokens: wanted.maxTokens, ...reasoningParams(provider, model) };
 }
 
 export const LLM_NOT_CONFIGURED_MESSAGE =

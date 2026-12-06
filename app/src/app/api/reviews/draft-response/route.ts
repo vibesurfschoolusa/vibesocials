@@ -15,7 +15,7 @@ import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { accessBlockResponse } from "@/lib/workspaceStatus";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
-import { LLM_NOT_CONFIGURED_MESSAGE, llmModelSetting, reasoningParams, resolveLlmConfig } from "@/lib/llm";
+import { LLM_NOT_CONFIGURED_MESSAGE, chatCompletionSettings, llmModelSetting, resolveLlmConfig } from "@/lib/llm";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
@@ -187,9 +187,7 @@ ${reviewReplyLanguageRule(Boolean(comment?.trim()), otherReplies, language)}`;
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
         ],
-        temperature: 0.7,
-        max_tokens: 200,
-        ...reasoningParams(llm.provider, llm.textModel),
+        ...chatCompletionSettings(llm.provider, llm.textModel, { temperature: 0.7, maxTokens: 200 }),
       }),
       signal: AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS),
     });

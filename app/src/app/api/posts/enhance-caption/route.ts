@@ -20,7 +20,7 @@ import {
 } from "@/lib/captionVariety";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
-import { LLM_NOT_CONFIGURED_MESSAGE, llmModelSetting, reasoningParams, resolveLlmConfig } from "@/lib/llm";
+import { LLM_NOT_CONFIGURED_MESSAGE, chatCompletionSettings, llmModelSetting, resolveLlmConfig } from "@/lib/llm";
 import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
 import { ADAPT_MAX_LENGTH_MAX, ADAPT_MAX_LENGTH_MIN } from "@/lib/platformOverrides";
 import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
@@ -222,10 +222,8 @@ ${KEEP_CAPTION_LANGUAGE_RULE}${varietyBlock}`;
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
         ],
-        temperature: 0.8,
         // Adapted captions may run to a few sentences (LinkedIn, YouTube).
-        max_tokens: adaptPlatform ? 400 : 150,
-        ...reasoningParams(llm.provider, llm.textModel),
+        ...chatCompletionSettings(llm.provider, llm.textModel, { temperature: 0.8, maxTokens: adaptPlatform ? 400 : 150 }),
       }),
       signal: AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS),
     });

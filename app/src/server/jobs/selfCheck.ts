@@ -1,5 +1,6 @@
 import type { Platform } from "@prisma/client";
 
+import { pinnedVersionLines } from "@/lib/apiSunsets";
 import { prisma } from "@/lib/db";
 import { pinterestApiEnvProblem } from "@/lib/pinterestApi";
 import { platformLabel } from "@/lib/platforms";
@@ -56,7 +57,7 @@ function utcMinute(at: Date): string {
   return `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
-/** The lines that crossed, in (a)-(g) order; empty when all is well. */
+/** The lines that crossed, in (a)-(h) order; empty when all is well. */
 export async function selfCheckLines(now: Date): Promise<string[]> {
   const since = new Date(now.getTime() - SELF_CHECK_WINDOW_MS);
   const [overdue, gaveUp, results, flagged] = await Promise.all([
@@ -165,6 +166,9 @@ export async function selfCheckLines(now: Date): Promise<string[]> {
   for (const problem of [nextAuthUrlProblem(), pinterestApiEnvProblem()]) {
     if (problem) lines.push(problem);
   }
+
+  // (h) R118-AI: a pinned API version or model ending within 60 days (lib/apiSunsets.ts).
+  lines.push(...pinnedVersionLines(now));
 
   return lines;
 }
