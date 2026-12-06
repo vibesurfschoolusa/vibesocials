@@ -41,6 +41,17 @@ describe("parseAdminEmails", () => {
     ]);
   });
 
+  // R115-C: a list pasted with semicolons, spaces or line breaks still names everyone.
+  it.each([
+    "ops@example.com;second@example.com",
+    "ops@example.com; second@example.com;",
+    "ops@example.com second@example.com",
+    "ops@example.com,\nsecond@example.com,",
+    " Ops@Example.com ;, second@example.com ",
+  ])("%j: both addresses", (raw) => {
+    expect([...parseAdminEmails(raw)]).toEqual(["ops@example.com", "second@example.com"]);
+  });
+
   it("is empty for unset or blank", () => {
     expect(parseAdminEmails(undefined).size).toBe(0);
     expect(parseAdminEmails("   ").size).toBe(0);
