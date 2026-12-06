@@ -71,7 +71,7 @@ describe("privacyLastUpdated", () => {
   // R36 pages note: the LinkedIn name line on 16 November;
   // R46 pages-a L3: the TikTok permissions line on 20 November.
   it("is the date of the policy's last change", () => {
-    expect(PRIVACY_LAST_UPDATED).toBe("December 7, 2026");
+    expect(PRIVACY_LAST_UPDATED).toBe("December 6, 2026");
   });
 
   it("billing off: the later of the privacy text's date and the shared date", () => {
@@ -106,7 +106,7 @@ describe("privacyLastUpdated", () => {
 // R73-T item 5: the Terms changed on their own (Pinterest named), so they carry their own date too.
 describe("termsLastUpdated", () => {
   it("is the date of the Terms' last change", () => {
-    expect(TERMS_LAST_UPDATED).toBe("December 7, 2026");
+    expect(TERMS_LAST_UPDATED).toBe("December 6, 2026");
   });
 
   it("billing off: the later of the Terms' date and the shared date", () => {

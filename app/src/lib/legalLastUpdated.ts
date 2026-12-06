@@ -60,16 +60,16 @@ export function billingOnLastUpdated(
  * 2026-12-06 (R100-P): Pinterest's permissions include reading Pins, section 5 names ImprovMX
  * and Sentry, and IP addresses are said to be kept briefly as rate-limit counters.
  * 2026-12-06 (R118-S): post numbers are read daily for a post's first 7 days, then about weekly to 60 days.
- * 2026-12-07 (R124-K): section 2 says whom its promise is about, section 7 gives a person shown in a
+ * 2026-12-06 (R124-K): section 2 says whom its promise is about, section 7 gives a person shown in a
  * file a route to removal, and section 9 covers photos of children.
  */
-export const PRIVACY_LAST_UPDATED = "December 7, 2026";
+export const PRIVACY_LAST_UPDATED = "December 6, 2026";
 
 /**
  * The Terms' own text date. 2026-12-03 (R73-T item 5): section 1 names Pinterest.
- * 2026-12-07 (R124-K): section 3 asks for the permission of the people shown, a parent's for a child.
+ * 2026-12-06 (R124-K): section 3 asks for the permission of the people shown, a parent's for a child.
  */
-export const TERMS_LAST_UPDATED = "December 7, 2026";
+export const TERMS_LAST_UPDATED = "December 6, 2026";
 
 /**
  * The privacy policy's "Last updated": the latest of its own date, the shared
