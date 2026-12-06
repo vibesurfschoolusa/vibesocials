@@ -26,10 +26,36 @@ export type PinterestApiEnv = "sandbox" | "live";
  * Test mode (2 Dec 2026): Pinterest refuses a Trial app's Pins in production
  * (403, code 29, "use API Sandbox"), and grants Standard access only after a
  * demo of the app creating a Pin. `PINTEREST_API_ENV=sandbox` sends every call
- * to the API Sandbox for that demo; anything else, or unset, is live mode.
+ * to the API Sandbox for that demo. Unset, empty, "live" or "production" is
+ * live mode.
+ * R115-C: any other value is a typo ("sandbx", "test", "true"), and live by
+ * mistake refuses a Trial app's Pins and makes the 04:45 sweep flag every
+ * test-mode connection, so it means test mode, the safe one: logged once here,
+ * and named by the daily self-check (pinterestApiEnvProblem).
  */
 export function pinterestApiEnv(env: Record<string, string | undefined> = process.env): PinterestApiEnv {
-  return env.PINTEREST_API_ENV?.trim().toLowerCase() === "sandbox" ? "sandbox" : "live";
+  const value = env.PINTEREST_API_ENV?.trim().toLowerCase() ?? "";
+  if (value === "sandbox") return "sandbox";
+  if (value === "" || value === "live" || value === "production") return "live";
+  if (!loggedPinterestApiEnvProblem) {
+    loggedPinterestApiEnvProblem = true;
+    console.error(`[Pinterest] ${pinterestApiEnvProblem(env)}`);
+  }
+  return "sandbox";
+}
+
+/** Once per server instance: pinterestApiEnv is read on every page that shows Pinterest. */
+let loggedPinterestApiEnvProblem = false;
+
+/**
+ * The daily self-check's line when PINTEREST_API_ENV is not a mode, else null.
+ * The value is not a secret; it is quoted, on one line and cut short.
+ */
+export function pinterestApiEnvProblem(env: Record<string, string | undefined> = process.env): string | null {
+  const raw = env.PINTEREST_API_ENV?.trim() ?? "";
+  if (["", "sandbox", "live", "production"].includes(raw.toLowerCase())) return null;
+  const shown = raw.replace(/[\s"]+/g, " ").slice(0, 40);
+  return `PINTEREST_API_ENV is "${shown}", which is not a mode, so Pinterest runs in test mode (Pinterest's API Sandbox). In Vercel set it to "sandbox" or "live" (or remove it for live), then redeploy production.`;
 }
 
 /** The base URL every Pinterest API call goes to, for the current mode. */
