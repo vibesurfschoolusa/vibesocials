@@ -80,6 +80,95 @@ When a release breaks the live site and a fix will take longer than a rollback:
 3. **If the bad release changed how posts are published** (the `publish-to-all-platforms` function's retries, or the scanner), read the Rollback steps in `docs/STAGING_SETUP.md` first: they pause `scheduled-post-scanner` before the rollback and resume it after the resync.
 4. **Undo the rollback once the fix is out.** By Vercel's documentation, after an Instant Rollback the production domains are no longer moved to new deployments: a push to `main` builds a deployment but does not make it live until the rollback is undone in Vercel (Undo Rollback on the project's overview, or Promote to Production on the fixed deployment). Check Vercel's documentation on Instant Rollback for the current steps when you do it. **Then resync Inngest by hand**, the step-2 way, and check in the Inngest dashboard that the functions list is the fixed release's. Why: the `Inngest sync` workflow runs when GitHub reports a successful Production deployment, and the push to `main` made during the rollback reports one while the domain still serves the rolled-back deployment, so that sync registered the old release's functions again; and Undo Rollback or Promote may report no new deployment, so the workflow may not run at all (check in Vercel what it reports). Do not count on the workflow here.
 
+## When something is lost or leaked
+
+### Rows deleted by mistake, or a bad migration: restoring the database
+
+Neon can put the whole database back to an earlier moment (call it T), but only within the project's history window: 6 hours on the Free plan, 1 day by default on Launch (up to 7), up to 30 days on Scale (https://neon.com/docs/postgres/backup-restore/history-window). Neon describes no add-on that lengthens Free's 6 hours. The project's own window is in the Neon console, Settings, Postgres, History window: look now, not on the day you need it. Past the window nothing can be restored.
+
+A restore replaces every table, for every workspace, with its state at T (https://neon.com/docs/introduction/branch-restore). The connection string stays the same, so Vercel needs no change, and Neon keeps the state just before the restore as a branch named `<branch>_old_<time>` on the Branches page. What that means here, unless the steps below correct it:
+
+- A scheduled post that went out after T is `scheduled` again. If its time is less than 2 hours ago, the scanner sends it again (`claimDueScheduledJobs`): a duplicate on the client's public account. If it is older, the scanner fails it (`giveUpLateScheduledJobs`) and its owner is emailed "This post was not sent ... use Send again" for a post that did go out.
+- A post cancelled, deleted, rescheduled or edited after T is back as it was at T, so a cancelled or deleted one would go out.
+- Posts made after T (Post now included) are gone from Activity, though they went out.
+- Media deleted after T comes back as rows whose files are gone from storage.
+- Connections, sign-ups, workspaces and uploads made after T are gone. A file uploaded after T is still in storage but on no row, and the orphan sweep deletes it 7 days after its upload. A connection whose token was refreshed after T may hold a token the platform no longer takes: it is flagged for reconnect and its owners get the reconnect email, as usual.
+- Accounts and workspaces deleted after T come back, which undoes a person's deletion request.
+
+A bad migration: roll back the deployment first ("A bad deploy" above), because a restore to before the migration also takes its columns away from the code that uses them. The next release runs the migration again.
+
+Steps, in this order:
+
+1. **Pause the scanner.** In the Inngest dashboard, open the app's `scheduled-post-scanner` function and choose Pause from All actions (https://www.inngest.com/docs/guides/pause-functions). Then look at the Runs of `publish-to-all-platforms` and wait until none is running, so nothing publishes while the data changes under it. Note the time.
+2. **Pick T.** In the Neon console open the production branch, Backup & Restore, Restore from history. Before restoring, Time Travel Assist runs read-only queries at a chosen time: use it to find a moment just before the mistake (for example, that the deleted rows are still there). The database stores times in UTC, so write T down in UTC.
+3. **Restore** to T (Next, check the summary, Restore). Open the site once to see it works.
+4. **Correct the posts.** In the SQL Editor (as in "Requests about a person's information": the production project, choosing the branch in the editor), replace `T` with the time in UTC (for example `2026-12-06 14:00:00`). On the restored production branch, list what the scanner would act on:
+
+```sql
+SELECT "id", "workspaceId", "scheduledFor" FROM "PostJob"
+WHERE "status" = 'scheduled' ORDER BY "scheduledFor";
+```
+
+   Then on the `_old` branch, look the same ids up (paste them into the list), with how many platforms each went out to:
+
+```sql
+SELECT j."id", j."status", j."scheduledFor",
+  (SELECT count(*) FROM "PostJobResult" r WHERE r."postJobId" = j."id" AND r."status" = 'success') AS "sentTo"
+FROM "PostJob" j WHERE j."id" IN ('POST_ID_1', 'POST_ID_2');
+```
+
+   For each post that differs, run ONE of these on the restored production branch, one post at a time. **This writes to the live database: check the branch and the id twice before you run it.**
+   - Went out (`sentTo` above 0): mark it posted, so it is neither sent again nor reported as not sent. It shows as done in Activity, without its platform links.
+
+```sql
+UPDATE "PostJob" SET "status" = 'completed', "updatedAt" = now() WHERE "id" = 'POST_ID' AND "status" = 'scheduled';
+```
+
+   - Cancelled on `_old`, or missing from it (deleted after T): use the same UPDATE with `'cancelled'` in place of `'completed'`. Its owner then sees it as cancelled, not sent.
+   - Back to `draft` on `_old`: the same UPDATE with `'draft'`.
+   - Still `scheduled` on `_old` but at another time: copy that time.
+
+```sql
+UPDATE "PostJob" SET "scheduledFor" = TIMESTAMP 'YYYY-MM-DD HH:MM:SS', "updatedAt" = now() WHERE "id" = 'POST_ID' AND "status" = 'scheduled';
+```
+
+   - Failed on `_old` with `sentTo` 0: leave it. It is sent if its time is less than 2 hours ago, otherwise given up as usual.
+
+   A post `in_progress` on the restored branch was being published at T: leave it, and tell its owner it may well have gone out, so they check the platform before any Retry. Then, on `_old`, list what was made after T, for the owners' messages in step 5:
+
+```sql
+SELECT "id", "workspaceId", "status", "createdAt" FROM "PostJob" WHERE "createdAt" > TIMESTAMP 'T' ORDER BY "workspaceId";
+SELECT "id", "workspaceId", "platform", "createdAt" FROM "SocialConnection" WHERE "createdAt" > TIMESTAMP 'T' ORDER BY "workspaceId";
+SELECT "id", "workspaceId", "originalFilename", "createdAt", "deletedAt" FROM "MediaItem" WHERE "createdAt" > TIMESTAMP 'T' OR "deletedAt" > TIMESTAMP 'T' ORDER BY "workspaceId";
+```
+
+   **Deletions after T.** Run on both branches and compare: an id on the restored branch that `_old` lacks was deleted after T.
+
+```sql
+SELECT "id", "email", "createdAt" FROM "User" WHERE "createdAt" <= TIMESTAMP 'T' ORDER BY "id";
+SELECT "id", "name", "createdAt" FROM "Workspace" WHERE "createdAt" <= TIMESTAMP 'T' ORDER BY "id";
+```
+
+   Redo each as in "A deletion or disconnect request": a disconnect in /admin (step 3); an account or workspace its owner deletes again in Settings (step 2), since nothing here deletes them by hand. Tell the person why.
+5. **Tell the owners**, by workspace, plainly: the database was put back to T (say the time in their zone); posts made after T went out but are no longer in Activity; changes to posts after T are gone, so check the Queue; reconnect any platform connected after T (the second list); upload again the media added after T (the third list), and delete again in Media anything they had deleted (it shows without its file).
+6. **Resume the scanner**: All actions, Resume. Do not replay the runs it skipped while paused: the next tick, within 10 minutes, claims whatever is due. The next morning, read the self-check.
+
+### A secret leaked
+
+Every secret is in the Settings table below (Secret: yes). The general way, from Vercel's page on rotating secrets (https://vercel.com/docs/environment-variables/rotating-secrets): make a new one at the provider and keep the old one working; put the new one in Vercel (project `vibesocials`, Settings, Environment Variables, the variable, Edit, Production); redeploy production; check the site; only then revoke the old one at the provider. Revoking first breaks whatever uses it until the redeploy is live. Where a provider ends the old one the moment you make a new one, do the Vercel change and the redeploy straight away.
+
+- `NEXTAUTH_SECRET`: there is no old and new at once. Changing it signs everyone out, makes every platform sign-in under way at that moment fail (its signed state no longer checks, `app/src/lib/oauthState.ts`), and makes an Instagram photo being published at that moment fail, because the signed address Instagram is fetching stops checking (`app/src/server/platforms/instagramPhoto.ts`; its Retry works). It also resets the email limit rows' keys. So change it when no post is due in the next half hour (the Queue shows them), then redeploy.
+- `DATABASE_URL`: reset the role's password in Neon (the project, Connect, Reset password). The old one stops at once, so every page and job fails until `DATABASE_URL` in Vercel holds the new connection string and production is redeployed: do both straight away.
+- The platform apps' secrets (`FACEBOOK_APP_SECRET`, `GOOGLE_GBP_CLIENT_SECRET`, `GOOGLE_SSO_CLIENT_SECRET`, `LINKEDIN_CLIENT_SECRET`, `PINTEREST_APP_SECRET`, `TIKTOK_CLIENT_SECRET`, `X_CONSUMER_SECRET`), `META_WEBHOOK_VERIFY_TOKEN` (change it at Meta's webhook settings too), `RESEND_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `BLOB_READ_WRITE_TOKEN` and the Stripe ones: the general way. Between the revoke and a live redeploy, Google and LinkedIn refreshes bring the `platform-credentials` notice; connections are kept, so nobody reconnects.
+- `INNGEST_EVENT_KEY`: make a new event key in Inngest (Manage, Event keys), the general way, then resync. `INNGEST_SIGNING_KEY`: follow Inngest's Rotate key steps on the Signing Key tab (https://www.inngest.com/docs/platform/signing-keys; during the change the library also reads `INNGEST_SIGNING_KEY_FALLBACK`), then redeploy and resync ("A bad deploy", step 2).
+- `TOKEN_ENCRYPTION_KEY`: see "The token key changed or was lost".
+
+### Other losses
+
+- **Stored files have no copy.** Photos and videos live only in the one Vercel Blob store; the app keeps no second copy. A file deleted there, or an emptied store, is gone for good, and a database restore does not bring it back. The Terms, section 10, disclaim lost data.
+- **The operator's own Google or Meta login.** Connecting many clients with your own Google or Facebook login puts all of them on that one account, and Google tokens are shared per Google account (see "One Google sign-in per Google account" above). If that account is suspended or locked, every client's YouTube and Business Profile (Google) or Facebook and Instagram (Meta) connection it made stops at once. The way back is each client connecting their own account: send them a connect link (Settings, Client connect link).
+- **Inngest deleted, or its keys rotated.** Scheduled posts live in the database, not in Inngest, so none is lost. Put the app's keys in Vercel, redeploy and resync; posts more than 2 hours late by then are given up as usual (see "What a scheduled post does when it is late").
+
 ## File storage is filling
 
 Every workspace's photos and videos share one Vercel Blob store. On Vercel's Hobby plan it holds 1 GB, with 10 GB of transfer and 2,000 uploads a month; past any of these Vercel makes Blob unavailable for every customer for 30 days (every upload and every post with a photo or video fails). Each workspace may hold 5 GB and a confirmed person may upload 20 GB a day, both more than the whole store, so the app keeps its own ceiling (`app/src/server/usage/storageCeiling.ts`):
@@ -416,3 +505,4 @@ These services email the account owner directly. Keep those emails on and read t
 2. **Neon**: compute hours used (the database stopped on 21-22 Nov when the free hours ran out) and storage.
 3. **Inngest** (Free): 50,000 executions a month (each run and each step); at the quota Inngest pauses every function: scheduled posts stop going out, retries and the daily jobs stop, this self-check included. Nothing here reports the month's use. Watch: the Inngest dashboard's usage page, weekly. When the month looks short, consider the paid plan before the quota is reached; if it was reached, posts more than 2 hours late are given up when it resumes (see "What a scheduled post does when it is late").
 4. **Resend** (free): 100 emails a day AND 3,000 a month, for all email together, and bounces. The app counts the day (`EMAIL_DAILY_LIMIT`) but not the month. When Resend stops, none of the notices above arrive either. Watch: Resend's dashboard, Usage; consider a paid plan when the "Emails held or refused" line repeats or the monthly quota email arrives.
+5. **The domain, vibesocials.wtf**, at the registrar: if it lapses, the site, sign-in, every platform's sign-in return address, the email sending domain, every link already emailed and hello@vibesocials.wtf all stop, and the registrar's own warning cannot arrive at that address. Keep auto-renew on with a card that will not expire before the renewal, make sure the registrar's emails go to an address outside vibesocials.wtf, and check the renewal date once a year.
