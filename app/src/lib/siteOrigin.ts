@@ -1,4 +1,4 @@
-import { truncateGraphemes } from "@/lib/truncate";
+import { truncateGraphemesAtWord } from "@/lib/truncate";
 
 /**
  * The start of every absolute link the app emails or hands out (account
@@ -40,6 +40,6 @@ export function nextAuthUrlProblem(env: Record<string, string | undefined> = pro
     // Not an address at all: named below.
   }
   if (https) return null;
-  const shown = truncateGraphemes((env.NEXTAUTH_URL ?? "").trim().replace(/[\s"]+/g, " "), 60);
+  const shown = truncateGraphemesAtWord((env.NEXTAUTH_URL ?? "").trim().replace(/[\s"]+/g, " "), 60);
   return `NEXTAUTH_URL is "${shown}", which is not an https:// address, so emailed links and the client, invite and review links may not open. ${fix}`;
 }

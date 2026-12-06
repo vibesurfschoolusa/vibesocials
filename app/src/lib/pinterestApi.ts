@@ -1,5 +1,5 @@
 import { PINTEREST_SCOPES } from "@/lib/oauthScopes";
-import { fitTitle, graphemeCount, truncateGraphemes, truncateGraphemesAtWord } from "@/lib/truncate";
+import { fitTitle, graphemeCount, truncateGraphemesAtWord } from "@/lib/truncate";
 
 /**
  * Pinterest API v5: the endpoints, limits and small pure helpers the connect
@@ -54,7 +54,7 @@ let loggedPinterestApiEnvProblem = false;
 export function pinterestApiEnvProblem(env: Record<string, string | undefined> = process.env): string | null {
   const raw = env.PINTEREST_API_ENV?.trim() ?? "";
   if (["", "sandbox", "live", "production"].includes(raw.toLowerCase())) return null;
-  const shown = truncateGraphemes(raw.replace(/[\s"]+/g, " "), 40);
+  const shown = truncateGraphemesAtWord(raw.replace(/[\s"]+/g, " "), 40);
   return `PINTEREST_API_ENV is "${shown}", which is not a mode, so Pinterest runs in test mode (Pinterest's API Sandbox). In Vercel set it to "sandbox" or "live" (or remove it for live), then redeploy production.`;
 }
 
