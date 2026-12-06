@@ -129,7 +129,7 @@ describe("buildMonthlyReportEmail", () => {
     expect(img).toContain('height="48"');
     // A client that reads CSS never enlarges a small logo (a 32px icon) to 48px.
     expect(img).toContain("height:auto;max-height:48px;width:auto");
-    expect(img).not.toContain("height:48px;");
+    expect(img).not.toMatch(/[";]height:48px/);
     expect(img).toContain("background:#ffffff");
     expect(img).toContain("padding:4px");
     expect(img).toContain("border-radius:6px");
