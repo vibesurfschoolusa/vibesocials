@@ -742,7 +742,8 @@ export function UploadLinkPanelView({
         <CardTitle className="text-base">Client upload link</CardTitle>
         <CardDescription>
           Give this link to a client. They can send photos and videos from their phone without an
-          account, and the files land here.
+          account, and the files land here. Anyone who has the link can use it, so send it only to your
+          client.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">

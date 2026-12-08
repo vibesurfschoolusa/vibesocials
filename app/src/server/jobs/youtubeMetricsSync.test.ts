@@ -73,6 +73,7 @@ vi.mock("@/server/platforms/googleTokens", async (importOriginal) => ({
   refreshGoogleToken: refreshGoogleTokenMock,
 }));
 
+import { logger } from "@/lib/logger";
 import { METRICS_PAGE_SIZE, METRICS_UNITS_PER_PACIFIC_DAY } from "@/server/jobs/metricsScanner";
 import {
   METRICS_PAGE_BUDGET_MS,
@@ -797,7 +798,8 @@ describe("refreshYouTubeChannelTitles", () => {
     expect(result).toEqual({ connections: 2, updated: 0, failed: 2, cleared: 0, unitsUsed: 2, stop: false });
   });
 
-  it("an answer for another channel leaves the title", async () => {
+  it("an answer for another channel leaves the title, and says which connection in the log", async () => {
+    const warn = vi.spyOn(logger, "warn");
     serve([connection("a", "Old name")]);
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ items: [{ id: "UC-other", snippet: { title: "X" } }] })));
 
@@ -805,6 +807,13 @@ describe("refreshYouTubeChannelTitles", () => {
 
     expect(connectionUpdateManyMock).not.toHaveBeenCalled();
     expect(result).toMatchObject({ updated: 0, failed: 1 });
+    // Tokens are shared per Google account (googleAccount.ts): a token that
+    // answers for another channel must be traceable to its connection.
+    expect(warn).toHaveBeenCalledWith("[Inngest] YouTube channel title: the sign-in answered for another channel", {
+      connectionId: "conn-a",
+      workspaceId: "a",
+    });
+    warn.mockRestore();
   });
 
   it("stops at the units left, and at YouTube's quota refusal", async () => {

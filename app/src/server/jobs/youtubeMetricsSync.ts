@@ -551,6 +551,12 @@ export async function refreshYouTubeChannelTitles(opts: { unitsLeft: number; now
         });
         if (otherChannel) {
           // The answer was another channel's: nothing about this one was confirmed.
+          // Google tokens are shared per Google account (googleAccount.ts), so a
+          // token answering for another channel is named here to be traceable.
+          logger.warn("[Inngest] YouTube channel title: the sign-in answered for another channel", {
+            connectionId: connection.id,
+            workspaceId,
+          });
           readNow.delete(connection.id);
           result.failed += 1;
           continue;

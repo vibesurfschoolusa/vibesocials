@@ -162,3 +162,14 @@ describe("the review link card's sentence", () => {
     expect(review(null)).toContain(SENTENCE);
   });
 });
+
+// R126 linktokens polish 1: a client link is a secret in its address; whoever
+// holds a forwarded one can act on it, so each card says so.
+describe("each client link card says the link works for whoever has it", () => {
+  const SENTENCE = "Anyone who has the link can use it, so send it only to your client.";
+
+  it.each(PANELS)("the %s card", (_name, withLink, withoutLink) => {
+    expect(withLink().replace(/\s+/g, " ")).toContain(SENTENCE);
+    expect(withoutLink().replace(/\s+/g, " ")).toContain(SENTENCE);
+  });
+});

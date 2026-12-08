@@ -234,7 +234,8 @@ export function ConnectLinkSectionView({
         <CardTitle className="text-base">Client connect link</CardTitle>
         <CardDescription>
           Send this link to a client so they can connect their own accounts to this workspace, without an
-          account here and without sharing a password.
+          account here and without sharing a password. Anyone who has the link can use it, so send it only
+          to your client.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
