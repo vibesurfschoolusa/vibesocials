@@ -25,11 +25,16 @@ export type LlmConfig = {
 
 /**
  * R118-AI: the OpenAI models used when OPENAI_TEXT_MODEL / OPENAI_VISION_MODEL
- * are unset. OpenAI shuts gpt-4o and gpt-4o-mini down on 2027-01-14
- * (lib/apiSunsets.ts); moving to another model is a change here only, since
+ * are unset. Moving to another model is a change here only, since
  * chatCompletionSettings picks the request settings each model takes.
+ *
+ * gpt-6-luna since 2026-12-14, on the owner's yes: OpenAI shuts gpt-4o and
+ * gpt-4o-mini down on 2027-01-14 and names gpt-6-luna as the replacement for
+ * both. It takes text and images, and it is a reasoning model, so it gets
+ * max_completion_tokens and low effort. A photo caption costs less on it than
+ * on gpt-4o; a text call costs slightly more, because reasoning bills as output.
  */
-export const DEFAULT_OPENAI_MODELS = { text: "gpt-4o-mini", vision: "gpt-4o" } as const;
+export const DEFAULT_OPENAI_MODELS = { text: "gpt-6-luna", vision: "gpt-6-luna" } as const;
 
 /**
  * Resolve which OpenAI-compatible backend to call. Returns null when no key

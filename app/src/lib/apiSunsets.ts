@@ -11,7 +11,9 @@
  * entry here and paste pinnedVersionsTable() into OPERATING.md.
  */
 
-import { llmModelSetting, resolveLlmConfig } from "./llm";
+import { DEFAULT_OPENAI_MODELS, llmModelSetting, resolveLlmConfig } from "./llm";
+
+const OPENAI_DEFAULTS = [...new Set(Object.values(DEFAULT_OPENAI_MODELS))].join(", ");
 
 /**
  * OpenAI's deprecations page: these shut down on 2027-01-14 (replacement
@@ -67,12 +69,22 @@ export type PinnedVersion = {
 
 export const PINNED_VERSIONS: readonly PinnedVersion[] = [
   {
-    what: "OpenAI's default AI models",
-    pinned: ["gpt-4o-mini", "gpt-4o"],
+    what: "OpenAI's default AI model",
+    pinned: [...new Set(Object.values(DEFAULT_OPENAI_MODELS))],
+    file: "app/src/lib/llm.ts",
+    ends: null,
+    change:
+      "OpenAI has named no end date. When it does, put the date in app/src/lib/apiSunsets.ts and move DEFAULT_OPENAI_MODELS in app/src/lib/llm.ts to the model OpenAI names. Redeploy.",
+    source: "https://developers.openai.com/api/docs/deprecations",
+  },
+  // The defaults moved off gpt-4o on 2026-12-14, but a Vercel setting can
+  // still name a retiring model; this entry names it until the setting changes.
+  {
+    what: "OpenAI's gpt-4o and gpt-4o-mini, if a setting names one",
+    pinned: [llmModelSetting("openai", "text"), llmModelSetting("openai", "vision")],
     file: "app/src/lib/llm.ts",
     ends: "2027-01-14",
-    change:
-      "AI stops then. Set them in Vercel to a current OpenAI model, or for unset ones change DEFAULT_OPENAI_MODELS in app/src/lib/llm.ts. Redeploy.",
+    change: `AI stops then. In Vercel, remove the setting (the default is ${OPENAI_DEFAULTS}) or set it to a current OpenAI model. Redeploy.`,
     source: "https://developers.openai.com/api/docs/deprecations",
     inUse: retiringOpenAiModelsInUse,
   },

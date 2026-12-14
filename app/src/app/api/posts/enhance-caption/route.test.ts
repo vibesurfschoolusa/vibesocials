@@ -274,9 +274,10 @@ describe("POST /api/posts/enhance-caption", () => {
       expect(sentBody()).not.toHaveProperty("reasoning_effort");
     });
 
-    it("never sends reasoning_effort to the OpenAI fallback provider", async () => {
+    it("never sends reasoning_effort to a classic OpenAI model set in Vercel", async () => {
       vi.stubEnv("XAI_API_KEY", "");
       vi.stubEnv("OPENAI_API_KEY", "openai-key");
+      vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-4o-mini");
 
       await post({ caption: "fresh bread" });
 
@@ -286,11 +287,11 @@ describe("POST /api/posts/enhance-caption", () => {
       expect(fetchMock.mock.calls[0][0]).toBe("https://api.openai.com/v1/chat/completions");
     });
 
-    // R118-AI: gpt-4o-mini's replacement is a reasoning model.
-    it("an OpenAI reasoning model: the settings OpenAI documents for it, and its answer is read", async () => {
+    // gpt-4o-mini shuts down on 2027-01-14: the default is now its
+    // replacement, gpt-6-luna, a reasoning model.
+    it("the default OpenAI model: gpt-6-luna with the settings OpenAI documents for it, and its answer is read", async () => {
       vi.stubEnv("XAI_API_KEY", "");
       vi.stubEnv("OPENAI_API_KEY", "openai-key");
-      vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-6-luna");
       fetchMock.mockResolvedValue(
         new Response(
           JSON.stringify({
@@ -313,9 +314,10 @@ describe("POST /api/posts/enhance-caption", () => {
       expect((await response.json()).enhancedCaption).toContain("Warm bread, early mornings.");
     });
 
-    it("a classic OpenAI model: temperature and max_tokens, as before", async () => {
+    it("a classic OpenAI model set in Vercel: temperature and max_tokens, as before", async () => {
       vi.stubEnv("XAI_API_KEY", "");
       vi.stubEnv("OPENAI_API_KEY", "openai-key");
+      vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-4o-mini");
 
       await post({ caption: "fresh bread" });
 

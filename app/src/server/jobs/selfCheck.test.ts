@@ -172,24 +172,24 @@ describe("selfCheckLines - (h) pinned versions", () => {
     vi.stubEnv("OPENAI_VISION_MODEL", "");
   });
 
-  it("59 days before, with the models moved to a current one: no line", async () => {
+  it("59 days before gpt-4o's end, with the defaults (gpt-6-luna): no line", async () => {
     pinnedState.real = true;
-    vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-6-luna");
-    vi.stubEnv("OPENAI_VISION_MODEL", "gpt-6-luna");
     expect(await selfCheckLines(new Date(OPENAI_ENDS - 59 * DAY))).toEqual([]);
   });
 
-  it("61 days before OpenAI retires the default models: no line", async () => {
+  it("61 days before, with a setting that names gpt-4o-mini: no line", async () => {
     pinnedState.real = true;
+    vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-4o-mini");
     expect(await selfCheckLines(new Date(OPENAI_ENDS - 61 * DAY))).toEqual([]);
   });
 
-  it("59 days before: one line naming the models, the date and what to change", async () => {
+  it("59 days before, with a setting that names gpt-4o-mini: one line naming it, the date and what to change", async () => {
     pinnedState.real = true;
+    vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-4o-mini");
     const found = await selfCheckLines(new Date(OPENAI_ENDS - 59 * DAY));
     expect(found).toEqual([expect.stringContaining("2027-01-14")]);
-    expect(found[0]).toContain("gpt-4o-mini (OPENAI_TEXT_MODEL, unset: the default)");
-    expect(found[0]).toContain("DEFAULT_OPENAI_MODELS");
+    expect(found[0]).toContain("gpt-4o-mini (OPENAI_TEXT_MODEL)");
+    expect(found[0]).toContain("gpt-6-luna");
   });
 });
 

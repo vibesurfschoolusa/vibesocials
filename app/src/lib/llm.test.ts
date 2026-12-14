@@ -122,4 +122,19 @@ describe("the OpenAI default models", () => {
     expect(cfg?.textModel).toBe(DEFAULT_OPENAI_MODELS.text);
     expect(cfg?.visionModel).toBe(DEFAULT_OPENAI_MODELS.vision);
   });
+
+  // gpt-4o and gpt-4o-mini shut down on 2027-01-14; OpenAI names gpt-6-luna
+  // as the replacement for both, and it takes text and images.
+  it("are gpt-6-luna for text and for a photo or video frames", () => {
+    expect(DEFAULT_OPENAI_MODELS).toEqual({ text: "gpt-6-luna", vision: "gpt-6-luna" });
+  });
+
+  it("go on the reasoning path: max_completion_tokens with room and low effort, no temperature", () => {
+    for (const model of Object.values(DEFAULT_OPENAI_MODELS)) {
+      expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 })).toEqual({
+        max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
+        reasoning_effort: "low",
+      });
+    }
+  });
 });

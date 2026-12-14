@@ -436,9 +436,10 @@ describe("POST /api/posts/auto-caption", () => {
       expect(sentPrompt()).toContain(BLOB_URL);
     });
 
-    it("never sends reasoning_effort to the OpenAI fallback provider", async () => {
+    it("never sends reasoning_effort to a classic OpenAI model set in Vercel", async () => {
       vi.stubEnv("XAI_API_KEY", "");
       vi.stubEnv("OPENAI_API_KEY", "openai-key");
+      vi.stubEnv("OPENAI_VISION_MODEL", "gpt-4o");
 
       await post(validBody);
 
@@ -448,15 +449,16 @@ describe("POST /api/posts/auto-caption", () => {
       expect(fetchMock.mock.calls[0][0]).toBe("https://api.openai.com/v1/chat/completions");
     });
 
-    // R118-AI: gpt-4o and gpt-4o-mini's replacement is a reasoning model.
+    // gpt-4o and gpt-4o-mini shut down on 2027-01-14: the default is now
+    // their replacement, gpt-6-luna, a reasoning model.
     it.each([
       ["a photo's caption (vision model)", validBody, "OPENAI_VISION_MODEL", "caption"],
       ["a video's caption without frames (text model)", { blobUrl: BLOB_URL, mimeType: "video/mp4" }, "OPENAI_TEXT_MODEL", "caption"],
       ["a photo's description (vision model)", { ...validBody, purpose: "altText" }, "OPENAI_VISION_MODEL", "altText"],
-    ])("an OpenAI reasoning model, %s: the settings OpenAI documents for it, and its answer is read", async (_name, body, setting, key) => {
+    ])("the default OpenAI model, %s: gpt-6-luna with the settings OpenAI documents for it, and its answer is read", async (_name, body, setting, key) => {
       vi.stubEnv("XAI_API_KEY", "");
       vi.stubEnv("OPENAI_API_KEY", "openai-key");
-      vi.stubEnv(setting, "gpt-6-luna");
+      vi.stubEnv(setting, "");
       fetchMock.mockResolvedValue(providerOk("Surfers waiting for a wave at sunrise."));
 
       const response = await post(body);
@@ -471,9 +473,10 @@ describe("POST /api/posts/auto-caption", () => {
       expect((await response.json())[key]).toBe("Surfers waiting for a wave at sunrise.");
     });
 
-    it("a classic OpenAI model: temperature and max_tokens, as before (caption and description)", async () => {
+    it("a classic OpenAI model set in Vercel: temperature and max_tokens, as before (caption and description)", async () => {
       vi.stubEnv("XAI_API_KEY", "");
       vi.stubEnv("OPENAI_API_KEY", "openai-key");
+      vi.stubEnv("OPENAI_VISION_MODEL", "gpt-4o");
 
       await post(validBody);
       expect(sentBody()).toMatchObject({ model: "gpt-4o", temperature: 0.8, max_tokens: 150 });

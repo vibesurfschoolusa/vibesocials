@@ -14,7 +14,7 @@ import {
   pinnedVersionsTable,
 } from "./apiSunsets";
 import { LINKEDIN_API_VERSION } from "./linkedinApi";
-import { DEFAULT_OPENAI_MODELS } from "./llm";
+import { DEFAULT_OPENAI_MODELS, llmModelSetting } from "./llm";
 import { META_GRAPH_VERSION } from "./metaGraph";
 
 /**
@@ -26,6 +26,9 @@ import { META_GRAPH_VERSION } from "./metaGraph";
 
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 const DAY = 24 * 60 * 60 * 1000;
+/** The model the code falls back to, and the guard for a setting that still names a retiring one. */
+const DEFAULT = "OpenAI's default";
+const RETIRED = "OpenAI's gpt-4o";
 const entryOf = (name: string) => {
   const entry = PINNED_VERSIONS.find((item) => item.what.startsWith(name));
   expect(entry, name).toBeTruthy();
@@ -54,18 +57,32 @@ describe("PINNED_VERSIONS", () => {
   it("lists the OpenAI models, LinkedIn, Meta Graph, X's v1.1 media upload and Node in CI", () => {
     const pinned = PINNED_VERSIONS.flatMap((item) => item.pinned);
     expect(pinned).toEqual(
-      expect.arrayContaining(["gpt-4o-mini", "gpt-4o", "202610", "v26.0", "upload.twitter.com/1.1/media/upload.json", "node-version: 22"]),
+      expect.arrayContaining([
+        "gpt-6-luna",
+        "OPENAI_TEXT_MODEL",
+        "OPENAI_VISION_MODEL",
+        "202610",
+        "v26.0",
+        "upload.twitter.com/1.1/media/upload.json",
+        "node-version: 22",
+      ]),
     );
-    expect(endOf("OpenAI").toISOString().slice(0, 10)).toBe("2027-01-14");
+    expect(entryOf(DEFAULT).ends).toBeNull();
+    expect(endOf(RETIRED).toISOString().slice(0, 10)).toBe("2027-01-14");
     expect(endOf("LinkedIn").toISOString().slice(0, 10)).toBe("2027-10-15");
     expect(endOf("Node.js").toISOString().slice(0, 10)).toBe("2027-04-30");
   });
 
   // Fix round 1: the code's own constants, not a search of file text (the
   // model names also sit in llm.ts's comments, so a search could never fail).
-  it("the OpenAI entry is exactly DEFAULT_OPENAI_MODELS, and each of its models is one OpenAI retires", () => {
-    expect([...entryOf("OpenAI").pinned].sort()).toEqual([...new Set(Object.values(DEFAULT_OPENAI_MODELS))].sort());
-    for (const model of entryOf("OpenAI").pinned) expect(OPENAI_RETIRING_MODELS, model).toContain(model);
+  it("the default entry is exactly DEFAULT_OPENAI_MODELS, and none of them is one OpenAI retires", () => {
+    expect([...entryOf(DEFAULT).pinned].sort()).toEqual([...new Set(Object.values(DEFAULT_OPENAI_MODELS))].sort());
+    for (const model of entryOf(DEFAULT).pinned) expect(OPENAI_RETIRING_MODELS, model).not.toContain(model);
+  });
+
+  it("the retiring models' entry names the two settings that can still choose one", () => {
+    expect(entryOf(RETIRED).pinned).toEqual([llmModelSetting("openai", "text"), llmModelSetting("openai", "vision")]);
+    expect(entryOf(RETIRED).file).toBe(entryOf(DEFAULT).file);
   });
 
   it("the LinkedIn and Meta entries are the pinned constants", () => {
@@ -97,36 +114,45 @@ describe("PINNED_VERSIONS", () => {
 });
 
 describe("pinnedVersionLines (the daily self-check's line)", () => {
-  const openAiEnd = endOf("OpenAI");
+  const openAiEnd = endOf(RETIRED);
   const at = (days: number) => new Date(openAiEnd.getTime() - days * DAY);
 
-  it("61 days before an end date: no line", () => {
-    expect(pinnedVersionLines(at(61))).toEqual([]);
+  it("with the defaults (gpt-6-luna for both): no line, before or after gpt-4o's date", () => {
+    expect(pinnedVersionLines(at(59))).toEqual([]);
+    expect(pinnedVersionLines(at(-3))).toEqual([]);
   });
 
-  it("59 days before: one line naming the models, their settings, the date and what to change", () => {
-    const lines = pinnedVersionLines(at(59));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("gpt-4o-mini (OPENAI_TEXT_MODEL, unset: the default)");
-    expect(lines[0]).toContain("gpt-4o (OPENAI_VISION_MODEL, unset: the default)");
-    expect(lines[0]).toContain("2027-01-14");
-    expect(lines[0]).toContain("in 59 days");
-    expect(lines[0]).toContain("DEFAULT_OPENAI_MODELS in app/src/lib/llm.ts");
-  });
+  describe("a Vercel setting that still names a retiring model", () => {
+    beforeEach(() => {
+      vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-4o-mini");
+    });
 
-  it("the window is 60 days, counted in whole days up to the end date", () => {
-    expect(PINNED_VERSION_WARN_DAYS).toBe(60);
-    expect(pinnedVersionLines(at(60))).toHaveLength(1);
-  });
+    it("61 days before its end date: no line", () => {
+      expect(pinnedVersionLines(at(61))).toEqual([]);
+    });
 
-  it("after the end date: the line says it has ended", () => {
-    const lines = pinnedVersionLines(at(-3));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("ended on 2027-01-14");
-  });
+    it("59 days before: one line naming the model, its setting, the date and what to change", () => {
+      const lines = pinnedVersionLines(at(59));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("gpt-4o-mini (OPENAI_TEXT_MODEL)");
+      expect(lines[0]).not.toContain("unset");
+      expect(lines[0]).not.toContain("OPENAI_VISION_MODEL");
+      expect(lines[0]).toContain("2027-01-14");
+      expect(lines[0]).toContain("in 59 days");
+      expect(lines[0]).toContain("gpt-6-luna");
+    });
 
-  // Fix round 1: the OpenAI line is about the models actually in use.
-  describe("the OpenAI line goes out only while a retiring model is in use", () => {
+    it("the window is 60 days, counted in whole days up to the end date", () => {
+      expect(PINNED_VERSION_WARN_DAYS).toBe(60);
+      expect(pinnedVersionLines(at(60))).toHaveLength(1);
+    });
+
+    it("after the end date: the line says it has ended", () => {
+      const lines = pinnedVersionLines(at(-3));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("ended on 2027-01-14");
+    });
+
     it("xAI is the provider: no line", () => {
       vi.stubEnv("XAI_API_KEY", "xai-key");
       expect(pinnedVersionLines(at(59))).toEqual([]);
@@ -138,30 +164,30 @@ describe("pinnedVersionLines (the daily self-check's line)", () => {
       expect(pinnedVersionLines(at(59))).toEqual([]);
     });
 
-    it("both settings moved to a current model: no line, before or after the date", () => {
-      vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-6-luna");
-      vi.stubEnv("OPENAI_VISION_MODEL", "gpt-6-luna");
-      expect(pinnedVersionLines(at(59))).toEqual([]);
-      expect(pinnedVersionLines(at(-3))).toEqual([]);
-    });
-
-    it("only the text setting moved: the line names the vision model and its setting only", () => {
-      vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-6-luna");
-      const [line] = pinnedVersionLines(at(59));
-      expect(line).toContain("gpt-4o (OPENAI_VISION_MODEL, unset: the default)");
-      expect(line).not.toContain("OPENAI_TEXT_MODEL");
-      expect(line).not.toContain("gpt-6-luna");
-    });
-
-    it("a setting that names a dated snapshot: named as set", () => {
-      vi.stubEnv("OPENAI_VISION_MODEL", "gpt-4o-2024-11-20");
-      const [line] = pinnedVersionLines(at(59));
-      expect(line).toContain("gpt-4o-2024-11-20 (OPENAI_VISION_MODEL)");
-      expect(line).toContain("gpt-4o-mini (OPENAI_TEXT_MODEL, unset: the default)");
+    it("both settings name a retiring model: one line naming both", () => {
+      vi.stubEnv("OPENAI_VISION_MODEL", "gpt-4o");
+      const lines = pinnedVersionLines(at(59));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("gpt-4o-mini (OPENAI_TEXT_MODEL) and gpt-4o (OPENAI_VISION_MODEL)");
     });
   });
 
+  it("both settings name a current model: no line, before or after the date", () => {
+    vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-6.1-terra");
+    vi.stubEnv("OPENAI_VISION_MODEL", "gpt-6.1-terra");
+    expect(pinnedVersionLines(at(59))).toEqual([]);
+    expect(pinnedVersionLines(at(-3))).toEqual([]);
+  });
+
+  it("only the vision setting names a dated snapshot: the line names it, as set, and nothing else", () => {
+    vi.stubEnv("OPENAI_VISION_MODEL", "gpt-4o-2024-11-20");
+    const [line] = pinnedVersionLines(at(59));
+    expect(line).toContain("gpt-4o-2024-11-20 (OPENAI_VISION_MODEL)");
+    expect(line).not.toContain("OPENAI_TEXT_MODEL");
+  });
+
   it("an entry with no announced date never makes a line", () => {
+    vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-4o-mini");
     const lines = pinnedVersionLines(new Date("2040-01-01T00:00:00Z"));
     expect(lines.length).toBe(PINNED_VERSIONS.filter((item) => item.ends !== null).length);
     expect(lines.join(" ")).not.toContain("v26.0");
