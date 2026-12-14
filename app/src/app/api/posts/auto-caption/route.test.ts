@@ -465,7 +465,7 @@ describe("POST /api/posts/auto-caption", () => {
 
       const sent = sentBody();
       expect(sent.model).toBe("gpt-6-luna");
-      expect(sent.reasoning_effort).toBe("low");
+      expect(sent.reasoning_effort).toBe("none");
       expect(sent.max_completion_tokens).toBeGreaterThan(150);
       expect(sent).not.toHaveProperty("temperature");
       expect(sent).not.toHaveProperty("max_tokens");

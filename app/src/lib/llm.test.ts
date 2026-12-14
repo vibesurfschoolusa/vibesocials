@@ -63,10 +63,22 @@ describe("reasoningParams", () => {
 // classic model keeps what it always got.
 describe("chatCompletionSettings", () => {
   it("an OpenAI reasoning model: max_completion_tokens with room to reason, low effort, no temperature or max_tokens", () => {
-    for (const model of ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.4-mini", "gpt-5", "o4-mini", "o3"]) {
+    for (const model of ["gpt-6.1-terra", "gpt-5.4-mini", "gpt-5", "o4-mini", "o3"]) {
       expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 }), model).toEqual({
         max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
         reasoning_effort: "low",
+      });
+    }
+  });
+
+  // Measured live on 2026-12-14: at "low", gpt-6-luna took 17-18 s for a
+  // photo caption, against the 20 s provider timeout. Its model page lists
+  // effort "none", which OpenAI's reasoning guide gives to latency-critical tasks.
+  it("gpt-6-luna: no reasoning (effort none), max_completion_tokens, no temperature or max_tokens", () => {
+    for (const model of ["gpt-6-luna", "gpt-6-luna-2026-11-01"]) {
+      expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 }), model).toEqual({
+        max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
+        reasoning_effort: "none",
       });
     }
   });
@@ -86,12 +98,14 @@ describe("chatCompletionSettings", () => {
       temperature: 0.8,
       max_tokens: 150,
     });
-    for (const model of ["ft:gpt-6-luna:acme:captions:abc123", "ft:o4-mini-2025-04-16:acme::abc123"]) {
-      expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 }), model).toEqual({
-        max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
-        reasoning_effort: "low",
-      });
-    }
+    expect(chatCompletionSettings("openai", "ft:gpt-6-luna:acme:captions:abc123", { temperature: 0.8, maxTokens: 150 })).toEqual({
+      max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
+      reasoning_effort: "none",
+    });
+    expect(chatCompletionSettings("openai", "ft:o4-mini-2025-04-16:acme::abc123", { temperature: 0.8, maxTokens: 150 })).toEqual({
+      max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
+      reasoning_effort: "low",
+    });
   });
 
   it("xAI: temperature and max_tokens, with low effort for its reasoning models, exactly as before", () => {
@@ -129,11 +143,11 @@ describe("the OpenAI default models", () => {
     expect(DEFAULT_OPENAI_MODELS).toEqual({ text: "gpt-6-luna", vision: "gpt-6-luna" });
   });
 
-  it("go on the reasoning path: max_completion_tokens with room and low effort, no temperature", () => {
+  it("go on the reasoning path with no reasoning: max_completion_tokens with room, effort none, no temperature", () => {
     for (const model of Object.values(DEFAULT_OPENAI_MODELS)) {
       expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 })).toEqual({
         max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
-        reasoning_effort: "low",
+        reasoning_effort: "none",
       });
     }
   });

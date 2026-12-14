@@ -30,9 +30,9 @@ export type LlmConfig = {
  *
  * gpt-6-luna since 2026-12-14, on the owner's yes: OpenAI shuts gpt-4o and
  * gpt-4o-mini down on 2027-01-14 and names gpt-6-luna as the replacement for
- * both. It takes text and images, and it is a reasoning model, so it gets
- * max_completion_tokens and low effort. A photo caption costs less on it than
- * on gpt-4o; a text call costs slightly more, because reasoning bills as output.
+ * both. It takes text and images. It is a reasoning model, so it gets
+ * max_completion_tokens, and effort "none" (OPENAI_NO_REASONING_MODEL) keeps
+ * captions fast. It costs less per call than gpt-4o.
  */
 export const DEFAULT_OPENAI_MODELS = { text: "gpt-6-luna", vision: "gpt-6-luna" } as const;
 
@@ -130,12 +130,23 @@ const OPENAI_REASONING_MODEL = /^(?:ft:)?(?:o\d+|gpt-[5-9])(?:[.:-]|$)/;
 export const REASONING_ROOM_TOKENS = 2_000;
 
 /**
+ * gpt-6-luna (and its dated or fine-tuned ids) is sent effort "none". Measured
+ * live on 2026-12-14: at "low" a photo caption took 17-18 s, against the 20 s
+ * provider timeout, while a photo description took 3 s. Its model page lists
+ * none, low, medium (default), high, xhigh and max, and OpenAI's reasoning
+ * guide gives "none" to latency-critical tasks. Other reasoning models keep
+ * "low": not every one takes "none".
+ */
+const OPENAI_NO_REASONING_MODEL = /^(?:ft:)?gpt-6-luna(?:[.:-]|$)/;
+
+/**
  * R118-AI: the length and sampling settings of one chat-completions request,
  * spread into its body next to `model` and `messages`. The ONE place that
  * decides them per provider and model, so a route says what it wants (how
  * random, how long an answer) and never which parameter names a model takes.
  *  - an OpenAI reasoning model: max_completion_tokens (the answer plus
- *    REASONING_ROOM_TOKENS) and reasoning_effort "low"; no temperature;
+ *    REASONING_ROOM_TOKENS) and reasoning_effort "low" ("none" for
+ *    gpt-6-luna, OPENAI_NO_REASONING_MODEL); no temperature;
  *  - a classic OpenAI model, and every xAI model: temperature and max_tokens,
  *    plus xAI's low effort where reasoningParams says so (unchanged).
  */
@@ -143,9 +154,12 @@ export function chatCompletionSettings(
   provider: LlmProvider,
   model: string,
   wanted: { temperature: number; maxTokens: number },
-): { temperature?: number; max_tokens?: number; max_completion_tokens?: number; reasoning_effort?: "low" } {
+): { temperature?: number; max_tokens?: number; max_completion_tokens?: number; reasoning_effort?: "low" | "none" } {
   if (provider === "openai" && OPENAI_REASONING_MODEL.test(model)) {
-    return { max_completion_tokens: wanted.maxTokens + REASONING_ROOM_TOKENS, reasoning_effort: "low" };
+    return {
+      max_completion_tokens: wanted.maxTokens + REASONING_ROOM_TOKENS,
+      reasoning_effort: OPENAI_NO_REASONING_MODEL.test(model) ? "none" : "low",
+    };
   }
   return { temperature: wanted.temperature, max_tokens: wanted.maxTokens, ...reasoningParams(provider, model) };
 }

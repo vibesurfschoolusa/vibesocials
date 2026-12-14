@@ -338,7 +338,7 @@ describe("POST /api/reviews/draft-response", () => {
 
       const body = sentBody();
       expect(body.model).toBe("gpt-6-luna");
-      expect(body.reasoning_effort).toBe("low");
+      expect(body.reasoning_effort).toBe("none");
       expect(body.max_completion_tokens).toBeGreaterThan(200);
       expect(body).not.toHaveProperty("temperature");
       expect(body).not.toHaveProperty("max_tokens");
