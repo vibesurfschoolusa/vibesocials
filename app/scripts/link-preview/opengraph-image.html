@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!--
+  Source of src/app/opengraph-image.png, the picture a link preview shows for
+  any vibesocials.wtf page (src/lib/linkPreview.ts). To change the picture,
+  edit this page, then from app/ render it at 1200 x 630 with headless Chrome
+  and check it with src/app/opengraph-image.test.ts (1200 x 630, under 300 KB):
+
+    chrome --headless=new --hide-scrollbars --force-device-scale-factor=1
+      --window-size=1200,630 --virtual-time-budget=8000
+      --screenshot=src/app/opengraph-image.png scripts/link-preview/opengraph-image.html
+
+  Keep src/app/opengraph-image.alt.txt saying what the picture says.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vibe Socials link preview</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&display=block">
+<style>
+  /* #111e2b is the logo's own background colour. */
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: #111e2b; }
+  body {
+    font-family: "Geist", system-ui, sans-serif;
+    color: #f1f5f9;
+    position: relative;
+  }
+  .glow {
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(520px 420px at 250px 315px, rgba(68, 139, 229, 0.16), transparent 70%),
+      radial-gradient(600px 380px at 1100px 80px, rgba(171, 66, 183, 0.10), transparent 70%);
+  }
+  /* lighten: the logo's square background gives way to the glow behind it. */
+  .logo { position: absolute; left: 60px; top: 125px; width: 380px; height: 380px; mix-blend-mode: lighten; }
+  .text { position: absolute; left: 480px; top: 128px; width: 660px; }
+  h1 {
+    margin: 0;
+    font-size: 78px; line-height: 1.04; font-weight: 700; letter-spacing: -0.025em;
+  }
+  p {
+    margin: 30px 0 0;
+    font-size: 30px; line-height: 1.38; font-weight: 400; color: #a9b8ca;
+    max-width: 610px;
+  }
+  .site {
+    margin-top: 40px;
+    font-size: 28px; font-weight: 500; color: #dbe4ee; letter-spacing: 0.01em;
+  }
+  /* The logo's hexagon colours, in its order. */
+  .bar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 12px;
+    background: linear-gradient(90deg, #ab42b7, #448be5, #06d6e8, #0bce96, #f46955, #f33574);
+  }
+</style>
+</head>
+<body>
+  <div class="glow"></div>
+  <img class="logo" src="../../public/VS_logo.png" alt="">
+  <div class="text">
+    <h1>Upload once.<br>Post everywhere.</h1>
+    <p>Publish or schedule one photo or video to all your social media accounts at once.</p>
+    <div class="site">vibesocials.wtf</div>
+  </div>
+  <div class="bar"></div>
+</body>
+</html>

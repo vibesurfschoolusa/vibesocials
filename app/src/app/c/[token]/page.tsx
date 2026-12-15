@@ -34,6 +34,7 @@ import { PLATFORM_LABELS, PLATFORM_ORDER } from "@/lib/platforms";
 import { firstQueryValue } from "@/lib/queryValue";
 import { utcDisplayDateTime } from "@/lib/usageLimits";
 import { findActiveConnectLink, listLinkConnections } from "@/server/connectLink/link";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 import { ConnectLinkChoice } from "./connect-link-choice";
 import { inAppBrowserName, inAppBrowserSentence } from "./inAppBrowser";
@@ -55,6 +56,7 @@ interface ConnectLinkPageProps {
 
 export const metadata: Metadata = {
   title: "Connect your accounts",
+  description: CLIENT_LINK_PREVIEW.connect,
   robots: { index: false, follow: false },
   // The token is in the address, so only the bare origin is ever sent as a
   // referrer, here or to another site. Not "no-referrer" like /u and /v:

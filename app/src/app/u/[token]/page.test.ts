@@ -22,7 +22,8 @@ vi.mock("./upload-link-form", () => ({
 
 import { UPLOAD_LINK_INACTIVE_MESSAGE } from "@/lib/uploadLink";
 
-import UploadLinkPage from "./page";
+import UploadLinkPage, { metadata } from "./page";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 const TOKEN = "T".repeat(43);
 
@@ -158,5 +159,11 @@ describe("the upload link page: what the business may do with the files", () => 
     expect(await render()).not.toContain("may post what you send");
     findActiveUploadLinkMock.mockResolvedValue(null);
     expect(await render()).not.toContain("may post what you send");
+  });
+});
+
+describe("the upload link page's link preview", () => {
+  it("tells the client what the link is for", () => {
+    expect(metadata.description).toBe(CLIENT_LINK_PREVIEW.upload);
   });
 });

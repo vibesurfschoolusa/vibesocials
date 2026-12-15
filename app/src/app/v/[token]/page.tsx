@@ -5,6 +5,7 @@ import { ClientPageShell } from "@/components/client-page-header";
 import { findClientPageLogo } from "@/lib/clientPageLogo";
 import { REVIEW_LINK_INACTIVE_MESSAGE } from "@/lib/reviewLink";
 import { findActiveReviewLink } from "@/server/reviewLink";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 import { ReviewLinkView } from "./review-link-view";
 
@@ -22,6 +23,7 @@ interface ReviewLinkPageProps {
 
 export const metadata: Metadata = {
   title: "Upcoming posts",
+  description: CLIENT_LINK_PREVIEW.review,
   robots: { index: false, follow: false },
   // The token is in the address: never pass it on to another site.
   referrer: "no-referrer",

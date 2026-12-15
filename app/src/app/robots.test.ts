@@ -34,6 +34,12 @@ describe("robots()", () => {
     for (const p of ["/u/", "/v/", "/c/", "/u", "/v", "/c"]) expect(disallow, p).not.toContain(p);
   });
 
+  // X's and LinkedIn's preview fetchers read robots.txt before fetching it.
+  it("lets preview fetchers fetch the link preview picture", () => {
+    const disallow = ([] as string[]).concat(rule().disallow ?? []);
+    for (const d of disallow) expect("/opengraph-image.png".startsWith(d), d).toBe(false);
+  });
+
   it("names the absolute sitemap address", () => {
     expect(robots().sitemap).toBe("https://vibesocials.wtf/sitemap.xml");
   });

@@ -85,3 +85,47 @@ for (const route of PUBLIC_ROUTES) {
     });
   });
 }
+
+/**
+ * Link previews (src/lib/linkPreview.ts): what a text, email or chat shows for
+ * a link. Only a built site has the tags, so they are checked here: each page
+ * names itself, and the picture loads for a fetcher that is not signed in.
+ */
+for (const path of ["/", "/privacy"]) {
+  test.describe(`link preview of ${path}`, () => {
+    test("has the page's own title and line, and the picture with its size and alt text", async ({ page }) => {
+      await page.goto(path);
+      const meta = (selector: string) => page.locator(`meta[${selector}]`).first().getAttribute("content");
+
+      const title = await page.title();
+      const description = await meta('name="description"');
+      expect(await meta('property="og:title"')).toBe(title);
+      expect(await meta('property="og:description"')).toBe(description);
+      expect(await meta('property="og:site_name"')).toBe("Vibe Socials");
+      expect(await meta('property="og:type"')).toBe("website");
+      expect(await meta('name="twitter:card"')).toBe("summary_large_image");
+      expect(await meta('name="twitter:title"')).toBe(title);
+
+      const origin = new URL(page.url()).origin;
+      const image = await meta('property="og:image"');
+      expect(image?.startsWith(`${origin}/opengraph-image.png`), String(image)).toBe(true);
+      expect(await meta('name="twitter:image"')).toBe(image);
+      expect(await meta('property="og:image:width"')).toBe("1200");
+      expect(await meta('property="og:image:height"')).toBe("630");
+      expect(await meta('property="og:image:alt"')).toMatch(/^Vibe Socials logo/);
+    });
+
+    test("serves the picture to a fetcher with no cookies", async ({ page, playwright }) => {
+      await page.goto(path);
+      const image = await page.locator('meta[property="og:image"]').first().getAttribute("content");
+      const fetcher = await playwright.request.newContext();
+      try {
+        const response = await fetcher.get(image ?? "", { maxRedirects: 0 });
+        expect(response.status()).toBe(200);
+        expect(response.headers()["content-type"]).toBe("image/png");
+      } finally {
+        await fetcher.dispose();
+      }
+    });
+  });
+}

@@ -8,6 +8,7 @@ import { prisma } from "@/lib/db";
 import { parseReportMonth, reportMonths } from "@/lib/monthlyReport";
 import { REVIEW_LINK_INACTIVE_MESSAGE } from "@/lib/reviewLink";
 import { findActiveReviewLink } from "@/server/reviewLink";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 import { ClientReportView } from "./client-report-view";
 
@@ -27,6 +28,7 @@ interface ClientReportPageProps {
 
 export const metadata: Metadata = {
   title: "Monthly report",
+  description: CLIENT_LINK_PREVIEW.report,
   robots: { index: false, follow: false },
   // The token is in the address: never pass it on to another site.
   referrer: "no-referrer",

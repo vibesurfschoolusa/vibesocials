@@ -6,6 +6,7 @@ import { AppSessionProvider } from "@/components/session-provider";
 import { AnnouncerProvider } from "@/components/ui/announcer";
 import { AppShell } from "@/components/shell/app-shell";
 import { pricingShellProps } from "@/components/shell/nav";
+import { siteLinkPreview } from "@/lib/linkPreview";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -18,6 +19,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  // What a link to any page shows in a text, email or chat: each page's own
+  // title and description, and the picture app/opengraph-image.png.
+  ...siteLinkPreview(),
   title: "Vibe Socials | Multi-Platform Social Media Management",
   description: "Upload once, post everywhere. Publish and schedule one photo or video to all your social media accounts at once.",
   // iPhone ignores most of the manifest: these make "Add to Home Screen" open

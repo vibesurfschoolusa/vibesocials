@@ -29,6 +29,7 @@ import { REPORT_MONTH_INVALID_MESSAGE } from "@/lib/monthlyReport";
 import { REVIEW_LINK_INACTIVE_MESSAGE } from "@/lib/reviewLink";
 
 import ClientReportPage, { metadata } from "./page";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 const TOKEN = "T".repeat(43);
 const LINK = { id: "link-1", workspaceId: "ws-1", workspaceName: "Surf & Co" };
@@ -119,5 +120,11 @@ describe("the client's report page", () => {
     // R12-pages L6: the page still has an h1 without a report.
     expect(html).toMatch(/<h1[^>]*>Monthly report<\/h1>/);
     expect(viewPropsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("the client's report page's link preview", () => {
+  it("tells the client what the link is for", () => {
+    expect(metadata.description).toBe(CLIENT_LINK_PREVIEW.report);
   });
 });

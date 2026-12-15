@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { PUBLIC_ROUTE_PREFIXES } from "./components/shell/nav";
-import { authorizeRequest, isPublicPath } from "./proxy";
+import { authorizeRequest, config, isPublicPath } from "./proxy";
 
 describe("isPublicPath", () => {
   it("lets signed-out visitors open the help page", () => {
@@ -90,5 +90,19 @@ describe("/pricing in the proxy (23, fix round 1)", () => {
     for (const path of ["/settings", "/queue", "/posts/new", "/media", "/reports", "/reviews", "/workspaces", "/admin", "/join/abc", "/connections", "/signed-in-again"]) {
       expect(isPublicPath(path, PAYMENTS), path).toBe(false);
     }
+  });
+});
+
+describe("the proxy's matcher", () => {
+  const matched = (pathname: string) => new RegExp(`^${config.matcher[0]}$`).test(pathname);
+
+  // A link preview fetcher is never signed in: the picture must not be sent to /login.
+  it("leaves out the link preview picture", () => {
+    expect(matched("/opengraph-image.png")).toBe(false);
+  });
+
+  it("still runs on pages", () => {
+    expect(matched("/settings")).toBe(true);
+    expect(matched("/")).toBe(true);
   });
 });

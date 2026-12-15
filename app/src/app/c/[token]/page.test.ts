@@ -30,6 +30,7 @@ vi.mock("./connect-link-choice", () => ({
 import { CONNECT_LINK_INACTIVE_MESSAGE } from "@/lib/connectLink";
 
 import ConnectLinkPage, { metadata } from "./page";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 const TOKEN = "T".repeat(43);
 const SAFARI =
@@ -896,5 +897,11 @@ describe("the connect link opened inside an app", () => {
     h.findLink.mockResolvedValue(LINK);
     h.userAgent.mockReturnValue(INSTAGRAM);
     expect(await render()).not.toContain(LINE_START);
+  });
+});
+
+describe("the connect link page's link preview", () => {
+  it("tells the client what the link is for", () => {
+    expect(metadata.description).toBe(CLIENT_LINK_PREVIEW.connect);
   });
 });

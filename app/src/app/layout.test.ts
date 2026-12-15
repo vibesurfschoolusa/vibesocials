@@ -15,3 +15,11 @@ describe("the default page description", () => {
     expect(source).not.toMatch(/\bsync\b/);
   });
 });
+
+// Link previews: one shared setting for every page, in lib/linkPreview.ts.
+describe("link previews", () => {
+  it("the root metadata takes the shared link preview", () => {
+    expect(source).toContain('import { siteLinkPreview } from "@/lib/linkPreview";');
+    expect(source).toMatch(/export const metadata: Metadata = \{\n(?:  \/\/[^\n]*\n)*  \.\.\.siteLinkPreview\(\),\n/);
+  });
+});

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { ClientPageShell } from "@/components/client-page-header";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 /**
  * /c — reached by a bare /c with no token, and by a connect-link flow that
@@ -11,6 +12,7 @@ import { ClientPageShell } from "@/components/client-page-header";
 
 export const metadata: Metadata = {
   title: "Connect your accounts",
+  description: CLIENT_LINK_PREVIEW.connect,
   robots: { index: false, follow: false },
 };
 

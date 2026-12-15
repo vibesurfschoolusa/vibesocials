@@ -20,7 +20,8 @@ vi.mock("./review-link-view", () => ({
 
 import { REVIEW_LINK_INACTIVE_MESSAGE } from "@/lib/reviewLink";
 
-import ReviewLinkPage from "./page";
+import ReviewLinkPage, { metadata } from "./page";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 const TOKEN = "T".repeat(43);
 
@@ -100,5 +101,11 @@ describe("the review link page: Terms and Privacy", () => {
 
     expect(html).toContain('href="/terms"');
     expect(html).toContain('href="/privacy"');
+  });
+});
+
+describe("the review link page's link preview", () => {
+  it("tells the client what the link is for", () => {
+    expect(metadata.description).toBe(CLIENT_LINK_PREVIEW.review);
   });
 });

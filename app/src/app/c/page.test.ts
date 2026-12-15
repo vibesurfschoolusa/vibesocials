@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import ConnectLinkReopenPage, { metadata } from "./page";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 // Reached by a bare /c, and by a connect flow that finished without its
 // browser's cookie (server/connectLink/callback.ts): one text fits both.
@@ -15,5 +16,11 @@ describe("/c with no token", () => {
     );
     expect(html).toContain("Vibe Socials");
     expect(metadata.robots).toEqual({ index: false, follow: false });
+  });
+});
+
+describe("the connect link's reopen page's link preview", () => {
+  it("tells the client what the link is for", () => {
+    expect(metadata.description).toBe(CLIENT_LINK_PREVIEW.connect);
   });
 });

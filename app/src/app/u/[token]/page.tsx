@@ -6,6 +6,7 @@ import { findClientPageLogo } from "@/lib/clientPageLogo";
 import { UPLOAD_LINK_INACTIVE_MESSAGE, UPLOAD_LINK_OWNER_UNCONFIRMED_MESSAGE } from "@/lib/uploadLink";
 import { findActiveUploadLink } from "@/server/uploadLink";
 import { linkTakesFiles } from "@/app/api/upload/uploadBudget";
+import { CLIENT_LINK_PREVIEW } from "@/lib/linkPreview";
 
 import { UploadLinkForm } from "./upload-link-form";
 
@@ -22,6 +23,7 @@ interface UploadLinkPageProps {
 
 export const metadata: Metadata = {
   title: "Send photos and videos",
+  description: CLIENT_LINK_PREVIEW.upload,
   robots: { index: false, follow: false },
   // The token is in the address: never pass it on to another site.
   referrer: "no-referrer",
