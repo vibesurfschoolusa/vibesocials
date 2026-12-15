@@ -112,7 +112,9 @@ for (const path of ["/", "/privacy"]) {
       expect(await meta('name="twitter:image"')).toBe(image);
       expect(await meta('property="og:image:width"')).toBe("1200");
       expect(await meta('property="og:image:height"')).toBe("630");
-      expect(await meta('property="og:image:alt"')).toMatch(/^Vibe Socials logo/);
+      const alt = await meta('property="og:image:alt"');
+      expect(alt).toMatch(/^Vibe Socials logo/);
+      expect(alt).toBe(alt?.trim());
     });
 
     test("serves the picture to a fetcher with no cookies", async ({ page, playwright }) => {

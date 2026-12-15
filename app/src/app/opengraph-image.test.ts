@@ -21,10 +21,12 @@ describe("the link preview picture", () => {
     expect(png.length).toBeLessThan(300 * 1024);
   });
 
-  it("has alt text: one line, at most 420 characters (X's limit)", () => {
-    const line = alt.replace(/\n$/, "");
-    expect(line.length).toBeGreaterThan(20);
-    expect(line.length).toBeLessThanOrEqual(420);
-    expect(line).not.toMatch(/[\r\n]/);
+  // Next copies the file into og:image:alt exactly, so the file has no final
+  // line break (seen on the preview build: the alt text ended in one).
+  it("has alt text: one line with no line break after it, at most 420 characters (X's limit)", () => {
+    expect(alt.length).toBeGreaterThan(20);
+    expect(alt.length).toBeLessThanOrEqual(420);
+    expect(alt).not.toMatch(/[\r\n]/);
+    expect(alt).toBe(alt.trim());
   });
 });
