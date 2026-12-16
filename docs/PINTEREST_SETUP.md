@@ -2,10 +2,10 @@
 
 Pinterest was added on 2026-11-10 (API v5). It is live: Settings, the client connect link and Help list it, because the three environment variables below are set in production.
 
-## Status (4 Dec 2026)
+## Status (16 Dec 2026)
 
-- The app ("Vibe Socials by Vibe Surf School", id 1637103, under the Pinterest account "Vibe Surf School") has Trial access. Pinterest refuses Trial apps' Pins in production (403 code 29, seen live on 2 Dec 2026), so production runs in **test mode** (`PINTEREST_API_ENV=sandbox`, see "Test mode" below): Pins go to Pinterest's test area, only photos, no numbers.
-- The upgrade to **Standard access** was submitted on 2 Dec 2026 with a recorded demo. When Pinterest approves it (or refuses again), follow "When a platform approves Vibe Socials (or refuses again)" in `docs/OPERATING.md`; "Turn it off" below is the same in short.
+- The app ("Vibe Socials by Vibe Surf School", id 1637103, under the Pinterest account "Vibe Surf School") has **Standard access** since 16 Dec 2026, so Pins are visible to everyone. The upgrade was submitted on 2 Dec 2026 with a recorded demo and sat unreviewed for two weeks; a question through Pinterest's Help Center (topic "API Access") got it approved the same day, and Pinterest Support said app approvals are running late. If a later request stalls, ask there.
+- Test mode is off: `PINTEREST_API_ENV` was removed from Vercel Production on 16 Dec 2026 ("Turn it off" below). Before that, production ran in test mode from 2 Dec, because Pinterest refuses a Trial app's Pins in production (403 code 29).
 
 ## When Pinterest approves the app (Trial access)
 

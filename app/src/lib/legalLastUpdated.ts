@@ -62,8 +62,10 @@ export function billingOnLastUpdated(
  * 2026-12-06 (R118-S): post numbers are read daily for a post's first 7 days, then about weekly to 60 days.
  * 2026-12-06 (R124-K): section 2 says whom its promise is about, section 7 gives a person shown in a
  * file a route to removal, and section 9 covers photos of children.
+ * 2026-12-16: Pinterest granted Standard access and test mode was switched off, so Pinterest's
+ * paragraph no longer describes the test area and says the Pins' numbers are read.
  */
-export const PRIVACY_LAST_UPDATED = "December 6, 2026";
+export const PRIVACY_LAST_UPDATED = "December 16, 2026";
 
 /**
  * The Terms' own text date. 2026-12-03 (R73-T item 5): section 1 names Pinterest.
