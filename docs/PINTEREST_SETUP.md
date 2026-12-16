@@ -64,9 +64,11 @@ Pins made in the sandbox are not moved to the real account. Pinterest's sandbox 
 
 Confirmed 2 Dec 2026: a Trial app may not create Pins in production (403, code 29); that is why test mode exists.
 
-- How long video processing takes (`PINTEREST_STATUS_MAX_CHECKS` in `src/server/platforms/pinterestClient.ts`).
+Confirmed 16 Dec 2026, live, the day Standard access came: a photo Pin (JPEG, by `image_url`) was made in 4 seconds; a 10-second, 2 MB `.mov` video Pin took 2 min 36 s, Pinterest answering "still processing" at four checks 30 s apart and done at the fifth, well inside `PINTEREST_STATUS_MAX_CHECKS` (12, in `src/server/platforms/pinterestClient.ts`). Both Pins carried the workspace website as their link, opened signed out, and were then deleted. In live mode the board chooser also listed "Vibe Socials", the board test mode made, beside the account's real board "Social": a test-mode board shows up live, so pick the real one.
+
+- How long processing takes for a longer or larger video.
 - How long Pinterest keeps an uploaded video that has no Pin yet (`PINTEREST_MEDIA_MAX_AGE_MS`).
 - The status Pinterest answers for a refresh with a dead refresh token. A 400 ends in "reconnect". A 401 does not: a wrong app secret gives a 401 too, and must not mark every customer's connection as broken. A dead connection is then caught when a post is refused.
 - Whether a 429 carries `Retry-After` (without it the run's own backoff applies).
 - Which image formats `image_url` accepts beyond JPEG and PNG.
-- Whether the sandbox gives a Pinterest account the same id as live. If not, Reconnect after test mode is turned off is refused as a different account, and the connection must be replaced with Switch account (or, for a client, a disconnect and a new connect link).
+- Whether the sandbox gives a Pinterest account the same id as live. If not, Reconnect after test mode is turned off is refused as a different account, and the connection must be replaced with Switch account (or, for a client, a disconnect and a new connect link). Still open after 16 Dec 2026: no test-mode connection was left when test mode ended (the owner's had been disconnected, and the sweep flagged none), so the first live connection was a plain Connect.
