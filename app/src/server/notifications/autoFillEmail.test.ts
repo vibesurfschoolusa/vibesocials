@@ -37,7 +37,7 @@ const base = {
   workspaceId: "ws1",
   posts: [] as { at: Date; caption: string }[],
   emptyTimes: 0,
-  filesUsed: 3,
+  filesConsidered: 3,
   leftOutForChildren: 0,
   reconnect: [] as ("linkedin" | "x")[],
   uploadLink: null as string | null,
@@ -68,15 +68,39 @@ describe("buildAutoFillEmail", () => {
   });
 
   it("empty times with an upload link", () => {
-    const e = buildAutoFillEmail({ ...base, posts: threePosts, emptyTimes: 2, filesUsed: 3, uploadLink: "https://x.test/u/abc" });
+    const e = buildAutoFillEmail({ ...base, posts: threePosts, emptyTimes: 2, filesConsidered: 3, uploadLink: "https://x.test/u/abc" });
     expect(e.text).toContain("Only 3 new files came in, so 2 posting times are empty.");
     expect(e.text).toContain("Send your team the upload link: https://x.test/u/abc");
   });
 
   it("empty time singular, no upload link", () => {
-    const e = buildAutoFillEmail({ ...base, posts: threePosts.slice(0, 1), emptyTimes: 1, filesUsed: 1 });
+    const e = buildAutoFillEmail({ ...base, posts: threePosts.slice(0, 1), emptyTimes: 1, filesConsidered: 1 });
     expect(e.text).toContain("Only 1 new file came in, so 1 posting time is empty.");
     expect(e.text).toContain("Make an upload link for your team in Settings.");
+  });
+
+  // M1: "Only N came in" is the reason only when fewer files came in than there
+  // were free times; otherwise the lines after it (children, reconnect) say why.
+  it("enough files came in: says how many times are empty, without 'Only' or the upload link", () => {
+    const e = buildAutoFillEmail({
+      ...base,
+      posts: threePosts.slice(0, 2),
+      emptyTimes: 1,
+      filesConsidered: 5,
+      leftOutForChildren: 2,
+      uploadLink: "https://x.test/u/abc",
+    });
+    expect(e.text).toContain("1 posting time is empty.");
+    expect(e.text).not.toContain("Only");
+    expect(e.text).not.toContain("upload link");
+    expect(e.text).toContain("2 files were left out because they may show a child.");
+    expect(e.text.indexOf("1 posting time is empty.")).toBeLessThan(e.text.indexOf("2 files were left out"));
+  });
+
+  it("files that matched the free times exactly are enough too", () => {
+    const e = buildAutoFillEmail({ ...base, posts: threePosts.slice(0, 1), emptyTimes: 2, filesConsidered: 3 });
+    expect(e.text).toContain("2 posting times are empty.");
+    expect(e.text).not.toContain("Only");
   });
 
   it("children line, singular and plural", () => {
@@ -94,7 +118,7 @@ describe("buildAutoFillEmail", () => {
   });
 
   it("nothing came in", () => {
-    const e = buildAutoFillEmail({ ...base, kind: "nothing_came_in", filesUsed: 0, uploadLink: "https://x.test/u/abc" });
+    const e = buildAutoFillEmail({ ...base, kind: "nothing_came_in", filesConsidered: 0, uploadLink: "https://x.test/u/abc" });
     expect(e.subject).toBe("No new photos or videos for Vibe Surf School");
     expect(e.text).toContain("No new photos or videos came in, so nothing was booked.");
     expect(e.text).toContain("Send your team the upload link: https://x.test/u/abc");
@@ -216,7 +240,8 @@ describe("sendAutoFillEmails", () => {
   });
 
   it("adds the upload link, empty times and reconnect platforms", async () => {
-    m.runFindUnique.mockResolvedValue({ ...run, emptyTimes: 2 });
+    // M1: the upload link goes with "Only 3 new files came in" (3 files, 5 free times).
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 3, emptyTimes: 2 });
     m.linkFindFirst.mockResolvedValue({ tokenSealed: "sealed" });
     m.connectionFindMany.mockResolvedValue([{ platform: "linkedin" }]);
     process.env.NEXTAUTH_URL = "https://app.test";
@@ -231,8 +256,15 @@ describe("sendAutoFillEmails", () => {
     });
   });
 
+  it("M1: the 'Only N came in' count is the run's files considered, not the posts booked", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 2, postsBooked: 1, emptyTimes: 2 });
+    m.postFindMany.mockResolvedValue([{ scheduledFor: threePosts[0].at, baseCaption: "one" }]);
+    await sendAutoFillEmails("run1");
+    expect(m.sendEmailOutcome.mock.calls[0][0].text).toContain("Only 2 new files came in, so 2 posting times are empty.");
+  });
+
   it("a link key that will not open counts as no link", async () => {
-    m.runFindUnique.mockResolvedValue({ ...run, emptyTimes: 1 });
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 3, emptyTimes: 1 });
     m.linkFindFirst.mockResolvedValue({ tokenSealed: "sealed" });
     m.openSecret.mockImplementation(() => {
       throw new Error("bad key");

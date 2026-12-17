@@ -48,7 +48,8 @@ export function buildAutoFillEmail(params: {
   workspaceId: string;
   posts: { at: Date; caption: string }[];
   emptyTimes: number;
-  filesUsed: number;
+  /** The new files the run looked at (the run row's filesConsidered). */
+  filesConsidered: number;
   leftOutForChildren: number;
   reconnect: Platform[];
   uploadLink: string | null;
@@ -91,10 +92,16 @@ export function buildAutoFillEmail(params: {
     lines.push(`<p><a href="${escapeHtml(workspaceLink(params.workspaceId, "/queue"))}">Open the Queue</a></p>`);
     if (params.emptyTimes > 0) {
       const e = params.emptyTimes;
-      lines.push(
-        `<p>Only ${params.filesUsed} new file${plural(params.filesUsed)} came in, so ${e} posting time${plural(e)} ${e === 1 ? "is" : "are"} empty.</p>`,
-      );
-      lines.push(uploadLine());
+      const f = params.filesConsidered;
+      const empty = `${e} posting time${plural(e)} ${e === 1 ? "is" : "are"} empty.`;
+      // M1: too few files is the reason only when fewer came in than there were
+      // free times; otherwise the children and reconnect lines below say why.
+      if (f < n + e) {
+        lines.push(`<p>Only ${f} new file${plural(f)} came in, so ${empty}</p>`);
+        lines.push(uploadLine());
+      } else {
+        lines.push(`<p>${empty}</p>`);
+      }
     }
     if (params.leftOutForChildren > 0) lines.push(childrenLine());
     lines.push(...reconnectLines());
@@ -201,7 +208,7 @@ export async function sendAutoFillEmails(
       workspaceId: run.workspaceId,
       posts,
       emptyTimes: run.emptyTimes,
-      filesUsed: posts.length,
+      filesConsidered: run.filesConsidered,
       leftOutForChildren: run.leftOutForChildren,
       reconnect,
       uploadLink,
