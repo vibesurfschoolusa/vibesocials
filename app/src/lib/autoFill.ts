@@ -94,23 +94,30 @@ function offsetAt(ms: number, timeZone: string): number {
 
 /**
  * The instant a wall-clock time happens in a zone. In the autumn overlap the
- * first of the two matching times wins. A time the spring change skips is
- * moved one gap later, so a 02:30 slot still posts that day.
+ * wall time happens twice and the first (earlier) instant wins. A time the
+ * spring change skips is moved to the instant after the gap, so a 02:30 slot
+ * still posts that day and never an hour early. Works on either side of UTC.
  */
 export function zonedWallTimeToUtc(wall: Wall, timeZone: string): Date {
   const guess = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute);
-  const first = guess - offsetAt(guess, timeZone);
-  const secondOffset = offsetAt(first, timeZone);
-  const second = guess - secondOffset;
-  if (second === first) return new Date(first);
-  const shown = wallAt(second, timeZone);
-  const matches =
-    shown.year === wall.year &&
-    shown.month === wall.month &&
-    shown.day === wall.day &&
-    shown.hour === wall.hour &&
-    shown.minute === wall.minute;
-  return new Date(matches ? second : first);
+  // The offsets in force a day before and after cover both sides of any one change.
+  const offsets = new Set([
+    offsetAt(guess - 86_400_000, timeZone),
+    offsetAt(guess + 86_400_000, timeZone),
+  ]);
+  const candidates = [...offsets].map((offset) => guess - offset).sort((a, b) => a - b);
+  const valid = candidates.filter((ms) => {
+    const shown = wallAt(ms, timeZone);
+    return (
+      shown.year === wall.year &&
+      shown.month === wall.month &&
+      shown.day === wall.day &&
+      shown.hour === wall.hour &&
+      shown.minute === wall.minute
+    );
+  });
+  // No candidate shows the time: it falls in the gap, and the latest candidate is just after it.
+  return new Date(valid.length > 0 ? valid[0] : candidates[candidates.length - 1]);
 }
 
 interface CivilDate {

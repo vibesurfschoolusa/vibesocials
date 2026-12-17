@@ -44,6 +44,22 @@ describe("zonedWallTimeToUtc", () => {
       "2026-11-01T06:30:00.000Z",
     );
   });
+  it("moves a spring-gap time after the gap in zones east of UTC", () => {
+    const at = (zone: string, y: number, m: number, d: number) =>
+      iso(zonedWallTimeToUtc({ year: y, month: m, day: d, hour: 2, minute: 30 }, zone));
+    // 03:30 CEST, not 01:30 CET an hour early.
+    expect(at("Europe/Berlin", 2026, 3, 29)).toBe("2026-03-29T01:30:00.000Z");
+    // 03:30 AEDT.
+    expect(at("Australia/Sydney", 2026, 10, 4)).toBe("2026-10-03T16:30:00.000Z");
+  });
+  it("takes the first of two matching times in the autumn overlap east of UTC", () => {
+    const at = (zone: string, y: number, m: number, d: number) =>
+      iso(zonedWallTimeToUtc({ year: y, month: m, day: d, hour: 2, minute: 30 }, zone));
+    // 02:30 CEST, not the later 02:30 CET.
+    expect(at("Europe/Berlin", 2026, 10, 25)).toBe("2026-10-25T00:30:00.000Z");
+    // 02:30 AEDT, not the later 02:30 AEST.
+    expect(at("Australia/Sydney", 2026, 4, 5)).toBe("2026-04-04T15:30:00.000Z");
+  });
   it("works for a zone east of UTC", () => {
     expect(
       iso(zonedWallTimeToUtc({ year: 2026, month: 12, day: 22, hour: 9, minute: 0 }, "Europe/Berlin")),
