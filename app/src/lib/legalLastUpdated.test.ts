@@ -108,7 +108,7 @@ describe("privacyLastUpdated", () => {
 // R73-T item 5: the Terms changed on their own (Pinterest named), so they carry their own date too.
 describe("termsLastUpdated", () => {
   it("is the date of the Terms' last change", () => {
-    expect(TERMS_LAST_UPDATED).toBe("December 6, 2026");
+    expect(TERMS_LAST_UPDATED).toBe("December 17, 2026");
   });
 
   it("billing off: the later of the Terms' date and the shared date", () => {

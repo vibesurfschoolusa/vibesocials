@@ -147,4 +147,16 @@ describe("cancel an auto-filled post, then Undo in Media", () => {
 
     expect(await poolIds()).toEqual([]);
   });
+
+  // The sweep counts a cancelled post a person made as posted; clearing the
+  // file's last use would restart its 30 days from when it was uploaded.
+  it("keeps the file's last use when a post a person made on it was cancelled earlier", async () => {
+    store.posts.push(post("job-2", { autoFillRunId: null, status: "cancelled" }));
+
+    await cancelPost("job-1");
+    await undo("media-1");
+
+    expect(store.media[0].lastUsedAt).toBeInstanceOf(Date);
+    expect(await poolIds()).toEqual([]);
+  });
 });

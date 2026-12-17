@@ -117,11 +117,11 @@ describe("Privacy: what goes to the AI provider", () => {
   });
 
   // G4 (R2-pages M2): auto-caption and Improve also send recent captions.
-  it("says recent captions from the workspace's posts go with auto-caption and Improve", () => {
+  // Weekly auto-fill's captions send them too, with the fill's earlier captions.
+  it("says recent captions from the workspace's posts go with auto-caption, Improve and weekly auto-fill", () => {
     expect(text()).toContain(
-      "whenever it writes or improves a caption (on Create and in Add many), recent captions from this workspace's posts",
+      "whenever it writes or improves a caption (on Create, in Add many and in weekly auto-fill), recent captions from this workspace's posts, and in Add many the batch's other captions and in weekly auto-fill the captions it already wrote in the same fill, so the AI does not repeat them;",
     );
-    expect(text()).toContain("so the AI does not repeat them");
   });
 
   it("no longer says the AI can only be turned off on Create", () => {

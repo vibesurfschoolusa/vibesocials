@@ -75,7 +75,9 @@ export default function TermsPage() {
         <p>
           You keep all rights to what you upload. You give us permission to store, process and send
           your content only as needed to publish it where and when you choose. Nothing is posted
-          unless you create the post and confirm it. You are responsible for your content and for
+          unless you create the post and confirm it, or an owner turns on weekly auto-fill, which
+          schedules posts from your workspace&apos;s photos and videos until it is turned off. You
+          are responsible for your content and for
           having the rights to it, including any music. You are also responsible for having the
           permission of the people shown in what you post, including a parent&apos;s or
           guardian&apos;s permission for a child.

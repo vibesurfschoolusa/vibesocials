@@ -158,14 +158,18 @@ describe("cancelling an auto-filled post: the file's last use", () => {
     expect(cleared).toBeGreaterThan(stamp);
   });
 
-  it("asks only about posts that are not cancelled, as the file or as a later photo, in the workspace", async () => {
+  // The sweep's rule (POSTED_JOB_FILTER): a cancelled post a person made still
+  // counts as posted, so its file keeps its clock; only cancelled auto-filled
+  // posts do not count.
+  it("asks only about posts that count as posted, as the file or as a later photo, in the workspace", async () => {
     findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1" }));
     await POST(req, ctx);
+    const posted = { OR: [{ autoFillRunId: null }, { status: { not: "cancelled" } }] };
     expect(postCountMock).toHaveBeenCalledWith({
-      where: { mediaItemId: "media-1", workspaceId: "ws-1", status: { not: "cancelled" } },
+      where: { mediaItemId: "media-1", workspaceId: "ws-1", ...posted },
     });
     expect(photoCountMock).toHaveBeenCalledWith({
-      where: { mediaItemId: "media-1", postJob: { workspaceId: "ws-1", status: { not: "cancelled" } } },
+      where: { mediaItemId: "media-1", postJob: { workspaceId: "ws-1", ...posted } },
     });
   });
 

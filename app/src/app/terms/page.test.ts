@@ -32,7 +32,7 @@ describe("Terms: the Service", () => {
   });
 
   it("carries the date of this change, once", () => {
-    expect(TERMS_LAST_UPDATED).toBe("December 6, 2026");
+    expect(TERMS_LAST_UPDATED).toBe("December 17, 2026");
     expect(text()).toContain(`Last updated: ${TERMS_LAST_UPDATED}`);
     expect(text().match(/Last updated:/g)).toHaveLength(1);
   });
@@ -45,6 +45,15 @@ describe("Terms: your content", () => {
     const three = page.slice(page.indexOf("3. Your content"), page.indexOf("4. Platform rules"));
     expect(three).toContain(
       "You are responsible for your content and for having the rights to it, including any music. You are also responsible for having the permission of the people shown in what you post, including a parent's or guardian's permission for a child.",
+    );
+  });
+
+  // Weekly auto-fill schedules posts no person confirmed one by one.
+  it("says what is posted: what you create and confirm, or what weekly auto-fill schedules once an owner turns it on", () => {
+    const page = text();
+    const three = page.slice(page.indexOf("3. Your content"), page.indexOf("4. Platform rules"));
+    expect(three).toContain(
+      "Nothing is posted unless you create the post and confirm it, or an owner turns on weekly auto-fill, which schedules posts from your workspace's photos and videos until it is turned off.",
     );
   });
 });

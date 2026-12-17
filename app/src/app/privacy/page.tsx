@@ -138,8 +138,10 @@ export default function PrivacyPage() {
         <p className="mt-2">
           What goes to our AI provider: the photos and still frames of videos it is asked to caption or
           describe; your captions, when you ask it to improve one; whenever it writes or improves a
-          caption (on Create and in Add many), recent captions from this workspace&apos;s posts, and in Add
-          many the batch&apos;s other captions, so the AI does not repeat them; your brand voice notes; and, when you ask for a reply
+          caption (on Create, in Add many and in weekly auto-fill), recent captions from this
+          workspace&apos;s posts, and in Add many the batch&apos;s other captions and in weekly auto-fill
+          the captions it already wrote in the same fill, so the AI does not repeat them; your brand
+          voice notes; and, when you ask for a reply
           suggestion, the review&apos;s text, star rating and the reviewer&apos;s display name. When an owner
           turns on weekly auto-fill, each week we send up to 30 recent photos and up to 3 stills from
           each recent video to our AI provider, to choose which to post, to judge whether a file may

@@ -300,7 +300,7 @@ The data deletion page (`/data-deletion`) and the Privacy Policy send people who
 
 The Privacy Policy says a request for a copy of a person's information, or to correct it, goes to hello@vibesocials.wtf and is answered within 30 days, and the data deletion page (step 6) sends a client who sent files or notes through a business's upload or review link there too. Nothing in the app exports a person's information, so the owner answers by hand with the queries below.
 
-**Where to run them.** In the Neon console, open the production project's SQL Editor. The SELECTs only read. Run an UPDATE only for the case it names, one at a time, with the id from a SELECT; never run anything else there. Replace `person@example.com`, `USER_ID`, `WORKSPACE_ID`, `MEDIA_ID` and `POST_ID` with the real values.
+**Where to run them.** In the Neon console, open the production project's SQL Editor. The SELECTs only read. Run an UPDATE only for the case it names, one at a time, with the id from a SELECT (step 4 of a client's deletion request runs its UPDATE and one DELETE together, as written); never run anything else there. Replace `person@example.com`, `USER_ID`, `WORKSPACE_ID`, `MEDIA_ID` and `POST_ID` with the real values.
 
 1. **Verify the sender** as in "A deletion or disconnect request" step 1. An account holder writes from their sign-in address. A client of a link has no account: they name the business and roughly when, and show it was them (the file names they sent, or the words of their note).
 2. **The account**, an owner's or a member's (addresses are stored lower-case):
@@ -417,11 +417,14 @@ WHERE "deletedAt" IS NULL AND "id" <> 'MEDIA_ID'
   AND "storageLocation" = (SELECT "storageLocation" FROM "MediaItem" WHERE "id" = 'MEDIA_ID');
 ```
 
-4. Mark the file deleted the way Media's delete does (its name, note and file name go):
+4. Mark the file deleted the way Media's delete does (its name, note and file name go), and delete its stills in the same transaction. A video's stills are stored in a table of their own, not with the file, so they must be deleted with it (for a photo the DELETE removes nothing):
 
 ```sql
+BEGIN;
 UPDATE "MediaItem" SET "deletedAt" = now(), "metadata" = "metadata" - 'senderName' - 'note', "originalFilename" = 'deleted-file'
 WHERE "id" = 'MEDIA_ID' AND "metadata"->>'source' = 'upload_link';
+DELETE FROM "MediaVideoFrames" WHERE "mediaItemId" = 'MEDIA_ID';
+COMMIT;
 ```
 
 5. Delete the stored file in Vercel (project `vibesocials`, Storage, the Blob store, Browser): find it by the path after the host in its `storageLocation` (`ul/<link id>/...`) and delete it. Nothing deletes a file whose row is marked deleted by hand, so this step is what removes it.

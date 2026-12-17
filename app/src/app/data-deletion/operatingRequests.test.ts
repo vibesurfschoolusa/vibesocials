@@ -66,14 +66,30 @@ describe("docs/OPERATING.md: requests about a person's information", () => {
     expect(unknown).toEqual([]);
   });
 
-  it("the reading queries are SELECTs; the only writes are the named UPDATEs that clear a client's words", () => {
+  it("the reading queries are SELECTs; the only writes are the named UPDATEs that clear a client's words, and step 4's stills", () => {
     const writes = sqlBlocks.filter((block) => /\b(UPDATE|DELETE|INSERT|ALTER|DROP|TRUNCATE)\b/i.test(block));
     expect(writes.length).toBeGreaterThan(0);
     for (const block of writes) {
-      expect(block).not.toMatch(/\b(DELETE|INSERT|ALTER|DROP|TRUNCATE)\b/i);
+      // The one DELETE allowed: the stills of the file step 4 marks deleted.
+      const others = block.replace(/^DELETE FROM "MediaVideoFrames" WHERE "mediaItemId" = 'MEDIA_ID';$/m, "");
+      expect(others).not.toMatch(/\b(DELETE|INSERT|ALTER|DROP|TRUNCATE)\b/i);
       expect(block).toMatch(/^UPDATE "(MediaItem|PostJob)"/m);
       expect(block).toMatch(/WHERE "id" = '/);
     }
+  });
+
+  // C1: a video's stills are a row of their own that the file's mark leaves;
+  // nothing else removes them for a file marked deleted by hand.
+  it("step 4 marks the file deleted and deletes its stills in one transaction", () => {
+    const step4 = sqlBlocks.filter((block) => block.includes('DELETE FROM "MediaVideoFrames"'));
+    expect(step4).toHaveLength(1);
+    const lines = step4[0].trim().split("\n");
+    expect(lines[0]).toBe("BEGIN;");
+    expect(lines.at(-1)).toBe("COMMIT;");
+    expect(lines[1]).toMatch(/^UPDATE "MediaItem" SET "deletedAt" = now\(\)/);
+    expect(lines[2]).toBe(`WHERE "id" = 'MEDIA_ID' AND "metadata"->>'source' = 'upload_link';`);
+    expect(lines[3]).toBe(`DELETE FROM "MediaVideoFrames" WHERE "mediaItemId" = 'MEDIA_ID';`);
+    expect(requests).toContain("A video's stills are stored in a table of their own, not with the file, so they must be deleted with it");
   });
 
   it("says the 30 days, the support address, and how a correction is made", () => {
