@@ -22,6 +22,7 @@ const item = (id: string): MediaItemDto => ({
   perPlatformOverrides: null,
   createdAt: "2026-11-01T00:00:00.000Z",
   lastUsedAt: null,
+  leftOutOfAutoFill: false,
 });
 const items = (n: number, from = 0) => Array.from({ length: n }, (_, i) => item(`m${from + i}`));
 

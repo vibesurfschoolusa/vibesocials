@@ -7,12 +7,15 @@ import {
   guardBlobKey,
   ownBlobStoreId,
 } from "@/lib/blobUrl";
+import { Prisma } from "@prisma/client";
+
 import { prisma } from "@/lib/db";
 import { logoAddressRefusal } from "@/lib/workspaceLogo";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
 import { FILENAME_MAX_LENGTH, MAX_MEDIA_BYTES, UPLOAD_ALLOWED_CONTENT_TYPES } from "@/lib/mediaInput";
 import { truncateGraphemesWithinCodePoints } from "@/lib/truncate";
+import { parseDurationSec, parseVideoFrames } from "@/lib/videoFrames";
 import { unsupportedTypeMessage } from "@/lib/prepareUploadFile";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
@@ -65,6 +68,28 @@ function tooMany(error: string, retryAfterSeconds: number | undefined): NextResp
 
 function refuse(error: string, status = 400): NextResponse {
   return NextResponse.json({ error }, { status });
+}
+
+/**
+ * The frames row a client's video is registered with, or null. The client's
+ * browser captured these frames, so they are only checked, never trusted:
+ * anything invalid is dropped, because a bad extra must never refuse the upload.
+ */
+function videoFramesRow(body: Record<string, unknown>, workspaceId: string, now: Date) {
+  const frames = parseVideoFrames(body.videoFrames);
+  const durationSec = parseDurationSec(body.durationSec);
+  if (frames !== "invalid" && frames.length > 0) {
+    return { workspaceId, frames, durationSec: durationSec === "invalid" ? null : durationSec, captureFailedAt: null };
+  }
+  if (body.frameCaptureFailed === true) {
+    return {
+      workspaceId,
+      frames: Prisma.DbNull,
+      durationSec: durationSec === "invalid" ? null : durationSec,
+      captureFailedAt: now,
+    };
+  }
+  return null;
 }
 
 export async function POST(request: Request, context: RouteContext): Promise<NextResponse> {
@@ -134,6 +159,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
   if (!ownerId) return refuse(UPLOAD_LINK_INACTIVE_MESSAGE, 404);
 
   const now = new Date();
+  const framesRow = stored.contentType.startsWith("video/") ? videoFramesRow(body, link.workspaceId, now) : null;
   let written: boolean;
   try {
     written = await prisma.$transaction(async (tx) => {
@@ -164,6 +190,8 @@ export async function POST(request: Request, context: RouteContext): Promise<Nex
             ...(senderName ? { senderName } : {}),
             ...(note ? { note } : {}),
           },
+          // Same write as the file, so a video never exists half-registered.
+          ...(framesRow ? { videoFrames: { create: framesRow } } : {}),
         },
       });
       await tx.workspaceUploadLink.update({

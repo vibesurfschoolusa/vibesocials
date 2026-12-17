@@ -46,6 +46,14 @@ export interface MediaItemDto {
    * read the file's posts (GET /api/media). See {@link daysUntilRemoval}.
    */
   removalCountsFrom?: string | null;
+  /**
+   * Weekly auto-fill: whether the still frames the planner shows the AI are
+   * stored for this video. Videos only, and only where the caller read the
+   * frames row (GET /api/media). "missing" asks the Media page to capture them.
+   */
+  autoFillFrames?: "saved" | "missing" | "failed";
+  /** True when the file is marked "not for auto-fill". */
+  leftOutOfAutoFill: boolean;
 }
 
 /**
@@ -73,7 +81,16 @@ export type MediaItemDtoSource = Pick<
   metadata?: MediaItem["metadata"];
   /** R77-L: what the retention sweep reads of the file's posts; without it the DTO says nothing about removal. */
   postUse?: { hasAnyJob: boolean; hasNonTerminalJob: boolean };
+  /** Only the state of the frames row, never the frames themselves; null means no row. */
+  videoFrames?: { captureFailedAt: Date | null; durationSec: number | null } | null;
+  autoFillSkippedAt?: MediaItem["autoFillSkippedAt"];
 };
+
+function autoFillFramesState(item: MediaItemDtoSource): MediaItemDto["autoFillFrames"] {
+  if (item.videoFrames === undefined || !item.mimeType.startsWith("video/")) return undefined;
+  if (item.videoFrames === null) return "missing";
+  return item.videoFrames.captureFailedAt ? "failed" : "saved";
+}
 
 /** The sender's name and note of a client upload link file, or null for any other file. */
 function clientUploadFields(
@@ -101,6 +118,8 @@ export function toMediaItemDto(item: MediaItemDtoSource): MediaItemDto {
     createdAt: item.createdAt.toISOString(),
     lastUsedAt: item.lastUsedAt?.toISOString() ?? null,
     ...clientUploadFields(item.metadata),
+    leftOutOfAutoFill: Boolean(item.autoFillSkippedAt),
+    ...(autoFillFramesState(item) ? { autoFillFrames: autoFillFramesState(item) } : {}),
     ...(item.postUse
       ? {
           removalCountsFrom:

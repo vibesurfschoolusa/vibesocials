@@ -1,0 +1,85 @@
+import { Prisma } from "@prisma/client";
+import { NextResponse } from "next/server";
+
+import { prisma } from "@/lib/db";
+import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
+import { checkRateLimit } from "@/lib/rateLimit";
+import { signedOutResponse } from "@/lib/signedOutResponse";
+import { tooManyTriesResponse } from "@/lib/tooManyTries";
+import { parseDurationSec, parseVideoFrames } from "@/lib/videoFrames";
+import { getWorkspaceContext } from "@/lib/workspace";
+import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
+import { accessBlockResponse } from "@/lib/workspaceStatus";
+
+import { MEDIA_GONE_TEXT } from "../route";
+
+interface FramesRouteContext {
+  params: Promise<{ id: string }> | { id: string };
+}
+
+/**
+ * PUT /api/media/[id]/frames — stores a video's still frames and length
+ * (weekly auto-fill). The background planner cannot decode video, so the
+ * browser captures the frames (as the composer does for captions) and sends
+ * them here, or says the capture failed so the Media page stops retrying.
+ * Any member of the workspace may send them. A photo, a deleted file and
+ * another workspace's file all answer the same 404.
+ */
+export async function PUT(request: Request, context: FramesRouteContext) {
+  const workspaceContext = await getWorkspaceContext();
+  if (!workspaceContext) return signedOutResponse();
+
+  const body = await readJsonObject(request);
+  if (!body) return invalidJsonBodyResponse();
+
+  const workspaceRefusal = renderedWorkspaceRefusal(body.workspaceId, workspaceContext);
+  if (workspaceRefusal) return workspaceRefusal;
+
+  const blocked = accessBlockResponse(workspaceContext);
+  if (blocked) return blocked;
+
+  // One call per video the page captures; 60 covers a large "Add many" batch.
+  const rateLimit = await checkRateLimit({
+    userId: workspaceContext.user.id,
+    route: "media/frames",
+    limit: 60,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
+
+  const captureFailed = body.captureFailed === true;
+  let frames: string[] = [];
+  let durationSec: number | null = null;
+  if (!captureFailed) {
+    const parsedFrames = parseVideoFrames(body.frames);
+    const parsedDuration = parseDurationSec(body.durationSec);
+    if (parsedFrames === "invalid" || parsedFrames.length === 0) {
+      return NextResponse.json({ error: "frames must be at most 3 small JPEG images" }, { status: 400 });
+    }
+    if (parsedDuration === "invalid") {
+      return NextResponse.json({ error: "durationSec must be a number of seconds above 0" }, { status: 400 });
+    }
+    frames = parsedFrames;
+    durationSec = parsedDuration;
+  }
+
+  const { id } = await Promise.resolve(context.params);
+  const item = await prisma.mediaItem.findFirst({
+    where: { id, workspaceId: workspaceContext.workspace.id, deletedAt: null },
+    select: { id: true, mimeType: true },
+  });
+  if (!item || !item.mimeType.startsWith("video/")) {
+    return NextResponse.json({ error: MEDIA_GONE_TEXT }, { status: 404 });
+  }
+
+  const data = captureFailed
+    ? { frames: Prisma.DbNull, durationSec: null, captureFailedAt: new Date() }
+    : { frames, durationSec, captureFailedAt: null };
+  await prisma.mediaVideoFrames.upsert({
+    where: { mediaItemId: id },
+    create: { mediaItemId: id, workspaceId: workspaceContext.workspace.id, ...data },
+    update: data,
+  });
+
+  return NextResponse.json({ ok: true, autoFillFrames: captureFailed ? "failed" : "saved" });
+}

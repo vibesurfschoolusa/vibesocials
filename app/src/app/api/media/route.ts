@@ -116,6 +116,9 @@ export async function GET(request: Request) {
       lastUsedAt: true,
       // Client upload link (2026-11-10): the DTO reads only the sender's name and note from it.
       metadata: true,
+      // Weekly auto-fill: only whether the frames exist, never the frames (up to 1.2 MB a video).
+      autoFillSkippedAt: true,
+      videoFrames: { select: { captureFailedAt: true, durationSec: true } },
       // R77-L: what the retention sweep reads of the file's posts, so the card
       // counts down only for a file the sweep will remove. Read for the whole
       // page with the rows (a post with several photos uses its later photos

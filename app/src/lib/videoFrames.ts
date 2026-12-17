@@ -45,3 +45,19 @@ export function parseVideoFrames(value: unknown): string[] | "invalid" {
   }
   return value as string[];
 }
+
+/** The longest video length accepted: 10 hours, far above any upload (512 MB). */
+const MAX_DURATION_SEC = 36_000;
+
+/**
+ * A video's length in seconds, as sent with its frames: absent or null means
+ * unknown; otherwise a finite number above 0 and at most 10 hours. Anything
+ * else is "invalid" (the browser reports NaN or Infinity for a stream it
+ * cannot measure, and that must not reach the database).
+ */
+export function parseDurationSec(value: unknown): number | null | "invalid" {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) return "invalid";
+  if (value <= 0 || value > MAX_DURATION_SEC) return "invalid";
+  return value;
+}

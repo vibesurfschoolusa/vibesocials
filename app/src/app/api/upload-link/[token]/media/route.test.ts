@@ -49,6 +49,7 @@ vi.mock("next/server", async (importOriginal) => ({
   after: afterMock,
 }));
 
+import { Prisma } from "@prisma/client";
 import { BlobNotFoundError, BlobServiceNotAvailable } from "@vercel/blob";
 
 import { BLOB_URL_REJECTED_MESSAGE, guardBlobKey } from "@/lib/blobUrl";
@@ -619,5 +620,54 @@ describe("the owners' email", () => {
     const response = await call(mediaRequest(goodBody()));
     expect(response.status).toBe(500);
     expect(afterMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("a video's still frames sent with the registration", () => {
+  const FRAME = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U";
+  const VIDEO_PATHNAME = `ul/link-1/${HEX}-clip.mp4`;
+  const VIDEO_URL = `${HOST}/${VIDEO_PATHNAME}`;
+
+  function videoBody(overrides: Record<string, unknown> = {}) {
+    return { blobUrl: VIDEO_URL, filename: "clip.mp4", ...overrides };
+  }
+
+  beforeEach(() => {
+    headMock.mockResolvedValue(
+      headResult({ contentType: "video/mp4", pathname: VIDEO_PATHNAME, url: VIDEO_URL }),
+    );
+  });
+
+  it("creates the frames row together with the file", async () => {
+    const response = await call(mediaRequest(videoBody({ videoFrames: [FRAME], durationSec: 8.5 })));
+    expect(response.status).toBe(201);
+    expect(createdData().videoFrames).toEqual({
+      create: { workspaceId: "ws-1", frames: [FRAME], durationSec: 8.5, captureFailedAt: null },
+    });
+  });
+
+  it("records a failed capture", async () => {
+    await call(mediaRequest(videoBody({ frameCaptureFailed: true })));
+    const created = (createdData().videoFrames as { create: Record<string, unknown> }).create;
+    expect(created.captureFailedAt).toBeInstanceOf(Date);
+    expect(created.frames).toBe(Prisma.DbNull);
+  });
+
+  it("creates no frames row for a photo", async () => {
+    headMock.mockResolvedValue(headResult());
+    const response = await call(mediaRequest(goodBody({ videoFrames: [FRAME], durationSec: 8 })));
+    expect(response.status).toBe(201);
+    expect(createdData()).not.toHaveProperty("videoFrames");
+  });
+
+  it("still registers the file when the frames are invalid", async () => {
+    const response = await call(mediaRequest(videoBody({ videoFrames: ["https://example.com/a.jpg"], durationSec: 8 })));
+    expect(response.status).toBe(201);
+    expect(createdData()).not.toHaveProperty("videoFrames");
+  });
+
+  it("keeps good frames when only the length is invalid", async () => {
+    await call(mediaRequest(videoBody({ videoFrames: [FRAME], durationSec: "long" })));
+    expect(createdData().videoFrames).toMatchObject({ create: { frames: [FRAME], durationSec: null } });
   });
 });

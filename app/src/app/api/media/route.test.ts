@@ -303,6 +303,7 @@ describe("POST /api/media", () => {
       perPlatformOverrides: null,
       createdAt: createdAt.toISOString(),
       lastUsedAt: null,
+      leftOutOfAutoFill: false,
     });
 
     const raw = JSON.stringify(body);

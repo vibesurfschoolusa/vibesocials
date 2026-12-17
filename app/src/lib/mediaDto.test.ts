@@ -260,3 +260,33 @@ describe("buildMediaCreateBody", () => {
     expect(JSON.parse(JSON.stringify(body))).toEqual(body);
   });
 });
+
+describe("toMediaItemDto — auto-fill state", () => {
+  const video = { mimeType: "video/mp4" };
+
+  it("says a video with no frames row is missing its frames", () => {
+    expect(toMediaItemDto(makeSource({ ...video, videoFrames: null })).autoFillFrames).toBe("missing");
+  });
+
+  it("says a failed capture is failed", () => {
+    const dto = toMediaItemDto(
+      makeSource({ ...video, videoFrames: { captureFailedAt: new Date(), durationSec: null } }),
+    );
+    expect(dto.autoFillFrames).toBe("failed");
+  });
+
+  it("says a row without a failure is saved", () => {
+    const dto = toMediaItemDto(makeSource({ ...video, videoFrames: { captureFailedAt: null, durationSec: 9 } }));
+    expect(dto.autoFillFrames).toBe("saved");
+  });
+
+  it("leaves the field out for a photo and for a caller that did not read the row", () => {
+    expect("autoFillFrames" in toMediaItemDto(makeSource({ videoFrames: null }))).toBe(false);
+    expect("autoFillFrames" in toMediaItemDto(makeSource(video))).toBe(false);
+  });
+
+  it("marks a file left out of auto-fill", () => {
+    expect(toMediaItemDto(makeSource()).leftOutOfAutoFill).toBe(false);
+    expect(toMediaItemDto(makeSource({ autoFillSkippedAt: new Date() })).leftOutOfAutoFill).toBe(true);
+  });
+});

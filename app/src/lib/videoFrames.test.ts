@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_FRAME_DATA_URL_LENGTH,
   MAX_VIDEO_FRAMES,
+  parseDurationSec,
   parseVideoFrames,
   videoFrameTimes,
 } from "./videoFrames";
@@ -41,5 +42,26 @@ describe("parseVideoFrames", () => {
     expect(parseVideoFrames(["data:image/png;base64,iVBORw0KGgo="])).toBe("invalid");
     expect(parseVideoFrames(["data:image/jpeg;base64,not base64!"])).toBe("invalid");
     expect(parseVideoFrames([JPEG + "A".repeat(MAX_FRAME_DATA_URL_LENGTH)])).toBe("invalid");
+  });
+});
+
+describe("parseDurationSec", () => {
+  it("treats an absent or null length as none", () => {
+    expect(parseDurationSec(undefined)).toBeNull();
+    expect(parseDurationSec(null)).toBeNull();
+  });
+
+  it("accepts a length above 0 and up to 10 hours", () => {
+    expect(parseDurationSec(12.4)).toBe(12.4);
+    expect(parseDurationSec(36_000)).toBe(36_000);
+  });
+
+  it("refuses everything else", () => {
+    expect(parseDurationSec(0)).toBe("invalid");
+    expect(parseDurationSec(-3)).toBe("invalid");
+    expect(parseDurationSec("12")).toBe("invalid");
+    expect(parseDurationSec(Number.NaN)).toBe("invalid");
+    expect(parseDurationSec(Number.POSITIVE_INFINITY)).toBe("invalid");
+    expect(parseDurationSec(36_001)).toBe("invalid");
   });
 });

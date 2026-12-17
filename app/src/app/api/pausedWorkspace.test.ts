@@ -86,7 +86,7 @@ type Handler = (request: Request, context: { params: Promise<Record<string, stri
 type RouteCase = {
   name: string;
   load: () => Promise<Record<string, unknown>>;
-  method: "GET" | "POST" | "PATCH" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   params?: Record<string, string>;
   body?: unknown;
   /** Added to the request's url, e.g. "?workspaceId=ws-1" for a DELETE without a body. */
@@ -99,6 +99,7 @@ const GATED: RouteCase[] = [
   { name: "POST /api/posts/[id]/approval", load: () => import("./posts/[postJobId]/approval/route"), method: "POST", params: { postJobId: "job-1" }, body: { decision: "approve", workspaceId: "ws-1" } },
   { name: "POST /api/posts/[id]/retry", load: () => import("./posts/[postJobId]/retry/route"), method: "POST", params: { postJobId: "job-1" }, body: { workspaceId: "ws-1" } },
   { name: "POST /api/upload (upload token)", load: () => import("./upload/route"), method: "POST", body: { type: "blob.generate-client-token" }, query: "?workspaceId=ws-1" },
+  { name: "PUT /api/media/[id]/frames (save a video's frames)", load: () => import("./media/[id]/frames/route"), method: "PUT", params: { id: "media-1" }, body: { workspaceId: "ws-1", captureFailed: true } },
   { name: "POST /api/media (register an upload)", load: () => import("./media/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { name: "POST /api/posts/auto-caption", load: () => import("./posts/auto-caption/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { name: "POST /api/posts/enhance-caption", load: () => import("./posts/enhance-caption/route"), method: "POST", body: { workspaceId: "ws-1" } },
