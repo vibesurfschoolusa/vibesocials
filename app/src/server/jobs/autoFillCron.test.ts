@@ -1,3 +1,4 @@
+import { NonRetriableError } from "inngest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The two functions' wiring. The run's logic has its own suite
@@ -139,8 +140,46 @@ const READY: Extract<PreparedAutoFillRun, { outcome: "ready" }> = {
     { id: "a", kind: "photo" },
     { id: "b", kind: "photo" },
   ],
-  nothingCameIn: false,
 };
+
+/** A week run's row as finishRun leaves it, for the tests whose email runs for real. */
+function finishedRun(over: Record<string, unknown> = {}) {
+  return {
+    id: "run1",
+    workspaceId: "ws1",
+    kind: "week",
+    weekKey: "2026-12-21",
+    periodStart: new Date("2026-12-21T06:00:00Z"),
+    periodEnd: new Date("2026-12-28T06:00:00Z"),
+    status: "done",
+    filesConsidered: 0,
+    postsBooked: 0,
+    emptyTimes: 0,
+    leftOutForChildren: 0,
+    emailedAt: null,
+    ...over,
+  };
+}
+
+/** The ticked platforms' connections, answered as the database would for the where it is given. */
+function connectionsAre(connections: { platform: string; needsReconnect: boolean }[]) {
+  db.connFindMany.mockImplementation(async ({ where }: { where: { needsReconnect?: boolean; platform?: { in: string[] } } }) =>
+    connections
+      .filter((c) => where.needsReconnect === undefined || c.needsReconnect === where.needsReconnect)
+      .filter((c) => !where.platform || where.platform.in.includes(c.platform))
+      .map((c) => ({ platform: c.platform, needsReconnect: c.needsReconnect })),
+  );
+}
+
+/** The real email step, sending through the mocked Resend call. */
+async function sendForReal() {
+  vi.mocked(sendAutoFillEmails).mockImplementation(
+    (await vi.importActual<typeof import("@/server/notifications/autoFillEmail")>("@/server/notifications/autoFillEmail"))
+      .sendAutoFillEmails,
+  );
+  db.memberFindMany.mockResolvedValue([{ userId: "owner-1", user: { email: "owner@example.test", timeZone: null } }]);
+  db.linkFindFirst.mockResolvedValue(null);
+}
 
 async function runWeek(step = fakeStep()) {
   const result = await handlerOf(autoFillRun)({ event: { name: AUTO_FILL_RUN_EVENT, data: WEEK_DATA }, step, runId: "r1" });
@@ -323,7 +362,7 @@ describe("autoFillRun (auto-fill-run)", () => {
   });
 
   it("when nothing came in, goes straight from prepare to the email", async () => {
-    vi.mocked(prepareAutoFillRun).mockResolvedValue({ ...READY, candidates: [], nothingCameIn: true });
+    vi.mocked(prepareAutoFillRun).mockResolvedValue({ outcome: "finished", runId: "run1", noFreeTimes: false });
 
     const { step } = await runWeek();
 
@@ -341,41 +380,144 @@ describe("autoFillRun (auto-fill-run)", () => {
     expect(sendAutoFillEmails).not.toHaveBeenCalled();
   });
 
-  it("with every ticked platform needing reconnecting, books nothing and the email sends nothing", async () => {
-    vi.mocked(bookForRun).mockImplementation((await vi.importActual<typeof import("@/server/autoFill/run")>("@/server/autoFill/run")).bookForRun);
-    vi.mocked(sendAutoFillEmails).mockImplementation(
-      (await vi.importActual<typeof import("@/server/notifications/autoFillEmail")>("@/server/notifications/autoFillEmail"))
-        .sendAutoFillEmails,
-    );
-    db.run = {
-      id: "run1",
-      workspaceId: "ws1",
-      kind: "week",
-      weekKey: "2026-12-21",
-      periodStart: new Date("2026-12-21T06:00:00Z"),
-      periodEnd: new Date("2026-12-28T06:00:00Z"),
-      status: "started",
-      filesConsidered: 0,
-      postsBooked: 0,
-      emptyTimes: 0,
-      leftOutForChildren: 0,
-    };
+  // R17 step 2: prepare finishes the run without asking the AI anything.
+  it("with no ticked platform connected and working, goes from prepare to the email, which says why", async () => {
+    await sendForReal();
+    vi.mocked(prepareAutoFillRun).mockResolvedValue({ outcome: "finished", runId: "run1", noFreeTimes: false });
+    db.run = finishedRun({ filesConsidered: 2, emptyTimes: 2 });
     db.workspaceFindUnique.mockResolvedValue({
       name: "Surf Co",
+      autoFillTimeZone: "America/Chicago",
+      autoFillPlatforms: ["instagram", "facebook_page"],
+    });
+    connectionsAre([{ platform: "instagram", needsReconnect: true }]);
+    db.jobFindMany.mockResolvedValue([]);
+
+    const { step } = await runWeek();
+
+    expect(step.order).toEqual(["prepare", "email"]);
+    expect(pickForRun).not.toHaveBeenCalled();
+    expect(captionForRun).not.toHaveBeenCalled();
+    const sent = vi.mocked(sendEmailOutcome).mock.calls[0][0];
+    expect(sent.subject).toBe("Nothing was booked for next week for Surf Co");
+    expect(sent.text).toContain("2 new files came in, but nothing was booked.");
+    expect(sent.text).toContain(
+      "None of the platforms ticked in Settings, Weekly auto-fill is connected. Connect one in Settings, Connections.",
+    );
+    expect(sent.text).toContain("Instagram needs reconnecting, so it was left out.");
+  });
+
+  // R17 step 4: an earlier try booked every time, then failed.
+  it("with no free time but posts an earlier try booked, goes from prepare to the booked email", async () => {
+    await sendForReal();
+    vi.mocked(prepareAutoFillRun).mockResolvedValue({ outcome: "finished", runId: "run1", noFreeTimes: true });
+    db.run = finishedRun({ postsBooked: 2 });
+    db.workspaceFindUnique.mockResolvedValue({
+      name: "Surf Co",
+      autoFillTimeZone: "America/Chicago",
+      autoFillPlatforms: ["instagram"],
+    });
+    connectionsAre([{ platform: "instagram", needsReconnect: false }]);
+    db.jobFindMany.mockResolvedValue(
+      TIMES.map((time, index) => ({ scheduledFor: new Date(time), baseCaption: `Caption ${index + 1}` })),
+    );
+
+    const { step } = await runWeek();
+
+    expect(step.order).toEqual(["prepare", "email"]);
+    expect(sendAutoFillEmails).toHaveBeenCalledWith("run1", { noFreeTimes: true });
+    expect(vi.mocked(sendEmailOutcome).mock.calls[0][0].subject).toBe("Next week is booked: 2 posts for Surf Co");
+  });
+
+  // R17 step 5: the owner pressed Fill now and was promised an email.
+  it("a Fill now with no free time goes from prepare to the email that says so", async () => {
+    await sendForReal();
+    vi.mocked(prepareAutoFillRun).mockResolvedValue({ outcome: "finished", runId: "run1", noFreeTimes: true });
+    db.run = finishedRun({ kind: "now", weekKey: null });
+    db.workspaceFindUnique.mockResolvedValue({
+      name: "Surf Co",
+      autoFillTimeZone: "America/Chicago",
+      autoFillPlatforms: ["instagram"],
+    });
+    connectionsAre([{ platform: "instagram", needsReconnect: false }]);
+    db.jobFindMany.mockResolvedValue([]);
+
+    const step = fakeStep();
+    await handlerOf(autoFillRun)({
+      event: { name: AUTO_FILL_RUN_EVENT, data: { workspaceId: "ws1", kind: "now", requestedAt: "2026-12-17T14:00:00.000Z" } },
+      step,
+      runId: "r1",
+    });
+
+    expect(step.order).toEqual(["prepare", "email"]);
+    expect(sendAutoFillEmails).toHaveBeenCalledWith("run1", { noFreeTimes: true });
+    const sent = vi.mocked(sendEmailOutcome).mock.calls[0][0];
+    expect(sent.subject).toBe("Nothing was booked for the next 7 days for Surf Co");
+    expect(sent.text).toContain(
+      "There are no free posting times in the next 7 days. Add posting times in Settings, Posting times.",
+    );
+  });
+
+  // R17 step 3: an AI outage or a spent budget wrote no caption at all.
+  it("when every chosen file's caption failed, fails the run before booking: no book, no email", async () => {
+    vi.mocked(prepareAutoFillRun).mockResolvedValue(READY);
+    vi.mocked(pickForRun).mockResolvedValue({
+      chosen: [
+        { id: "a", mayShowChild: false },
+        { id: "b", mayShowChild: false },
+      ],
+      leftOutForChildren: 0,
+      considered: 2,
+    });
+    vi.mocked(captionForRun).mockResolvedValue(null);
+    const step = fakeStep();
+
+    await expect(runWeek(step)).rejects.toBeInstanceOf(NonRetriableError);
+
+    expect(step.order).toEqual(["prepare", "pick", "caption-a", "caption-b"]);
+    expect(bookForRun).not.toHaveBeenCalled();
+    expect(sendAutoFillEmails).not.toHaveBeenCalled();
+  });
+
+  it("when the pick chose nothing, there is no caption to fail: it books and emails", async () => {
+    vi.mocked(prepareAutoFillRun).mockResolvedValue(READY);
+    vi.mocked(pickForRun).mockResolvedValue({ chosen: [], leftOutForChildren: 2, considered: 2 });
+
+    const { step } = await runWeek();
+
+    expect(step.order).toEqual(["prepare", "pick", "book", "email"]);
+  });
+
+  // M3 (R17 step 6): turned off while the run was going.
+  it("when auto-fill was turned off during the run, ends after the booking with no email", async () => {
+    vi.mocked(prepareAutoFillRun).mockResolvedValue(READY);
+    vi.mocked(pickForRun).mockResolvedValue({ chosen: [{ id: "a", mayShowChild: false }], leftOutForChildren: 0, considered: 2 });
+    vi.mocked(captionForRun).mockResolvedValue("Caption for a");
+    vi.mocked(bookForRun).mockResolvedValue({ booked: 0, skipped: 0, turnedOff: true });
+
+    const { step, result } = await runWeek();
+
+    expect(step.order).toEqual(["prepare", "pick", "caption-a", "book"]);
+    expect(sendAutoFillEmails).not.toHaveBeenCalled();
+    expect(result).toEqual({ autoFillRunId: "run1", booked: 0, skipped: "off" });
+  });
+
+  it("with every ticked platform needing reconnecting since prepare, books nothing and the email says why", async () => {
+    vi.mocked(bookForRun).mockImplementation((await vi.importActual<typeof import("@/server/autoFill/run")>("@/server/autoFill/run")).bookForRun);
+    await sendForReal();
+    db.run = finishedRun({ status: "started" });
+    db.workspaceFindUnique.mockResolvedValue({
+      name: "Surf Co",
+      autoFillEnabledAt: new Date("2026-12-01T00:00:00Z"),
       autoFillTimeZone: "America/Chicago",
       autoFillPlatforms: ["instagram", "facebook_page"],
       autoFillUserId: "owner-1",
       youtubePrivacyDefault: null,
     });
-    const connections = [
+    connectionsAre([
       { platform: "instagram", needsReconnect: true },
       { platform: "facebook_page", needsReconnect: true },
-    ];
-    db.connFindMany.mockImplementation(async ({ where }: { where: { needsReconnect?: boolean } }) =>
-      connections
-        .filter((c) => where.needsReconnect === undefined || c.needsReconnect === where.needsReconnect)
-        .map((c) => ({ platform: c.platform })),
-    );
+    ]);
     db.mediaFindMany.mockResolvedValue(
       ["a", "b"].map((id) => ({
         id,
@@ -407,7 +549,16 @@ describe("autoFillRun (auto-fill-run)", () => {
     expect(createPostJobForExistingMedia).not.toHaveBeenCalled();
     expect(step.outputs.book).toEqual({ booked: 0, skipped: 2 });
     expect(db.run).toMatchObject({ status: "done", postsBooked: 0, emptyTimes: 2, filesConsidered: 2 });
-    expect(step.outputs.email).toEqual({ sent: 0, failed: 0 });
+    // R17: a run that books nothing still emails its owners, and says why.
+    expect(step.outputs.email).toEqual({ sent: 1, failed: 0 });
+    const sent = vi.mocked(sendEmailOutcome).mock.calls[0][0];
+    expect(sent.subject).toBe("Nothing was booked for next week for Surf Co");
+    expect(sent.text).toContain("2 new files came in, but nothing was booked.");
+    expect(sent.text).toContain(
+      "None of the platforms ticked in Settings, Weekly auto-fill is connected. Connect one in Settings, Connections.",
+    );
+    expect(sent.text).toContain("Instagram needs reconnecting, so it was left out.");
+    expect(sent.text).toContain("Facebook Page needs reconnecting, so it was left out.");
   });
 
   // R13, end to end: prepare saw one file, but a video whose stored frames hold
@@ -435,6 +586,7 @@ describe("autoFillRun (auto-fill-run)", () => {
     };
     db.workspaceFindUnique.mockResolvedValue({
       name: "Surf Co",
+      autoFillEnabledAt: new Date("2026-12-01T00:00:00Z"),
       autoFillTimeZone: "America/Chicago",
       autoFillPlatforms: ["instagram"],
       autoFillUserId: "owner-1",

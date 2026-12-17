@@ -77,12 +77,17 @@ export async function collectAutoFillDue(
 
 export type PreparedAutoFillRun =
   | { outcome: "skip"; reason: "off" | "owner_gone" | "paused" | "plan" | "done" | "no_times" }
+  /**
+   * R17: the run is done and only its email is left (no file came in, no
+   * ticked platform works, or no free time but something to say). With
+   * `noFreeTimes` the email says the run found no free posting time.
+   */
+  | { outcome: "finished"; runId: string; noFreeTimes: boolean }
   | {
       outcome: "ready";
       runId: string;
       times: string[];
       candidates: { id: string; kind: "photo" | "video" }[];
-      nothingCameIn: boolean;
     };
 
 export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date): Promise<PreparedAutoFillRun> {
@@ -93,6 +98,7 @@ export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date):
       autoFillEnabledAt: true,
       autoFillUserId: true,
       autoFillTimeZone: true,
+      autoFillPlatforms: true,
       postingSlots: true,
       pausedAt: true,
       pausedReason: true,
@@ -120,20 +126,42 @@ export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date):
 
   const times = await freeTimes(workspaceId, row.postingSlots, period, timeZone, now);
   if (times.length === 0) {
-    await finishRun(runId, { filesConsidered: 0, leftOutForChildren: 0, times: 0 });
+    const held = await finishRun(runId, { filesConsidered: 0, leftOutForChildren: 0, times: 0 });
+    // R17: Fill now was promised an email. Posts an earlier try booked (it took
+    // every time, then failed) are announced once. A week the owner filled
+    // themselves stays silent.
+    if (data.kind === "now" || (held > 0 && !(await wasEmailed(runId)))) {
+      return { outcome: "finished", runId, noFreeTimes: true };
+    }
     return { outcome: "skip", reason: "no_times" };
   }
 
   const pool = await loadAutoFillPool(workspaceId, now);
   // R9: no step after this one writes the counts, and the email reads them.
-  if (pool.length === 0) await finishRun(runId, { filesConsidered: 0, leftOutForChildren: 0, times: times.length });
+  if (pool.length === 0) {
+    await finishRun(runId, { filesConsidered: 0, leftOutForChildren: 0, times: times.length });
+    return { outcome: "finished", runId, noFreeTimes: false };
+  }
+  // R17: with no working connection on a ticked platform nothing could be
+  // booked, so the AI is not asked to rank or caption; the email says why.
+  const usable = await prisma.socialConnection.count({
+    where: { workspaceId, needsReconnect: false, platform: { in: row.autoFillPlatforms } },
+  });
+  if (usable === 0) {
+    await finishRun(runId, { filesConsidered: pool.length, leftOutForChildren: 0, times: times.length });
+    return { outcome: "finished", runId, noFreeTimes: false };
+  }
   return {
     outcome: "ready",
     runId,
     times: times.map((time) => time.toISOString()),
     candidates: pool.map((file) => ({ id: file.id, kind: file.kind })),
-    nothingCameIn: pool.length === 0,
   };
+}
+
+async function wasEmailed(runId: string): Promise<boolean> {
+  const run = await prisma.autoFillRun.findUnique({ where: { id: runId }, select: { emailedAt: true } });
+  return Boolean(run?.emailedAt);
 }
 
 /**
@@ -395,12 +423,18 @@ export async function bookForRun(
   captions: { mediaItemId: string; caption: string | null }[],
   times: string[],
   counts: { filesConsidered: number; leftOutForChildren: number },
-): Promise<{ booked: number; skipped: number }> {
+): Promise<{ booked: number; skipped: number; turnedOff?: true }> {
   const { workspaceId } = await loadRun(runId);
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
-    select: { autoFillPlatforms: true, autoFillUserId: true, youtubePrivacyDefault: true },
+    select: { autoFillEnabledAt: true, autoFillPlatforms: true, autoFillUserId: true, youtubePrivacyDefault: true },
   });
+  // M3: turned off while the run picked and captioned. The owner asked for no
+  // more posts, so none are booked, and the run ends without an email.
+  if (workspace && !workspace.autoFillEnabledAt) {
+    const held = await finishRun(runId, { ...counts, times: times.length });
+    return { booked: held, skipped: 0, turnedOff: true };
+  }
   if (!workspace?.autoFillUserId) throw new NonRetriableError("Auto-fill has no owner to post as.");
 
   // A file without a caption is left out, and the files after it move up to the earlier times.

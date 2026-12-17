@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
   mediaFindFirst: vi.fn(),
   mediaFindMany: vi.fn(),
   connFindMany: vi.fn(),
+  connCount: vi.fn(),
   isOwner: vi.fn(),
   quota: vi.fn(),
   llm: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock("@/lib/db", () => ({
     },
     postJob: { findMany: m.jobFindMany, count: m.jobCount },
     mediaItem: { findFirst: m.mediaFindFirst, findMany: m.mediaFindMany },
-    socialConnection: { findMany: m.connFindMany },
+    socialConnection: { findMany: m.connFindMany, count: m.connCount },
   },
 }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -143,6 +144,8 @@ beforeEach(() => {
   m.runUpdateMany.mockResolvedValue({ count: 1 });
   m.jobFindMany.mockResolvedValue([]);
   m.jobCount.mockResolvedValue(0);
+  // By default one ticked platform has a working connection.
+  m.connCount.mockResolvedValue(1);
   m.isOwner.mockResolvedValue(true);
   m.quota.mockResolvedValue({ allowed: true });
   m.llm.mockReturnValue(LLM);
@@ -271,6 +274,31 @@ describe("prepareAutoFillRun", () => {
     expect(m.loadPool).not.toHaveBeenCalled();
   });
 
+  // R17 step 4: an earlier try booked every time and then failed; its posts
+  // must not go out unannounced.
+  it("with no free time but posts an earlier try booked, finishes the run and goes on to the email", async () => {
+    m.jobFindMany.mockResolvedValue([{ scheduledFor: new Date(TUE_9) }, { scheduledFor: new Date(THU_9) }]);
+    m.jobCount.mockResolvedValue(2);
+    m.runFindUnique.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+      where.id ? { ...RUN_ROW, emailedAt: null } : existingWeekRun,
+    );
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "finished", runId: "run1", noFreeTimes: true });
+    expect(m.runUpdate).toHaveBeenCalledWith({
+      where: { id: "run1" },
+      data: { status: "done", postsBooked: 2, emptyTimes: 0, filesConsidered: 0, leftOutForChildren: 0 },
+    });
+    expect(m.loadPool).not.toHaveBeenCalled();
+  });
+
+  it("with no free time and posts already emailed about, stays silent", async () => {
+    m.jobFindMany.mockResolvedValue([{ scheduledFor: new Date(TUE_9) }, { scheduledFor: new Date(THU_9) }]);
+    m.jobCount.mockResolvedValue(2);
+    m.runFindUnique.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+      where.id ? { ...RUN_ROW, emailedAt: new Date("2026-12-17T14:10:00Z") } : existingWeekRun,
+    );
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "skip", reason: "no_times" });
+  });
+
   it("creates the week's run for next Monday to the Monday after, in the owner's zone", async () => {
     const prepared = await prepareAutoFillRun(WEEK_EVENT, THU);
     expect(prepared).toEqual({
@@ -281,7 +309,6 @@ describe("prepareAutoFillRun", () => {
         { id: "a", kind: "photo" },
         { id: "b", kind: "photo" },
       ],
-      nothingCameIn: false,
     });
     expect(m.runUpsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -303,20 +330,30 @@ describe("prepareAutoFillRun", () => {
     );
   });
 
-  it("with no new files, says nothing came in and finishes the run so the email reads its counts", async () => {
+  it("with no new files, finishes the run so the email reads its counts, and only the email is left", async () => {
     m.loadPool.mockResolvedValue([]);
     const prepared = await prepareAutoFillRun(WEEK_EVENT, THU);
-    expect(prepared).toEqual({
-      outcome: "ready",
-      runId: "run1",
-      times: [TUE_9, THU_9],
-      candidates: [],
-      nothingCameIn: true,
-    });
+    expect(prepared).toEqual({ outcome: "finished", runId: "run1", noFreeTimes: false });
     expect(m.runUpdate).toHaveBeenCalledWith({
       where: { id: "run1" },
       data: { status: "done", postsBooked: 0, emptyTimes: 2, filesConsidered: 0, leftOutForChildren: 0 },
     });
+  });
+
+  // R17 step 2: nothing could be booked, so the AI is not asked to rank or caption.
+  it("with no ticked platform connected and working, finishes the run with the pool's size and only the email is left", async () => {
+    m.connCount.mockResolvedValue(0);
+    const prepared = await prepareAutoFillRun(WEEK_EVENT, THU);
+    expect(prepared).toEqual({ outcome: "finished", runId: "run1", noFreeTimes: false });
+    expect(m.connCount).toHaveBeenCalledWith({
+      where: { workspaceId: "ws1", needsReconnect: false, platform: { in: ["instagram", "youtube"] } },
+    });
+    expect(m.runUpdate).toHaveBeenCalledWith({
+      where: { id: "run1" },
+      data: { status: "done", postsBooked: 0, emptyTimes: 2, filesConsidered: 2, leftOutForChildren: 0 },
+    });
+    expect(m.quota).not.toHaveBeenCalled();
+    expect(m.pick).not.toHaveBeenCalled();
   });
 
   it("counts a failed week's new attempt", async () => {
@@ -349,6 +386,20 @@ describe("prepareAutoFillRun", () => {
       });
       // Thursday 09:00 Chicago is 15:00 UTC, after the period ends.
       expect(prepared).toMatchObject({ outcome: "ready", runId: "run-now", times: [TUE_9] });
+    });
+
+    // R17 step 5: the owner pressed Fill now and was promised an email.
+    it("with no free time, finishes the run and goes on to the email that says so", async () => {
+      m.jobFindMany.mockResolvedValue([{ scheduledFor: new Date(TUE_9) }]);
+      expect(await prepareAutoFillRun(NOW_EVENT, THU)).toEqual({
+        outcome: "finished",
+        runId: "run-now",
+        noFreeTimes: true,
+      });
+      expect(m.runUpdate).toHaveBeenCalledWith({
+        where: { id: "run-now" },
+        data: { status: "done", postsBooked: 0, emptyTimes: 0, filesConsidered: 0, leftOutForChildren: 0 },
+      });
     });
 
     it("a retried prepare finds its run and makes no second one", async () => {
@@ -562,6 +613,17 @@ describe("bookForRun", () => {
     ]);
     expect(args.items[0].file).toEqual(poolFile("a"));
     expect(m.mediaFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ["a", "c"] }, workspaceId: "ws1" } }));
+  });
+
+  // M3 (R17 step 6): turned off while the run was going.
+  it("with auto-fill turned off since the run started, books nothing, finishes the run and says so", async () => {
+    m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillEnabledAt: null }));
+    expect(await bookForRun("run1", CAPTIONS, [T1, T2, T3], COUNTS)).toEqual({ booked: 0, skipped: 0, turnedOff: true });
+    expect(m.book).not.toHaveBeenCalled();
+    expect(m.runUpdate).toHaveBeenCalledWith({
+      where: { id: "run1" },
+      data: { status: "done", postsBooked: 0, emptyTimes: 3, filesConsidered: 5, leftOutForChildren: 1 },
+    });
   });
 
   it("does not count a connection that needs reconnecting as usable", async () => {

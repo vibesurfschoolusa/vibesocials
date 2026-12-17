@@ -3238,8 +3238,9 @@ export async function failAutoFillRun({ event, error, step }: AutoFillRunFailure
 /**
  * One workspace's auto-fill run (2026-12-16; logic in server/autoFill/run.ts),
  * for the week the daily check sent or for "Fill the next 7 days now".
- * `prepare` opens the run and finds the free times and the files; `pick` is one
- * AI ranking; each chosen file's caption is its own step, so a slow one is
+ * `prepare` opens the run and finds the free times and the files, and finishes
+ * it when there is nothing to pick for (R17: then only the email is left);
+ * `pick` is one AI ranking; each chosen file's caption is its own step, so a slow one is
  * retried alone and each is written avoiding the ones before it; `book` makes
  * ordinary scheduled posts; `email` sends on its own, so a send that fails is
  * retried without booking again. One run per workspace at a time, so two runs
@@ -3265,13 +3266,19 @@ export const autoFillRun = inngest.createFunction(
     const { runId } = prepared;
 
     let booked = 0;
-    if (!prepared.nothingCameIn) {
+    if (prepared.outcome === "ready") {
       const picked = await step.run("pick", () => pickForRun(runId));
       const captions: { mediaItemId: string; caption: string | null }[] = [];
       for (const file of picked.chosen) {
         const written = captions.flatMap((entry) => (entry.caption ? [entry.caption] : []));
         const caption = await step.run(`caption-${file.id}`, () => captionForRun(runId, file.id, written));
         captions.push({ mediaItemId: file.id, caption });
+      }
+      // R17: no caption at all means the AI is down or its budget is spent.
+      // Booking blank posts would be worse than trying again; the failure
+      // handler marks the run, and the next daily check retries within its cap.
+      if (captions.length > 0 && captions.every((entry) => entry.caption === null)) {
+        throw new NonRetriableError("Auto-fill could not write any caption.");
       }
       const result = await step.run("book", () =>
         bookForRun(runId, captions, prepared.times, {
@@ -3280,10 +3287,15 @@ export const autoFillRun = inngest.createFunction(
           leftOutForChildren: picked.leftOutForChildren,
         }),
       );
+      // M3: turned off during the run; the owner asked for no more, so no email.
+      if (result.turnedOff) return { autoFillRunId: runId, booked: result.booked, skipped: "off" };
       booked = result.booked;
     }
 
-    const emailed = await step.run("email", () => sendAutoFillEmails(runId));
+    const noFreeTimes = prepared.outcome === "finished" && prepared.noFreeTimes;
+    const emailed = await step.run("email", () =>
+      noFreeTimes ? sendAutoFillEmails(runId, { noFreeTimes: true }) : sendAutoFillEmails(runId),
+    );
     const summary = { autoFillRunId: runId, booked, sent: emailed.sent, sendFailed: emailed.failed };
     logger.info("[Inngest] Weekly auto-fill run done", summary);
     return summary;

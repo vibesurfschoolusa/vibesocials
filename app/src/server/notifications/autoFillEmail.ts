@@ -17,7 +17,7 @@ import { htmlToPlainText } from "@/server/notifications/plainText";
  * the pure builder (tested); sendAutoFillEmails loads the run and sends.
  */
 
-export type AutoFillEmailKind = "booked" | "nothing_came_in" | "could_not_fill";
+export type AutoFillEmailKind = "booked" | "nothing_came_in" | "nothing_booked" | "could_not_fill";
 
 const CAPTION_CUT = 60;
 
@@ -52,6 +52,10 @@ export function buildAutoFillEmail(params: {
   filesConsidered: number;
   leftOutForChildren: number;
   reconnect: Platform[];
+  /** No ticked platform has a working connection (nothing_booked only). */
+  noUsablePlatform: boolean;
+  /** A Fill now found no free posting time (nothing_booked only). */
+  noFreeTimes: boolean;
   uploadLink: string | null;
   timeZone: string | null;
 }): { subject: string; html: string; text: string } {
@@ -111,6 +115,30 @@ export function buildAutoFillEmail(params: {
     lines.push(uploadLine());
     if (params.leftOutForChildren > 0) lines.push(childrenLine());
     lines.push(...reconnectLines());
+  } else if (kind === "nothing_booked") {
+    subject =
+      params.runKind === "week"
+        ? `Nothing was booked for next week for ${workspaceName}`
+        : `Nothing was booked for the next 7 days for ${workspaceName}`;
+    const f = params.filesConsidered;
+    lines.push(
+      params.noFreeTimes
+        ? "<p>There are no free posting times in the next 7 days. Add posting times in Settings, Posting times.</p>"
+        : `<p>${f} new file${plural(f)} came in, but nothing was booked.</p>`,
+    );
+    const reasons: string[] = [];
+    if (params.noUsablePlatform) {
+      reasons.push(
+        "<p>None of the platforms ticked in Settings, Weekly auto-fill is connected. Connect one in Settings, Connections.</p>",
+      );
+    }
+    if (params.leftOutForChildren > 0) reasons.push(childrenLine());
+    reasons.push(...reconnectLines());
+    // The no-free-times line is itself the reason and the step to take.
+    if (reasons.length === 0 && !params.noFreeTimes) {
+      reasons.push("<p>Check Settings, Weekly auto-fill, then press Fill the next 7 days now.</p>");
+    }
+    lines.push(...reasons);
   } else {
     subject = `Next week couldn't be filled for ${workspaceName}`;
     lines.push(
@@ -124,15 +152,36 @@ export function buildAutoFillEmail(params: {
 }
 
 /**
+ * R17: which email a finished run sends, or null for none. Posts it holds are
+ * always announced. A run that holds none sends nothing_came_in when no file
+ * came in and nothing_booked when files came in; a Fill now with no free time
+ * gets nothing_booked too (the owner pressed it and was promised an email),
+ * while a week the owner already filled stays silent. A run whose every post
+ * was cancelled before this email sends nothing: the owner has seen them.
+ */
+function emailKind(
+  run: { kind: string; filesConsidered: number; postsBooked: number },
+  postCount: number,
+  options: { couldNotFill?: true; noFreeTimes?: true },
+): AutoFillEmailKind | null {
+  if (options.couldNotFill) return "could_not_fill";
+  if (postCount > 0) return "booked";
+  if (run.postsBooked > 0) return null;
+  if (options.noFreeTimes) return run.kind === "now" ? "nothing_booked" : null;
+  return run.filesConsidered === 0 ? "nothing_came_in" : "nothing_booked";
+}
+
+/**
  * Emails every owner of the run's workspace. `couldNotFill` sends the failure
  * email instead (its own idempotency key, so it never collides with a booked
- * email of the same run). Throws on a transient send failure (throwOnRetryable)
- * so the calling Inngest step retries; owners already sent are no-ops then,
- * because Resend drops a repeated idempotency key.
+ * email of the same run); `noFreeTimes` says the run found no free posting
+ * time. Throws on a transient send failure (throwOnRetryable) so the calling
+ * Inngest step retries; owners already sent are no-ops then, because Resend
+ * drops a repeated idempotency key.
  */
 export async function sendAutoFillEmails(
   runId: string,
-  options: { couldNotFill?: true } = {},
+  options: { couldNotFill?: true; noFreeTimes?: true } = {},
 ): Promise<{ sent: number; failed: number }> {
   const result = { sent: 0, failed: 0 };
   const run = await prisma.autoFillRun.findUnique({ where: { id: runId } });
@@ -154,11 +203,8 @@ export async function sendAutoFillEmails(
     row.scheduledFor ? [{ at: row.scheduledFor, caption: row.baseCaption ?? "" }] : [],
   );
 
-  let kind: AutoFillEmailKind;
-  if (options.couldNotFill) kind = "could_not_fill";
-  else if (posts.length > 0) kind = "booked";
-  else if (run.filesConsidered === 0 || run.leftOutForChildren > 0) kind = "nothing_came_in";
-  else return result;
+  const kind = emailKind(run, posts.length, options);
+  if (!kind) return result;
 
   const owners = await prisma.workspaceMember.findMany({
     where: { workspaceId: run.workspaceId, role: "owner" },
@@ -166,19 +212,17 @@ export async function sendAutoFillEmails(
   });
   if (owners.length === 0) return result;
 
-  const reconnect =
+  // The ticked platforms' connections: which need reconnecting, and whether
+  // any works at all (the run books only to those, as bookForRun reads them).
+  const connections =
     kind === "could_not_fill"
       ? []
-      : (
-          await prisma.socialConnection.findMany({
-            where: {
-              workspaceId: run.workspaceId,
-              needsReconnect: true,
-              platform: { in: workspace.autoFillPlatforms },
-            },
-            select: { platform: true },
-          })
-        ).map((c) => c.platform);
+      : await prisma.socialConnection.findMany({
+          where: { workspaceId: run.workspaceId, platform: { in: workspace.autoFillPlatforms } },
+          select: { platform: true, needsReconnect: true },
+        });
+  const reconnect = connections.flatMap((c) => (c.needsReconnect ? [c.platform] : []));
+  const noUsablePlatform = !connections.some((c) => !c.needsReconnect);
 
   let uploadLink: string | null = null;
   if (kind !== "could_not_fill") {
@@ -211,6 +255,8 @@ export async function sendAutoFillEmails(
       filesConsidered: run.filesConsidered,
       leftOutForChildren: run.leftOutForChildren,
       reconnect,
+      noUsablePlatform,
+      noFreeTimes: options.noFreeTimes === true,
       uploadLink,
       // R7: the run's posting times were chosen in the workspace's zone.
       timeZone: usableTimeZone(owner.user.timeZone) ?? workspace.autoFillTimeZone,

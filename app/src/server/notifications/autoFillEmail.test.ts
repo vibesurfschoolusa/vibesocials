@@ -40,6 +40,8 @@ const base = {
   filesConsidered: 3,
   leftOutForChildren: 0,
   reconnect: [] as ("linkedin" | "x")[],
+  noUsablePlatform: false,
+  noFreeTimes: false,
   uploadLink: null as string | null,
   timeZone: "America/New_York",
 };
@@ -127,6 +129,55 @@ describe("buildAutoFillEmail", () => {
     );
   });
 
+  // R17: a finished run that booked nothing says so, and why.
+  describe("nothing booked", () => {
+    const nothing = { ...base, kind: "nothing_booked" as const, filesConsidered: 4 };
+
+    it("week: its subject, how many files came in and, with no other reason, where to look", () => {
+      const e = buildAutoFillEmail(nothing);
+      expect(e.subject).toBe("Nothing was booked for next week for Vibe Surf School");
+      expect(e.text).toContain("4 new files came in, but nothing was booked.");
+      expect(e.text).toContain("Check Settings, Weekly auto-fill, then press Fill the next 7 days now.");
+      expect(e.text).not.toContain("No new photos or videos");
+    });
+
+    it("Fill now: the next 7 days in the subject; one file is singular", () => {
+      const e = buildAutoFillEmail({ ...nothing, runKind: "now", filesConsidered: 1 });
+      expect(e.subject).toBe("Nothing was booked for the next 7 days for Vibe Surf School");
+      expect(e.text).toContain("1 new file came in, but nothing was booked.");
+    });
+
+    it("gives the reasons in order: no usable platform, children, reconnect; then no fallback line", () => {
+      const e = buildAutoFillEmail({ ...nothing, noUsablePlatform: true, leftOutForChildren: 2, reconnect: ["linkedin"] });
+      const noPlatform =
+        "None of the platforms ticked in Settings, Weekly auto-fill is connected. Connect one in Settings, Connections.";
+      const children = "2 files were left out because they may show a child.";
+      const reconnect = "LinkedIn needs reconnecting, so it was left out. Reconnect it in Settings, Connections.";
+      for (const line of [noPlatform, children, reconnect]) expect(e.text).toContain(line);
+      expect(e.text.indexOf("4 new files came in")).toBeLessThan(e.text.indexOf(noPlatform));
+      expect(e.text.indexOf(noPlatform)).toBeLessThan(e.text.indexOf(children));
+      expect(e.text.indexOf(children)).toBeLessThan(e.text.indexOf(reconnect));
+      expect(e.text).not.toContain("Check Settings, Weekly auto-fill");
+    });
+
+    it("M2: every file left out for children says that, not that nothing came in", () => {
+      const e = buildAutoFillEmail({ ...nothing, leftOutForChildren: 4 });
+      expect(e.text).toContain("4 new files came in, but nothing was booked.");
+      expect(e.text).toContain("4 files were left out because they may show a child.");
+      expect(e.text).not.toContain("Check Settings, Weekly auto-fill");
+    });
+
+    it("Fill now with no free time: that line instead of the first, and no fallback line", () => {
+      const e = buildAutoFillEmail({ ...nothing, runKind: "now", filesConsidered: 0, noFreeTimes: true });
+      expect(e.subject).toBe("Nothing was booked for the next 7 days for Vibe Surf School");
+      expect(e.text).toContain(
+        "There are no free posting times in the next 7 days. Add posting times in Settings, Posting times.",
+      );
+      expect(e.text).not.toContain("came in");
+      expect(e.text).not.toContain("Check Settings, Weekly auto-fill");
+    });
+  });
+
   it("could not fill", () => {
     const e = buildAutoFillEmail({ ...base, kind: "could_not_fill" });
     expect(e.subject).toBe("Next week couldn't be filled for Vibe Surf School");
@@ -209,27 +260,77 @@ describe("sendAutoFillEmails", () => {
     expect(m.sendEmailOutcome.mock.calls[1][0].text).toContain("5:00 AM HST");
   });
 
-  it("a booked run with no posts and no children sends nothing", async () => {
+  it("a run whose every post was cancelled before the email sends nothing: the owner has seen them", async () => {
     m.postFindMany.mockResolvedValue([]);
     expect(await sendAutoFillEmails("run1")).toEqual({ sent: 0, failed: 0 });
     expect(m.sendEmailOutcome).not.toHaveBeenCalled();
     expect(m.runUpdate).not.toHaveBeenCalled();
   });
 
-  it("R3: no files considered sends nothing_came_in", async () => {
-    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 0, postsBooked: 0 });
+  it("R17: no files considered sends nothing_came_in", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 0, postsBooked: 0, emptyTimes: 2 });
     m.postFindMany.mockResolvedValue([]);
     await sendAutoFillEmails("run1");
     expect(m.sendEmailOutcome.mock.calls[0][0].subject).toBe("No new photos or videos for Vibe Surf School");
   });
 
-  it("R3: no posts but files left out for children sends nothing_came_in with the children line", async () => {
-    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 4, postsBooked: 0, leftOutForChildren: 4 });
+  it("R17: files came in but nothing was booked sends nothing_booked, under the booked email's key", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 4, postsBooked: 0, emptyTimes: 2 });
     m.postFindMany.mockResolvedValue([]);
+    m.connectionFindMany.mockResolvedValue([{ platform: "instagram", needsReconnect: false }]);
+    expect(await sendAutoFillEmails("run1")).toEqual({ sent: 2, failed: 0 });
+    const [sent, options] = m.sendEmailOutcome.mock.calls[0];
+    expect(sent.subject).toBe("Nothing was booked for next week for Vibe Surf School");
+    expect(sent.text).toContain("4 new files came in, but nothing was booked.");
+    expect(sent.text).toContain("Check Settings, Weekly auto-fill, then press Fill the next 7 days now.");
+    expect(options.idempotencyKey).toBe("auto-fill/run1/u1");
+    expect(m.runUpdate).toHaveBeenCalledWith({ where: { id: "run1" }, data: { emailedAt: expect.any(Date) } });
+  });
+
+  it("M2: every file left out for children sends nothing_booked with the children line", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 4, postsBooked: 0, emptyTimes: 2, leftOutForChildren: 4 });
+    m.postFindMany.mockResolvedValue([]);
+    m.connectionFindMany.mockResolvedValue([{ platform: "instagram", needsReconnect: false }]);
     await sendAutoFillEmails("run1");
     const sent = m.sendEmailOutcome.mock.calls[0][0];
-    expect(sent.subject).toBe("No new photos or videos for Vibe Surf School");
+    expect(sent.subject).toBe("Nothing was booked for next week for Vibe Surf School");
     expect(sent.text).toContain("4 files were left out because they may show a child.");
+    expect(sent.text).not.toContain("No new photos or videos");
+  });
+
+  it("R17: with no ticked platform connected and working, says so before the reconnect lines", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 4, postsBooked: 0, emptyTimes: 2 });
+    m.postFindMany.mockResolvedValue([]);
+    m.connectionFindMany.mockResolvedValue([{ platform: "linkedin", needsReconnect: true }]);
+    await sendAutoFillEmails("run1");
+    const { text } = m.sendEmailOutcome.mock.calls[0][0];
+    const noPlatform = "None of the platforms ticked in Settings, Weekly auto-fill is connected. Connect one in Settings, Connections.";
+    expect(text).toContain(noPlatform);
+    expect(text.indexOf(noPlatform)).toBeLessThan(text.indexOf("LinkedIn needs reconnecting"));
+  });
+
+  it("R17: a Fill now with no free time sends nothing_booked with the no-free-times line", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, kind: "now", filesConsidered: 0, postsBooked: 0, emptyTimes: 0 });
+    m.postFindMany.mockResolvedValue([]);
+    m.connectionFindMany.mockResolvedValue([{ platform: "instagram", needsReconnect: false }]);
+    await sendAutoFillEmails("run1", { noFreeTimes: true });
+    const [sent, options] = m.sendEmailOutcome.mock.calls[0];
+    expect(sent.subject).toBe("Nothing was booked for the next 7 days for Vibe Surf School");
+    expect(sent.text).toContain("There are no free posting times in the next 7 days. Add posting times in Settings, Posting times.");
+    expect(options.idempotencyKey).toBe("auto-fill/run1/u1");
+  });
+
+  it("R17: no free time with posts an earlier try booked sends the booked email", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 0, postsBooked: 3, emptyTimes: 0 });
+    await sendAutoFillEmails("run1", { noFreeTimes: true });
+    expect(m.sendEmailOutcome.mock.calls[0][0].subject).toBe("Next week is booked: 3 posts for Vibe Surf School");
+  });
+
+  it("R17: a week with no free time and no posts stays silent", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 0, postsBooked: 0, emptyTimes: 0 });
+    m.postFindMany.mockResolvedValue([]);
+    expect(await sendAutoFillEmails("run1", { noFreeTimes: true })).toEqual({ sent: 0, failed: 0 });
+    expect(m.sendEmailOutcome).not.toHaveBeenCalled();
   });
 
   it("R2: couldNotFill sends could_not_fill with its own key", async () => {
@@ -243,16 +344,20 @@ describe("sendAutoFillEmails", () => {
     // M1: the upload link goes with "Only 3 new files came in" (3 files, 5 free times).
     m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 3, emptyTimes: 2 });
     m.linkFindFirst.mockResolvedValue({ tokenSealed: "sealed" });
-    m.connectionFindMany.mockResolvedValue([{ platform: "linkedin" }]);
+    m.connectionFindMany.mockResolvedValue([
+      { platform: "instagram", needsReconnect: false },
+      { platform: "linkedin", needsReconnect: true },
+    ]);
     process.env.NEXTAUTH_URL = "https://app.test";
     await sendAutoFillEmails("run1");
     const text = m.sendEmailOutcome.mock.calls[0][0].text;
     expect(text).toContain("Send your team the upload link: https://app.test/");
     expect(text).toContain("LinkedIn needs reconnecting");
-    expect(m.connectionFindMany.mock.calls[0][0].where).toMatchObject({
-      workspaceId: "ws1",
-      needsReconnect: true,
-      platform: { in: ["instagram", "linkedin"] },
+    expect(text).not.toContain("Instagram needs reconnecting");
+    // One read of the ticked platforms' connections answers both questions.
+    expect(m.connectionFindMany.mock.calls[0][0]).toEqual({
+      where: { workspaceId: "ws1", platform: { in: ["instagram", "linkedin"] } },
+      select: { platform: true, needsReconnect: true },
     });
   });
 
