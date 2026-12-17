@@ -3,6 +3,7 @@ import type { Platform } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { platformLabel } from "@/lib/platforms";
+import { graphemeCount, truncateGraphemes } from "@/lib/truncate";
 import { openSecret } from "@/lib/tokenCrypto";
 import { uploadLinkUrl } from "@/lib/uploadLink";
 import { sendEmailOutcome } from "@/server/notifications/email";
@@ -36,7 +37,8 @@ function plural(n: number): string {
 
 function firstLine(caption: string): string {
   const line = caption.split(/\r?\n/, 1)[0].trim();
-  return line.length > CAPTION_CUT ? `${line.slice(0, CAPTION_CUT)}…` : line;
+  // Whole characters, so an emoji at the cut is never split in half.
+  return graphemeCount(line) > CAPTION_CUT ? `${truncateGraphemes(line, CAPTION_CUT)}…` : line;
 }
 
 export function buildAutoFillEmail(params: {
@@ -220,7 +222,7 @@ export async function sendAutoFillEmails(
     if (outcome.sent) result.sent++;
     else {
       result.failed++;
-      logger.warn("[auto-fill] An email was not sent", { runId, userId: owner.userId });
+      logger.warn("[auto-fill] An email was not sent", { runId });
     }
   }
 
