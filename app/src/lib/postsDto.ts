@@ -221,6 +221,8 @@ export interface PostJobDTO {
    * so other builders of this DTO need not set them.
    */
   seriesId?: string | null;
+  /** True on a post that weekly auto-fill booked (the Queue says "Auto-filled"). Absent otherwise. */
+  autoFilled?: boolean;
   seriesPosition?: number;
   seriesCount?: number;
   /**

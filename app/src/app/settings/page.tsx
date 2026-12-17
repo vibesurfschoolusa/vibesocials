@@ -8,6 +8,8 @@ import { prisma } from "@/lib/db";
 import { countPostsOnce } from "@/lib/countOnce";
 import { SettingsForm } from "@/components/settings-form";
 import { PostingSlotsForm } from "@/components/posting-slots-form";
+import { AutoFillForm } from "@/components/auto-fill-form";
+import { autoFillSettingsAnswer } from "@/server/autoFill/settingsAnswer";
 import { readPostingSlots } from "@/lib/postingSlots";
 import { ConnectionsSection } from "@/components/connections-section";
 import { connectionsSectionIntro } from "@/lib/ownerStepAnswers";
@@ -250,6 +252,7 @@ export default async function SettingsPage({
     select: { postingSlots: true },
   });
   const postingSlots = readPostingSlots(slotRow?.postingSlots);
+  const autoFillAnswer = await autoFillSettingsAnswer(context.workspace);
   // The report logo (18b): its public address only, for every member to see.
   // R43 security L2: with the limit override columns, for the usage line.
   const logo = await prisma.workspace.findUnique({
@@ -407,6 +410,22 @@ export default async function SettingsPage({
               workspaceId={context.workspace.id}
               slots={postingSlots}
               role={context.role}
+            />
+          </section>
+
+          <section>
+            <div className="mb-4">
+              <h2 id="auto-fill" className="scroll-mt-32 lg:scroll-mt-20 text-lg font-semibold tracking-tight text-foreground">Weekly auto-fill</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Posts booked for you from your newest photos and videos, with nothing to approve.
+              </p>
+            </div>
+            {/* key: remount on a workspace switch, like PostingSlotsForm. */}
+            <AutoFillForm
+              key={`auto-fill-${context.workspace.id}`}
+              workspaceId={context.workspace.id}
+              role={context.role}
+              initial={autoFillAnswer}
             />
           </section>
 

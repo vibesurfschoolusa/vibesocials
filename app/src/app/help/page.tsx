@@ -89,6 +89,33 @@ export default function HelpPage() {
         </LegalSection>
       </div>
 
+      <div id="weekly-auto-fill" className="scroll-mt-6">
+        <LegalSection title="Weekly auto-fill">
+          <ul className="list-disc space-y-1 pl-5">
+            <li>
+              An owner turns it on in Settings, under Weekly auto-fill. Every Thursday {PRODUCT_NAME} picks the
+              best photos and videos added in the last 60 days that have not been posted, writes their captions
+              and schedules them into next week&apos;s posting times. Owners get an email when it is done.
+            </li>
+            <li>
+              Nothing needs approving. The posts are ordinary scheduled posts and go out at their time. They show
+              Auto-filled in the Queue.
+            </li>
+            <li>
+              To stop one, open the Queue and press Cancel on it. The post does not go out, and Cancel keeps that
+              file out of later weeks.
+            </li>
+            <li>
+              Photos and videos that may show a child are left out unless an owner chooses Include them in
+              Settings. Include them only if your booking form covers photo consent.
+            </li>
+            <li>
+              TikTok is not included: TikTok asks you to choose each post&apos;s settings yourself.
+            </li>
+          </ul>
+        </LegalSection>
+      </div>
+
       <div id="troubleshooting" className="scroll-mt-6">
         <LegalSection title="When something goes wrong">
           <p className="mb-2">

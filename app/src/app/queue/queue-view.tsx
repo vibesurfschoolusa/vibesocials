@@ -253,6 +253,11 @@ export function youtubePrivacyNote(privacy: string | null | undefined, madeForKi
   return ` · YouTube: ${label}${kids}`;
 }
 
+/** "Auto-filled" on a post that weekly auto-fill booked, else null. */
+export function autoFilledLabel(job: Pick<PostJobDTO, "autoFilled">): string | null {
+  return job.autoFilled ? "Auto-filled" : null;
+}
+
 /** "Repeats: 3 of 8" for a post created as part of a series (brief 11), else null. */
 export function seriesLabel(job: PostJobDTO): string | null {
   if (!job.seriesId || !job.seriesPosition || !job.seriesCount) return null;
@@ -364,6 +369,7 @@ function QueueCard({
   // 2026-11-10: "Offer", "Book button"; null for a plain Google update.
   const googleLabel = googleQueueLabel(job.publish?.googlePostType ?? null, job.publish?.googleButton ?? null);
   const repeats = seriesLabel(job);
+  const autoFilled = autoFilledLabel(job);
   const cover = coverLabel(job);
   // R3-client-journey M1: "Feed and Story" with each half's platforms on a folded card.
   const pair = foldedPairLine(job, listing.platformLabels) ?? pairLabel(job);
@@ -406,6 +412,7 @@ function QueueCard({
           ) : null}
           {pair ? <p className="mt-1 text-xs text-muted-foreground">{pair}</p> : null}
           {repeats ? <p className="mt-1 text-xs text-muted-foreground">{repeats}</p> : null}
+          {autoFilled ? <p className="mt-1 text-xs text-muted-foreground">{autoFilled}</p> : null}
           {cover ? <p className="mt-1 text-xs text-muted-foreground">{cover}</p> : null}
           {platformCaptions.length > 0 ? (
             <div className="mt-2 rounded-md border border-border bg-muted/40 p-2.5">

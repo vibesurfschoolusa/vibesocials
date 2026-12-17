@@ -123,6 +123,8 @@ const POSTS_LIST_SELECT = {
   seriesId: true,
   // F6: on the Story job of a Feed and Story post, its feed job's id.
   storyOfPostJobId: true,
+  // Weekly auto-fill: only whether the run booked it (sent as `autoFilled`), not which run.
+  autoFillRunId: true,
   // V1: whether the post has a chosen video cover (sent as `hasCover` only).
   coverTimeMs: true,
   coverImageUrl: true,
@@ -573,6 +575,7 @@ export async function GET(request: Request) {
           clientChangeRequestedAt: job.clientChangeRequestedAt?.toISOString() ?? null,
           clientNote: job.clientNote ?? null,
           seriesId: job.seriesId ?? null,
+          ...(job.autoFillRunId ? { autoFilled: true } : {}),
           hasCover: typeof job.coverTimeMs === "number" || Boolean(job.coverImageUrl),
           ...(job.storyOfPostJobId && pairById.has(job.storyOfPostJobId)
             ? {

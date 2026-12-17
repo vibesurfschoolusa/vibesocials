@@ -151,3 +151,22 @@ describe("Help: people shown in what you post", () => {
     );
   });
 });
+
+describe("Help: weekly auto-fill", () => {
+  const page = () => renderToStaticMarkup(HelpPage()).replace(/&#x27;/g, "'");
+
+  it("has an entry that says what it does, that nothing needs approving, and how to stop a post", () => {
+    const html = page();
+    expect(html).toContain('id="weekly-auto-fill"');
+    expect(html).toContain("Weekly auto-fill");
+    expect(html).toContain("Nothing needs approving.");
+    expect(html).toContain("press Cancel on it");
+    expect(html).toContain("keeps that file out of later weeks");
+  });
+
+  it("explains the children setting and that TikTok is not included", () => {
+    const html = page();
+    expect(html).toContain("may show a child");
+    expect(html).toContain("TikTok is not included");
+  });
+});

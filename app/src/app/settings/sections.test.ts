@@ -7,6 +7,7 @@ describe("settingsSections", () => {
     expect(settingsSections({ planShown: true })).toEqual([
       { id: "post-defaults", label: "Posts and emails" },
       { id: "posting-times", label: "Posting times" },
+      { id: "auto-fill", label: "Weekly auto-fill" },
       { id: "connections", label: "Connections" },
       { id: "team", label: "Team" },
       { id: "plan", label: "Plan" },
@@ -19,6 +20,7 @@ describe("settingsSections", () => {
     expect(settingsSections({ planShown: false }).map((s) => s.id)).toEqual([
       "post-defaults",
       "posting-times",
+      "auto-fill",
       "connections",
       "team",
       "usage",

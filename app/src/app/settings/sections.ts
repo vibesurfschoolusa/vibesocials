@@ -8,6 +8,7 @@ export function settingsSections({ planShown }: { planShown: boolean }): Setting
   return [
     { id: "post-defaults", label: "Posts and emails" },
     { id: "posting-times", label: "Posting times" },
+    { id: "auto-fill", label: "Weekly auto-fill" },
     { id: "connections", label: "Connections" },
     { id: "team", label: "Team" },
     ...(planShown ? [{ id: "plan", label: "Plan" }] : []),

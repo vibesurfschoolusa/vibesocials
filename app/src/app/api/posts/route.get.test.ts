@@ -1653,3 +1653,25 @@ describe("GET /api/posts - a Feed and Story pair", () => {
     expect(body.jobs[0]).not.toHaveProperty("alsoAsStory");
   });
 });
+
+describe("GET /api/posts - weekly auto-fill (autoFilled)", () => {
+  it("selects the run id and marks only an auto-filled post, never sending the run id", async () => {
+    postJobFindManyMock.mockResolvedValue([
+      { ...jobWithYouTube(), id: "filled", autoFillRunId: "run-1" },
+      { ...jobWithYouTube(), id: "plain", autoFillRunId: null },
+      { ...jobWithYouTube(), id: "old" },
+    ]);
+
+    const response = await GET(getRequest());
+    const text = await response.clone().text();
+    const body = (await response.json()) as PostsResponse;
+
+    expect(postJobFindManyMock.mock.calls[0][0].select.autoFillRunId).toBe(true);
+    expect(body.jobs.map((job) => [job.id, job.autoFilled])).toEqual([
+      ["filled", true],
+      ["plain", undefined],
+      ["old", undefined],
+    ]);
+    expect(text).not.toContain("run-1");
+  });
+});

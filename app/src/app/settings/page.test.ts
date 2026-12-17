@@ -123,6 +123,15 @@ vi.mock("@/components/posting-slots-form", () => ({
     return null;
   },
 }));
+vi.mock("@/server/autoFill/settingsAnswer", () => ({
+  autoFillSettingsAnswer: async () => ({ enabled: false, platforms: [], includeChildren: false, timeZone: null, postingTimes: 0, usablePlatforms: [], stoppedBecauseOwnerLeft: false, lastRun: null }),
+}));
+vi.mock("@/components/auto-fill-form", () => ({
+  AutoFillForm: (props: Record<string, unknown>) => {
+    sectionProps.AutoFillForm = props;
+    return null;
+  },
+}));
 vi.mock("@/components/connections-section", () => ({
   ConnectionsSection: (props: Record<string, unknown>) => {
     sectionProps.ConnectionsSection = props;
@@ -261,6 +270,7 @@ describe("SettingsPage — words and jump links", () => {
     expect(jumpLinks(await render("owner")).map(([, text]) => text)).toEqual([
       "Posts and emails",
       "Posting times",
+      "Weekly auto-fill",
       "Connections",
       "Team",
       "Plan",
@@ -283,9 +293,16 @@ describe("SettingsPage — words and jump links", () => {
     expect(links).toEqual(headings(html));
   });
 
+  it("draws the Weekly auto-fill card from the answer, for the page's workspace and role", async () => {
+    const html = await render("member");
+    expect(html).toContain('id="auto-fill"');
+    expect(sectionProps.AutoFillForm).toMatchObject({ role: "member", initial: { enabled: false, lastRun: null } });
+    expect(typeof sectionProps.AutoFillForm.workspaceId).toBe("string");
+  });
+
   it("keeps the anchors other pages link to", async () => {
     const html = await render("owner");
-    for (const id of ["posting-times", "connections", "plan", "usage", "account"]) {
+    for (const id of ["posting-times", "auto-fill", "connections", "plan", "usage", "account"]) {
       expect(html).toContain(`id="${id}"`);
     }
   });
