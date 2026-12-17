@@ -100,6 +100,8 @@ const GATED: RouteCase[] = [
   { name: "POST /api/posts/[id]/retry", load: () => import("./posts/[postJobId]/retry/route"), method: "POST", params: { postJobId: "job-1" }, body: { workspaceId: "ws-1" } },
   { name: "POST /api/upload (upload token)", load: () => import("./upload/route"), method: "POST", body: { type: "blob.generate-client-token" }, query: "?workspaceId=ws-1" },
   { name: "PUT /api/media/[id]/frames (save a video's frames)", load: () => import("./media/[id]/frames/route"), method: "PUT", params: { id: "media-1" }, body: { workspaceId: "ws-1", captureFailed: true } },
+  { name: "PUT /api/auto-fill (weekly auto-fill settings)", load: () => import("./auto-fill/route"), method: "PUT", body: { workspaceId: "ws-1", enabled: false, platforms: [], includeChildren: false, timeZone: "UTC" } },
+  { name: "POST /api/auto-fill/fill-now", load: () => import("./auto-fill/fill-now/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { name: "PATCH /api/media/[id] (not for auto-fill)", load: () => import("./media/[id]/route"), method: "PATCH", params: { id: "media-1" }, body: { workspaceId: "ws-1", leaveOutOfAutoFill: true } },
   { name: "POST /api/media (register an upload)", load: () => import("./media/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { name: "POST /api/posts/auto-caption", load: () => import("./posts/auto-caption/route"), method: "POST", body: { workspaceId: "ws-1" } },
