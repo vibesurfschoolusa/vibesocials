@@ -5,6 +5,7 @@ import { getWorkspaceContext } from "@/lib/workspace";
 import { prisma } from "@/lib/db";
 import { cancelData } from "@/lib/approval";
 import { readJsonObject } from "@/lib/http";
+import { logger } from "@/lib/logger";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { lostRaceAnswer, POST_GONE_TEXT, postMovedOnText } from "@/lib/postMovedOn";
@@ -153,11 +154,20 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   // Weekly auto-fill: cancelling a post auto-fill booked says "not this one", so
   // its file stays out of later weeks. Only after the cancel really changed the
   // row (a lost race returned above), and never for a post a person made.
+  // The post is already cancelled, so a failed mark must not turn that into an error.
   if (job.autoFillRunId && job.mediaItemId) {
-    await prisma.mediaItem.updateMany({
-      where: { id: job.mediaItemId, workspaceId, autoFillSkippedAt: null },
-      data: { autoFillSkippedAt: new Date() },
-    });
+    try {
+      await prisma.mediaItem.updateMany({
+        where: { id: job.mediaItemId, workspaceId, autoFillSkippedAt: null },
+        data: { autoFillSkippedAt: new Date() },
+      });
+    } catch (error) {
+      logger.error("[POST /api/posts/[postJobId]/cancel] Could not mark the file out of auto-fill", {
+        postJobId,
+        error,
+        workspaceId,
+      });
+    }
   }
 
   return NextResponse.json(

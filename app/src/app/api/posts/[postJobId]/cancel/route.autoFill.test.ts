@@ -14,6 +14,7 @@ const { getWorkspaceContextMock, updateManyMock, findFirstMock, findUniqueMock, 
   }));
 
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
+vi.mock("@/lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 vi.mock("@/lib/db", () => ({
   prisma: {
@@ -75,6 +76,26 @@ describe("cancelling an auto-filled post", () => {
     updateManyMock.mockResolvedValue({ count: 0 });
     const res = await POST(req, ctx);
     expect(res.status).toBe(409);
+    expect(markCalls()).toEqual([]);
+  });
+
+  it("still answers the normal success when the mark write fails", async () => {
+    findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1" }));
+    // Only the mark write fails; the retention stamp in the cancel itself still works.
+    mediaUpdateManyMock.mockImplementation(async (args: { data: Record<string, unknown> }) => {
+      if ("autoFillSkippedAt" in args.data) throw new Error("db blip");
+      return { count: 1 };
+    });
+    const res = await POST(req, ctx);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, status: "cancelled" });
+  });
+
+  it("marks nothing for an auto-filled post that has no file", async () => {
+    findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1", mediaItemId: null }));
+    const res = await POST(req, ctx);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, status: "cancelled" });
     expect(markCalls()).toEqual([]);
   });
 });
