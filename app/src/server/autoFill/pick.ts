@@ -1,19 +1,24 @@
 import { chatCompletionSettings, type LlmConfig } from "@/lib/llm";
 
-/** One call ranks up to 30 images; a slow provider gets this long before the run gives up. */
+/** One call ranks up to 30 files; a slow provider gets this long before the run gives up. */
 export const PICK_TIMEOUT_MS = 90_000;
 
 export interface PickCandidate {
   id: string;
-  /** A photo's storage location, or a video's first frame. */
-  imageUrl: string;
+  /**
+   * A photo's storage location, or a video's stored stills in order (up to 3).
+   * R18: with no approval step the pick is the only child screen, so a video
+   * is shown by every still, not its first alone.
+   */
+  imageUrls: string[];
 }
 
 const SYSTEM_PROMPT = `You choose photos and video stills for a local business's social media.
+Each numbered image is one photo, or one video shown as up to 3 stills in order: the stills of one video belong together and count as one image.
 Rank the images by how good a social media post each would make for a local business, best first.
 Leave out images that are blurry, very dark, or near-duplicates of another image; of two near-duplicates keep the better one.
 Favour variety: do not put several very similar images at the top.
-For every image you keep, set "mayShowChild" to true when a person who may be under 18 is visible, otherwise false.
+For every image you keep, set "mayShowChild" to true when a person who may be under 18 is visible in it, in any of a video's stills, otherwise false.
 Answer only with JSON of this shape and nothing else: { "picks": [{ "image": 1, "mayShowChild": false }] }
 "image" is the number in the label before each image.`;
 
@@ -22,8 +27,15 @@ export function buildPickMessages(candidates: PickCandidate[]): unknown[] {
     { type: "text", text: "Rank these images for posting. Answer only with the JSON." },
   ];
   candidates.forEach((candidate, index) => {
-    content.push({ type: "text", text: `Image ${index + 1}` });
-    content.push({ type: "image_url", image_url: { url: candidate.imageUrl, detail: "low" } });
+    const stills = candidate.imageUrls.length;
+    // A photo is one URL; more than one is a video's stills under its one label.
+    content.push({
+      type: "text",
+      text: stills > 1 ? `Image ${index + 1}: a video, ${stills} stills from it in order` : `Image ${index + 1}`,
+    });
+    for (const url of candidate.imageUrls) {
+      content.push({ type: "image_url", image_url: { url, detail: "low" } });
+    }
   });
   return [
     { role: "system", content: SYSTEM_PROMPT },

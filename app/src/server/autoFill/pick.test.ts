@@ -50,9 +50,9 @@ describe("parsePickAnswer", () => {
 describe("buildPickMessages", () => {
   it("labels each image in order with a low-detail image", () => {
     const messages = buildPickMessages([
-      { id: "a", imageUrl: "https://b/1.jpg" },
-      { id: "b", imageUrl: "https://b/2.jpg" },
-      { id: "c", imageUrl: "https://b/3.jpg" },
+      { id: "a", imageUrls: ["https://b/1.jpg"] },
+      { id: "b", imageUrls: ["https://b/2.jpg"] },
+      { id: "c", imageUrls: ["https://b/3.jpg"] },
     ]) as Array<{ role: string; content: unknown }>;
     expect(messages.map((m) => m.role)).toEqual(["system", "user"]);
     const parts = messages[1].content as Array<{ type: string; text?: string; image_url?: { url: string; detail: string } }>;
@@ -62,13 +62,39 @@ describe("buildPickMessages", () => {
     ]);
     expect(parts.filter((p) => p.type === "image_url").map((p) => p.image_url?.detail)).toEqual(["low", "low", "low"]);
   });
+
+  // R18: the pick is the only child screen, so a video is shown by every
+  // stored still under its one label, not by its first alone.
+  it("shows a video by all its stills, in order, under its one label", () => {
+    const messages = buildPickMessages([
+      { id: "a", imageUrls: ["https://b/1.jpg"] },
+      { id: "v", imageUrls: ["data:image/jpeg;base64,F1", "data:image/jpeg;base64,F2", "data:image/jpeg;base64,F3"] },
+    ]) as Array<{ role: string; content: unknown }>;
+    const parts = messages[1].content as Array<{ type: string; text?: string; image_url?: { url: string; detail: string } }>;
+    expect(parts.slice(1).map((p) => (p.type === "text" ? p.text : p.image_url?.url))).toEqual([
+      "Image 1",
+      "https://b/1.jpg",
+      "Image 2: a video, 3 stills from it in order",
+      "data:image/jpeg;base64,F1",
+      "data:image/jpeg;base64,F2",
+      "data:image/jpeg;base64,F3",
+    ]);
+    expect(parts.filter((p) => p.type === "image_url").every((p) => p.image_url?.detail === "low")).toBe(true);
+  });
+
+  it("tells the model a video's stills belong together and any still showing a child flags the video", () => {
+    const [system] = buildPickMessages([{ id: "a", imageUrls: ["https://b/1.jpg"] }]) as Array<{ content: string }>;
+    expect(system.content).toContain("the stills of one video belong together and count as one image");
+    expect(system.content).toContain('set "mayShowChild" to true when a person who may be under 18 is visible in it');
+    expect(system.content).toContain("in any of a video's stills");
+  });
 });
 
 describe("pickBestFiles", () => {
   const candidates = [
-    { id: "a", imageUrl: "https://b/1.jpg" },
-    { id: "b", imageUrl: "https://b/2.jpg" },
-    { id: "c", imageUrl: "https://b/3.jpg" },
+    { id: "a", imageUrls: ["https://b/1.jpg"] },
+    { id: "b", imageUrls: ["https://b/2.jpg"] },
+    { id: "c", imageUrls: ["https://b/3.jpg"] },
   ];
 
   function reply(content: string, init: { ok?: boolean; status?: number } = {}) {
@@ -91,6 +117,30 @@ describe("pickBestFiles", () => {
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(body.model).toBe("vision-model");
     expect(fetchMock.mock.calls[0][0]).toBe("https://llm.test/v1/chat/completions");
+  });
+
+  it("flags a video whose third still is the one that may show a child", async () => {
+    const CHILD = "data:image/jpeg;base64,CHILD";
+    // A fake model: it flags the label whose stills include the child still.
+    const fetchMock = vi.fn(async (_url: string, init: { body: string }) => {
+      const parts = JSON.parse(init.body).messages[1].content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
+      let label = 0;
+      const flagged = new Set<number>();
+      for (const part of parts.slice(1)) {
+        if (part.type === "text") label = Number(/^Image (\d+)/.exec(part.text ?? "")?.[1]);
+        else if (part.image_url?.url === CHILD) flagged.add(label);
+      }
+      const picks = [1, 2].map((image) => ({ image, mayShowChild: flagged.has(image) }));
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ picks }) } }] }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await pickBestFiles(llm, [
+      { id: "a", imageUrls: ["https://b/1.jpg"] },
+      { id: "v", imageUrls: ["data:image/jpeg;base64,BEACH", "data:image/jpeg;base64,WAVE", CHILD] },
+    ]);
+
+    expect(result).toEqual({ orderedIds: ["a", "v"], mayShowChildIds: ["v"] });
   });
 
   it("throws on a provider error", async () => {

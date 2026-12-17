@@ -422,7 +422,8 @@ describe("pickForRun", () => {
     expect(m.pick).not.toHaveBeenCalled();
   });
 
-  it("shows a photo as itself and a video by its first frame; a video with no frames is not considered", async () => {
+  // R18: the pick is the only child screen, so it sees every stored still.
+  it("shows a photo as itself and a video by all its stored frames; a video with no frames is not considered", async () => {
     m.loadPool.mockResolvedValue([
       poolFile("a"),
       poolFile("v", { kind: "video", mimeType: "video/mp4" }),
@@ -433,9 +434,27 @@ describe("pickForRun", () => {
     expect(await pickForRun("run1")).toMatchObject({ considered: 2 });
     expect(m.loadFrames).toHaveBeenCalledWith(["v", "w"], "ws1");
     expect(m.pick).toHaveBeenCalledWith(LLM, [
-      { id: "a", imageUrl: "https://blob.example/a.jpg" },
-      { id: "v", imageUrl: "data:image/jpeg;base64,FIRST" },
+      { id: "a", imageUrls: ["https://blob.example/a.jpg"] },
+      { id: "v", imageUrls: ["data:image/jpeg;base64,FIRST", "data:image/jpeg;base64,SECOND"] },
     ]);
+  });
+
+  it("leaves out a video whose third frame is the one that may show a child", async () => {
+    const CHILD = "data:image/jpeg;base64,CHILD";
+    m.loadPool.mockResolvedValue([poolFile("a"), poolFile("v", { kind: "video", mimeType: "video/mp4" })]);
+    m.loadFrames.mockResolvedValue(
+      new Map([["v", ["data:image/jpeg;base64,BEACH", "data:image/jpeg;base64,WAVE", CHILD]]]),
+    );
+    // A fake answer that flags whichever candidate was shown the child frame.
+    m.pick.mockImplementation(async (_llm: unknown, candidates: { id: string; imageUrls: string[] }[]) => ({
+      orderedIds: candidates.map((candidate) => candidate.id),
+      mayShowChildIds: candidates.filter((candidate) => candidate.imageUrls.includes(CHILD)).map((candidate) => candidate.id),
+    }));
+    expect(await pickForRun("run1")).toEqual({
+      chosen: [{ id: "a", mayShowChild: false }],
+      leftOutForChildren: 1,
+      considered: 2,
+    });
   });
 
   it("fails without asking the AI when the workspace's AI budget is spent", async () => {

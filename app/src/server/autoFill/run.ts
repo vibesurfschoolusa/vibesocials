@@ -266,10 +266,11 @@ export async function pickForRun(runId: string): Promise<{
     workspaceId,
   );
   const candidates: PickCandidate[] = pool.flatMap((file) => {
-    if (file.kind === "photo") return [{ id: file.id, imageUrl: file.storageLocation }];
+    if (file.kind === "photo") return [{ id: file.id, imageUrls: [file.storageLocation] }];
+    // R18: every stored still, so a child seen only later in the clip is caught.
     // A video stored with an empty frame list has nothing to show the AI.
-    const first = frames.get(file.id)?.[0];
-    return first ? [{ id: file.id, imageUrl: first }] : [];
+    const stills = frames.get(file.id) ?? [];
+    return stills.length > 0 ? [{ id: file.id, imageUrls: stills }] : [];
   });
   // R13: the email's "nothing came in" counts what the pick is shown (or would
   // be, had a posting time been left), so a video without frames is not "in".

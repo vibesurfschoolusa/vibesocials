@@ -62,8 +62,8 @@ export async function loadAutoFillPool(workspaceId: string, now: Date): Promise<
 }
 
 /**
- * The stored frames of each given video, all of them: the pick shows the first
- * and the caption writer uses every one, so one loader serves both. A file
+ * The stored frames of each given video, all of them: the pick (R18) and the
+ * caption writer both show every one, so one loader serves both. A file
  * whose stored value does not parse, or has no frame, is left out.
  */
 export async function loadFirstFrames(
