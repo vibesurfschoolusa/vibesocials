@@ -3146,10 +3146,14 @@ export const operatorSelfCheck = inngest.createFunction(
  * Weekly auto-fill's daily check (2026-12-16; logic in server/autoFill/run.ts):
  * each workspace with auto-fill on whose week to fill (Thursday to Sunday in
  * the owner's zone) is not filled yet gets one run event. One step, and a
- * second only on a day something is due. The event id names the week and the
- * attempt, so a tick sent twice starts each run once. 14:00 UTC is a free slot
- * in the cadence map above. SEC: the step output is ids, week keys and attempt
- * numbers.
+ * second only on a day something is due. The event id names the week, the
+ * attempt and the UTC day (R12): a tick sent twice starts each run once, while
+ * a run that skipped without writing a row (so its attempt number stays the
+ * same) is not dropped as a repeat the next day, since Inngest dedupes an id
+ * for 24 hours. The day is saved with the check, so a replayed send keeps it.
+ * The singleton stops two checks overlapping. 14:00 UTC is a free slot in the
+ * cadence map above. SEC: the step output is ids, week keys, attempt numbers
+ * and a date.
  */
 export const autoFillDaily = inngest.createFunction(
   {
@@ -3159,13 +3163,16 @@ export const autoFillDaily = inngest.createFunction(
   },
   { cron: "0 14 * * *" },
   async ({ step }) => {
-    const due = await step.run("collect", () => collectAutoFillDue(new Date()));
+    const { day, due } = await step.run("collect", async () => {
+      const now = new Date();
+      return { day: now.toISOString().slice(0, 10), due: await collectAutoFillDue(now) };
+    });
     if (due.length === 0) return { due: 0 };
 
     await step.sendEvent(
       "start-runs",
       due.map(({ workspaceId, weekKey, attempt }) => ({
-        id: `auto-fill/${workspaceId}/${weekKey}/${attempt}`,
+        id: `auto-fill/${workspaceId}/${weekKey}/${attempt}/${day}`,
         name: AUTO_FILL_RUN_EVENT,
         data: { workspaceId, kind: "week" as const, weekKey },
       })),
@@ -3268,7 +3275,8 @@ export const autoFillRun = inngest.createFunction(
       }
       const result = await step.run("book", () =>
         bookForRun(runId, captions, prepared.times, {
-          filesConsidered: prepared.candidates.length,
+          // R13: the files the pick was shown; a video without frames never was.
+          filesConsidered: picked.considered,
           leftOutForChildren: picked.leftOutForChildren,
         }),
       );

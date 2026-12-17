@@ -2,18 +2,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The two functions' wiring. The run's logic has its own suite
 // (server/autoFill/run.test.ts); here prepare, pick and the captions are
-// canned, while the booking and the email run for real on a fake database so
-// the "nothing could be booked" path is shown end to end. No database,
-// Resend or Inngest is reached.
+// canned, while the booking and the email (and, for the frameless video, the
+// pick) run for real on a fake database, so those paths are shown end to end.
+// No database, AI provider, Resend or Inngest is reached.
 const db = vi.hoisted(() => ({
   run: {} as Record<string, unknown>,
   workspaceFindUnique: vi.fn(),
   connFindMany: vi.fn(),
   mediaFindMany: vi.fn(),
   mediaFindFirst: vi.fn(),
+  framesFindMany: vi.fn(),
   jobFindFirst: vi.fn(),
   jobFindMany: vi.fn(),
   jobCount: vi.fn(),
+  memberFindMany: vi.fn(),
+  linkFindFirst: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -23,12 +26,38 @@ vi.mock("@/lib/db", () => ({
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => Object.assign(db.run, data)),
     },
     workspace: { findUnique: db.workspaceFindUnique },
+    workspaceMember: { findMany: db.memberFindMany },
+    workspaceUploadLink: { findFirst: db.linkFindFirst },
     socialConnection: { findMany: db.connFindMany },
     mediaItem: { findMany: db.mediaFindMany, findFirst: db.mediaFindFirst },
+    mediaVideoFrames: { findMany: db.framesFindMany },
     postJob: { findFirst: db.jobFindFirst, findMany: db.jobFindMany, count: db.jobCount },
   },
 }));
 vi.mock("@vercel/blob", () => ({ del: vi.fn() }));
+vi.mock("@/lib/llm", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/llm")>()),
+  resolveLlmConfig: vi.fn(() => ({
+    provider: "openai",
+    apiKey: "test-key",
+    baseUrl: "https://ai.example/v1",
+    textModel: "text-model",
+    visionModel: "vision-model",
+    providerLabel: "OpenAI",
+  })),
+}));
+vi.mock("@/lib/aiGuards", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/aiGuards")>()),
+  checkWorkspaceAiQuota: vi.fn(async () => ({ allowed: true })),
+}));
+vi.mock("@/server/autoFill/pick", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/autoFill/pick")>()),
+  pickBestFiles: vi.fn(),
+}));
+vi.mock("@/server/notifications/email", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/notifications/email")>()),
+  sendEmailOutcome: vi.fn(async () => ({ sent: true })),
+}));
 vi.mock("@/server/autoFill/run", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/autoFill/run")>();
   return {
@@ -60,7 +89,9 @@ import {
   prepareAutoFillRun,
   type PreparedAutoFillRun,
 } from "@/server/autoFill/run";
+import { pickBestFiles } from "@/server/autoFill/pick";
 import { sendAutoFillEmails } from "@/server/notifications/autoFillEmail";
+import { sendEmailOutcome } from "@/server/notifications/email";
 import { createPostJobForExistingMedia } from "@/server/jobs/posting";
 
 import { autoFillDaily, autoFillRun, failAutoFillRun, inngestFunctions } from "./inngest-functions";
@@ -136,19 +167,75 @@ describe("autoFillDaily (auto-fill-daily)", () => {
     expect(registeredTriggers(autoFillDaily, "auto-fill-daily")).toEqual([{ cron: "0 14 * * *" }]);
   });
 
-  it("starts one run per due workspace, its event id naming the week and the attempt", async () => {
-    vi.mocked(collectAutoFillDue).mockResolvedValue([
-      { workspaceId: "ws1", weekKey: "2026-12-21", attempt: 1 },
-      { workspaceId: "ws2", weekKey: "2026-12-21", attempt: 3 },
-    ]);
+  it("starts one run per due workspace, its event id naming the week, the attempt and the UTC day (R12)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-17T14:00:03.000Z"));
+    try {
+      vi.mocked(collectAutoFillDue).mockResolvedValue([
+        { workspaceId: "ws1", weekKey: "2026-12-21", attempt: 1 },
+        { workspaceId: "ws2", weekKey: "2026-12-21", attempt: 3 },
+      ]);
+      const step = fakeStep();
+
+      await handlerOf(autoFillDaily)({ event: {}, step, runId: "d1" });
+
+      expect(collectAutoFillDue).toHaveBeenCalledWith(new Date("2026-12-17T14:00:03.000Z"));
+      expect(step.order).toEqual(["collect", "sendEvent:start-runs"]);
+      expect(step.sendEvent).toHaveBeenCalledWith("start-runs", [
+        {
+          id: "auto-fill/ws1/2026-12-21/1/2026-12-17",
+          name: "autofill/run.requested",
+          data: { workspaceId: "ws1", kind: "week", weekKey: "2026-12-21" },
+        },
+        {
+          id: "auto-fill/ws2/2026-12-21/3/2026-12-17",
+          name: "autofill/run.requested",
+          data: { workspaceId: "ws2", kind: "week", weekKey: "2026-12-21" },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // R12: a skip writes no run row, so the next day's attempt number is the
+  // same; without the day, Inngest would drop it as a repeat within 24 hours.
+  it("a workspace due again the next day gets a new event id", async () => {
+    vi.mocked(collectAutoFillDue).mockResolvedValue([{ workspaceId: "ws1", weekKey: "2026-12-21", attempt: 1 }]);
+    const ids: string[] = [];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const at of ["2026-12-17T14:00:05.000Z", "2026-12-18T14:00:01.000Z"]) {
+        vi.setSystemTime(new Date(at));
+        const step = fakeStep();
+        await handlerOf(autoFillDaily)({ event: {}, step, runId: "d1" });
+        ids.push(...(step.sendEvent.mock.calls[0] as unknown as [string, { id: string }[]])[1].map((event) => event.id));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(ids).toEqual(["auto-fill/ws1/2026-12-21/1/2026-12-17", "auto-fill/ws1/2026-12-21/1/2026-12-18"]);
+  });
+
+  // A replay of the send (after a failed sendEvent) reads collect's saved
+  // output; a day read from the clock then could cross midnight and send twice.
+  it("takes the day from the saved check, so a replay after midnight keeps the same id", async () => {
     const step = fakeStep();
-
-    await handlerOf(autoFillDaily)({ event: {}, step, runId: "d1" });
-
-    expect(step.order).toEqual(["collect", "sendEvent:start-runs"]);
+    const saved = { day: "2026-12-17", due: [{ workspaceId: "ws1", weekKey: "2026-12-21", attempt: 2 }] };
+    step.run.mockImplementation(async (id: string) => {
+      step.order.push(id);
+      return saved;
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-18T00:00:02.000Z"));
+    try {
+      await handlerOf(autoFillDaily)({ event: {}, step, runId: "d1" });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(collectAutoFillDue).not.toHaveBeenCalled();
     expect(step.sendEvent).toHaveBeenCalledWith("start-runs", [
-      { id: "auto-fill/ws1/2026-12-21/1", name: "autofill/run.requested", data: { workspaceId: "ws1", kind: "week", weekKey: "2026-12-21" } },
-      { id: "auto-fill/ws2/2026-12-21/3", name: "autofill/run.requested", data: { workspaceId: "ws2", kind: "week", weekKey: "2026-12-21" } },
+      expect.objectContaining({ id: "auto-fill/ws1/2026-12-21/2/2026-12-17" }),
     ]);
   });
 
@@ -178,13 +265,18 @@ describe("autoFillRun (auto-fill-run)", () => {
   });
 
   it("prepares, picks, writes one caption per file in order, books and emails", async () => {
-    vi.mocked(prepareAutoFillRun).mockResolvedValue(READY);
+    // Three files in the pool, one a video without frames that the pick was never shown.
+    vi.mocked(prepareAutoFillRun).mockResolvedValue({
+      ...READY,
+      candidates: [...READY.candidates, { id: "w", kind: "video" }],
+    });
     vi.mocked(pickForRun).mockResolvedValue({
       chosen: [
         { id: "a", mayShowChild: false },
         { id: "b", mayShowChild: false },
       ],
       leftOutForChildren: 1,
+      considered: 2,
     });
     vi.mocked(captionForRun).mockImplementation(async (_runId, id) => `Caption for ${id}`);
 
@@ -203,6 +295,7 @@ describe("autoFillRun (auto-fill-run)", () => {
         { mediaItemId: "b", caption: "Caption for b" },
       ],
       TIMES,
+      // R13: the files the pick was shown, not the pool's size.
       { filesConsidered: 2, leftOutForChildren: 1 },
     );
     expect(sendAutoFillEmails).toHaveBeenCalledWith("run1");
@@ -216,6 +309,7 @@ describe("autoFillRun (auto-fill-run)", () => {
         { id: "b", mayShowChild: false },
       ],
       leftOutForChildren: 0,
+      considered: 2,
     });
     vi.mocked(captionForRun).mockResolvedValueOnce(null).mockResolvedValueOnce("Caption for b");
 
@@ -303,6 +397,7 @@ describe("autoFillRun (auto-fill-run)", () => {
         { id: "b", mayShowChild: false },
       ],
       leftOutForChildren: 0,
+      considered: 2,
     });
     vi.mocked(captionForRun).mockImplementation(async (_runId, id) => `Caption for ${id}`);
 
@@ -313,6 +408,71 @@ describe("autoFillRun (auto-fill-run)", () => {
     expect(step.outputs.book).toEqual({ booked: 0, skipped: 2 });
     expect(db.run).toMatchObject({ status: "done", postsBooked: 0, emptyTimes: 2, filesConsidered: 2 });
     expect(step.outputs.email).toEqual({ sent: 0, failed: 0 });
+  });
+
+  // R13, end to end: prepare saw one file, but a video whose stored frames hold
+  // none is never shown to the AI, so the week had nothing new to post.
+  it("a pool of only a video without frames is not counted: nothing is picked and the email says nothing came in", async () => {
+    const actualRun = await vi.importActual<typeof import("@/server/autoFill/run")>("@/server/autoFill/run");
+    vi.mocked(pickForRun).mockImplementation(actualRun.pickForRun);
+    vi.mocked(bookForRun).mockImplementation(actualRun.bookForRun);
+    vi.mocked(sendAutoFillEmails).mockImplementation(
+      (await vi.importActual<typeof import("@/server/notifications/autoFillEmail")>("@/server/notifications/autoFillEmail"))
+        .sendAutoFillEmails,
+    );
+    db.run = {
+      id: "run1",
+      workspaceId: "ws1",
+      kind: "week",
+      weekKey: "2026-12-21",
+      periodStart: new Date("2026-12-21T06:00:00Z"),
+      periodEnd: new Date("2026-12-28T06:00:00Z"),
+      status: "started",
+      filesConsidered: 0,
+      postsBooked: 0,
+      emptyTimes: 0,
+      leftOutForChildren: 0,
+    };
+    db.workspaceFindUnique.mockResolvedValue({
+      name: "Surf Co",
+      autoFillTimeZone: "America/Chicago",
+      autoFillPlatforms: ["instagram"],
+      autoFillUserId: "owner-1",
+      autoFillIncludeChildren: false,
+      postingSlots: [
+        { day: 2, time: "09:00" },
+        { day: 4, time: "09:00" },
+      ],
+      youtubePrivacyDefault: null,
+    });
+    db.mediaFindMany.mockResolvedValue([
+      {
+        id: "w",
+        mimeType: "video/mp4",
+        storageLocation: "https://blob.example/w.mp4",
+        sizeBytes: 1000,
+        createdAt: new Date("2026-12-10T00:00:00Z"),
+        videoFrames: { durationSec: 12 },
+      },
+    ]);
+    db.framesFindMany.mockResolvedValue([{ mediaItemId: "w", frames: [] }]);
+    db.connFindMany.mockResolvedValue([]);
+    db.jobFindMany.mockResolvedValue([]);
+    db.jobCount.mockResolvedValue(0);
+    db.memberFindMany.mockResolvedValue([{ userId: "owner-1", user: { email: "owner@example.test", timeZone: null } }]);
+    db.linkFindFirst.mockResolvedValue(null);
+    vi.mocked(prepareAutoFillRun).mockResolvedValue({ ...READY, candidates: [{ id: "w", kind: "video" }] });
+
+    const { step } = await runWeek();
+
+    expect(step.order).toEqual(["prepare", "pick", "book", "email"]);
+    expect(pickBestFiles).not.toHaveBeenCalled();
+    expect(step.outputs.pick).toEqual({ chosen: [], leftOutForChildren: 0, considered: 0 });
+    expect(bookForRun).toHaveBeenCalledWith("run1", [], TIMES, { filesConsidered: 0, leftOutForChildren: 0 });
+    expect(db.run).toMatchObject({ status: "done", postsBooked: 0, emptyTimes: 2, filesConsidered: 0 });
+    expect(sendEmailOutcome).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendEmailOutcome).mock.calls[0][0].subject).toBe("No new photos or videos for Surf Co");
+    expect(step.outputs.email).toEqual({ sent: 1, failed: 0 });
   });
 
   describe("when a run fails", () => {

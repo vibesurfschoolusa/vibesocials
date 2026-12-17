@@ -241,9 +241,11 @@ async function loadRun(runId: string) {
   return run;
 }
 
-export async function pickForRun(
-  runId: string,
-): Promise<{ chosen: { id: string; mayShowChild: boolean }[]; leftOutForChildren: number }> {
+export async function pickForRun(runId: string): Promise<{
+  chosen: { id: string; mayShowChild: boolean }[];
+  leftOutForChildren: number;
+  considered: number;
+}> {
   const { workspaceId, periodStart, periodEnd } = await loadRun(runId);
   const llm = resolveLlmConfig();
   if (!llm) throw new NonRetriableError("No AI provider is set up, so the files can't be ranked.");
@@ -253,18 +255,11 @@ export async function pickForRun(
   if (quota.unavailable) throw new Error("Couldn't read the workspace's AI budget.");
   if (!quota.allowed) throw new NonRetriableError("The workspace's AI budget for today is spent.");
 
-  const nothing = { chosen: [], leftOutForChildren: 0 };
   const now = new Date();
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     select: { autoFillIncludeChildren: true, autoFillTimeZone: true, postingSlots: true },
   });
-  const timeZone = workspace?.autoFillTimeZone;
-  if (!workspace || !isUsableTimeZone(timeZone)) return nothing;
-  // Every pick past the free times would cost a caption and never be booked.
-  const times = await freeTimes(workspaceId, workspace.postingSlots, { start: periodStart, end: periodEnd }, timeZone, now);
-  if (times.length === 0) return nothing;
-
   const pool = await loadAutoFillPool(workspaceId, now);
   const frames = await loadFirstFrames(
     pool.filter((file) => file.kind === "video").map((file) => file.id),
@@ -276,7 +271,14 @@ export async function pickForRun(
     const first = frames.get(file.id)?.[0];
     return first ? [{ id: file.id, imageUrl: first }] : [];
   });
-  if (candidates.length === 0) return nothing;
+  // R13: the email's "nothing came in" counts what the pick is shown (or would
+  // be, had a posting time been left), so a video without frames is not "in".
+  const none = { chosen: [], leftOutForChildren: 0, considered: candidates.length };
+  const timeZone = workspace?.autoFillTimeZone;
+  if (!workspace || !isUsableTimeZone(timeZone) || candidates.length === 0) return none;
+  // Every pick past the free times would cost a caption and never be booked.
+  const times = await freeTimes(workspaceId, workspace.postingSlots, { start: periodStart, end: periodEnd }, timeZone, now);
+  if (times.length === 0) return none;
 
   const picked = await pickBestFiles(llm, candidates);
   const mayShowChild = new Set(picked.mayShowChildIds);
@@ -288,7 +290,7 @@ export async function pickForRun(
     }
     return [{ id, mayShowChild: mayShowChild.has(id) }];
   });
-  return { chosen: chosen.slice(0, times.length), leftOutForChildren };
+  return { chosen: chosen.slice(0, times.length), leftOutForChildren, considered: candidates.length };
 }
 
 /** R96-L, as the auto-caption route: brand voice examples the prompt shows are the business's own captions. */

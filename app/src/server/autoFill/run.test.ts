@@ -378,6 +378,7 @@ describe("pickForRun", () => {
     expect(await pickForRun("run1")).toEqual({
       chosen: [{ id: "b", mayShowChild: false }],
       leftOutForChildren: 1,
+      considered: 2,
     });
   });
 
@@ -390,6 +391,7 @@ describe("pickForRun", () => {
         { id: "b", mayShowChild: false },
       ],
       leftOutForChildren: 0,
+      considered: 2,
     });
   });
 
@@ -402,7 +404,22 @@ describe("pickForRun", () => {
         { id: "a", mayShowChild: false },
       ],
       leftOutForChildren: 0,
+      considered: 3,
     });
+  });
+
+  // R13: what the email counts as "came in" is what the pick was shown.
+  it("counts only the files offered to the pick: a pool of one video with no frames is none, and the AI is not asked", async () => {
+    m.loadPool.mockResolvedValue([poolFile("w", { kind: "video", mimeType: "video/mp4" })]);
+    m.loadFrames.mockResolvedValue(new Map());
+    expect(await pickForRun("run1")).toEqual({ chosen: [], leftOutForChildren: 0, considered: 0 });
+    expect(m.pick).not.toHaveBeenCalled();
+  });
+
+  it("with every time taken since prepare, asks the AI nothing but still counts the files offered", async () => {
+    m.jobFindMany.mockResolvedValue([{ scheduledFor: new Date(TUE_9) }, { scheduledFor: new Date(THU_9) }]);
+    expect(await pickForRun("run1")).toEqual({ chosen: [], leftOutForChildren: 0, considered: 2 });
+    expect(m.pick).not.toHaveBeenCalled();
   });
 
   it("shows a photo as itself and a video by its first frame; a video with no frames is not considered", async () => {
@@ -413,7 +430,7 @@ describe("pickForRun", () => {
     ]);
     m.loadFrames.mockResolvedValue(new Map([["v", ["data:image/jpeg;base64,FIRST", "data:image/jpeg;base64,SECOND"]]]));
     m.pick.mockResolvedValue({ orderedIds: ["v", "a"], mayShowChildIds: [] });
-    await pickForRun("run1");
+    expect(await pickForRun("run1")).toMatchObject({ considered: 2 });
     expect(m.loadFrames).toHaveBeenCalledWith(["v", "w"], "ws1");
     expect(m.pick).toHaveBeenCalledWith(LLM, [
       { id: "a", imageUrl: "https://blob.example/a.jpg" },
