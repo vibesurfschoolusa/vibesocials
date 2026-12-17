@@ -251,6 +251,19 @@ describe("PUT /api/auto-fill", () => {
     expect(m.workspaceUpdate).not.toHaveBeenCalled();
   });
 
+  it("lets a Starter-plan owner turn it off", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    const starter = { ...CONTEXT, workspace: { ...CONTEXT.workspace, billingExempt: false, plan: "starter", planStatus: "active", trialEndsAt: null, currentPeriodEnd: new Date(Date.now() + 86_400_000) } };
+    m.requireOwnerContext.mockResolvedValue(starter);
+    m.workspaceFindUnique.mockResolvedValue(row({ autoFillEnabledAt: new Date(), autoFillUserId: "user-1" }));
+
+    const response = await PUT(put({ ...BODY, enabled: false }));
+
+    expect(response.status).toBe(200);
+    expect(m.workspaceUpdate.mock.calls[0][0].data.autoFillEnabledAt).toBeNull();
+    expect(await response.json()).toMatchObject({ pausedByPlan: true, platforms: expect.any(Array), postingTimes: 1 });
+  });
+
   it("answers a member with the owner-only sentence", async () => {
     m.requireOwnerContext.mockResolvedValue(NextResponse.json({ error: ROLE_CHANGED_MESSAGE }, { status: 403 }));
     const response = await PUT(put());

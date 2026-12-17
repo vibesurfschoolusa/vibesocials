@@ -51,12 +51,15 @@ export async function PUT(request: Request) {
   });
   if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
 
-  const notIncluded = planFeatureResponse(context.workspace, "autoFill");
-  if (notIncluded) return notIncluded;
-
   const parsed = parseAutoFillSettings(body);
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
   const settings = parsed.value;
+
+  // Turning it off never needs the feature: a downgraded owner must be able to stop it.
+  if (settings.enabled) {
+    const notIncluded = planFeatureResponse(context.workspace, "autoFill");
+    if (notIncluded) return notIncluded;
+  }
 
   const workspaceId = context.workspace.id;
   const current = await prisma.workspace.findUnique({
