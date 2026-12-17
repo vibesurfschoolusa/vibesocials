@@ -112,6 +112,7 @@ function makeMediaItem(overrides: Partial<MediaItem> = {}): MediaItem {
     deletedAt: null,
     lastUsedAt: null,
     altText: null,
+    autoFillSkippedAt: null,
     ...overrides,
   };
 }

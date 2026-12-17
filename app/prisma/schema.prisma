@@ -281,6 +281,18 @@ model Workspace {
   // the one who paid. No foreign key: kept as a plain id like createdById.
   // Null: never recorded (plans bought before it existed).
   billingUserId         String?
+  // Weekly auto-fill (2026-12-16). Null autoFillEnabledAt = off. The owner who
+  // turned it on is kept as a plain id (no foreign key, like createdById), so
+  // the weekly email goes to someone who still owns the workspace.
+  autoFillEnabledAt       DateTime?
+  autoFillUserId          String?
+  // IANA zone saved when it was turned on: "next Monday" means the owner's
+  // Monday, not the server's.
+  autoFillTimeZone        String?
+  // Which platforms auto-filled posts go to; empty until the owner turns it on.
+  autoFillPlatforms       Platform[] @default([])
+  // Photos with children in them are left out unless the owner says otherwise.
+  autoFillIncludeChildren Boolean    @default(false)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -296,6 +308,7 @@ model Workspace {
   postJobs           PostJob[]
   postMetrics        PostMetric[]
   listingMetrics     LocationMetricDaily[]
+  autoFillRuns       AutoFillRun[]
 }
 
 // (workspace, user, role) membership row. The creator is `owner`; invite
@@ -486,6 +499,9 @@ model MediaItem {
   // characters (lib/altText.ts). It belongs to the photo, so a reuse keeps it.
   // Null for a video and for a photo nobody described.
   altText              String?
+  // Weekly auto-fill (2026-12-16): set when the owner marks this file "not for
+  // auto-fill", so the pool skips it. Null: eligible.
+  autoFillSkippedAt    DateTime?
 
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   // Team Workspaces. Tenant owner; userId above stays as uploader
@@ -495,6 +511,8 @@ model MediaItem {
   // Several photos in one post (2026-11-10): this item's place in a post with
   // two or more photos. The first photo is also the post's `PostJob.mediaItem`.
   postJobMedia PostJobMedia[]
+  // Weekly auto-fill: frames kept from a video so the AI can describe it.
+  videoFrames MediaVideoFrames?
 
   @@index([workspaceId])
   // 2026-11-01 scale audit: the media library list
@@ -588,6 +606,9 @@ model PostJob {
   // the same generated id; a post created on its own has none. Each one is still
   // an ordinary post: edited, approved, published and cancelled on its own.
   seriesId                String?
+  // Weekly auto-fill (2026-12-16): the run that booked this post. No foreign
+  // key, like seriesId, so a post outlives its run row. Null: not auto-filled.
+  autoFillRunId           String?
   // Video cover (V1, 2026-11-14), lib/videoCover.ts: the chosen frame (ms into
   // the video) and/or the cover image (the frame captured in the browser, or an
   // uploaded JPEG). Both null = each platform picks its own cover, as before.
@@ -653,6 +674,8 @@ model PostJob {
   @@index([userId])
   // Repeat: the Queue's "3 of 8" and cancelling the rest of a series.
   @@index([seriesId])
+  // Weekly auto-fill: "posts this run booked" for its email and its undo.
+  @@index([autoFillRunId])
   // V1 fix round 1: the hourly cover sweep (coverImageUrl IS NOT NULL) and the
   // "does another post still use this cover file" lookup (coverImageUrl = ...).
   // A btree: the stored value is a canonical blob URL of at most 2,048 characters.
@@ -1007,4 +1030,48 @@ model UsageEvent {
   @@index([userId, kind, at])
   @@index([accountId, kind, at])
   @@index([workspaceId, kind, at])
+}
+
+// Weekly auto-fill (2026-12-16): one row per run, so a retried or duplicated
+// cron never books a week twice. weekKey (the Monday, YYYY-MM-DD, in the
+// owner's zone) is null for "fill now" runs, and Postgres lets several nulls
+// share a unique index, so only weekly runs are de-duplicated.
+model AutoFillRun {
+  id                 String    @id @default(cuid())
+  workspaceId        String
+  kind               String // "week" | "now"
+  weekKey            String?
+  periodStart        DateTime
+  periodEnd          DateTime
+  status             String    @default("started") // "started" | "done" | "failed"
+  attempts           Int       @default(1)
+  filesConsidered    Int       @default(0)
+  postsBooked        Int       @default(0)
+  emptyTimes         Int       @default(0)
+  leftOutForChildren Int       @default(0)
+  emailedAt          DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, weekKey])
+  @@index([workspaceId, createdAt])
+}
+
+// Weekly auto-fill: up to 3 frames of a video as JPEG data URLs, captured in
+// the browser, so the AI can describe a video it cannot watch. frames is null
+// when capture failed (captureFailedAt says when), so it is not retried forever.
+model MediaVideoFrames {
+  mediaItemId     String    @id
+  workspaceId     String
+  frames          Json?
+  durationSec     Float?
+  captureFailedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  mediaItem MediaItem @relation(fields: [mediaItemId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
 }
