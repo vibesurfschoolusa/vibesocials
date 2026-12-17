@@ -43,6 +43,23 @@ import {
 import { RETENTION_DAYS } from "./mediaRetention";
 
 const STALE = new Date("2025-01-01T00:00:00Z");
+
+/**
+ * R20: the posts that count as "posted" for retention, as the sweep's queries
+ * write them: anything but a cancelled post auto-fill booked.
+ */
+const POSTED = { OR: [{ autoFillRunId: null }, { status: { not: "cancelled" } }] };
+
+/** Whether a post row matches a where of the shapes above (OR, equality, `not`): the database's answer. */
+function postMatches(post: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  return Object.entries(where).every(([key, condition]) => {
+    if (key === "OR") return (condition as Record<string, unknown>[]).some((branch) => postMatches(post, branch));
+    if (condition !== null && typeof condition === "object" && "not" in condition) {
+      return post[key] !== (condition as { not: unknown }).not;
+    }
+    return post[key] === condition;
+  });
+}
 const NOW = new Date("2026-11-02T10:15:00.000Z");
 const CUTOFF = new Date(NOW.getTime() - RETENTION_DAYS * 24 * 60 * 60 * 1000);
 const BLOB_URL = "https://example.public.blob.vercel-storage.com/a.mp4";
@@ -116,7 +133,7 @@ describe("sweepExpiredMediaBatch - the candidate query", () => {
   // Today's filter, plus one top-level condition (07a): no unfinished post uses
   // the item as one of several photos. No relation filter sits inside an OR.
   const FIRST_PHOTO_FILTERS = {
-    postJobs: { some: {}, none: NON_TERMINAL },
+    postJobs: { some: POSTED, none: NON_TERMINAL },
     postJobMedia: { none: { postJob: NON_TERMINAL } },
   };
 
@@ -161,6 +178,17 @@ describe("sweepExpiredMediaBatch - the candidate query", () => {
     await sweepExpiredMediaBatch({ after: null, now: NOW, take: 7 });
 
     expect(db.findMany.mock.calls[0][0]).toMatchObject({ take: 7 });
+  });
+
+  // R20: a cancelled auto-filled post never went out, so it does not make the
+  // file "posted"; a cancelled post a person made still does, as before.
+  it("asks for a post that counts as posted: a cancelled auto-filled one does not", async () => {
+    await sweepExpiredMediaBatch({ after: null, now: NOW });
+
+    const posted = db.findMany.mock.calls[0][0].where.postJobs.some as Record<string, unknown>;
+    expect(postMatches({ autoFillRunId: "run-1", status: "cancelled" }, posted)).toBe(false);
+    expect(postMatches({ autoFillRunId: null, status: "cancelled" }, posted)).toBe(true);
+    expect(postMatches({ autoFillRunId: "run-1", status: "completed" }, posted)).toBe(true);
   });
 });
 
@@ -446,6 +474,53 @@ describe("sweepExpiredMediaBatch - a photo of a post with several photos (07a)",
   });
 });
 
+// R20: cancelling an auto-filled post gives its file back its never-used
+// state, so the sweep keeps it like any upload never posted. A cancelled post
+// a person made still counts as a use, as before.
+describe("sweepExpiredMediaBatch - a file whose only post was cancelled", () => {
+  type CountSelect = { select: { _count: { select: { postJobs: { where: Record<string, unknown> } } } } };
+
+  /** The item's row, with its posts counted the way the database counts them for the select it is given. */
+  function itemWithPosts(posts: Record<string, unknown>[]) {
+    db.findUnique.mockImplementation(async (args: CountSelect) => ({
+      storageLocation: BLOB_URL,
+      deletedAt: null,
+      lastUsedAt: STALE,
+      createdAt: STALE,
+      _count: {
+        postJobs: posts.filter((post) => postMatches(post, args.select._count.select.postJobs.where)).length,
+        postJobMedia: 0,
+      },
+    }));
+  }
+
+  it("keeps a stale file whose only post is a cancelled auto-filled one", async () => {
+    itemWithPosts([{ autoFillRunId: "run-1", status: "cancelled" }]);
+
+    const summary = await sweepExpiredMediaBatch({ after: null, now: NOW });
+
+    expect(summary).toMatchObject({ swept: 0, skipped: 1 });
+    expect(db.update).not.toHaveBeenCalled();
+    expect(delMock).not.toHaveBeenCalled();
+  });
+
+  it("still removes a stale file whose only post is a cancelled one a person made", async () => {
+    itemWithPosts([{ autoFillRunId: null, status: "cancelled" }]);
+
+    const summary = await sweepExpiredMediaBatch({ after: null, now: NOW });
+
+    expect(summary).toMatchObject({ swept: 1, skipped: 0 });
+    expect(db.update).toHaveBeenCalledWith({ where: { id: "media-0000" }, data: { deletedAt: NOW } });
+    expect(delMock).toHaveBeenCalled();
+  });
+
+  it("removes a stale file an auto-filled post did go out with", async () => {
+    itemWithPosts([{ autoFillRunId: "run-1", status: "completed" }]);
+
+    expect(await sweepExpiredMediaBatch({ after: null, now: NOW })).toMatchObject({ swept: 1 });
+  });
+});
+
 // 07a review round: photos used only as a second or later photo have no
 // PostJob.mediaItemId reference, so the first-photo query never selects them.
 // A separate pass with its own cursor sweeps them, after the first pass runs out,
@@ -496,7 +571,8 @@ describe("sweepExpiredMediaBatch - the later-photo pass (07a)", () => {
         deletedAt: null,
         createdAt: { lt: CUTOFF },
         postJobMedia: { some: {}, none: { postJob: NON_TERMINAL } },
-        postJobs: { none: {} },
+        // R20: no post that counts as posted refers to it as its file (the first pass takes those).
+        postJobs: { none: POSTED },
         AND: [STALENESS],
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],

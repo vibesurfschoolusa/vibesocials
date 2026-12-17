@@ -3,15 +3,29 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeWorkspaceContext } from "../../../__test-helpers__/workspaceContextMock";
 
-const { getWorkspaceContextMock, updateManyMock, findFirstMock, findUniqueMock, mediaUpdateManyMock, checkRateLimitMock } =
-  vi.hoisted(() => ({
-    getWorkspaceContextMock: vi.fn(),
-    updateManyMock: vi.fn(),
-    findFirstMock: vi.fn(),
-    findUniqueMock: vi.fn(),
-    mediaUpdateManyMock: vi.fn(),
-    checkRateLimitMock: vi.fn(),
-  }));
+const {
+  getWorkspaceContextMock,
+  updateManyMock,
+  findFirstMock,
+  findUniqueMock,
+  mediaUpdateManyMock,
+  checkRateLimitMock,
+  transactionMock,
+  executeRawMock,
+  postCountMock,
+  photoCountMock,
+} = vi.hoisted(() => ({
+  getWorkspaceContextMock: vi.fn(),
+  updateManyMock: vi.fn(),
+  findFirstMock: vi.fn(),
+  findUniqueMock: vi.fn(),
+  mediaUpdateManyMock: vi.fn(),
+  checkRateLimitMock: vi.fn(),
+  transactionMock: vi.fn(),
+  executeRawMock: vi.fn(),
+  postCountMock: vi.fn(),
+  photoCountMock: vi.fn(),
+}));
 
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
 vi.mock("@/lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
@@ -20,6 +34,7 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     postJob: { updateMany: updateManyMock, findFirst: findFirstMock, findUnique: findUniqueMock },
     mediaItem: { updateMany: mediaUpdateManyMock },
+    $transaction: transactionMock,
   },
 }));
 
@@ -40,9 +55,32 @@ function job(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  for (const mock of [getWorkspaceContextMock, updateManyMock, findFirstMock, findUniqueMock, mediaUpdateManyMock, checkRateLimitMock]) {
+  for (const mock of [
+    getWorkspaceContextMock,
+    updateManyMock,
+    findFirstMock,
+    findUniqueMock,
+    mediaUpdateManyMock,
+    checkRateLimitMock,
+    transactionMock,
+    executeRawMock,
+    postCountMock,
+    photoCountMock,
+  ]) {
     mock.mockReset();
   }
+  // The same spies through the transaction, so a write is recorded wherever it is made.
+  transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
+    callback({
+      $executeRaw: executeRawMock,
+      mediaItem: { updateMany: mediaUpdateManyMock },
+      postJob: { count: postCountMock },
+      postJobMedia: { count: photoCountMock },
+    }),
+  );
+  // By default no other post uses the file.
+  postCountMock.mockResolvedValue(0);
+  photoCountMock.mockResolvedValue(0);
   getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext());
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   updateManyMock.mockResolvedValue({ count: 1 });
@@ -53,6 +91,10 @@ beforeEach(() => {
 /** The calls that mark a file out of auto-fill (the retention stamp writes lastUsedAt instead). */
 const markCalls = () =>
   mediaUpdateManyMock.mock.calls.filter(([args]) => "autoFillSkippedAt" in (args.data as Record<string, unknown>));
+
+/** R20: the calls that give the file back its never-used state. */
+const unusedCalls = () =>
+  mediaUpdateManyMock.mock.calls.filter(([args]) => (args.data as Record<string, unknown>).lastUsedAt === null);
 
 describe("cancelling an auto-filled post", () => {
   it("marks its file out of later weeks, scoped to the workspace", async () => {
@@ -97,5 +139,67 @@ describe("cancelling an auto-filled post", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, status: "cancelled" });
     expect(markCalls()).toEqual([]);
+  });
+});
+
+// R20: auto-fill books only files never used, and booking (and the cancel's
+// own stamp) set lastUsedAt, which keeps a file out of the pool for good. With
+// no other post on the file, the cancel sets it back to never used, so the
+// Undo in Media brings it back and the retention sweep keeps it.
+describe("cancelling an auto-filled post: the file's last use", () => {
+  it("is cleared after the cancel's stamp when no other post uses the file", async () => {
+    findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1" }));
+    const res = await POST(req, ctx);
+    expect(res.status).toBe(200);
+    expect(unusedCalls()).toEqual([[{ where: { id: "media-1", workspaceId: "ws-1" }, data: { lastUsedAt: null } }]]);
+    const stamp = mediaUpdateManyMock.mock.calls.findIndex(([args]) => args.data.lastUsedAt instanceof Date);
+    const cleared = mediaUpdateManyMock.mock.calls.findIndex(([args]) => args.data.lastUsedAt === null);
+    expect(stamp).toBeGreaterThanOrEqual(0);
+    expect(cleared).toBeGreaterThan(stamp);
+  });
+
+  it("asks only about posts that are not cancelled, as the file or as a later photo, in the workspace", async () => {
+    findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1" }));
+    await POST(req, ctx);
+    expect(postCountMock).toHaveBeenCalledWith({
+      where: { mediaItemId: "media-1", workspaceId: "ws-1", status: { not: "cancelled" } },
+    });
+    expect(photoCountMock).toHaveBeenCalledWith({
+      where: { mediaItemId: "media-1", postJob: { workspaceId: "ws-1", status: { not: "cancelled" } } },
+    });
+  });
+
+  it("locks the file's row before it counts, the lock a new post on the file takes", async () => {
+    findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1" }));
+    await POST(req, ctx);
+    expect(transactionMock).toHaveBeenCalledTimes(1);
+    const lockSql = (executeRawMock.mock.calls[0][0] as TemplateStringsArray).join("?");
+    expect(lockSql).toContain('FROM "MediaItem"');
+    expect(lockSql).toContain("FOR UPDATE");
+    expect(executeRawMock.mock.calls[0].slice(1)).toEqual(["media-1", "ws-1"]);
+    expect(executeRawMock.mock.invocationCallOrder[0]).toBeLessThan(postCountMock.mock.invocationCallOrder[0]);
+  });
+
+  it("is kept when another post that is not cancelled uses the file", async () => {
+    findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1" }));
+    postCountMock.mockResolvedValue(1);
+    const res = await POST(req, ctx);
+    expect(res.status).toBe(200);
+    expect(unusedCalls()).toEqual([]);
+    expect(markCalls()).toHaveLength(1);
+  });
+
+  it("is kept when a post that is not cancelled uses the file as a later photo", async () => {
+    findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1" }));
+    photoCountMock.mockResolvedValue(1);
+    await POST(req, ctx);
+    expect(unusedCalls()).toEqual([]);
+  });
+
+  it("is kept for a hand-made post", async () => {
+    findFirstMock.mockResolvedValue(job());
+    await POST(req, ctx);
+    expect(unusedCalls()).toEqual([]);
+    expect(transactionMock).not.toHaveBeenCalled();
   });
 });

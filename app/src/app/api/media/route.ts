@@ -17,7 +17,7 @@ import { accessBlockResponse } from "@/lib/workspaceStatus";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 import type { Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
-import { TERMINAL_POST_JOB_STATUSES } from "@/server/jobs/mediaRetention";
+import { POSTED_JOB_FILTER, TERMINAL_POST_JOB_STATUSES } from "@/server/jobs/mediaRetention";
 
 /**
  * Library page size: both the default and the maximum `?limit=`. 60 items at
@@ -142,11 +142,12 @@ export async function GET(request: Request) {
   // or as a later photo: two grouped reads of the page's ids on the
   // mediaItemId indexes, as the posts route counts photos. A `_count` in the
   // page query is rendered as a join on an aggregate over the whole table.
+  // R20: as the sweep counts them, a cancelled auto-filled post is no post.
   const pageIds = { mediaItemId: { in: page.map((row) => row.id) } };
   const [jobUses, photoUses] =
     page.length > 0
       ? await Promise.all([
-          prisma.postJob.groupBy({ by: ["mediaItemId"], where: pageIds }),
+          prisma.postJob.groupBy({ by: ["mediaItemId"], where: { ...pageIds, ...POSTED_JOB_FILTER } }),
           prisma.postJobMedia.groupBy({ by: ["mediaItemId"], where: pageIds }),
         ])
       : [[], []];

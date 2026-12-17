@@ -156,10 +156,28 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   // row (a lost race returned above), and never for a post a person made.
   // The post is already cancelled, so a failed mark must not turn that into an error.
   if (job.autoFillRunId && job.mediaItemId) {
+    const mediaItemId = job.mediaItemId;
     try {
-      await prisma.mediaItem.updateMany({
-        where: { id: job.mediaItemId, workspaceId, autoFillSkippedAt: null },
-        data: { autoFillSkippedAt: new Date() },
+      await prisma.$transaction(async (tx) => {
+        // The lock a new post on this file takes (createPostJobForExistingMedia),
+        // so a post made meanwhile is either counted below or stamps after us.
+        await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${mediaItemId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+        await tx.mediaItem.updateMany({
+          where: { id: mediaItemId, workspaceId, autoFillSkippedAt: null },
+          data: { autoFillSkippedAt: new Date() },
+        });
+        // R20: auto-fill books only files never used, so with no other post on
+        // the file, never used is its true state again (the booking and the
+        // cancel stamped it). Undo in Media then brings it back to the pool.
+        const otherPosts = await tx.postJob.count({
+          where: { mediaItemId, workspaceId, status: { not: "cancelled" } },
+        });
+        const otherPhotoUses = await tx.postJobMedia.count({
+          where: { mediaItemId, postJob: { workspaceId, status: { not: "cancelled" } } },
+        });
+        if (otherPosts === 0 && otherPhotoUses === 0) {
+          await tx.mediaItem.updateMany({ where: { id: mediaItemId, workspaceId }, data: { lastUsedAt: null } });
+        }
       });
     } catch (error) {
       logger.error("[POST /api/posts/[postJobId]/cancel] Could not mark the file out of auto-fill", {

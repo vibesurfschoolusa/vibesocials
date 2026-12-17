@@ -1,4 +1,4 @@
-import type { PostJobStatus } from "@prisma/client";
+import type { PostJobStatus, Prisma } from "@prisma/client";
 
 /**
  * Roadmap Phase 1 — retention policy for persisted media blobs.
@@ -34,6 +34,18 @@ export const TERMINAL_POST_JOB_STATUSES: readonly PostJobStatus[] = [
   "failed",
   "cancelled",
 ];
+
+/**
+ * R20 (weekly auto-fill): the posts that make a file "posted" for retention
+ * (`hasAnyJob`). A cancelled post auto-fill booked never went out, and the
+ * cancel gives its file back its never-used state (posts/[postJobId]/cancel),
+ * so it is kept like any upload never posted. A cancelled post a person made
+ * still counts. The sweep's queries and the Media card's countdown
+ * (GET /api/media) use this one filter.
+ */
+export const POSTED_JOB_FILTER: Prisma.PostJobWhereInput = {
+  OR: [{ autoFillRunId: null }, { status: { not: "cancelled" } }],
+};
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 

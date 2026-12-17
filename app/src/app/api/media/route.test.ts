@@ -773,7 +773,9 @@ describe("GET /api/media", () => {
       postJobMedia: { where: { postJob: unfinished }, take: 1 },
     });
     const page = { mediaItemId: { in: ["kept", "kept-photo", "orphan", "posted", "posted-photo"] } };
-    expect(usesMock.postJob).toHaveBeenCalledWith({ by: ["mediaItemId"], where: page });
+    // R20: a cancelled auto-filled post does not count as a post of the file.
+    const posted = { OR: [{ autoFillRunId: null }, { status: { not: "cancelled" } }] };
+    expect(usesMock.postJob).toHaveBeenCalledWith({ by: ["mediaItemId"], where: { ...page, ...posted } });
     expect(usesMock.postJobMedia).toHaveBeenCalledWith({ by: ["mediaItemId"], where: page });
     expect(Object.fromEntries(body.items.map((item) => [item.id, item.removalCountsFrom]))).toEqual({
       kept: null,
@@ -786,6 +788,41 @@ describe("GET /api/media", () => {
       expect(item).not.toHaveProperty("_count");
       expect(item).not.toHaveProperty("postJobs");
     }
+  });
+
+  // R20: the sweep keeps a file whose only post was a cancelled auto-filled
+  // one, like an upload never posted, so its card shows no countdown either.
+  it("counts no days down for a file whose only post is a cancelled auto-filled one", async () => {
+    const lastUsedAt = new Date("2026-11-09T00:00:00Z");
+    findManyMock.mockResolvedValue([
+      { ...makeRows(1)[0], id: "auto", lastUsedAt },
+      { ...makeRows(1)[0], id: "manual", lastUsedAt },
+    ]);
+    const posts = [
+      { mediaItemId: "auto", autoFillRunId: "run-1", status: "cancelled" },
+      { mediaItemId: "manual", autoFillRunId: null, status: "cancelled" },
+    ];
+    // Answers as the database would for the where it is given.
+    usesMock.postJob.mockImplementationOnce(async (args) => {
+      const { where } = args as { where: { mediaItemId: { in: string[] }; OR?: Record<string, unknown>[] } };
+      const matches = (post: Record<string, unknown>, branch: Record<string, unknown>) =>
+        Object.entries(branch).every(([key, condition]) =>
+          condition !== null && typeof condition === "object" && "not" in condition
+            ? post[key] !== (condition as { not: unknown }).not
+            : post[key] === condition,
+        );
+      return posts
+        .filter((post) => where.mediaItemId.in.includes(post.mediaItemId))
+        .filter((post) => !where.OR || where.OR.some((branch) => matches(post, branch)))
+        .map((post) => ({ mediaItemId: post.mediaItemId }));
+    });
+
+    const body = (await (await GET(getRequest())).json()) as { items: Array<Record<string, unknown>> };
+
+    expect(Object.fromEntries(body.items.map((item) => [item.id, item.removalCountsFrom]))).toEqual({
+      auto: null,
+      manual: lastUsedAt.toISOString(),
+    });
   });
 
   it("selects metadata and gives a client link file's sender name and note only", async () => {

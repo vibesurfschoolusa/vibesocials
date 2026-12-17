@@ -5,6 +5,7 @@ import { logger } from "@/lib/logger";
 import { deletedMediaData } from "@/server/jobs/deletedMediaData";
 import { deleteBlobUnlessShared } from "@/server/jobs/mediaBlob";
 import {
+  POSTED_JOB_FILTER,
   RETENTION_DAYS,
   TERMINAL_POST_JOB_STATUSES,
   isMediaSweepEligible,
@@ -114,11 +115,13 @@ export interface RetentionBatchResult {
  * selected again within the run; the next run starts from the beginning and
  * retries it.
  *
- * The coarse candidate filter below is the daily sweep's, unchanged (let the DB
- * narrow the set): not already swept, posted at least once, no non-terminal
+ * The coarse candidate filter below is the daily sweep's (let the DB narrow
+ * the set): not already swept, posted at least once, no non-terminal
  * referencing job, and stale by age (`lastUsedAt` when stamped, else
  * `createdAt`). The authoritative rule and the race-closing re-check run per
- * item inside the transaction, also unchanged.
+ * item inside the transaction. R20: in both, "posted" leaves out a cancelled
+ * post auto-fill booked (POSTED_JOB_FILTER), a condition on the post rows
+ * inside the relation filter, so each filter stays at the top level.
  *
  * 07a: a post with several photos refers to its second and later photos only
  * through PostJobMedia. Two passes keep every relation filter at the top level
@@ -128,8 +131,9 @@ export interface RetentionBatchResult {
  *  - the first pass is today's query plus one top-level `none`: no unfinished
  *    post uses the item through PostJobMedia;
  *  - the photo pass (`after.pass === "photos"`) takes items with a PostJobMedia
- *    row, no PostJob.mediaItemId reference at all (the first pass covers those)
- *    and no unfinished post through PostJobMedia, by the same age rule.
+ *    row, no PostJob.mediaItemId reference that counts as posted (the first
+ *    pass covers those) and no unfinished post through PostJobMedia, by the
+ *    same age rule.
  * When the first pass runs out, one existence query on PostJobMedia decides
  * whether the photo pass runs: with no rows the batch reports `exhausted`, so
  * the sweep's queries are today's plus that one check. Both passes run in the
@@ -156,7 +160,7 @@ export async function sweepExpiredMediaBatch(opts: {
         deletedAt: null,
         createdAt: { lt: cutoff },
         postJobMedia: { some: {}, none: { postJob: nonTerminal } },
-        postJobs: { none: {} },
+        postJobs: { none: POSTED_JOB_FILTER },
         AND: [
           {
             OR: [
@@ -170,7 +174,7 @@ export async function sweepExpiredMediaBatch(opts: {
         deletedAt: null,
         createdAt: { lt: cutoff },
         postJobs: {
-          some: {},
+          some: POSTED_JOB_FILTER,
           none: nonTerminal,
         },
         // 07a: not one of several photos of an unfinished post.
@@ -234,7 +238,8 @@ export async function sweepExpiredMediaBatch(opts: {
               createdAt: true,
               metadata: true,
               originalFilename: true,
-              _count: { select: { postJobs: true, postJobMedia: true } },
+              // R20: only the posts that make the file "posted".
+              _count: { select: { postJobs: { where: POSTED_JOB_FILTER }, postJobMedia: true } },
             },
           });
           if (!media) return "skipped";
