@@ -83,7 +83,7 @@ type RouteCase = {
   file: string;
   name: string;
   load: () => Promise<Record<string, unknown>>;
-  method: "POST" | "PUT";
+  method: "POST" | "PUT" | "PATCH";
   params?: Record<string, string>;
   body?: unknown;
   /** Added to the request's url, e.g. "?workspaceId=ws-1" for the upload route. */
@@ -98,6 +98,7 @@ const GATED: RouteCase[] = [
   { file: "upload/route.ts", name: "POST /api/upload (upload token)", load: () => import("./upload/route"), method: "POST", body: { type: "blob.generate-client-token" }, query: "?workspaceId=ws-1" },
   { file: "media/route.ts", name: "POST /api/media (register an upload)", load: () => import("./media/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { file: "media/[id]/frames/route.ts", name: "PUT /api/media/[id]/frames (save a video's frames)", load: () => import("./media/[id]/frames/route"), method: "PUT", params: { id: "media-1" }, body: { workspaceId: "ws-1", captureFailed: true } },
+  { file: "media/[id]/route.ts", name: "PATCH /api/media/[id] (not for auto-fill)", load: () => import("./media/[id]/route"), method: "PATCH", params: { id: "media-1" }, body: { workspaceId: "ws-1", leaveOutOfAutoFill: true } },
   { file: "posts/auto-caption/route.ts", name: "POST /api/posts/auto-caption", load: () => import("./posts/auto-caption/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { file: "posts/enhance-caption/route.ts", name: "POST /api/posts/enhance-caption", load: () => import("./posts/enhance-caption/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { file: "reviews/draft-response/route.ts", name: "POST /api/reviews/draft-response", load: () => import("./reviews/draft-response/route"), method: "POST", body: { workspaceId: "ws-1" } },

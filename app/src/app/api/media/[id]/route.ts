@@ -2,14 +2,18 @@ import type { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db";
+import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
 import { toMediaItemDto } from "@/lib/mediaDto";
+import { checkRateLimit } from "@/lib/rateLimit";
+import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { deletedMediaData } from "@/server/jobs/deletedMediaData";
 import { deleteBlobUnlessShared } from "@/server/jobs/mediaBlob";
 import { TERMINAL_POST_JOB_STATUSES } from "@/server/jobs/mediaRetention";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
+import { accessBlockResponse } from "@/lib/workspaceStatus";
 
 interface MediaItemRouteContext {
   params: Promise<{ id: string }> | { id: string };
@@ -129,6 +133,54 @@ export async function GET(request: NextRequest, context: MediaItemRouteContext) 
   }
 
   return NextResponse.json({ item: toMediaItemDto(item) }, { status: 200 });
+}
+
+/**
+ * PATCH /api/media/[id] — the "not for auto-fill" mark (weekly auto-fill).
+ * Body `{ workspaceId, leaveOutOfAutoFill }`; any member may set or clear it.
+ * Setting only stamps a file that is not marked yet, so marking twice keeps the
+ * first time. A deleted file and another workspace's file answer the same 404.
+ */
+export async function PATCH(request: NextRequest, context: MediaItemRouteContext) {
+  const workspaceContext = await getWorkspaceContext();
+  if (!workspaceContext) return signedOutResponse();
+
+  const body = await readJsonObject(request);
+  if (!body) return invalidJsonBodyResponse();
+
+  const workspaceRefusal = renderedWorkspaceRefusal(body.workspaceId, workspaceContext);
+  if (workspaceRefusal) return workspaceRefusal;
+
+  const blocked = accessBlockResponse(workspaceContext);
+  if (blocked) return blocked;
+
+  const rateLimit = await checkRateLimit({
+    userId: workspaceContext.user.id,
+    route: "media/auto-fill-mark",
+    limit: 30,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
+
+  if (typeof body.leaveOutOfAutoFill !== "boolean") {
+    return NextResponse.json({ error: "Send leaveOutOfAutoFill as true or false." }, { status: 400 });
+  }
+  const leaveOut = body.leaveOutOfAutoFill;
+
+  const { id } = await Promise.resolve(context.params);
+  const workspaceId = workspaceContext.workspace.id;
+  const item = await prisma.mediaItem.findFirst({
+    where: { id, workspaceId, deletedAt: null },
+    select: { id: true },
+  });
+  if (!item) return NextResponse.json({ error: MEDIA_GONE_TEXT }, { status: 404 });
+
+  await prisma.mediaItem.updateMany({
+    where: { id, workspaceId, deletedAt: null, ...(leaveOut ? { autoFillSkippedAt: null } : {}) },
+    data: { autoFillSkippedAt: leaveOut ? new Date() : null },
+  });
+
+  return NextResponse.json({ ok: true, leftOutOfAutoFill: leaveOut });
 }
 
 /**

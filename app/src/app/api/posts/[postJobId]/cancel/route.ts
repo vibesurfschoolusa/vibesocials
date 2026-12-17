@@ -100,7 +100,15 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   const workspaceId = workspaceContext.workspace.id;
   const job = await prisma.postJob.findFirst({
     where: { id: postJobId, workspaceId },
-    select: { id: true, status: true, submittedForApprovalAt: true, approvedAt: true, storyOfPostJobId: true },
+    select: {
+      id: true,
+      status: true,
+      submittedForApprovalAt: true,
+      approvedAt: true,
+      storyOfPostJobId: true,
+      mediaItemId: true,
+      autoFillRunId: true,
+    },
   });
 
   if (!job) {
@@ -140,6 +148,16 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
     // read again decides the answer (lostRaceAnswer).
     const now = await prisma.postJob.findFirst({ where: { id: postJobId, workspaceId }, select: { status: true } });
     return NextResponse.json(lostRaceAnswer(now, "cancelled", { code: "NOT_CANCELABLE" }), { status: 409 });
+  }
+
+  // Weekly auto-fill: cancelling a post auto-fill booked says "not this one", so
+  // its file stays out of later weeks. Only after the cancel really changed the
+  // row (a lost race returned above), and never for a post a person made.
+  if (job.autoFillRunId && job.mediaItemId) {
+    await prisma.mediaItem.updateMany({
+      where: { id: job.mediaItemId, workspaceId, autoFillSkippedAt: null },
+      data: { autoFillSkippedAt: new Date() },
+    });
   }
 
   return NextResponse.json(

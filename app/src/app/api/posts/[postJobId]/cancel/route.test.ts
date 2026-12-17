@@ -235,7 +235,7 @@ describe("POST /api/posts/[postJobId]/cancel", () => {
     await expect(res.json()).resolves.toEqual({ error: "This post no longer exists." });
     expect(findFirstMock).toHaveBeenCalledWith({
       where: { id: "foreign-job", workspaceId: "ws-1" },
-      select: { id: true, status: true, submittedForApprovalAt: true, approvedAt: true, storyOfPostJobId: true },
+      select: { id: true, status: true, submittedForApprovalAt: true, approvedAt: true, storyOfPostJobId: true, mediaItemId: true, autoFillRunId: true },
     });
   });
 });
