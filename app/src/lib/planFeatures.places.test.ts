@@ -115,7 +115,7 @@ const GATED_FILES: Array<[string, string]> = [
 ];
 
 const BRAND_VOICE_ROUTES = [
-  "app/api/posts/auto-caption/route.ts",
+  "server/ai/captionWriter.ts",
   "app/api/posts/enhance-caption/route.ts",
   "app/api/reviews/draft-response/route.ts",
 ];
@@ -138,7 +138,7 @@ describe("one rule decides what a plan includes", () => {
 
   it.each(BRAND_VOICE_ROUTES)("%s adds the brand voice only through workspaceBrandVoicePrompt", (file) => {
     const text = readFileSync(path.join(SRC, file), "utf8");
-    expect(text).toContain("workspaceBrandVoicePrompt(context.workspace)");
+    expect(text).toMatch(/workspaceBrandVoicePrompt\((context\.)?workspace\)/);
     expect(text).not.toMatch(/[^e]brandVoicePrompt\(/);
   });
 
