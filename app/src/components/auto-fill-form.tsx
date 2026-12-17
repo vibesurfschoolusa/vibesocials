@@ -11,6 +11,8 @@ import { formatDisplayDate } from "@/lib/displayDate";
 import { PLAN_FEATURE_MESSAGES } from "@/lib/planFeatures";
 import { platformLabel } from "@/lib/platforms";
 import { fetchOrNoAnswer, isNoAnswer } from "@/lib/requestNoAnswer";
+import { useLeaveWarning } from "@/hooks/useLeaveWarning";
+import { SETTINGS_LEAVE_MESSAGE } from "@/lib/leaveWarning";
 import type { AutoFillSettingsAnswer } from "@/server/autoFill/settingsAnswer";
 
 /** R28 NN2: the settings may have been saved before the answer was lost. */
@@ -37,6 +39,20 @@ export function timeZoneLine(stored: string | null, browser: string | null): str
   if (stored === null) return browser ? `${browser} (yours)` : "Your browser's time zone";
   return stored === browser ? `${stored} (yours)` : stored;
 }
+
+/** Whether the ticked platforms or the Children choice differ from what is saved; order does not matter. */
+export function autoFillUnsaved(
+  saved: Pick<AutoFillSettingsAnswer, "platforms" | "includeChildren">,
+  current: { platforms: readonly Platform[]; includeChildren: boolean },
+): boolean {
+  if (saved.includeChildren !== current.includeChildren) return true;
+  const a = new Set(saved.platforms);
+  const b = new Set(current.platforms);
+  return a.size !== b.size || [...a].some((platform) => !b.has(platform));
+}
+
+/** Fill now runs the saved settings, so it waits for Save. */
+export const AUTO_FILL_SAVE_FIRST_SENTENCE = "Save your changes first: Fill now uses the saved settings.";
 
 /** The last-run line: only a finished or failed run says anything; one still running says nothing. */
 export function lastFillLine(run: AutoFillSettingsAnswer["lastRun"]): string | null {
@@ -172,6 +188,10 @@ export function AutoFillForm({
   const togglePlatform = (platform: Platform) =>
     setPlatforms((current) => (current.includes(platform) ? current.filter((p) => p !== platform) : [...current, platform]));
 
+  const unsaved = isOwner && autoFillUnsaved(answer, { platforms, includeChildren });
+  // Same guard as the posting times: unsaved edits ask before a leave or a full load.
+  useLeaveWarning(unsaved ? "all" : "none", SETTINGS_LEAVE_MESSAGE);
+
   const lastLine = lastFillLine(answer.lastRun);
   // A workspace whose plan lacks auto-fill can still switch it off, never on.
   const cannotTurnOn = Boolean(answer.pausedByPlan) && !answer.enabled;
@@ -288,7 +308,7 @@ export function AutoFillForm({
               Save
             </Button>
             {answer.enabled && !answer.stoppedBecauseOwnerLeft ? (
-              <Button type="button" variant="outline" size="sm" onClick={() => void fillNow()} loading={filling}>
+              <Button type="button" variant="outline" size="sm" onClick={() => void fillNow()} loading={filling} disabled={unsaved}>
                 Fill the next 7 days now
               </Button>
             ) : null}
@@ -296,6 +316,10 @@ export function AutoFillForm({
         ) : (
           <p className="text-sm text-muted-foreground">Only an owner can change weekly auto-fill.</p>
         )}
+
+        {isOwner && unsaved && answer.enabled && !answer.stoppedBecauseOwnerLeft ? (
+          <p className="text-sm text-muted-foreground">{AUTO_FILL_SAVE_FIRST_SENTENCE}</p>
+        ) : null}
 
         <p role="status" className={note && !note.ok ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
           {note?.text ?? ""}

@@ -4,10 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
+import type { Platform } from "@prisma/client";
 import type { AutoFillSettingsAnswer } from "@/server/autoFill/settingsAnswer";
 
 import {
   AutoFillForm,
+  autoFillUnsaved,
+  AUTO_FILL_SAVE_FIRST_SENTENCE,
   autoFillSaveBody,
   fillNowRequest,
   lastFillLine,
@@ -184,5 +187,28 @@ describe("Fill the next 7 days now", () => {
   it("shows the route's error", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: "Turn auto-fill on first." }), { status: 409, headers: { "content-type": "application/json" } }));
     expect(await fillNowRequest("ws-1", fetchImpl as unknown as typeof fetch)).toEqual({ ok: false, text: "Turn auto-fill on first." });
+  });
+});
+
+describe("unsaved edits", () => {
+  const saved = { platforms: ["instagram", "youtube"] as Platform[], includeChildren: false };
+
+  it("unticking a platform is unsaved", () => {
+    expect(autoFillUnsaved(saved, { platforms: ["instagram"], includeChildren: false })).toBe(true);
+  });
+  it("the same set in another order is not", () => {
+    expect(autoFillUnsaved(saved, { platforms: ["youtube", "instagram"], includeChildren: false })).toBe(false);
+  });
+  it("changing Children is unsaved", () => {
+    expect(autoFillUnsaved(saved, { platforms: ["instagram", "youtube"], includeChildren: true })).toBe(true);
+  });
+  it("after a save, the new answer is the baseline", () => {
+    const answer = { platforms: ["instagram"] as Platform[], includeChildren: true };
+    expect(autoFillUnsaved(answer, { platforms: ["instagram"], includeChildren: true })).toBe(false);
+  });
+  it("a freshly loaded card has no warning and Fill now is enabled", () => {
+    const markup = html({ enabled: true });
+    expect(text(markup)).not.toContain(AUTO_FILL_SAVE_FIRST_SENTENCE);
+    expect(markup).not.toMatch(/<button[^>]*disabled=""[^>]*>Fill the next 7 days now/);
   });
 });
