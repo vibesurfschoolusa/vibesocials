@@ -492,3 +492,43 @@ describe("sendClientFile: a refused try names its wait", () => {
     expect(UPLOAD_LINK_BYTES_LIMIT_MESSAGE.startsWith(UPLOAD_LINK_BYTES_LIMIT_REASON)).toBe(true);
   });
 });
+
+describe("sendClientFile video frames", () => {
+  function mediaBody() {
+    const call = deps.fetch.mock.calls.find(([url]) => (url as string).endsWith("/media"));
+    return JSON.parse(call![1].body);
+  }
+  const videoFile = () => new File(["v"], "clip.mp4", { type: "video/mp4" });
+
+  it("reads a video before registering it and sends its frames and length", async () => {
+    const readVideo = vi.fn(async () => ({ frames: ["data:image/jpeg;base64,AA"], durationSec: 9 }));
+    deps.prepare = vi.fn(async (file: File) => file);
+    await sendClientFile(input({ file: videoFile() }), { ...deps, readVideo });
+    expect(mediaBody()).toMatchObject({ videoFrames: ["data:image/jpeg;base64,AA"], durationSec: 9 });
+    expect(mediaBody().frameCaptureFailed).toBeUndefined();
+  });
+
+  it("sends frameCaptureFailed when no frames were read", async () => {
+    const readVideo = vi.fn(async () => ({ frames: [], durationSec: null }));
+    deps.prepare = vi.fn(async (file: File) => file);
+    await sendClientFile(input({ file: videoFile() }), { ...deps, readVideo });
+    expect(mediaBody().frameCaptureFailed).toBe(true);
+    expect(mediaBody().videoFrames).toBeUndefined();
+  });
+
+  it("a capture that throws never blocks the upload", async () => {
+    const readVideo = vi.fn(async () => {
+      throw new Error("boom");
+    });
+    deps.prepare = vi.fn(async (file: File) => file);
+    await expect(sendClientFile(input({ file: videoFile() }), { ...deps, readVideo })).resolves.toBeUndefined();
+    expect(mediaBody().frameCaptureFailed).toBe(true);
+  });
+
+  it("a photo is not read", async () => {
+    const readVideo = vi.fn();
+    await sendClientFile(input(), { ...deps, readVideo });
+    expect(readVideo).not.toHaveBeenCalled();
+    expect(mediaBody().frameCaptureFailed).toBeUndefined();
+  });
+});

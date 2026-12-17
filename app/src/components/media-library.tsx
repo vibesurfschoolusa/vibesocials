@@ -57,6 +57,7 @@ import {
   prependMediaItem,
   removeMediaItem,
 } from "@/lib/mediaDto";
+import { readVideoForAutoFill } from "@/lib/extractVideoFrames";
 import { RETENTION_DAYS } from "@/server/jobs/mediaRetention";
 
 interface MediaItemDto {
@@ -73,6 +74,9 @@ interface MediaItemDto {
   clientNote?: string | null;
   /** R77-L: when the retention sweep counts from, or null when it will not remove the file (lib/mediaDto.ts). */
   removalCountsFrom?: string | null;
+  /** Weekly auto-fill (lib/mediaDto.ts): videos only, from GET /api/media. */
+  autoFillFrames?: "saved" | "missing" | "failed";
+  leftOutOfAutoFill?: boolean;
 }
 
 interface ListResponse {
@@ -321,6 +325,97 @@ function MediaThumbnail({ item, name }: { item: MediaItemDto; name: string }) {
   );
 }
 
+/** A video the browser could not read frames from: the planner skips it. */
+export const AUTO_FILL_FAILED_TEXT = "Can't be auto-used: open it in Create to post it.";
+
+type VideoRead = { frames: string[]; durationSec: number | null };
+interface FrameDeps {
+  read: (source: File | string) => Promise<VideoRead>;
+  fetch: (url: string, init: RequestInit) => Promise<Response>;
+}
+const browserFrameDeps: FrameDeps = {
+  read: (source) => readVideoForAutoFill(source),
+  fetch: (url, init) => fetchOrNoAnswer(url, init),
+};
+
+/** Backfill reaches back as far as the auto-fill pool does. */
+const BACKFILL_DAYS = 60;
+const BACKFILL_MAX_VIDEOS = 3;
+
+/** Reads a video and stores its frames; no frames is sent as a failed capture so the planner stops waiting for them. */
+export async function putVideoFrames(
+  id: string,
+  workspaceId: string,
+  read: FrameDeps["read"],
+  fetchFn: FrameDeps["fetch"],
+  source: File | string,
+): Promise<void> {
+  const { frames, durationSec } = await read(source);
+  await fetchFn(`/api/media/${encodeURIComponent(id)}/frames`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(frames.length > 0 ? { workspaceId, frames, durationSec } : { workspaceId, captureFailed: true }),
+  });
+}
+
+/** After a video is registered. Never throws: the upload already succeeded and must not show an error for this. */
+export async function captureFramesAfterUpload(
+  file: File,
+  id: string,
+  workspaceId: string,
+  deps: FrameDeps = browserFrameDeps,
+): Promise<void> {
+  if (!file.type.startsWith("video/")) return;
+  try {
+    await putVideoFrames(id, workspaceId, deps.read, deps.fetch, file);
+  } catch {
+    // Left "missing": the next page load tries again from the stored file.
+  }
+}
+
+/** Up to 3 videos on the loaded page that still lack frames and were added in the last 60 days. */
+export function pickBackfillCandidates(items: MediaItemDto[], now: Date): MediaItemDto[] {
+  const oldest = now.getTime() - BACKFILL_DAYS * 24 * 60 * 60 * 1000;
+  return items
+    .filter((item) => item.autoFillFrames === "missing" && new Date(item.createdAt).getTime() >= oldest)
+    .slice(0, BACKFILL_MAX_VIDEOS);
+}
+
+/** Older videos, one after another (never in parallel: each load decodes a video). A failure skips that video. */
+export async function backfillVideoFrames(
+  items: MediaItemDto[],
+  workspaceId: string,
+  deps: FrameDeps = browserFrameDeps,
+  now: Date = new Date(),
+): Promise<void> {
+  for (const item of pickBackfillCandidates(items, now)) {
+    try {
+      await putVideoFrames(item.id, workspaceId, deps.read, deps.fetch, item.storageLocation);
+    } catch {
+      // Stays "missing" and is tried again on the next page load.
+    }
+  }
+}
+
+/** The card's Undo (and the mark itself): PATCH leaveOutOfAutoFill. Returns whether the server accepted it. */
+export async function setLeftOutOfAutoFill(
+  id: string,
+  workspaceId: string,
+  leaveOut: boolean,
+  fetchFn: FrameDeps["fetch"] = browserFrameDeps.fetch,
+): Promise<boolean> {
+  try {
+    const response = await fetchFn(`/api/media/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceId, leaveOutOfAutoFill: leaveOut }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 interface MediaCardProps {
   item: MediaItemDto;
   /** The card's place in the grid, from 1: its controls' names carry it (pickerItemName). */
@@ -331,9 +426,11 @@ interface MediaCardProps {
   /** False once 20 are ticked: an unticked box then waits (Add many takes 20). */
   canSelect: boolean;
   onToggleSelect: (item: MediaItemDto) => void;
+  /** Takes the file back into auto-fill; shown only on a card that is left out. */
+  onUndoLeftOut?: (item: MediaItemDto) => void;
 }
 
-export function MediaCard({ item, position, onReuse, onDeleteRequest, selected, canSelect, onToggleSelect }: MediaCardProps) {
+export function MediaCard({ item, position, onReuse, onDeleteRequest, selected, canSelect, onToggleSelect, onUndoLeftOut }: MediaCardProps) {
   const name = pickerItemName(item, position);
   // null for a file the sweep will not remove as things stand (R77-L: no post
   // refers to it, or one that hasn't gone out uses it; retentionStart in
@@ -374,6 +471,22 @@ export function MediaCard({ item, position, onReuse, onDeleteRequest, selected, 
               </>
             )}
           </p>
+          {item.autoFillFrames === "failed" && (
+            <p className="break-words text-xs text-muted-foreground">{AUTO_FILL_FAILED_TEXT}</p>
+          )}
+          {item.leftOutOfAutoFill && (
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>Left out of auto-fill</span>
+              <button
+                type="button"
+                className="font-medium text-foreground underline underline-offset-2 hover:no-underline"
+                aria-label={`Undo: take ${name} back into auto-fill`}
+                onClick={() => onUndoLeftOut?.(item)}
+              >
+                Undo
+              </button>
+            </p>
+          )}
           {/* R57 client-journey-2 L1: the card is the only place the owner reads
               the client's note (at most 200 characters), so both are shown whole. */}
           {item.clientSenderName !== undefined && (
@@ -903,6 +1016,26 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
     void fetchItems();
   }, [fetchItems]);
 
+  // Once per page load, after the first list arrives: older videos get their frames.
+  const backfilledRef = useRef(false);
+  useEffect(() => {
+    if (loading || backfilledRef.current) return;
+    backfilledRef.current = true;
+    void backfillVideoFrames(items, workspaceId);
+  }, [loading, items, workspaceId]);
+
+  const handleUndoLeftOut = useCallback(
+    async (item: MediaItemDto) => {
+      const ok = await setLeftOutOfAutoFill(item.id, workspaceId, false);
+      if (!ok) {
+        toast.error("Couldn't take this file back into auto-fill. Try again.");
+        return;
+      }
+      setItems((prev) => prev.map((entry) => (entry.id === item.id ? { ...entry, leftOutOfAutoFill: false } : entry)));
+    },
+    [toast, workspaceId],
+  );
+
   const handleRetry = useCallback(() => {
     setLoading(true);
     setError(null);
@@ -1020,6 +1153,8 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
       const created = (data as CreateResponse).mediaItem;
       // No re-fetch: the new upload is the newest item, so it goes on top.
       setItems((prev) => prependMediaItem(prev, created));
+      // Fire and forget: frames are for the weekly auto-fill and never hold up or fail the upload.
+      void captureFramesAfterUpload(prepared, created.id, workspaceId);
       // Only what was sent is cleared: a caption typed or a file picked since stays.
       // R65 fix review L1: the input is rebuilt only with the sent file, so a
       // file picked meanwhile keeps its input and the keyboard focus on it.
@@ -1237,6 +1372,7 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
                   selected={selected.has(item.id)}
                   canSelect={selected.size < BULK_MAX_FILES}
                   onToggleSelect={(picked) => setSelected((current) => toggleMediaSelection(current, picked.id))}
+                  onUndoLeftOut={handleUndoLeftOut}
                 />
               ))}
             </div>

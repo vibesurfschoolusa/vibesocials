@@ -12,6 +12,7 @@ import {
   UPLOAD_LINK_IP_LIMIT_MESSAGE,
   UPLOAD_LINK_IP_LIMIT_REASON,
 } from "@/lib/uploadLink";
+import { readVideoForAutoFill } from "@/lib/extractVideoFrames";
 import { fetchOrNoAnswer, isNoAnswer, isNoConnection } from "@/lib/requestNoAnswer";
 import {
   UPLOAD_STORAGE_REFUSED_MESSAGE,
@@ -44,6 +45,8 @@ export interface SendFileDeps {
     },
   ) => Promise<{ url: string }>;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
+  /** Still frames and length of a video, for the weekly auto-fill. Browser only; defaults to the real reader. */
+  readVideo?: (file: File) => Promise<{ frames: string[]; durationSec: number | null }>;
 }
 
 /** Prepared as on Create, with the steps of a refused file naming /u's Send more. `deps` for tests. */
@@ -55,6 +58,7 @@ const browserDeps: SendFileDeps = {
   prepare: (file) => prepareLinkFile(file),
   put: (pathname, body, options) => put(pathname, body, options),
   fetch: (url, init) => fetchOrNoAnswer(url, init),
+  readVideo: (file) => readVideoForAutoFill(file),
 };
 
 /** R48 client-journey L1: a preparation error that isn't prepareUploadFile's own sentence, whose words are never shown. */
@@ -176,6 +180,19 @@ async function postJson(deps: SendFileDeps, url: string, body: unknown, lost: Lo
   }
 }
 
+async function videoFieldsOf(
+  file: File,
+  deps: SendFileDeps,
+): Promise<{ videoFrames: string[]; durationSec?: number } | { frameCaptureFailed: true }> {
+  try {
+    const read = await (deps.readVideo ?? readVideoForAutoFill)(file);
+    if (read.frames.length === 0) return { frameCaptureFailed: true };
+    return { videoFrames: read.frames, ...(read.durationSec !== null ? { durationSec: read.durationSec } : {}) };
+  } catch {
+    return { frameCaptureFailed: true };
+  }
+}
+
 /** Resolves once the file is in the library; throws a ClientFileError: its kind, and the sentence to show. */
 export async function sendClientFile(
   input: {
@@ -233,11 +250,16 @@ export async function sendClientFile(
     throw new ClientFileError("network", UPLOAD_FAILED_MESSAGE);
   }
 
+  // The planner can only see a video through still frames, and only a browser
+  // can read them. A failed read never blocks or fails the upload.
+  const videoFields = prepared.type.startsWith("video/") ? await videoFieldsOf(prepared, deps) : {};
+
   const mediaResponse = await postJson(deps, `${base}/media`, {
     blobUrl: blob.url,
     filename: prepared.name,
     senderName: input.senderName,
     note: input.note,
+    ...videoFields,
   }, MAYBE_ARRIVED);
   if (!mediaResponse.ok) {
     // Lead review: an unreadable 5xx may come after the file was registered.
