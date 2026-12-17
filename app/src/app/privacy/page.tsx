@@ -140,7 +140,10 @@ export default function PrivacyPage() {
           describe; your captions, when you ask it to improve one; whenever it writes or improves a
           caption (on Create and in Add many), recent captions from this workspace&apos;s posts, and in Add
           many the batch&apos;s other captions, so the AI does not repeat them; your brand voice notes; and, when you ask for a reply
-          suggestion, the review&apos;s text, star rating and the reviewer&apos;s display name. On the
+          suggestion, the review&apos;s text, star rating and the reviewer&apos;s display name. When an owner
+          turns on weekly auto-fill, each week we send up to 30 recent photos and up to 3 stills from
+          each recent video to our AI provider, to choose which to post, to judge whether a file may
+          show someone under 18 (so it can be left out), and to write their captions. On the
           Create page, untick &quot;Generate a caption when media is added&quot; and nothing is sent
           until you ask. Turn off Write captions with AI in Add many and no photo or video is sent:
           rows start with an empty caption box and photos are not described automatically.
@@ -290,6 +293,7 @@ export default function PrivacyPage() {
             Uploads you keep in your media library without posting stay until you delete them there
             or delete your account.
           </li>
+          <li>Up to 3 small stills of each uploaded video are stored with the video and deleted with it.</li>
           <li>Platform tokens are deleted when you disconnect that platform.</li>
           <li>
             Post numbers are read once a day for a post&apos;s first 7 days, then about once a week

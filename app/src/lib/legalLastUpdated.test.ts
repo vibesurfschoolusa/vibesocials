@@ -70,9 +70,10 @@ describe("privacyLastUpdated", () => {
   // R9-pages L3: the usage-count retention line changed the policy on 15 November;
   // R36 pages note: the LinkedIn name line on 16 November;
   // R46 pages-a L3: the TikTok permissions line on 20 November;
-  // Pinterest's Standard access: its paragraph lost the test area on 16 December.
+  // Pinterest's Standard access: its paragraph lost the test area on 16 December;
+  // R19: weekly auto-fill's AI processing and video stills on 17 December.
   it("is the date of the policy's last change", () => {
-    expect(PRIVACY_LAST_UPDATED).toBe("December 16, 2026");
+    expect(PRIVACY_LAST_UPDATED).toBe("December 17, 2026");
   });
 
   it("billing off: the later of the privacy text's date and the shared date", () => {

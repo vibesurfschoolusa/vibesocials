@@ -64,8 +64,10 @@ export function billingOnLastUpdated(
  * file a route to removal, and section 9 covers photos of children.
  * 2026-12-16: Pinterest granted Standard access and test mode was switched off, so Pinterest's
  * paragraph no longer describes the test area and says the Pins' numbers are read.
+ * 2026-12-17 (R19): section 2 says what weekly auto-fill sends to the AI provider each week and
+ * why, and section 6 says a video's stills are stored with it and deleted with it.
  */
-export const PRIVACY_LAST_UPDATED = "December 16, 2026";
+export const PRIVACY_LAST_UPDATED = "December 17, 2026";
 
 /**
  * The Terms' own text date. 2026-12-03 (R73-T item 5): section 1 names Pinterest.

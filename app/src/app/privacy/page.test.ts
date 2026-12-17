@@ -127,6 +127,25 @@ describe("Privacy: what goes to the AI provider", () => {
   it("no longer says the AI can only be turned off on Create", () => {
     expect(text()).not.toContain("(you can turn this off on the Create page)");
   });
+
+  // R19: weekly auto-fill sends files to the AI provider every week, to choose,
+  // to screen for minors and to caption.
+  it("says what weekly auto-fill sends each week, and why", () => {
+    expect(text()).toContain(
+      "When an owner turns on weekly auto-fill, each week we send up to 30 recent photos and up to 3 stills from each recent video to our AI provider, to choose which to post, to judge whether a file may show someone under 18 (so it can be left out), and to write their captions.",
+    );
+  });
+});
+
+// R19: the stills auto-fill reads are kept with their video and go with it.
+describe("Privacy: a video's stills", () => {
+  it("says they are stored with the video and deleted with it", () => {
+    expect(text()).toContain("Up to 3 small stills of each uploaded video are stored with the video and deleted with it.");
+  });
+
+  it("carries the date of this change or a later one", () => {
+    expect(legalDateValue(privacyLastUpdated(false))).toBeGreaterThanOrEqual(legalDateValue("December 17, 2026"));
+  });
 });
 
 describe("Privacy: unchanged parts", () => {
