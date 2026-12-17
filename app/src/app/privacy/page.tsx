@@ -150,7 +150,8 @@ export default function PrivacyPage() {
         </p>
         <p className="mt-2">
           We, {PRODUCT_NAME}, do not sell your information or use it for advertising. We post only
-          what the people of a workspace create and confirm in the app. Photos and videos sent to a
+          what the people of a workspace create and confirm in the app, and the posts weekly auto-fill
+          schedules after an owner turns it on. Photos and videos sent to a
           business through its upload link go to that business, and the business decides whether to
           post them.
         </p>
@@ -276,7 +277,10 @@ export default function PrivacyPage() {
           <li>Resend (account and notification emails);</li>
           <li>ImprovMX (forwarding email sent to our support address);</li>
           <li>Sentry (reports of errors in the Service, only while we have error reporting switched on);</li>
-          <li>xAI or OpenAI (AI caption and reply suggestions, for the media and text involved).</li>
+          <li>
+            xAI or OpenAI (AI caption and reply suggestions, and weekly auto-fill&apos;s choice of photos
+            and videos, for the media and text involved).
+          </li>
         </ul>
         {/* Billing on only (src/lib/billingTerms.ts); with it off nothing renders here. */}
         {billing ? <p className="mt-2">{PRIVACY_PAYMENTS}</p> : null}

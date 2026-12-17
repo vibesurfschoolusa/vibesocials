@@ -65,7 +65,8 @@ export function billingOnLastUpdated(
  * 2026-12-16: Pinterest granted Standard access and test mode was switched off, so Pinterest's
  * paragraph no longer describes the test area and says the Pins' numbers are read.
  * 2026-12-17 (R19): section 2 says what weekly auto-fill sends to the AI provider each week and
- * why, and section 6 says a video's stills are stored with it and deleted with it.
+ * why, and section 6 says a video's stills are stored with it and deleted with it. Section 2 also
+ * counts auto-fill's posts among what we post, and section 5 names its choice of files.
  */
 export const PRIVACY_LAST_UPDATED = "December 17, 2026";
 

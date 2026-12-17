@@ -130,6 +130,12 @@ describe("Privacy: what goes to the AI provider", () => {
 
   // R19: weekly auto-fill sends files to the AI provider every week, to choose,
   // to screen for minors and to caption.
+  it("names weekly auto-fill's choice among what the AI provider processes", () => {
+    expect(text()).toContain(
+      "xAI or OpenAI (AI caption and reply suggestions, and weekly auto-fill's choice of photos and videos, for the media and text involved).",
+    );
+  });
+
   it("says what weekly auto-fill sends each week, and why", () => {
     expect(text()).toContain(
       "When an owner turns on weekly auto-fill, each week we send up to 30 recent photos and up to 3 stills from each recent video to our AI provider, to choose which to post, to judge whether a file may show someone under 18 (so it can be left out), and to write their captions.",
@@ -446,10 +452,12 @@ describe("Privacy: people shown in photos, and children", () => {
     return page.slice(page.indexOf(from), page.indexOf(to));
   };
 
-  it("says Vibe Socials posts only what a workspace's own people confirm, and the business decides about files sent to it", () => {
+  // Weekly auto-fill schedules posts no person confirmed one by one; the owner
+  // confirmed by turning it on.
+  it("says Vibe Socials posts only what a workspace's own people confirm or auto-fill schedules, and the business decides about files sent to it", () => {
     const page = text();
     expect(page).toContain(
-      "We, Vibe Socials, do not sell your information or use it for advertising. We post only what the people of a workspace create and confirm in the app. Photos and videos sent to a business through its upload link go to that business, and the business decides whether to post them.",
+      "We, Vibe Socials, do not sell your information or use it for advertising. We post only what the people of a workspace create and confirm in the app, and the posts weekly auto-fill schedules after an owner turns it on. Photos and videos sent to a business through its upload link go to that business, and the business decides whether to post them.",
     );
     expect(page).not.toContain("or post anything you did not create and confirm");
   });

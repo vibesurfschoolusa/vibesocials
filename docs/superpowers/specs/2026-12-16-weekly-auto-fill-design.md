@@ -189,9 +189,10 @@ time.
    any time a post already holds (the existing "within 5 minutes" rule).
 2. Load the pool, newest first, at most 30 files.
 3. Pick: one AI call shows the model all candidates small (photos as they are, videos as
-   their first frame) and asks for them in order of how good a post each would make,
-   leaving out blurry, dark or near-duplicate ones, favouring variety, and marking any
-   that may show a child. It runs in the background, so it gets its own time limit (about
+   all their stored stills, up to 3, in order, under one label) and asks for them in order
+   of how good a post each would make, leaving out blurry, dark or near-duplicate ones,
+   favouring variety, and marking any that may show a child (a video is marked when any of
+   its stills may show one). It runs in the background, so it gets its own time limit (about
    90 seconds, inside the job's 300) and small, low-detail images. With "leave out", the
    marked files are dropped. If the call fails twice, nothing is booked that day and the
    next day's check tries again; after Sunday the email says the week could not be filled.
