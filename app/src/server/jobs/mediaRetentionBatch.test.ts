@@ -18,6 +18,7 @@ const db = vi.hoisted(() => ({
   queryRaw: vi.fn(),
   updateMany: vi.fn(),
   transaction: vi.fn(),
+  framesDeleteMany: vi.fn(),
 }));
 const { delMock } = vi.hoisted(() => ({ delMock: vi.fn() }));
 
@@ -90,6 +91,7 @@ beforeEach(() => {
       postJob: { count: db.postJobCount },
       postJobMedia: { count: db.postJobMediaCount },
       mediaItem: { findUnique: db.findUnique, update: db.update, count: db.count },
+      mediaVideoFrames: { deleteMany: db.framesDeleteMany },
     }),
   );
 });
@@ -362,6 +364,30 @@ describe("sweepExpiredMediaBatch - blob deletion (moved from mediaRetentionSweep
     const summary = await sweepExpiredMediaBatch({ after: null, now: NOW });
 
     expect(summary).toMatchObject({ candidates: 2, swept: 1, errors: 1 });
+  });
+
+  // Weekly auto-fill: a video's stills cascade only on a hard delete, and the
+  // sweep only marks the row, so it removes them in the same transaction.
+  it("deletes the swept file's stored video stills in the same transaction", async () => {
+    const order: string[] = [];
+    db.update.mockImplementation(async () => order.push("mark"));
+    db.framesDeleteMany.mockImplementation(async () => {
+      order.push("stills");
+      return { count: 1 };
+    });
+
+    await sweepExpiredMediaBatch({ after: null, now: NOW });
+
+    expect(db.framesDeleteMany).toHaveBeenCalledWith({ where: { mediaItemId: "media-0000" } });
+    expect(order).toEqual(["mark", "stills"]);
+  });
+
+  it("keeps the stills of a file it does not sweep", async () => {
+    db.postJobCount.mockResolvedValue(1);
+
+    await sweepExpiredMediaBatch({ after: null, now: NOW });
+
+    expect(db.framesDeleteMany).not.toHaveBeenCalled();
   });
 });
 

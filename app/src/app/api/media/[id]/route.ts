@@ -295,6 +295,9 @@ export async function DELETE(request: NextRequest, context: MediaItemRouteContex
         where: { id },
         data: deletedMediaData(item, new Date()),
       });
+      // A video's stills cascade only on a hard delete, and the row is kept,
+      // so they go here, with the file, as the privacy page promises.
+      await tx.mediaVideoFrames.deleteMany({ where: { mediaItemId: id, workspaceId: workspaceContext.workspace.id } });
       await deleteBlobUnlessShared(tx, item);
 
       return { ok: true as const };

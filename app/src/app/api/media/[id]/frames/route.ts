@@ -64,22 +64,28 @@ export async function PUT(request: Request, context: FramesRouteContext) {
   }
 
   const { id } = await Promise.resolve(context.params);
-  const item = await prisma.mediaItem.findFirst({
-    where: { id, workspaceId: workspaceContext.workspace.id, deletedAt: null },
-    select: { id: true, mimeType: true },
-  });
-  if (!item || !item.mimeType.startsWith("video/")) {
-    return NextResponse.json({ error: MEDIA_GONE_TEXT }, { status: 404 });
-  }
-
+  const workspaceId = workspaceContext.workspace.id;
   const data = captureFailed
     ? { frames: Prisma.DbNull, durationSec: null, captureFailedAt: new Date() }
     : { frames, durationSec, captureFailedAt: null };
-  await prisma.mediaVideoFrames.upsert({
-    where: { mediaItemId: id },
-    create: { mediaItemId: id, workspaceId: workspaceContext.workspace.id, ...data },
-    update: data,
+  // Under the row lock the Media delete and the retention sweep take: they
+  // remove the stills when they mark the file deleted, so stills written after
+  // that would outlive the file.
+  const saved = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${id} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
+    const item = await tx.mediaItem.findFirst({
+      where: { id, workspaceId, deletedAt: null },
+      select: { id: true, mimeType: true },
+    });
+    if (!item || !item.mimeType.startsWith("video/")) return false;
+    await tx.mediaVideoFrames.upsert({
+      where: { mediaItemId: id },
+      create: { mediaItemId: id, workspaceId, ...data },
+      update: data,
+    });
+    return true;
   });
+  if (!saved) return NextResponse.json({ error: MEDIA_GONE_TEXT }, { status: 404 });
 
   return NextResponse.json({ ok: true, autoFillFrames: captureFailed ? "failed" : "saved" });
 }

@@ -14,10 +14,12 @@ const {
   postJobMediaCountMock,
   mediaItemUpdateMock,
   mediaItemCountMock,
+  framesDeleteManyMock,
   executeRawMock,
   delMock,
   getWorkspaceContextMock,
 } = vi.hoisted(() => ({
+  framesDeleteManyMock: vi.fn(),
   postJobMediaCountMock: vi.fn(),
   findFirstMock: vi.fn(),
   transactionMock: vi.fn(),
@@ -96,6 +98,8 @@ beforeEach(() => {
   mediaItemCountMock.mockReset();
   // Default: no OTHER live MediaItem shares this blob URL (the common case).
   mediaItemCountMock.mockResolvedValue(0);
+  framesDeleteManyMock.mockReset();
+  framesDeleteManyMock.mockResolvedValue({ count: 0 });
   executeRawMock.mockReset();
   delMock.mockReset();
   getWorkspaceContextMock.mockReset();
@@ -110,6 +114,7 @@ beforeEach(() => {
       postJob: { count: postJobCountMock },
       postJobMedia: { count: postJobMediaCountMock },
       mediaItem: { update: mediaItemUpdateMock, count: mediaItemCountMock },
+      mediaVideoFrames: { deleteMany: framesDeleteManyMock },
     }),
   );
 });
@@ -382,6 +387,7 @@ describe("DELETE /api/media/[id]", () => {
         postJob: { count: postJobCountMock },
         postJobMedia: { count: postJobMediaCountMock },
         mediaItem: { update: mediaItemUpdateMock, count: mediaItemCountMock },
+        mediaVideoFrames: { deleteMany: framesDeleteManyMock },
       }),
     );
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -548,6 +554,37 @@ describe("DELETE /api/media/[id] - a file a client sent", () => {
 
     const { data } = mediaItemUpdateMock.mock.calls[0][0] as { data: Record<string, unknown> };
     expect(Object.keys(data)).toEqual(["deletedAt"]);
+  });
+});
+
+// Weekly auto-fill: a video's stills (MediaVideoFrames) cascade only on a hard
+// delete, and the row is only marked deleted, so the delete removes them itself.
+describe("DELETE /api/media/[id] - a video's stored stills", () => {
+  it("deletes them in the same transaction that marks the file deleted, scoped to the workspace", async () => {
+    findFirstMock.mockResolvedValue(makeItemRow({ id: "media-7", mimeType: "video/mp4" }));
+    postJobCountMock.mockResolvedValue(0);
+    const order: string[] = [];
+    mediaItemUpdateMock.mockImplementation(async () => order.push("mark"));
+    framesDeleteManyMock.mockImplementation(async () => {
+      order.push("stills");
+      return { count: 1 };
+    });
+
+    const response = await DELETE(dummyRequest, ctx("media-7"));
+
+    expect(response.status).toBe(200);
+    expect(framesDeleteManyMock).toHaveBeenCalledWith({ where: { mediaItemId: "media-7", workspaceId: "ws-1" } });
+    expect(order).toEqual(["mark", "stills"]);
+  });
+
+  it("keeps them when the delete is refused", async () => {
+    findFirstMock.mockResolvedValue(makeItemRow({ mimeType: "video/mp4" }));
+    postJobCountMock.mockResolvedValue(1);
+
+    const response = await DELETE(dummyRequest, ctx("media-1"));
+
+    expect(response.status).toBe(409);
+    expect(framesDeleteManyMock).not.toHaveBeenCalled();
   });
 });
 

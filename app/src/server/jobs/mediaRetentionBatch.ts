@@ -274,6 +274,9 @@ export async function sweepExpiredMediaBatch(opts: {
             where: { id: candidate.id },
             data: deletedMediaData(media, now),
           });
+          // A video's stills cascade only on a hard delete, and the row is
+          // kept, so they go here, with the file.
+          await tx.mediaVideoFrames.deleteMany({ where: { mediaItemId: candidate.id } });
           await deleteBlobUnlessShared(tx, {
             id: candidate.id,
             storageLocation: media.storageLocation,

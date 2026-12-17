@@ -3,15 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeWorkspaceContext } from "../../../__test-helpers__/workspaceContextMock";
 
-const { findFirstMock, upsertMock, getWorkspaceContextMock, checkRateLimitMock } = vi.hoisted(() => ({
-  findFirstMock: vi.fn(),
-  upsertMock: vi.fn(),
-  getWorkspaceContextMock: vi.fn(),
-  checkRateLimitMock: vi.fn(),
-}));
+const { findFirstMock, upsertMock, executeRawMock, transactionMock, getWorkspaceContextMock, checkRateLimitMock } =
+  vi.hoisted(() => ({
+    findFirstMock: vi.fn(),
+    upsertMock: vi.fn(),
+    executeRawMock: vi.fn(),
+    transactionMock: vi.fn(),
+    getWorkspaceContextMock: vi.fn(),
+    checkRateLimitMock: vi.fn(),
+  }));
 
 vi.mock("@/lib/db", () => ({
-  prisma: { mediaItem: { findFirst: findFirstMock }, mediaVideoFrames: { upsert: upsertMock } },
+  prisma: { $transaction: transactionMock },
 }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: getWorkspaceContextMock }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
@@ -33,7 +36,16 @@ function call(body: unknown, id = "media-1") {
 }
 
 beforeEach(() => {
-  for (const mock of [findFirstMock, upsertMock, getWorkspaceContextMock, checkRateLimitMock]) mock.mockReset();
+  for (const mock of [findFirstMock, upsertMock, executeRawMock, transactionMock, getWorkspaceContextMock, checkRateLimitMock]) {
+    mock.mockReset();
+  }
+  transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
+    callback({
+      $executeRaw: executeRawMock,
+      mediaItem: { findFirst: findFirstMock },
+      mediaVideoFrames: { upsert: upsertMock },
+    }),
+  );
   getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext());
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   findFirstMock.mockResolvedValue({ id: "media-1", mimeType: "video/mp4" });
@@ -59,6 +71,28 @@ describe("PUT /api/media/[id]/frames", () => {
       deletedAt: null,
     });
     expect(upsertMock).not.toHaveBeenCalled();
+  });
+
+  // C1: the delete marks the file and removes its stills under this lock, so
+  // stills written after a delete's read can't outlive the file.
+  it("takes the file's row lock, then reads the file, then writes the stills, in one transaction", async () => {
+    const order: string[] = [];
+    executeRawMock.mockImplementation(async () => order.push("lock"));
+    findFirstMock.mockImplementation(async () => {
+      order.push("read");
+      return { id: "media-1", mimeType: "video/mp4" };
+    });
+    upsertMock.mockImplementation(async () => order.push("write"));
+
+    const response = await call({ workspaceId: "ws-1", frames: [JPEG], durationSec: 5 });
+
+    expect(response.status).toBe(200);
+    expect(transactionMock).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["lock", "read", "write"]);
+    const lockSql = (executeRawMock.mock.calls[0][0] as TemplateStringsArray).join("?");
+    expect(lockSql).toContain('FROM "MediaItem"');
+    expect(lockSql).toContain("FOR UPDATE");
+    expect(executeRawMock.mock.calls[0].slice(1)).toEqual(["media-1", "ws-1"]);
   });
 
   it("answers 404 for a photo", async () => {
