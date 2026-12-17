@@ -76,6 +76,7 @@ const PLACES: Record<string, (workspace: Record<string, unknown>, env: Record<st
   "logo shown on reports and the email": (w, env) => planIncludes(w, "monthlyReportEmail", env, NOW),
   "monthly report email job": (w, env) => planIncludes(w, "monthlyReportEmail", env, NOW),
   "new-review email job": (w, env) => planIncludes(w, "reviewAlerts", env, NOW),
+  "weekly auto-fill run": (w, env) => planIncludes(w, "autoFill", env, NOW),
 };
 
 describe("every gated place behaves as today with billing off and for an exempt workspace", () => {
@@ -112,6 +113,7 @@ const GATED_FILES: Array<[string, string]> = [
   ["server/reports/monthlyReport.ts", "monthlyReportEmail"],
   ["server/jobs/monthlyReportEmail.ts", "monthlyReportEmail"],
   ["server/jobs/reviewAlerts.ts", "reviewAlerts"],
+  ["server/autoFill/run.ts", "autoFill"],
 ];
 
 const BRAND_VOICE_ROUTES = [

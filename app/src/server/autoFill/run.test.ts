@@ -1,0 +1,599 @@
+import { NonRetriableError } from "inngest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { PoolFile } from "./pool";
+
+const m = vi.hoisted(() => ({
+  workspaceFindUnique: vi.fn(),
+  workspaceFindMany: vi.fn(),
+  runFindUnique: vi.fn(),
+  runFindFirst: vi.fn(),
+  runFindMany: vi.fn(),
+  runUpsert: vi.fn(),
+  runCreate: vi.fn(),
+  runUpdate: vi.fn(),
+  runUpdateMany: vi.fn(),
+  jobFindMany: vi.fn(),
+  jobCount: vi.fn(),
+  mediaFindFirst: vi.fn(),
+  mediaFindMany: vi.fn(),
+  connFindMany: vi.fn(),
+  isOwner: vi.fn(),
+  quota: vi.fn(),
+  llm: vi.fn(),
+  loadPool: vi.fn(),
+  loadFrames: vi.fn(),
+  pick: vi.fn(),
+  write: vi.fn(),
+  recent: vi.fn(),
+  book: vi.fn(),
+}));
+
+vi.mock("@/lib/db", () => ({
+  prisma: {
+    workspace: { findUnique: m.workspaceFindUnique, findMany: m.workspaceFindMany },
+    autoFillRun: {
+      findUnique: m.runFindUnique,
+      findFirst: m.runFindFirst,
+      findMany: m.runFindMany,
+      upsert: m.runUpsert,
+      create: m.runCreate,
+      update: m.runUpdate,
+      updateMany: m.runUpdateMany,
+    },
+    postJob: { findMany: m.jobFindMany, count: m.jobCount },
+    mediaItem: { findFirst: m.mediaFindFirst, findMany: m.mediaFindMany },
+    socialConnection: { findMany: m.connFindMany },
+  },
+}));
+vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/workspace", () => ({ isWorkspaceOwner: m.isOwner }));
+vi.mock("@/lib/aiGuards", () => ({ checkWorkspaceAiQuota: m.quota }));
+vi.mock("@/lib/llm", () => ({ resolveLlmConfig: m.llm }));
+vi.mock("./pool", () => ({ loadAutoFillPool: m.loadPool, loadFirstFrames: m.loadFrames }));
+vi.mock("./pick", () => ({ pickBestFiles: m.pick }));
+vi.mock("./book", () => ({ bookAutoFillPosts: m.book }));
+vi.mock("@/server/ai/captionWriter", () => ({ writeCaption: m.write, readRecentCaptions: m.recent }));
+
+import {
+  bookForRun,
+  captionForRun,
+  collectAutoFillDue,
+  finishRun,
+  markRunFailed,
+  pickForRun,
+  prepareAutoFillRun,
+} from "./run";
+
+// Thursday 17 Dec 2026, 08:00 in Chicago (UTC-6). The week to fill is Mon 21 Dec.
+const THU = new Date("2026-12-17T14:00:00.000Z");
+const WED = new Date("2026-12-16T14:00:00.000Z");
+const SAT = new Date("2026-12-19T14:00:00.000Z");
+const SUN = new Date("2026-12-20T14:00:00.000Z");
+const WEEK_KEY = "2026-12-21";
+const WEEK_START = new Date("2026-12-21T06:00:00.000Z");
+const WEEK_END = new Date("2026-12-28T06:00:00.000Z");
+// Tuesday and Thursday 09:00 in Chicago that week.
+const TUE_9 = "2026-12-22T15:00:00.000Z";
+const THU_9 = "2026-12-24T15:00:00.000Z";
+
+const LLM = {
+  provider: "openai",
+  apiKey: "test-key",
+  baseUrl: "https://ai.example/v1",
+  textModel: "text-model",
+  visionModel: "vision-model",
+  providerLabel: "OpenAI",
+};
+
+const WEEK_EVENT = { workspaceId: "ws1", kind: "week", weekKey: WEEK_KEY } as const;
+
+function workspaceRow(over: Record<string, unknown> = {}) {
+  return {
+    id: "ws1",
+    autoFillEnabledAt: new Date("2026-12-01T00:00:00Z"),
+    autoFillUserId: "owner-1",
+    autoFillTimeZone: "America/Chicago",
+    autoFillPlatforms: ["instagram", "youtube"],
+    autoFillIncludeChildren: false,
+    postingSlots: [
+      { day: 2, time: "09:00" },
+      { day: 4, time: "09:00" },
+    ],
+    pausedAt: null,
+    pausedReason: null,
+    companyWebsite: null,
+    brandVoice: null,
+    brandVoiceExamples: null,
+    youtubePrivacyDefault: "unlisted",
+    ...over,
+  };
+}
+
+function poolFile(id: string, over: Partial<PoolFile> = {}): PoolFile {
+  return {
+    id,
+    mimeType: "image/jpeg",
+    storageLocation: `https://blob.example/${id}.jpg`,
+    sizeBytes: 1000,
+    kind: "photo",
+    durationSec: null,
+    createdAt: new Date("2026-12-10T00:00:00Z"),
+    ...over,
+  };
+}
+
+const RUN_ROW = { id: "run1", workspaceId: "ws1", periodStart: WEEK_START, periodEnd: WEEK_END };
+
+/** The week run that already exists for (ws1, WEEK_KEY), or null. */
+let existingWeekRun: { id: string; status: string; updatedAt: Date } | null;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  existingWeekRun = null;
+  m.workspaceFindUnique.mockResolvedValue(workspaceRow());
+  m.runFindUnique.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+    where.id ? RUN_ROW : existingWeekRun,
+  );
+  m.runFindFirst.mockResolvedValue(null);
+  m.runFindMany.mockResolvedValue([]);
+  m.runUpsert.mockResolvedValue({ id: "run1" });
+  m.runCreate.mockResolvedValue({ id: "run-now" });
+  m.runUpdate.mockResolvedValue({});
+  m.runUpdateMany.mockResolvedValue({ count: 1 });
+  m.jobFindMany.mockResolvedValue([]);
+  m.jobCount.mockResolvedValue(0);
+  m.isOwner.mockResolvedValue(true);
+  m.quota.mockResolvedValue({ allowed: true });
+  m.llm.mockReturnValue(LLM);
+  m.loadPool.mockResolvedValue([poolFile("a"), poolFile("b")]);
+  m.loadFrames.mockResolvedValue(new Map());
+  m.recent.mockResolvedValue(["An older caption"]);
+  m.book.mockResolvedValue({ booked: 0, skipped: 0 });
+});
+
+describe("collectAutoFillDue", () => {
+  beforeEach(() => {
+    m.workspaceFindMany.mockResolvedValue([{ id: "ws1", autoFillTimeZone: "America/Chicago" }]);
+  });
+
+  it("asks only for workspaces with auto-fill on", async () => {
+    await collectAutoFillDue(THU);
+    expect(m.workspaceFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { autoFillEnabledAt: { not: null } } }),
+    );
+  });
+
+  it("is due on a Thursday in Chicago with no run yet: attempt 1", async () => {
+    expect(await collectAutoFillDue(THU)).toEqual([{ workspaceId: "ws1", weekKey: WEEK_KEY, attempt: 1 }]);
+  });
+
+  it("is not due on a Wednesday", async () => {
+    expect(await collectAutoFillDue(WED)).toEqual([]);
+  });
+
+  it("tries a failed week again with the next attempt", async () => {
+    m.runFindMany.mockResolvedValue([
+      { workspaceId: "ws1", weekKey: WEEK_KEY, status: "failed", attempts: 2, updatedAt: WED },
+    ]);
+    expect(await collectAutoFillDue(THU)).toEqual([{ workspaceId: "ws1", weekKey: WEEK_KEY, attempt: 3 }]);
+  });
+
+  it("stops after four attempts", async () => {
+    m.runFindMany.mockResolvedValue([
+      { workspaceId: "ws1", weekKey: WEEK_KEY, status: "failed", attempts: 4, updatedAt: WED },
+    ]);
+    expect(await collectAutoFillDue(THU)).toEqual([]);
+  });
+
+  it("is not due once the week is done", async () => {
+    m.runFindMany.mockResolvedValue([
+      { workspaceId: "ws1", weekKey: WEEK_KEY, status: "done", attempts: 1, updatedAt: WED },
+    ]);
+    expect(await collectAutoFillDue(THU)).toEqual([]);
+  });
+
+  it("starts a run again that was left started over 6 hours ago, but not one still going", async () => {
+    const started = (updatedAt: Date) => [
+      { workspaceId: "ws1", weekKey: WEEK_KEY, status: "started", attempts: 1, updatedAt },
+    ];
+    m.runFindMany.mockResolvedValueOnce(started(new Date(THU.getTime() - 7 * 3_600_000)));
+    expect(await collectAutoFillDue(THU)).toEqual([{ workspaceId: "ws1", weekKey: WEEK_KEY, attempt: 2 }]);
+    m.runFindMany.mockResolvedValueOnce(started(new Date(THU.getTime() - 60 * 60_000)));
+    expect(await collectAutoFillDue(THU)).toEqual([]);
+  });
+
+  it("a done run of another week does not count for this one", async () => {
+    m.runFindMany.mockResolvedValue([
+      { workspaceId: "ws1", weekKey: "2026-12-14", status: "done", attempts: 1, updatedAt: WED },
+    ]);
+    expect(await collectAutoFillDue(THU)).toEqual([{ workspaceId: "ws1", weekKey: WEEK_KEY, attempt: 1 }]);
+  });
+
+  it("is not due when the stored time zone is not a real one", async () => {
+    m.workspaceFindMany.mockResolvedValue([{ id: "ws1", autoFillTimeZone: "Mars/Olympus_Mons" }]);
+    expect(await collectAutoFillDue(THU)).toEqual([]);
+  });
+});
+
+describe("prepareAutoFillRun", () => {
+  it("skips a workspace with auto-fill off, and writes no run", async () => {
+    m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillEnabledAt: null }));
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "skip", reason: "off" });
+    expect(m.runUpsert).not.toHaveBeenCalled();
+  });
+
+  it("skips when the owner who turned it on is no longer an owner", async () => {
+    m.isOwner.mockResolvedValue(false);
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "skip", reason: "owner_gone" });
+    expect(m.isOwner).toHaveBeenCalledWith("owner-1", "ws1");
+    expect(m.runUpsert).not.toHaveBeenCalled();
+  });
+
+  it("skips a paused workspace", async () => {
+    m.workspaceFindUnique.mockResolvedValue(workspaceRow({ pausedAt: new Date("2026-12-10T00:00:00Z") }));
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "skip", reason: "paused" });
+    expect(m.runUpsert).not.toHaveBeenCalled();
+  });
+
+  describe("with billing on", () => {
+    const prior = process.env.BILLING_ENABLED;
+    beforeEach(() => {
+      process.env.BILLING_ENABLED = "true";
+    });
+    afterEach(() => {
+      if (prior === undefined) delete process.env.BILLING_ENABLED;
+      else process.env.BILLING_ENABLED = prior;
+    });
+
+    it("skips a workspace whose plan does not include auto-fill", async () => {
+      m.workspaceFindUnique.mockResolvedValue(
+        workspaceRow({ plan: "starter", planStatus: "active", currentPeriodEnd: new Date("2027-01-30T00:00:00Z") }),
+      );
+      expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "skip", reason: "plan" });
+      expect(m.runUpsert).not.toHaveBeenCalled();
+    });
+  });
+
+  it("skips a week that is already done", async () => {
+    existingWeekRun = { id: "run1", status: "done", updatedAt: WED };
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "skip", reason: "done" });
+    expect(m.runUpsert).not.toHaveBeenCalled();
+  });
+
+  it("with the posting times removed, finishes the run with nothing to fill", async () => {
+    m.workspaceFindUnique.mockResolvedValue(workspaceRow({ postingSlots: null }));
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "skip", reason: "no_times" });
+    expect(m.runUpdate).toHaveBeenCalledWith({
+      where: { id: "run1" },
+      data: { status: "done", postsBooked: 0, emptyTimes: 0, filesConsidered: 0, leftOutForChildren: 0 },
+    });
+    expect(m.loadPool).not.toHaveBeenCalled();
+  });
+
+  it("creates the week's run for next Monday to the Monday after, in the owner's zone", async () => {
+    const prepared = await prepareAutoFillRun(WEEK_EVENT, THU);
+    expect(prepared).toEqual({
+      outcome: "ready",
+      runId: "run1",
+      times: [TUE_9, THU_9],
+      candidates: [
+        { id: "a", kind: "photo" },
+        { id: "b", kind: "photo" },
+      ],
+      nothingCameIn: false,
+    });
+    expect(m.runUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { workspaceId_weekKey: { workspaceId: "ws1", weekKey: WEEK_KEY } },
+        create: { workspaceId: "ws1", kind: "week", weekKey: WEEK_KEY, periodStart: WEEK_START, periodEnd: WEEK_END },
+      }),
+    );
+    expect(m.loadPool).toHaveBeenCalledWith("ws1", THU);
+  });
+
+  it("leaves out a time a post already holds", async () => {
+    m.jobFindMany.mockResolvedValue([{ scheduledFor: new Date(TUE_9) }]);
+    const prepared = await prepareAutoFillRun(WEEK_EVENT, THU);
+    expect(prepared).toMatchObject({ outcome: "ready", times: [THU_9] });
+    expect(m.jobFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workspaceId: "ws1", status: { in: ["scheduled", "draft"] } }),
+      }),
+    );
+  });
+
+  it("with no new files, says nothing came in and finishes the run so the email reads its counts", async () => {
+    m.loadPool.mockResolvedValue([]);
+    const prepared = await prepareAutoFillRun(WEEK_EVENT, THU);
+    expect(prepared).toEqual({
+      outcome: "ready",
+      runId: "run1",
+      times: [TUE_9, THU_9],
+      candidates: [],
+      nothingCameIn: true,
+    });
+    expect(m.runUpdate).toHaveBeenCalledWith({
+      where: { id: "run1" },
+      data: { status: "done", postsBooked: 0, emptyTimes: 2, filesConsidered: 0, leftOutForChildren: 0 },
+    });
+  });
+
+  it("counts a failed week's new attempt", async () => {
+    existingWeekRun = { id: "run1", status: "failed", updatedAt: WED };
+    await prepareAutoFillRun(WEEK_EVENT, THU);
+    expect(m.runUpsert.mock.calls[0][0].update).toEqual(
+      expect.objectContaining({ status: "started", attempts: { increment: 1 } }),
+    );
+  });
+
+  it("a retried prepare of the same attempt does not count it twice", async () => {
+    existingWeekRun = { id: "run1", status: "started", updatedAt: new Date(THU.getTime() - 60_000) };
+    await prepareAutoFillRun(WEEK_EVENT, THU);
+    expect(m.runUpsert.mock.calls[0][0].update).not.toHaveProperty("attempts");
+  });
+
+  describe("Fill now", () => {
+    const NOW_EVENT = { workspaceId: "ws1", kind: "now", requestedAt: THU.toISOString() } as const;
+
+    it("creates its run for 12 hours from the request to 7 days from it", async () => {
+      const prepared = await prepareAutoFillRun(NOW_EVENT, THU);
+      expect(m.runCreate).toHaveBeenCalledWith({
+        data: {
+          workspaceId: "ws1",
+          kind: "now",
+          periodStart: new Date("2026-12-18T02:00:00.000Z"),
+          periodEnd: new Date("2026-12-24T14:00:00.000Z"),
+        },
+        select: { id: true },
+      });
+      // Thursday 09:00 Chicago is 15:00 UTC, after the period ends.
+      expect(prepared).toMatchObject({ outcome: "ready", runId: "run-now", times: [TUE_9] });
+    });
+
+    it("a retried prepare finds its run and makes no second one", async () => {
+      m.runFindFirst.mockResolvedValue({ id: "run-now", status: "started" });
+      const prepared = await prepareAutoFillRun(NOW_EVENT, THU);
+      expect(m.runFindFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { workspaceId: "ws1", kind: "now", createdAt: { gte: THU } },
+          orderBy: { createdAt: "desc" },
+        }),
+      );
+      expect(m.runCreate).not.toHaveBeenCalled();
+      expect(prepared).toMatchObject({ outcome: "ready", runId: "run-now" });
+    });
+  });
+});
+
+describe("pickForRun", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(THU);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("with children left out, drops a file that may show a child and counts it", async () => {
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"] });
+    expect(await pickForRun("run1")).toEqual({
+      chosen: [{ id: "b", mayShowChild: false }],
+      leftOutForChildren: 1,
+    });
+  });
+
+  it("with children included, keeps it", async () => {
+    m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillIncludeChildren: true }));
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"] });
+    expect(await pickForRun("run1")).toEqual({
+      chosen: [
+        { id: "a", mayShowChild: true },
+        { id: "b", mayShowChild: false },
+      ],
+      leftOutForChildren: 0,
+    });
+  });
+
+  it("keeps no more picks than the run has times", async () => {
+    m.loadPool.mockResolvedValue([poolFile("a"), poolFile("b"), poolFile("c")]);
+    m.pick.mockResolvedValue({ orderedIds: ["c", "a", "b"], mayShowChildIds: [] });
+    expect(await pickForRun("run1")).toEqual({
+      chosen: [
+        { id: "c", mayShowChild: false },
+        { id: "a", mayShowChild: false },
+      ],
+      leftOutForChildren: 0,
+    });
+  });
+
+  it("shows a photo as itself and a video by its first frame; a video with no frames is not considered", async () => {
+    m.loadPool.mockResolvedValue([
+      poolFile("a"),
+      poolFile("v", { kind: "video", mimeType: "video/mp4" }),
+      poolFile("w", { kind: "video", mimeType: "video/mp4" }),
+    ]);
+    m.loadFrames.mockResolvedValue(new Map([["v", ["data:image/jpeg;base64,FIRST", "data:image/jpeg;base64,SECOND"]]]));
+    m.pick.mockResolvedValue({ orderedIds: ["v", "a"], mayShowChildIds: [] });
+    await pickForRun("run1");
+    expect(m.loadFrames).toHaveBeenCalledWith(["v", "w"], "ws1");
+    expect(m.pick).toHaveBeenCalledWith(LLM, [
+      { id: "a", imageUrl: "https://blob.example/a.jpg" },
+      { id: "v", imageUrl: "data:image/jpeg;base64,FIRST" },
+    ]);
+  });
+
+  it("fails without asking the AI when the workspace's AI budget is spent", async () => {
+    m.quota.mockResolvedValue({ allowed: false, budget: "workspace", retryAfterSeconds: 60 });
+    await expect(pickForRun("run1")).rejects.toBeInstanceOf(NonRetriableError);
+    expect(m.pick).not.toHaveBeenCalled();
+  });
+});
+
+describe("captionForRun", () => {
+  beforeEach(() => {
+    m.mediaFindFirst.mockResolvedValue({ mimeType: "image/jpeg", storageLocation: "https://blob.example/a.jpg" });
+  });
+
+  it("tries again after one failure and returns the caption", async () => {
+    m.write
+      .mockRejectedValueOnce(new DOMException("The operation timed out.", "TimeoutError"))
+      .mockResolvedValueOnce({ ok: true, caption: "Sunny waves today", model: "vision-model", modelKind: "vision" });
+    expect(await captionForRun("run1", "a", ["Earlier caption"])).toBe("Sunny waves today");
+    expect(m.write).toHaveBeenCalledTimes(2);
+    expect(m.write).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        llm: LLM,
+        media: { kind: "photo", imageUrl: "https://blob.example/a.jpg" },
+        recentCaptions: ["An older caption"],
+        avoidCaptions: ["Earlier caption"],
+        hasOwnCaptions: true,
+        timeoutMs: 60_000,
+      }),
+    );
+    expect(m.mediaFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "a", workspaceId: "ws1", deletedAt: null } }),
+    );
+  });
+
+  it("gives up after two failures", async () => {
+    m.write.mockResolvedValue({ ok: false, reason: "failed", status: 500, model: "vision-model", modelKind: "vision" });
+    expect(await captionForRun("run1", "a", [])).toBeNull();
+    expect(m.write).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns nothing without asking the AI when the AI budget is spent", async () => {
+    m.quota.mockResolvedValue({ allowed: false, budget: "workspace" });
+    expect(await captionForRun("run1", "a", [])).toBeNull();
+    expect(m.write).not.toHaveBeenCalled();
+  });
+
+  it("shows a video through all its stored frames", async () => {
+    m.mediaFindFirst.mockResolvedValue({ mimeType: "video/mp4", storageLocation: "https://blob.example/v.mp4" });
+    m.loadFrames.mockResolvedValue(new Map([["v", ["data:image/jpeg;base64,1", "data:image/jpeg;base64,2"]]]));
+    m.write.mockResolvedValue({ ok: true, caption: "Look at this", model: "vision-model", modelKind: "vision" });
+    await captionForRun("run1", "v", []);
+    expect(m.loadFrames).toHaveBeenCalledWith(["v"], "ws1");
+    expect(m.write).toHaveBeenCalledWith(
+      expect.objectContaining({ media: { kind: "video", frames: ["data:image/jpeg;base64,1", "data:image/jpeg;base64,2"] } }),
+    );
+  });
+});
+
+describe("bookForRun", () => {
+  const T1 = "2026-12-21T15:00:00.000Z";
+  const T2 = "2026-12-22T15:00:00.000Z";
+  const T3 = "2026-12-23T15:00:00.000Z";
+  const mediaRow = (id: string) => ({
+    id,
+    mimeType: "image/jpeg",
+    storageLocation: `https://blob.example/${id}.jpg`,
+    sizeBytes: 1000,
+    createdAt: new Date("2026-12-10T00:00:00Z"),
+    videoFrames: null,
+  });
+  const connections = [
+    { platform: "instagram", needsReconnect: false },
+    { platform: "youtube", needsReconnect: true },
+  ];
+
+  beforeEach(() => {
+    m.mediaFindMany.mockResolvedValue([mediaRow("a"), mediaRow("b"), mediaRow("c")]);
+    // Answers like the database would for the where it is given.
+    m.connFindMany.mockImplementation(
+      async ({ where }: { where: { workspaceId: string; needsReconnect?: boolean; platform?: { in: string[] } } }) =>
+        connections
+          .filter((c) => where.needsReconnect === undefined || c.needsReconnect === where.needsReconnect)
+          .filter((c) => !where.platform || where.platform.in.includes(c.platform))
+          .map((c) => ({ platform: c.platform })),
+    );
+  });
+
+  const CAPTIONS = [
+    { mediaItemId: "a", caption: "First" },
+    { mediaItemId: "b", caption: null },
+    { mediaItemId: "c", caption: "Third" },
+  ];
+  const COUNTS = { filesConsidered: 5, leftOutForChildren: 1 };
+
+  it("books the captioned files at the first times in order; a file without a caption is left out", async () => {
+    m.book.mockResolvedValue({ booked: 2, skipped: 0 });
+    m.jobCount.mockResolvedValue(2);
+    expect(await bookForRun("run1", CAPTIONS, [T1, T2, T3], COUNTS)).toEqual({ booked: 2, skipped: 0 });
+    const args = m.book.mock.calls[0][0];
+    expect(args).toMatchObject({ runId: "run1", workspaceId: "ws1", userId: "owner-1", ticked: ["instagram", "youtube"], youtubePrivacy: "unlisted" });
+    expect(args.items.map((item: { file: PoolFile; caption: string; at: Date }) => [item.file.id, item.caption, item.at.toISOString()])).toEqual([
+      ["a", "First", T1],
+      ["c", "Third", T2],
+    ]);
+    expect(args.items[0].file).toEqual(poolFile("a"));
+    expect(m.mediaFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ["a", "c"] }, workspaceId: "ws1" } }));
+  });
+
+  it("does not count a connection that needs reconnecting as usable", async () => {
+    await bookForRun("run1", CAPTIONS, [T1, T2, T3], COUNTS);
+    expect([...m.book.mock.calls[0][0].usable]).toEqual(["instagram"]);
+  });
+
+  it("finishes the run with the posts it holds, not what this attempt booked (R8)", async () => {
+    // A retried step: the earlier attempt booked one, this one books the other.
+    m.book.mockResolvedValue({ booked: 1, skipped: 0 });
+    m.jobCount.mockResolvedValue(2);
+    expect(await bookForRun("run1", CAPTIONS, [T1, T2, T3], COUNTS)).toEqual({ booked: 2, skipped: 0 });
+    expect(m.jobCount).toHaveBeenCalledWith({
+      where: { workspaceId: "ws1", autoFillRunId: "run1", status: { not: "cancelled" } },
+    });
+    expect(m.runUpdate).toHaveBeenCalledWith({
+      where: { id: "run1" },
+      data: { status: "done", postsBooked: 2, emptyTimes: 1, filesConsidered: 5, leftOutForChildren: 1 },
+    });
+  });
+});
+
+describe("finishRun", () => {
+  it("never writes a negative number of empty times", async () => {
+    m.jobCount.mockResolvedValue(3);
+    await finishRun("run1", { filesConsidered: 3, leftOutForChildren: 0, times: 2 });
+    expect(m.runUpdate).toHaveBeenCalledWith({
+      where: { id: "run1" },
+      data: { status: "done", postsBooked: 3, emptyTimes: 0, filesConsidered: 3, leftOutForChildren: 0 },
+    });
+  });
+});
+
+describe("markRunFailed", () => {
+  beforeEach(() => {
+    existingWeekRun = { id: "run1", status: "started", updatedAt: SUN };
+  });
+
+  it("marks a week's run failed and asks for the could-not-fill email on the owner's Sunday", async () => {
+    expect(await markRunFailed(WEEK_EVENT, SUN)).toEqual({ sendCouldNotFill: true, runId: "run1" });
+    expect(m.runUpdateMany).toHaveBeenCalledWith({
+      where: { id: "run1", workspaceId: "ws1", status: { not: "done" } },
+      data: { status: "failed" },
+    });
+  });
+
+  it("before Sunday, marks it failed and sends nothing: tomorrow tries again", async () => {
+    expect(await markRunFailed(WEEK_EVENT, SAT)).toEqual({ sendCouldNotFill: false, runId: "run1" });
+    expect(m.runUpdateMany).toHaveBeenCalled();
+  });
+
+  it("leaves a done run done (only its email failed), and sends nothing", async () => {
+    m.runUpdateMany.mockResolvedValue({ count: 0 });
+    expect(await markRunFailed(WEEK_EVENT, SUN)).toEqual({ sendCouldNotFill: false, runId: "run1" });
+  });
+
+  it("marks a Fill now run failed and never asks for the email", async () => {
+    m.runFindFirst.mockResolvedValue({ id: "run-now", status: "started" });
+    expect(await markRunFailed({ workspaceId: "ws1", kind: "now", requestedAt: SUN.toISOString() }, SUN)).toEqual({
+      sendCouldNotFill: false,
+      runId: "run-now",
+    });
+    expect(m.runUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: "run-now" }) }));
+  });
+
+  it("with no run row, marks nothing", async () => {
+    existingWeekRun = null;
+    expect(await markRunFailed(WEEK_EVENT, SUN)).toEqual({ sendCouldNotFill: false, runId: null });
+    expect(m.runUpdateMany).not.toHaveBeenCalled();
+  });
+});

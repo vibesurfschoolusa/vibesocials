@@ -310,7 +310,7 @@ describe("/pricing: what each plan includes (P1)", () => {
     const page = text(await render());
     const starter = "All your platforms, AI captions and alt text, Google posts with buttons, offers and events, AI drafts for Google review replies";
     const growth =
-      "Everything in Starter, plus client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts";
+      "Everything in Starter, plus weekly auto-fill, client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts";
     const pro = "Everything in Growth, with higher limits and priority email support";
     expect(page).toContain(`Starter $19 a month ${starter} Up to 3 posts a day`);
     expect(page).toContain(`Growth $39 a month ${growth} Up to 6 posts a day`);
@@ -369,7 +369,7 @@ describe("/pricing: monthly or yearly (P1)", () => {
     const page = text(html);
     expect(page).toContain(`Starter $190 a year ${SAVING}`);
     // Fix round 2: Growth has no yearly price here, so the Pro card lists its features.
-    expect(page).toContain("Pro $900 a year Everything in Starter, plus client upload");
+    expect(page).toContain("Pro $900 a year Everything in Starter, plus weekly auto-fill, client upload");
     expect(page.split(SAVING)).toHaveLength(2);
     expect(page).not.toContain("$19 a month");
     expect(getPlanOffersMock).not.toHaveBeenCalled();
@@ -387,7 +387,7 @@ describe("/pricing: monthly or yearly (P1)", () => {
 
 describe("/pricing: the Pro card names only plans the page shows (P1 fix round 2)", () => {
   const G =
-    "client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts";
+    "weekly auto-fill, client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts";
 
   it("Growth not offered: Pro lists Growth's features instead of 'Everything in Growth'", async () => {
     configurePayments();

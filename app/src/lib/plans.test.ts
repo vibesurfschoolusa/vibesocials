@@ -43,14 +43,14 @@ describe("PLAN_INCLUDES", () => {
     expect(PLAN_INCLUDES).toEqual({
       starter: "All your platforms, AI captions and alt text, Google posts with buttons, offers and events, AI drafts for Google review replies",
       growth:
-        "Everything in Starter, plus client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts",
+        "Everything in Starter, plus weekly auto-fill, client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts",
       pro: "Everything in Growth, with higher limits and priority email support",
     });
   });
 
   it("says what Growth adds to Starter", () => {
     expect(GROWTH_ADDS_LINE).toBe(
-      "Growth adds client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts.",
+      "Growth adds weekly auto-fill, client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts.",
     );
   });
 });
@@ -59,7 +59,7 @@ describe("PLAN_INCLUDES", () => {
 describe("planIncludesLine", () => {
   const S = "All your platforms, AI captions and alt text, Google posts with buttons, offers and events, AI drafts for Google review replies";
   const G =
-    "client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts";
+    "weekly auto-fill, client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts";
 
   it("all three shown: the approved lines", () => {
     const shown = ["starter", "growth", "pro"] as const;

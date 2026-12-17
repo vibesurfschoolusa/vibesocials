@@ -35,11 +35,11 @@ export function isPlanKey(value: string | null | undefined): value is PlanKey {
 /**
  * What each plan includes, in words (P1, approved 2026-11-12), for the pricing
  * cards and Settings, Plan. True to lib/planFeatures.ts: Starter has none of
- * the five features, Growth and Pro all of them. "Priority email support" is
+ * the six features, Growth and Pro all of them. "Priority email support" is
  * the operator's promise; no code tells Pro's email apart.
  */
 const GROWTH_FEATURES =
-  "client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts";
+  "weekly auto-fill, client upload, review and connect links, a monthly report email with your logo, Add many, brand voice and new-review alerts";
 
 const STARTER_FEATURES =
   "All your platforms, AI captions and alt text, Google posts with buttons, offers and events, AI drafts for Google review replies";

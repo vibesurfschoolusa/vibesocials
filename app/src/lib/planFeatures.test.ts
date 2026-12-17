@@ -32,8 +32,15 @@ const WORKSPACES: Record<string, BillingFields> = {
 };
 
 describe("planIncludes", () => {
-  it("knows the five features", () => {
-    expect(PLAN_FEATURES).toEqual(["clientLinks", "bulk", "brandVoice", "monthlyReportEmail", "reviewAlerts"]);
+  it("knows the six features", () => {
+    expect(PLAN_FEATURES).toEqual(["clientLinks", "bulk", "brandVoice", "monthlyReportEmail", "reviewAlerts", "autoFill"]);
+  });
+
+  it("weekly auto-fill follows the same rule: every workspace with billing off, not Starter with it on", () => {
+    expect(planIncludes(WORKSPACES.starter, "autoFill", OFF, NOW)).toBe(true);
+    expect(planIncludes(WORKSPACES.starter, "autoFill", ON, NOW)).toBe(false);
+    expect(planIncludes(WORKSPACES.growth, "autoFill", ON, NOW)).toBe(true);
+    expect(PLAN_FEATURE_MESSAGES.autoFill).toBe("Weekly auto-fill is part of the Growth and Pro plans. See Settings, Plan.");
   });
 
   // The table: which workspace gets which feature, with billing on and off.

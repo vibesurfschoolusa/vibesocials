@@ -64,6 +64,17 @@ import { collectProblemDigests, sendProblemDigests } from "@/server/jobs/problem
 import { runMonthlyReportEmails } from "@/server/jobs/monthlyReportEmail";
 import { runSelfCheck } from "@/server/jobs/selfCheck";
 import {
+  AUTO_FILL_RUN_EVENT,
+  bookForRun,
+  captionForRun,
+  collectAutoFillDue,
+  markRunFailed,
+  pickForRun,
+  prepareAutoFillRun,
+  type AutoFillRunEventData,
+} from "@/server/autoFill/run";
+import { sendAutoFillEmails } from "@/server/notifications/autoFillEmail";
+import {
   checkReviewConnections,
   collectReviewAlertConnections,
   sendReviewAlerts,
@@ -2541,7 +2552,11 @@ export const stalePostJobSweep = inngest.createFunction(
  * step, `connection-notices`, which also warns before a sign-in that cannot be
  * renewed (LinkedIn) ends (R5-publishing M1, connectionNotices.ts). Cron slot
  * 04:45 UTC - cadence map: media-retention hourly :15, scheduled-scanner every
- * 10 minutes, youtube-metrics hourly :00, stale-post-sweep hourly :30.
+ * 10 minutes, youtube-metrics hourly :00, stale-post-sweep hourly :30; daily,
+ * orphan-blob-sweep 00:01, operator-self-check 07:35, Google listing numbers
+ * 09:30, social post numbers 10:45, problems email 12:00, review alerts 13:00,
+ * weekly auto-fill 14:00, monthly report 15:00 (days 1-3), billing reminders
+ * 16:00.
  *
  * SEC: step outputs are ids, expiries and counts only - never connection rows
  * (tokens) or addresses.
@@ -3127,6 +3142,146 @@ export const operatorSelfCheck = inngest.createFunction(
   },
 );
 
+/**
+ * Weekly auto-fill's daily check (2026-12-16; logic in server/autoFill/run.ts):
+ * each workspace with auto-fill on whose week to fill (Thursday to Sunday in
+ * the owner's zone) is not filled yet gets one run event. One step, and a
+ * second only on a day something is due. The event id names the week and the
+ * attempt, so a tick sent twice starts each run once. 14:00 UTC is a free slot
+ * in the cadence map above. SEC: the step output is ids, week keys and attempt
+ * numbers.
+ */
+export const autoFillDaily = inngest.createFunction(
+  {
+    id: "auto-fill-daily",
+    name: "Weekly Auto-fill Daily Check",
+    singleton: { mode: "skip" },
+  },
+  { cron: "0 14 * * *" },
+  async ({ step }) => {
+    const due = await step.run("collect", () => collectAutoFillDue(new Date()));
+    if (due.length === 0) return { due: 0 };
+
+    await step.sendEvent(
+      "start-runs",
+      due.map(({ workspaceId, weekKey, attempt }) => ({
+        id: `auto-fill/${workspaceId}/${weekKey}/${attempt}`,
+        name: AUTO_FILL_RUN_EVENT,
+        data: { workspaceId, kind: "week" as const, weekKey },
+      })),
+    );
+    logger.info("[Inngest] Weekly auto-fill runs started", { due: due.length });
+    return { due: due.length };
+  },
+);
+
+/** The run's event data, or null when the payload is not one (the failure event carries it as sent). */
+function autoFillRunEventData(raw: unknown): AutoFillRunEventData | null {
+  const data = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const { workspaceId } = data;
+  if (typeof workspaceId !== "string" || workspaceId.length === 0) return null;
+  if (data.kind === "week" && typeof data.weekKey === "string") {
+    return { workspaceId, kind: "week", weekKey: data.weekKey };
+  }
+  if (data.kind === "now" && typeof data.requestedAt === "string" && !Number.isNaN(Date.parse(data.requestedAt))) {
+    return { workspaceId, kind: "now", requestedAt: data.requestedAt };
+  }
+  return null;
+}
+
+/** The parts of Inngest's `inngest/function.failed` payload failAutoFillRun reads. */
+interface AutoFillRunFailureArgs {
+  event: { data: { function_id?: string; run_id?: string; event: { data?: unknown } } };
+  error: unknown;
+  step: { run(id: string, fn: () => Promise<unknown>): Promise<unknown> };
+}
+
+/**
+ * `onFailure` for autoFillRun: a run that used up its retries (the AI ranking
+ * failed three times, the AI budget was spent) is marked failed, so the next
+ * day's check tries the week again. After the owner's Sunday try, the week's
+ * last, the owners get the could-not-fill email, in a step of its own so a
+ * send that fails is retried without marking the run twice.
+ */
+export async function failAutoFillRun({ event, error, step }: AutoFillRunFailureArgs): Promise<void> {
+  const data = autoFillRunEventData(event.data.event.data);
+  if (!data) {
+    logger.error("[Inngest] Auto-fill run failed without its workspace; nothing to mark", {
+      functionId: event.data.function_id,
+      runId: event.data.run_id,
+      error,
+    });
+    return;
+  }
+  const failed = (await step.run("mark-failed", () => markRunFailed(data, new Date()))) as Awaited<
+    ReturnType<typeof markRunFailed>
+  >;
+  logger.warn("[Inngest] Auto-fill run failed", {
+    workspaceId: data.workspaceId,
+    autoFillRunId: failed.runId,
+    sendCouldNotFill: failed.sendCouldNotFill,
+    error,
+  });
+  const { runId } = failed;
+  if (failed.sendCouldNotFill && runId) {
+    await step.run("email-could-not-fill", () => sendAutoFillEmails(runId, { couldNotFill: true }));
+  }
+}
+
+/**
+ * One workspace's auto-fill run (2026-12-16; logic in server/autoFill/run.ts),
+ * for the week the daily check sent or for "Fill the next 7 days now".
+ * `prepare` opens the run and finds the free times and the files; `pick` is one
+ * AI ranking; each chosen file's caption is its own step, so a slow one is
+ * retried alone and each is written avoiding the ones before it; `book` makes
+ * ordinary scheduled posts; `email` sends on its own, so a send that fails is
+ * retried without booking again. One run per workspace at a time, so two runs
+ * never book the same file or time. About one step per post plus four.
+ * SEC: step outputs are ids, times, captions and counts, never frames or file
+ * addresses.
+ */
+export const autoFillRun = inngest.createFunction(
+  {
+    id: "auto-fill-run",
+    name: "Weekly Auto-fill Run",
+    concurrency: { key: "event.data.workspaceId", limit: 1 },
+    retries: 2,
+    onFailure: failAutoFillRun,
+  },
+  { event: AUTO_FILL_RUN_EVENT },
+  async ({ event, step }) => {
+    const data = autoFillRunEventData(event.data);
+    if (!data) throw new NonRetriableError("Missing required data");
+
+    const prepared = await step.run("prepare", () => prepareAutoFillRun(data, new Date()));
+    if (prepared.outcome === "skip") return { skipped: prepared.reason };
+    const { runId } = prepared;
+
+    let booked = 0;
+    if (!prepared.nothingCameIn) {
+      const picked = await step.run("pick", () => pickForRun(runId));
+      const captions: { mediaItemId: string; caption: string | null }[] = [];
+      for (const file of picked.chosen) {
+        const written = captions.flatMap((entry) => (entry.caption ? [entry.caption] : []));
+        const caption = await step.run(`caption-${file.id}`, () => captionForRun(runId, file.id, written));
+        captions.push({ mediaItemId: file.id, caption });
+      }
+      const result = await step.run("book", () =>
+        bookForRun(runId, captions, prepared.times, {
+          filesConsidered: prepared.candidates.length,
+          leftOutForChildren: picked.leftOutForChildren,
+        }),
+      );
+      booked = result.booked;
+    }
+
+    const emailed = await step.run("email", () => sendAutoFillEmails(runId));
+    const summary = { autoFillRunId: runId, booked, sent: emailed.sent, sendFailed: emailed.failed };
+    logger.info("[Inngest] Weekly auto-fill run done", summary);
+    return summary;
+  },
+);
+
 export const inngestFunctions = [
   publishToAllPlatforms,
   mediaRetentionSweep,
@@ -3145,4 +3300,6 @@ export const inngestFunctions = [
   billingReminders,
   orphanBlobSweep,
   operatorSelfCheck,
+  autoFillDaily,
+  autoFillRun,
 ];

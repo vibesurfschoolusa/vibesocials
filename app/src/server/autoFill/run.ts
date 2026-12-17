@@ -1,0 +1,497 @@
+import { NonRetriableError } from "inngest";
+
+import { checkWorkspaceAiQuota } from "@/lib/aiGuards";
+import { fillNowPeriod, freeAutoFillTimes, isUsableTimeZone, weekToFill, zonedWallTimeToUtc } from "@/lib/autoFill";
+import { billingFieldsSelect, type BillingFields } from "@/lib/billing";
+import { cleanBrandVoiceExamples } from "@/lib/brandVoice";
+import { cleanAvoidCaptions } from "@/lib/captionVariety";
+import { prisma } from "@/lib/db";
+import { resolveLlmConfig } from "@/lib/llm";
+import { logger } from "@/lib/logger";
+import { planIncludes } from "@/lib/planFeatures";
+import { SLOT_TAKEN_WITHIN_MS, readPostingSlots } from "@/lib/postingSlots";
+import { isWorkspaceOwner } from "@/lib/workspace";
+import { withOperatorOwnership, workspaceBlock } from "@/lib/workspaceStatus";
+import { youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
+import { readRecentCaptions, writeCaption, type CaptionMedia } from "@/server/ai/captionWriter";
+
+import { bookAutoFillPosts, type BookItem } from "./book";
+import { pickBestFiles, type PickCandidate } from "./pick";
+import { loadAutoFillPool, loadFirstFrames, type PoolFile } from "./pool";
+
+/**
+ * One workspace's auto-fill run, step by step (the Inngest functions in
+ * server/jobs/inngest-functions.ts call these, one step each). Every function
+ * takes and returns only ids, times, captions and counts, because step
+ * outputs are stored by Inngest: frames and file addresses are read inside.
+ */
+
+export const AUTO_FILL_RUN_EVENT = "autofill/run.requested";
+
+export type AutoFillRunEventData =
+  | { workspaceId: string; kind: "week"; weekKey: string }
+  | { workspaceId: string; kind: "now"; requestedAt: string };
+
+/** Thursday to Sunday, one try a day. */
+const MAX_WEEK_ATTEMPTS = 4;
+/** A run still "started" this long after its last write died without its failure handler. */
+const STALE_RUN_MS = 6 * 60 * 60 * 1000;
+const CAPTION_TIMEOUT_MS = 60_000;
+const CAPTION_TRIES = 2;
+/** Far more posts than one period's posting times can hold; only bounds the read. */
+const MAX_TAKEN_TIMES = 500;
+
+type Period = { start: Date; end: Date };
+
+export async function collectAutoFillDue(
+  now: Date,
+): Promise<{ workspaceId: string; weekKey: string; attempt: number }[]> {
+  const workspaces = await prisma.workspace.findMany({
+    where: { autoFillEnabledAt: { not: null } },
+    select: { id: true, autoFillTimeZone: true },
+  });
+  const weeks = workspaces.flatMap((workspace) => {
+    if (!isUsableTimeZone(workspace.autoFillTimeZone)) return [];
+    const week = weekToFill(now, workspace.autoFillTimeZone);
+    return week ? [{ workspaceId: workspace.id, weekKey: week.weekKey }] : [];
+  });
+  if (weeks.length === 0) return [];
+
+  const runs = await prisma.autoFillRun.findMany({
+    where: {
+      workspaceId: { in: weeks.map((week) => week.workspaceId) },
+      weekKey: { in: [...new Set(weeks.map((week) => week.weekKey))] },
+    },
+    select: { workspaceId: true, weekKey: true, status: true, attempts: true, updatedAt: true },
+  });
+  const runOf = new Map(runs.map((run) => [`${run.workspaceId} ${run.weekKey}`, run]));
+  return weeks.flatMap((week) => {
+    const run = runOf.get(`${week.workspaceId} ${week.weekKey}`);
+    if (!run) return [{ ...week, attempt: 1 }];
+    const again =
+      run.status === "failed" ||
+      (run.status === "started" && run.updatedAt.getTime() < now.getTime() - STALE_RUN_MS);
+    return again && run.attempts < MAX_WEEK_ATTEMPTS ? [{ ...week, attempt: run.attempts + 1 }] : [];
+  });
+}
+
+export type PreparedAutoFillRun =
+  | { outcome: "skip"; reason: "off" | "owner_gone" | "paused" | "plan" | "done" | "no_times" }
+  | {
+      outcome: "ready";
+      runId: string;
+      times: string[];
+      candidates: { id: string; kind: "photo" | "video" }[];
+      nothingCameIn: boolean;
+    };
+
+export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date): Promise<PreparedAutoFillRun> {
+  const { workspaceId } = data;
+  const row = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: {
+      autoFillEnabledAt: true,
+      autoFillUserId: true,
+      autoFillTimeZone: true,
+      postingSlots: true,
+      pausedAt: true,
+      pausedReason: true,
+      ...billingFieldsSelect(),
+    },
+  });
+  const timeZone = row?.autoFillTimeZone;
+  if (!row?.autoFillEnabledAt || !isUsableTimeZone(timeZone)) return { outcome: "skip", reason: "off" };
+  // The posts are created as this person, so auto-fill stops when they stop being an owner.
+  if (!row.autoFillUserId || !(await isWorkspaceOwner(row.autoFillUserId, workspaceId))) {
+    return { outcome: "skip", reason: "owner_gone" };
+  }
+  // R93-F: billed by hand (an operator among the owners) is never ended.
+  const workspace = await withOperatorOwnership(workspaceId, row, now);
+  if (workspaceBlock(workspace, now)) return { outcome: "skip", reason: "paused" };
+  if (!planIncludes(workspace, "autoFill", process.env, now)) return { outcome: "skip", reason: "plan" };
+
+  const period =
+    data.kind === "week" ? weekPeriod(data.weekKey, timeZone) : fillNowPeriod(new Date(data.requestedAt));
+  const runId =
+    data.kind === "week"
+      ? await openWeekRun(workspaceId, data.weekKey, period, now)
+      : await openNowRun(workspaceId, new Date(data.requestedAt), period);
+  if (!runId) return { outcome: "skip", reason: "done" };
+
+  const times = await freeTimes(workspaceId, row.postingSlots, period, timeZone, now);
+  if (times.length === 0) {
+    await finishRun(runId, { filesConsidered: 0, leftOutForChildren: 0, times: 0 });
+    return { outcome: "skip", reason: "no_times" };
+  }
+
+  const pool = await loadAutoFillPool(workspaceId, now);
+  // R9: no step after this one writes the counts, and the email reads them.
+  if (pool.length === 0) await finishRun(runId, { filesConsidered: 0, leftOutForChildren: 0, times: times.length });
+  return {
+    outcome: "ready",
+    runId,
+    times: times.map((time) => time.toISOString()),
+    candidates: pool.map((file) => ({ id: file.id, kind: file.kind })),
+    nothingCameIn: pool.length === 0,
+  };
+}
+
+/**
+ * The week the event names, Monday 00:00 to the next Monday 00:00 in the zone,
+ * rather than today's weekToFill: a run that starts late still fills the week
+ * it was sent for.
+ */
+function weekPeriod(weekKey: string, timeZone: string): Period {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(weekKey);
+  if (!match) throw new NonRetriableError("The auto-fill event names no week.");
+  const monday = { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+  const next = new Date(Date.UTC(monday.year, monday.month - 1, monday.day + 7));
+  return {
+    start: zonedWallTimeToUtc({ ...monday, hour: 0, minute: 0 }, timeZone),
+    end: zonedWallTimeToUtc(
+      { year: next.getUTCFullYear(), month: next.getUTCMonth() + 1, day: next.getUTCDate(), hour: 0, minute: 0 },
+      timeZone,
+    ),
+  };
+}
+
+/** The week's run row, or null when the week is done. */
+async function openWeekRun(workspaceId: string, weekKey: string, period: Period, now: Date): Promise<string | null> {
+  const where = { workspaceId_weekKey: { workspaceId, weekKey } };
+  const existing = await prisma.autoFillRun.findUnique({ where, select: { status: true, updatedAt: true } });
+  if (existing?.status === "done") return null;
+  // A retried prepare meets the row its own attempt started minutes ago.
+  // Counting it again would use up the four days' tries early, and with them
+  // the Sunday could-not-fill email.
+  const sameAttempt =
+    existing?.status === "started" && existing.updatedAt.getTime() >= now.getTime() - STALE_RUN_MS;
+  const run = await prisma.autoFillRun.upsert({
+    where,
+    create: { workspaceId, kind: "week", weekKey, periodStart: period.start, periodEnd: period.end },
+    update: {
+      periodStart: period.start,
+      periodEnd: period.end,
+      ...(sameAttempt ? {} : { status: "started", attempts: { increment: 1 } }),
+    },
+    select: { id: true },
+  });
+  return run.id;
+}
+
+/** R10: the newest Fill now run made at or after the request, so a retried prepare finds its own. */
+function findNowRun(workspaceId: string, requestedAt: Date) {
+  return prisma.autoFillRun.findFirst({
+    where: { workspaceId, kind: "now", createdAt: { gte: requestedAt } },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, status: true },
+  });
+}
+
+/** The Fill now run's row, or null when a run made since the request already filled these days. */
+async function openNowRun(workspaceId: string, requestedAt: Date, period: Period): Promise<string | null> {
+  const existing = await findNowRun(workspaceId, requestedAt);
+  if (existing?.status === "done") return null;
+  if (existing) return existing.id;
+  const run = await prisma.autoFillRun.create({
+    data: { workspaceId, kind: "now", periodStart: period.start, periodEnd: period.end },
+    select: { id: true },
+  });
+  return run.id;
+}
+
+/**
+ * The posting times in the period no post holds. Taken as the scheduled-times
+ * route takes them (scheduled posts, and drafts that keep a time), so Fill now
+ * and the weekly run never book a time a post already has.
+ */
+async function freeTimes(
+  workspaceId: string,
+  postingSlots: unknown,
+  period: Period,
+  timeZone: string,
+  now: Date,
+): Promise<Date[]> {
+  const slots = readPostingSlots(postingSlots);
+  if (slots.length === 0) return [];
+  const taken = await prisma.postJob.findMany({
+    where: {
+      workspaceId,
+      status: { in: ["scheduled", "draft"] },
+      // A post just outside the period still holds a time just inside it.
+      scheduledFor: {
+        gte: new Date(period.start.getTime() - SLOT_TAKEN_WITHIN_MS),
+        lt: new Date(period.end.getTime() + SLOT_TAKEN_WITHIN_MS),
+      },
+    },
+    orderBy: { scheduledFor: "asc" },
+    take: MAX_TAKEN_TIMES,
+    select: { scheduledFor: true },
+  });
+  const takenTimes = taken.flatMap((row) => (row.scheduledFor ? [row.scheduledFor] : []));
+  return freeAutoFillTimes(slots, takenTimes, period, timeZone, now);
+}
+
+/** Gone only with its workspace, so no retry brings it back. */
+async function loadRun(runId: string) {
+  const run = await prisma.autoFillRun.findUnique({
+    where: { id: runId },
+    select: { id: true, workspaceId: true, periodStart: true, periodEnd: true },
+  });
+  if (!run) throw new NonRetriableError("The auto-fill run no longer exists.");
+  return run;
+}
+
+export async function pickForRun(
+  runId: string,
+): Promise<{ chosen: { id: string; mayShowChild: boolean }[]; leftOutForChildren: number }> {
+  const { workspaceId, periodStart, periodEnd } = await loadRun(runId);
+  const llm = resolveLlmConfig();
+  if (!llm) throw new NonRetriableError("No AI provider is set up, so the files can't be ranked.");
+  const quota = await checkWorkspaceAiQuota(workspaceId);
+  // A budget store that didn't answer may answer on a retry; a spent budget
+  // only tomorrow, when the daily check tries the week again.
+  if (quota.unavailable) throw new Error("Couldn't read the workspace's AI budget.");
+  if (!quota.allowed) throw new NonRetriableError("The workspace's AI budget for today is spent.");
+
+  const nothing = { chosen: [], leftOutForChildren: 0 };
+  const now = new Date();
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { autoFillIncludeChildren: true, autoFillTimeZone: true, postingSlots: true },
+  });
+  const timeZone = workspace?.autoFillTimeZone;
+  if (!workspace || !isUsableTimeZone(timeZone)) return nothing;
+  // Every pick past the free times would cost a caption and never be booked.
+  const times = await freeTimes(workspaceId, workspace.postingSlots, { start: periodStart, end: periodEnd }, timeZone, now);
+  if (times.length === 0) return nothing;
+
+  const pool = await loadAutoFillPool(workspaceId, now);
+  const frames = await loadFirstFrames(
+    pool.filter((file) => file.kind === "video").map((file) => file.id),
+    workspaceId,
+  );
+  const candidates: PickCandidate[] = pool.flatMap((file) => {
+    if (file.kind === "photo") return [{ id: file.id, imageUrl: file.storageLocation }];
+    // A video stored with an empty frame list has nothing to show the AI.
+    const first = frames.get(file.id)?.[0];
+    return first ? [{ id: file.id, imageUrl: first }] : [];
+  });
+  if (candidates.length === 0) return nothing;
+
+  const picked = await pickBestFiles(llm, candidates);
+  const mayShowChild = new Set(picked.mayShowChildIds);
+  let leftOutForChildren = 0;
+  const chosen = picked.orderedIds.flatMap((id) => {
+    if (mayShowChild.has(id) && !workspace.autoFillIncludeChildren) {
+      leftOutForChildren += 1;
+      return [];
+    }
+    return [{ id, mayShowChild: mayShowChild.has(id) }];
+  });
+  return { chosen: chosen.slice(0, times.length), leftOutForChildren };
+}
+
+/** R96-L, as the auto-caption route: brand voice examples the prompt shows are the business's own captions. */
+function showsVoiceExamples(workspace: BillingFields & { brandVoiceExamples: string | null }): boolean {
+  if (!planIncludes(workspace, "brandVoice")) return false;
+  const cleaned = cleanBrandVoiceExamples(workspace.brandVoiceExamples);
+  return cleaned.ok && Boolean(cleaned.value);
+}
+
+export async function captionForRun(
+  runId: string,
+  mediaItemId: string,
+  alreadyWritten: string[],
+): Promise<string | null> {
+  const { workspaceId } = await loadRun(runId);
+  const llm = resolveLlmConfig();
+  if (!llm) return null;
+  const [row, file] = await Promise.all([
+    prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      select: { companyWebsite: true, brandVoice: true, brandVoiceExamples: true, ...billingFieldsSelect() },
+    }),
+    prisma.mediaItem.findFirst({
+      where: { id: mediaItemId, workspaceId, deletedAt: null },
+      select: { mimeType: true, storageLocation: true },
+    }),
+  ]);
+  // Deleted since the pick: the booking would skip it anyway.
+  if (!row || !file) return null;
+  const workspace = await withOperatorOwnership(workspaceId, row);
+  const media: CaptionMedia = file.mimeType.startsWith("video/")
+    ? { kind: "video", frames: (await loadFirstFrames([mediaItemId], workspaceId)).get(mediaItemId) ?? [] }
+    : { kind: "photo", imageUrl: file.storageLocation };
+  const recentCaptions = await readRecentCaptions(workspaceId);
+  const avoidCaptions = cleanAvoidCaptions(alreadyWritten);
+  const hasOwnCaptions = recentCaptions.length > 0 || showsVoiceExamples(workspace);
+
+  for (let attempt = 1; attempt <= CAPTION_TRIES; attempt++) {
+    // Each try is one AI call, counted against the same budgets as Create's.
+    const quota = await checkWorkspaceAiQuota(workspaceId);
+    if (quota.unavailable || !quota.allowed) {
+      logger.warn("[auto-fill] No caption: the AI budget is spent or couldn't be read", {
+        runId,
+        workspaceId,
+        mediaItemId,
+        unavailable: quota.unavailable === true,
+      });
+      return null;
+    }
+    try {
+      const result = await writeCaption({
+        llm,
+        workspace,
+        media,
+        recentCaptions,
+        avoidCaptions,
+        hasOwnCaptions,
+        timeoutMs: CAPTION_TIMEOUT_MS,
+      });
+      if (result.ok) return result.caption;
+      logger.warn("[auto-fill] A caption was not written", { runId, workspaceId, mediaItemId, attempt, reason: result.reason });
+    } catch (error) {
+      logger.warn("[auto-fill] A caption was not written", { runId, workspaceId, mediaItemId, attempt, error });
+    }
+  }
+  return null;
+}
+
+/** The chosen files as the pool describes them, deleted ones too: the booking skips and logs those. */
+async function loadFilesById(ids: string[], workspaceId: string): Promise<Map<string, PoolFile>> {
+  if (ids.length === 0) return new Map();
+  const rows = await prisma.mediaItem.findMany({
+    where: { id: { in: ids }, workspaceId },
+    select: {
+      id: true,
+      mimeType: true,
+      storageLocation: true,
+      sizeBytes: true,
+      createdAt: true,
+      videoFrames: { select: { durationSec: true } },
+    },
+  });
+  return new Map(
+    rows.map((row): [string, PoolFile] => [
+      row.id,
+      {
+        id: row.id,
+        mimeType: row.mimeType,
+        storageLocation: row.storageLocation,
+        sizeBytes: row.sizeBytes,
+        kind: row.mimeType.startsWith("video/") ? "video" : "photo",
+        durationSec: row.videoFrames?.durationSec ?? null,
+        createdAt: row.createdAt,
+      },
+    ]),
+  );
+}
+
+export async function bookForRun(
+  runId: string,
+  captions: { mediaItemId: string; caption: string | null }[],
+  times: string[],
+  counts: { filesConsidered: number; leftOutForChildren: number },
+): Promise<{ booked: number; skipped: number }> {
+  const { workspaceId } = await loadRun(runId);
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { autoFillPlatforms: true, autoFillUserId: true, youtubePrivacyDefault: true },
+  });
+  if (!workspace?.autoFillUserId) throw new NonRetriableError("Auto-fill has no owner to post as.");
+
+  // A file without a caption is left out, and the files after it move up to the earlier times.
+  const captioned = captions
+    .flatMap((entry) => (entry.caption ? [{ mediaItemId: entry.mediaItemId, caption: entry.caption }] : []))
+    .slice(0, times.length);
+  const [connections, files] = await Promise.all([
+    prisma.socialConnection.findMany({
+      where: { workspaceId, needsReconnect: false, platform: { in: workspace.autoFillPlatforms } },
+      select: { platform: true },
+    }),
+    loadFilesById(
+      captioned.map((entry) => entry.mediaItemId),
+      workspaceId,
+    ),
+  ]);
+  const items: BookItem[] = captioned.flatMap((entry, index) => {
+    const file = files.get(entry.mediaItemId);
+    return file ? [{ file, caption: entry.caption, at: new Date(times[index]) }] : [];
+  });
+
+  const { skipped } = await bookAutoFillPosts({
+    runId,
+    workspaceId,
+    userId: workspace.autoFillUserId,
+    items,
+    ticked: workspace.autoFillPlatforms,
+    usable: new Set(connections.map((connection) => connection.platform)),
+    youtubePrivacy: youtubePrivacyFromWorkspace(workspace.youtubePrivacyDefault),
+  });
+  const booked = await finishRun(runId, { ...counts, times: times.length });
+  return { booked, skipped };
+}
+
+/**
+ * Marks the run done with its counts and returns how many posts it holds.
+ * R8: counted from the rows, not from the booking's own tally, which misses
+ * the files an earlier try of a retried step booked; a post the owner has
+ * cancelled since is not counted.
+ */
+export async function finishRun(
+  runId: string,
+  counts: { filesConsidered: number; leftOutForChildren: number; times: number },
+): Promise<number> {
+  const { workspaceId } = await loadRun(runId);
+  const postsBooked = await prisma.postJob.count({
+    where: { workspaceId, autoFillRunId: runId, status: { not: "cancelled" } },
+  });
+  await prisma.autoFillRun.update({
+    where: { id: runId },
+    data: {
+      status: "done",
+      postsBooked,
+      emptyTimes: Math.max(0, counts.times - postsBooked),
+      filesConsidered: counts.filesConsidered,
+      leftOutForChildren: counts.leftOutForChildren,
+    },
+  });
+  return postsBooked;
+}
+
+function isSundayIn(now: Date, timeZone: string | null | undefined): boolean {
+  if (!isUsableTimeZone(timeZone)) return false;
+  return new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short" }).format(now) === "Sun";
+}
+
+/**
+ * For the run's failure handler. The could-not-fill email goes only after a
+ * week's Sunday try, the last one: before it, tomorrow's check tries again.
+ */
+export async function markRunFailed(
+  data: AutoFillRunEventData,
+  now: Date,
+): Promise<{ sendCouldNotFill: boolean; runId: string | null }> {
+  const { workspaceId } = data;
+  const run =
+    data.kind === "week"
+      ? await prisma.autoFillRun.findUnique({
+          where: { workspaceId_weekKey: { workspaceId, weekKey: data.weekKey } },
+          select: { id: true },
+        })
+      : await findNowRun(workspaceId, new Date(data.requestedAt));
+  if (!run) return { sendCouldNotFill: false, runId: null };
+
+  // A done run failed only at its email: it booked its posts, so it stays done
+  // and no email says the week couldn't be filled.
+  const marked = await prisma.autoFillRun.updateMany({
+    where: { id: run.id, workspaceId, status: { not: "done" } },
+    data: { status: "failed" },
+  });
+  if (marked.count === 0 || data.kind !== "week") return { sendCouldNotFill: false, runId: run.id };
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { autoFillTimeZone: true },
+  });
+  return { sendCouldNotFill: isSundayIn(now, workspace?.autoFillTimeZone), runId: run.id };
+}

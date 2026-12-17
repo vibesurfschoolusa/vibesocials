@@ -19,7 +19,7 @@ import { billingEnabled, planState, type BillingEnv, type BillingFields } from "
  *   anyway, and its client links already answer as inactive.
  */
 
-export const PLAN_FEATURES = ["clientLinks", "bulk", "brandVoice", "monthlyReportEmail", "reviewAlerts"] as const;
+export const PLAN_FEATURES = ["clientLinks", "bulk", "brandVoice", "monthlyReportEmail", "reviewAlerts", "autoFill"] as const;
 
 export type PlanFeature = (typeof PLAN_FEATURES)[number];
 
@@ -74,6 +74,7 @@ export const PLAN_FEATURE_MESSAGES: Record<PlanFeature, string> = {
   brandVoice: `Brand voice is ${CHOOSE}`,
   monthlyReportEmail: `The report logo and the monthly report email are ${CHOOSE}`,
   reviewAlerts: `New-review emails are ${CHOOSE}`,
+  autoFill: `Weekly auto-fill is ${CHOOSE}`,
 };
 
 /**

@@ -38,13 +38,13 @@ describe("PlanSection: what the plans include", () => {
       }),
     );
     expect(html).toContain("Starter: All your platforms, AI captions and alt text");
-    expect(html).toContain("Growth: Everything in Starter, plus client upload, review and connect links");
+    expect(html).toContain("Growth: Everything in Starter, plus weekly auto-fill, client upload, review and connect links");
     expect(html).not.toContain("Pro:");
   });
 
   it("shows what Growth adds when asked to", () => {
     const html = renderToStaticMarkup(createElement(PlanSection, { workspaceId: "ws-1", label: "Starter plan", usage: null, growthAdds: true }));
-    expect(html).toContain("Growth adds client upload, review and connect links");
+    expect(html).toContain("Growth adds weekly auto-fill, client upload, review and connect links");
   });
 
   it("shows neither by default, so the section is as before", () => {
@@ -68,7 +68,7 @@ describe("PlanSection: lines from the plans offered", () => {
       }),
     );
     expect(html).not.toContain("Everything in Growth");
-    expect(html).toContain("Pro: Everything in Starter, plus client upload");
+    expect(html).toContain("Pro: Everything in Starter, plus weekly auto-fill, client upload");
   });
 });
 
