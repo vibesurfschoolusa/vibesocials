@@ -788,6 +788,8 @@ export function buildPostJobCreateData(args: {
   targetPlatforms?: Platform[];
   /** V1: the video's cover; no columns are written without one. */
   cover?: PostCover;
+  /** The weekly auto-fill run that booked this job; absent for every other post. */
+  autoFillRunId?: string;
   // This pure builder deliberately does NOT take/stamp workspaceId — both
   // callers below merge it in directly (from their own required
   // `workspaceId` param) right at their `prisma.postJob.create` call, so this
@@ -818,6 +820,7 @@ export function buildPostJobCreateData(args: {
       ? (publishMetadata as unknown as Prisma.InputJsonValue)
       : undefined,
     ...coverJobColumns(args.cover),
+    ...(args.autoFillRunId ? { autoFillRunId: args.autoFillRunId } : {}),
   };
 }
 
@@ -860,6 +863,8 @@ export interface CreatePostJobForExistingMediaParams
    * the description it has.
    */
   altText?: string;
+  /** Weekly auto-fill: the run that books this post, stamped on the feed job. */
+  autoFillRunId?: string;
 }
 
 /**
@@ -980,6 +985,7 @@ export async function createPostJobForExistingMedia(
               facebookMetadata: params.facebookMetadata,
               targetPlatforms,
               cover: params.cover,
+              autoFillRunId: params.autoFillRunId,
             }),
             ...immediateJobStatus(intent, fanOut.rows),
             workspaceId,

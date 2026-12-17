@@ -990,6 +990,12 @@ describe("buildPostJobCreateData (review B1 — persist deferred privacy)", () =
     expect(data.status).toBe("in_progress");
     expect(data.publishMetadata).toEqual({ youtube: yt });
   });
+
+  it("writes the auto-fill run id when given and nothing when not", () => {
+    const base = { userId: "u", mediaItemId: "m", intent: "scheduled", scheduledFor: new Date(), baseCaption: "hi" } as const;
+    expect(buildPostJobCreateData({ ...base, autoFillRunId: "run1" }).autoFillRunId).toBe("run1");
+    expect("autoFillRunId" in buildPostJobCreateData(base)).toBe(false);
+  });
 });
 
 // V1 (2026-11-14): a video's cover is stored on the job for every intent, so a
