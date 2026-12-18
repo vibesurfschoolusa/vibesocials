@@ -150,7 +150,7 @@ describe("Privacy: a video's stills", () => {
   });
 
   it("carries the date of this change or a later one", () => {
-    expect(legalDateValue(privacyLastUpdated(false))).toBeGreaterThanOrEqual(legalDateValue("December 17, 2026"));
+    expect(legalDateValue(privacyLastUpdated(false))).toBeGreaterThanOrEqual(legalDateValue("December 18, 2026"));
   });
 });
 

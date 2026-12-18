@@ -71,9 +71,9 @@ describe("privacyLastUpdated", () => {
   // R36 pages note: the LinkedIn name line on 16 November;
   // R46 pages-a L3: the TikTok permissions line on 20 November;
   // Pinterest's Standard access: its paragraph lost the test area on 16 December;
-  // R19: weekly auto-fill's AI processing and video stills on 17 December.
+  // R19: weekly auto-fill's AI processing and video stills, released on 18 December.
   it("is the date of the policy's last change", () => {
-    expect(PRIVACY_LAST_UPDATED).toBe("December 17, 2026");
+    expect(PRIVACY_LAST_UPDATED).toBe("December 18, 2026");
   });
 
   it("billing off: the later of the privacy text's date and the shared date", () => {
@@ -108,7 +108,7 @@ describe("privacyLastUpdated", () => {
 // R73-T item 5: the Terms changed on their own (Pinterest named), so they carry their own date too.
 describe("termsLastUpdated", () => {
   it("is the date of the Terms' last change", () => {
-    expect(TERMS_LAST_UPDATED).toBe("December 17, 2026");
+    expect(TERMS_LAST_UPDATED).toBe("December 18, 2026");
   });
 
   it("billing off: the later of the Terms' date and the shared date", () => {
