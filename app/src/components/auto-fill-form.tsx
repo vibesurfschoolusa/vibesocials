@@ -155,6 +155,15 @@ export function AutoFillForm({
 }) {
   const isOwner = role === "owner";
   const [answer, setAnswer] = useState(initial);
+  // Settings' other saves end in router.refresh(), which hands the card a fresh
+  // answer: posting times saved just above it, for one. Take it, or the card
+  // keeps saying "Add posting times first." The owner's unsaved ticks live in
+  // their own state below and stay as they are.
+  const [drawnFrom, setDrawnFrom] = useState(initial);
+  if (initial !== drawnFrom) {
+    setDrawnFrom(initial);
+    setAnswer(initial);
+  }
   const [platforms, setPlatforms] = useState<Platform[]>(initial.platforms);
   const [includeChildren, setIncludeChildren] = useState(initial.includeChildren);
   const [saving, setSaving] = useState(false);
