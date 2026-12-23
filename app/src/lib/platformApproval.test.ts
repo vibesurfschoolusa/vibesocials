@@ -12,8 +12,9 @@ describe("appReviewOpen", () => {
   // R90-F: the approval-day pin, the one test that names today's list on purpose.
   // When a platform approves the app, docs/OPERATING.md says to change this line
   // together with STILL_REVIEWING; every other test follows the list.
-  it("TikTok and LinkedIn are reviewing today, as STILL_REVIEWING lists", () => {
-    expect(STILL_REVIEWING).toEqual(["linkedin", "tiktok"]);
+  // TikTok approved Direct Post in December 2026.
+  it("LinkedIn is reviewing today, as STILL_REVIEWING lists", () => {
+    expect(STILL_REVIEWING).toEqual(["linkedin"]);
   });
 
   it("every platform but Pinterest is reviewing exactly when STILL_REVIEWING lists it", () => {

@@ -282,6 +282,8 @@ To post to public accounts and remove sandbox restrictions:
    - Do not set `privacy_level` to a fixed value. Create offers the options TikTok's `creator_info` returns, with none chosen, and the person picks one for each post, as TikTok's Content Sharing Guidelines require.
    - Users no longer need private accounts.
 
+**Status:** TikTok approved the Direct Post audit (app 7574625337292867596; the approval email was in hand on 23 Dec 2026). That day `"tiktok"` left `STILL_REVIEWING`. Earlier tries: rejected 23 Nov 2026 (the demo must be a hand-made, uncut screen recording that shows every required UX item); the hand-made take was submitted 2 Dec 2026.
+
 ## Related Documentation
 
 - [TikTok Content Posting API Overview](https://developers.tiktok.com/doc/content-posting-api-get-started)

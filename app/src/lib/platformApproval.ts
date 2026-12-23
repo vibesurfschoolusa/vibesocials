@@ -14,10 +14,11 @@ import { pinterestApiEnv } from "@/lib/pinterestApi";
  */
 
 /**
- * TikTok's Direct Post audit and LinkedIn's Standard tier. Remove a platform
- * when it approves the app; put it back if the approval is withdrawn.
+ * LinkedIn's Standard tier (TikTok's Direct Post audit passed in December 2026).
+ * Remove a platform when it approves the app; put it back if the approval is
+ * withdrawn.
  */
-export const STILL_REVIEWING: readonly Platform[] = ["linkedin", "tiktok"];
+export const STILL_REVIEWING: readonly Platform[] = ["linkedin"];
 
 /**
  * Is `platform` still reviewing the app? Pinterest is, exactly while it runs
