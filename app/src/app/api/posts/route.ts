@@ -9,6 +9,7 @@ import { noConnectionsMessage } from "@/lib/ownerStepAnswers";
 import { BLOB_URL_REJECTED_MESSAGE, canonicalBlobUrl } from "@/lib/blobUrl";
 import { parseCoverField, withStoredCoverFacts } from "@/lib/videoCoverField";
 import { logoAddressRefusal } from "@/lib/workspaceLogo";
+import { coverMediaRefusal } from "@/lib/coverBlobPath";
 import { ALT_TEXT_TOO_LONG_MESSAGE, isOverlongAltText } from "@/lib/altText";
 import { findOverlongCaption, pickPlatformOverrides } from "@/lib/captionLimits";
 import { POST_NOT_CREATED_MESSAGE } from "@/lib/composerSubmitOutcome";
@@ -957,6 +958,11 @@ export async function POST(request: Request) {
     const logoRefusal = logoAddressRefusal(body.blobUrl as string);
     if (logoRefusal) {
       return NextResponse.json({ error: logoRefusal }, { status: 400 });
+    }
+    // Nor has a video cover (lib/coverBlobPath.ts coverMediaRefusal).
+    const coverRefusal = coverMediaRefusal(body.blobUrl as string);
+    if (coverRefusal) {
+      return NextResponse.json({ error: coverRefusal }, { status: 400 });
     }
     storedBlobUrl = canonical;
     const mediaValidation = parsePostMediaFields(fileBody);

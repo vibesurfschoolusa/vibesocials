@@ -125,6 +125,7 @@ vi.mock("@/server/jobs/failPendingResults", async () => {
 import { ALT_TEXT_MAX, ALT_TEXT_TOO_LONG_MESSAGE, fitAltText } from "@/lib/altText";
 import { BLOB_URL_REJECTED_MESSAGE, MAX_BLOB_URL_LENGTH, canonicalBlobUrl } from "@/lib/blobUrl";
 import { LOGO_ADDRESS_RESERVED_MESSAGE } from "@/lib/workspaceLogo";
+import { COVER_ADDRESS_NOT_MEDIA_MESSAGE } from "@/lib/coverBlobPath";
 import { PostTargetingError } from "@/lib/postTargets";
 import { MediaItemUnavailableError } from "@/server/jobs/posting";
 import {
@@ -1440,6 +1441,16 @@ describe("POST /api/posts — canonical blob URLs (2026-11-01 audit, M2)", () =>
     expect(createPostJobOnlyMock).not.toHaveBeenCalled();
   });
 
+  it("refuses another workspace's video cover address in blobUrl with a plain 400 and creates nothing", async () => {
+    const response = await POST(
+      jsonRequest(body("https://test.public.blob.vercel-storage.com/covers/other-workspace/1700000000000-ab12cd34-cover.jpg")),
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: COVER_ADDRESS_NOT_MEDIA_MESSAGE });
+    expect(createPostJobOnlyMock).not.toHaveBeenCalled();
+  });
+
   it("returns 400 with the allowed-host message and creates nothing for a blobUrl longer than MAX_BLOB_URL_LENGTH", async () => {
     const response = await POST(jsonRequest(body(U + "a".repeat(MAX_BLOB_URL_LENGTH - U.length + 1))));
 
@@ -2382,6 +2393,11 @@ describe("POST /api/posts - the media list (several photos, 07a)", () => {
       "a workspace logo's address",
       [photo(1), { ...photo(2), blobUrl: `${HOST}/logos/0123456789abcdef0123456789abcdef.png` }],
       `File 2: ${LOGO_ADDRESS_RESERVED_MESSAGE}`,
+    ],
+    [
+      "another workspace's video cover address",
+      [photo(1), { ...photo(2), blobUrl: `${HOST}/covers/other-workspace/1700000000000-ab12cd34-cover.jpg` }],
+      `File 2: ${COVER_ADDRESS_NOT_MEDIA_MESSAGE}`,
     ],
   ])("%s is a 400 that names the rule", async (_name, media, error) => {
     const response = await POST(jsonRequest({ media, baseCaption: "hi" }));

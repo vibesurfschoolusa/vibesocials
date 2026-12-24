@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  COVER_ADDRESS_NOT_MEDIA_MESSAGE,
   COVER_ADDRESS_REFUSED_MESSAGE,
   coverBlobPathname,
+  coverMediaRefusal,
   coverUploadRefusal,
   isCoverAddress,
   isWorkspaceCoverAddress,
@@ -54,5 +56,25 @@ describe("coverUploadRefusal (/api/upload)", () => {
   it("knows a covers/ address when it sees one", () => {
     expect(isCoverAddress(`${HOST}/covers/ws1/a.jpg`)).toBe(true);
     expect(isCoverAddress(`${HOST}/media/a.jpg`)).toBe(false);
+  });
+});
+
+// A cover belongs to its post (PostJob.coverImageUrl), never to a media row:
+// deleting a media row for it would delete the cover file, even another
+// workspace's (deleteBlobUnlessShared counts media rows and logos only).
+describe("coverMediaRefusal", () => {
+  it("refuses any covers/ address as a photo or video, this workspace's or another's, however spelled", () => {
+    for (const url of [
+      `${HOST}/covers/ws1/1700000000000-ab12cd34-cover.jpg`,
+      `${HOST}/covers/other-ws/1700000000000-ab12cd34-cover.jpg`,
+      `${HOST}/%63overs/other-ws/1700000000000-ab12cd34-cover.jpg`,
+      `${HOST}/COVERS/other-ws/a.jpg`,
+    ]) {
+      expect(coverMediaRefusal(url)).toBe(COVER_ADDRESS_NOT_MEDIA_MESSAGE);
+    }
+  });
+
+  it("lets an ordinary media address through", () => {
+    expect(coverMediaRefusal(`${HOST}/1700000000000-ab12cd34-cat.png`)).toBeNull();
   });
 });

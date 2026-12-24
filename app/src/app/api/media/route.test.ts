@@ -50,6 +50,7 @@ vi.mock("@/lib/workspace", () => ({
 
 import { BLOB_URL_REJECTED_MESSAGE, MAX_BLOB_URL_LENGTH } from "@/lib/blobUrl";
 import { LOGO_ADDRESS_RESERVED_MESSAGE } from "@/lib/workspaceLogo";
+import { COVER_ADDRESS_NOT_MEDIA_MESSAGE } from "@/lib/coverBlobPath";
 import { decodePostsCursor, encodePostsCursor } from "@/lib/postsDto";
 import {
   INVALID_WORKSPACE_ID_MESSAGE,
@@ -342,6 +343,20 @@ describe("POST /api/media", () => {
         const response = await POST(jsonRequest(body(blobUrl)));
         expect(response.status).toBe(400);
         await expect(response.json()).resolves.toEqual({ error: LOGO_ADDRESS_RESERVED_MESSAGE });
+      }
+      expect(createMock).not.toHaveBeenCalled();
+    });
+
+    // A video cover lives on its post, not in a media row: registered here and
+    // then deleted, it would delete the cover file, another workspace's too.
+    it("refuses a video cover's address, this workspace's or another's, with a plain 400 and stores nothing", async () => {
+      for (const blobUrl of [
+        "https://test.public.blob.vercel-storage.com/covers/other-workspace/1700000000000-ab12cd34-cover.jpg",
+        "https://test.public.blob.vercel-storage.com/%63overs/other-workspace/1700000000000-ab12cd34-cover.jpg",
+      ]) {
+        const response = await POST(jsonRequest(body(blobUrl)));
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toEqual({ error: COVER_ADDRESS_NOT_MEDIA_MESSAGE });
       }
       expect(createMock).not.toHaveBeenCalled();
     });

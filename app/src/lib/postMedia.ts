@@ -3,6 +3,7 @@ import type { Platform } from "@prisma/client";
 import { cleanAltText } from "./altText";
 import { BLOB_URL_REJECTED_MESSAGE, canonicalBlobUrl } from "./blobUrl";
 import { logoAddressRefusal } from "./workspaceLogo";
+import { coverMediaRefusal } from "./coverBlobPath";
 import { parsePostMediaFields } from "./mediaInput";
 import { countWord } from "./plural";
 import { unknownTypeMessage } from "./prepareUploadFile";
@@ -68,6 +69,9 @@ function validateEntry(raw: unknown): { ok: true; value: PostMediaEntry } | { ok
   // A workspace's logo has no media row to protect it (lib/workspaceLogo.ts).
   const logoRefusal = logoAddressRefusal(entry.blobUrl);
   if (logoRefusal) return { ok: false, error: logoRefusal };
+  // Nor has a video cover (lib/coverBlobPath.ts coverMediaRefusal).
+  const coverRefusal = coverMediaRefusal(entry.blobUrl);
+  if (coverRefusal) return { ok: false, error: coverRefusal };
   const fields = parsePostMediaFields(entry);
   if (!fields.ok) return fields;
   const altText = readAltTextField(entry.altText, fields.value.mimeType);

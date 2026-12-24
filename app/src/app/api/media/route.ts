@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 
 import { BLOB_URL_REJECTED_MESSAGE, canonicalBlobUrl } from "@/lib/blobUrl";
 import { logoAddressRefusal } from "@/lib/workspaceLogo";
+import { coverMediaRefusal } from "@/lib/coverBlobPath";
 import { prisma } from "@/lib/db";
 import { findOverlongCaption } from "@/lib/captionLimits";
 import { captionTooLongResponse, invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
@@ -228,6 +229,11 @@ export async function POST(request: Request) {
   const logoRefusal = logoAddressRefusal(rawBlobUrl);
   if (logoRefusal) {
     return NextResponse.json({ error: logoRefusal }, { status: 400 });
+  }
+  // Nor has a video cover (lib/coverBlobPath.ts coverMediaRefusal).
+  const coverRefusal = coverMediaRefusal(rawBlobUrl);
+  if (coverRefusal) {
+    return NextResponse.json({ error: coverRefusal }, { status: 400 });
   }
   // R73: capped as the upload link's route caps it (a name is shown, never needs 3 MB).
   const filename =

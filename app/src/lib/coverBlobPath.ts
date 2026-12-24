@@ -63,6 +63,20 @@ export function isWorkspaceCoverAddress(value: string, workspaceId: string): boo
   return paths.every((path) => path.startsWith(prefix) && SAFE_SEGMENT.test(path.slice(prefix.length)));
 }
 
+/**
+ * A cover belongs to its post (PostJob.coverImageUrl), never to a media row:
+ * deleteBlobUnlessShared counts media rows and logos only, so deleting a media
+ * row made for a cover address would delete the cover file, another
+ * workspace's too. POST /api/media and POST /api/posts refuse one.
+ */
+export const COVER_ADDRESS_NOT_MEDIA_MESSAGE =
+  "That address is a video's cover image, not a photo or video to post. Upload the photo or video itself.";
+
+/** The 400 sentence for a covers/ address (any workspace's, any spelling) sent as media, else null. */
+export function coverMediaRefusal(value: string): string | null {
+  return isCoverAddress(value) ? COVER_ADDRESS_NOT_MEDIA_MESSAGE : null;
+}
+
 /** /api/upload: the 400 sentence for a token under covers/ that is not this workspace's, else null. */
 export function coverUploadRefusal(pathname: string, workspaceId: string): string | null {
   if (!isCoverAddress(pathname)) return null;
