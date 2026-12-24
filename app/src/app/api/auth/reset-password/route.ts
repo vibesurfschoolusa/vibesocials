@@ -80,13 +80,14 @@ export async function POST(request: Request) {
     // reset can double as email verification only when needed.
     const record = await prisma.accountToken.findUnique({
       where: { tokenHash },
-      include: { user: { select: { emailVerifiedAt: true, email: true } } },
+      include: { user: { select: { emailVerifiedAt: true, googleLinkedAt: true, email: true } } },
     });
 
     if (!record || record.type !== "password_reset" || record.usedAt || record.expiresAt <= now) {
       return invalidResetResponse();
     }
 
+    let leftWorkspaces = false;
     const succeeded = await prisma.$transaction(async (tx) => {
       // Atomic single-use claim + re-validation (TOCTOU guard). Matching
       // nothing (used/expired in the window) mutates nothing.
@@ -125,6 +126,15 @@ export async function POST(request: Request) {
       // of whoever the reset locks out.
       await tx.emailChangeRequest.deleteMany({ where: { userId: record.userId, usedAt: null } });
 
+      // Red team 2026-12-24: until now nobody had proved they own this address,
+      // so whoever registered it may have joined workspaces of their own with
+      // it, to share them with the real person (and make them a co-owner)
+      // later. Someone truly invited opens the invite link again.
+      if (record.user.emailVerifiedAt === null && record.user.googleLinkedAt === null) {
+        const left = await tx.workspaceMember.deleteMany({ where: { userId: record.userId, role: "member" } });
+        leftWorkspaces = left.count > 0;
+      }
+
       return true;
     });
 
@@ -139,7 +149,7 @@ export async function POST(request: Request) {
       logger.warn("[POST /api/auth/reset-password] Could not clear the sign-in limit", { error });
     });
 
-    return NextResponse.json({ ok: true }, { status: 200 });
+    return NextResponse.json(leftWorkspaces ? { ok: true, leftWorkspaces } : { ok: true }, { status: 200 });
   } catch (error) {
     logger.error("[POST /api/auth/reset-password] Unexpected error", { error });
     return NextResponse.json({ error: "Failed to reset password." }, { status: 500 });

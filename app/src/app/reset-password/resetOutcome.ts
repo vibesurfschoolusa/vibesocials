@@ -37,7 +37,7 @@ export function resetFormProblem(password: string, confirm: string): string | nu
   return newPasswordProblem(password);
 }
 
-export type ResetOutcome = { kind: "done" } | { kind: "invalid_link" } | { kind: "error"; message: string };
+export type ResetOutcome = { kind: "done"; leftWorkspaces?: true } | { kind: "invalid_link" } | { kind: "error"; message: string };
 
 function waitSentence(seconds: number): string {
   const minutes = Math.max(1, Math.ceil(seconds / 60));
@@ -63,7 +63,10 @@ export async function submitReset(fetchImpl: typeof fetch, token: string, passwo
   } catch {
     return { kind: "error", message: RESET_MAYBE_CHANGED_MESSAGE };
   }
-  if (response.ok) return { kind: "done" };
+  if (response.ok) {
+    const data = (await response.json().catch(() => null)) as { leftWorkspaces?: unknown } | null;
+    return data?.leftWorkspaces === true ? { kind: "done", leftWorkspaces: true } : { kind: "done" };
+  }
   if (response.status === 429) return { kind: "error", message: waitSentence(await retryAfterSeconds(response)) };
   if (response.status >= 500) return { kind: "error", message: RESET_FAILED_MESSAGE };
   // Every other refusal is the uniform dead-link 400: the form's own checks

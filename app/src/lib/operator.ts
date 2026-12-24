@@ -59,6 +59,21 @@ export function emailChangeEndsOperator(
   return isOperatorUser(user, env) && !parseAdminEmails(env.ADMIN_EMAILS).has(normalizeEmail(newEmail));
 }
 
+/**
+ * Red team 2026-12-24: whether moving this user's sign-in email to `newEmail`
+ * would make them an operator when they are not one now. Refused: whoever asked
+ * for the change knows the account's password, and the address's owner may only
+ * have opened a link a stranger caused. An operator moving between listed
+ * addresses is one already, so nothing is gained.
+ */
+export function emailChangeMakesOperator(
+  user: { email: string; emailVerifiedAt: Date | null },
+  newEmail: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return !isOperatorUser(user, env) && parseAdminEmails(env.ADMIN_EMAILS).has(normalizeEmail(newEmail));
+}
+
 /** What Settings, Account shows an operator whose new address is not in ADMIN_EMAILS, before they open the link. */
 export function operatorEmailChangeWarning(newEmail: string): string {
   const address = normalizeEmail(newEmail);

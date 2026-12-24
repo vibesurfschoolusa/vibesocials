@@ -106,6 +106,7 @@ function ResetPasswordCard({ token, onLinkDead }: { token: string; onLinkDead: (
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [leftWorkspaces, setLeftWorkspaces] = useState(false);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -124,8 +125,10 @@ function ResetPasswordCard({ token, onLinkDead }: { token: string; onLinkDead: (
     // R32 new-customer L2: the checked sign-out never leaves for next-auth's page.
     await signOutAfterReset(outcome, () => signOutChecked());
     setLoading(false);
-    if (outcome.kind === "done") setDone(true);
-    else if (outcome.kind === "invalid_link") onLinkDead();
+    if (outcome.kind === "done") {
+      setLeftWorkspaces(outcome.leftWorkspaces === true);
+      setDone(true);
+    } else if (outcome.kind === "invalid_link") onLinkDead();
     else setError(outcome.message);
   }
 
@@ -138,6 +141,9 @@ function ResetPasswordCard({ token, onLinkDead }: { token: string; onLinkDead: (
       {done ? (
         <Alert variant="success" className="mb-4">
           You can now log in with your new password.
+          {leftWorkspaces
+            ? " This account had joined someone else's workspace before this email address was confirmed, so it was taken out of it. If you were invited, open the invite link again, or ask the workspace's owner for a new one."
+            : null}
         </Alert>
       ) : null}
       {done ? (

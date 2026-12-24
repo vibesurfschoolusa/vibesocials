@@ -15,8 +15,10 @@ const {
   transactionMock,
   changeRequestDeleteManyMock,
   clearLoginLimitMock,
+  memberDeleteManyMock,
 } = vi.hoisted(() => ({
   clearLoginLimitMock: vi.fn(),
+  memberDeleteManyMock: vi.fn(),
   changeRequestDeleteManyMock: vi.fn(),
   bcryptHashMock: vi.fn(),
   checkRateLimitMock: vi.fn(),
@@ -54,7 +56,7 @@ function makeTokenRow(overrides: Partial<Record<string, unknown>> = {}) {
     expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     usedAt: null,
     createdAt: new Date("2026-07-01T00:00:00Z"),
-    user: { emailVerifiedAt: null, email: "owner@example.test" },
+    user: { emailVerifiedAt: null, googleLinkedAt: null, email: "owner@example.test" },
     ...overrides,
   };
 }
@@ -78,6 +80,8 @@ beforeEach(() => {
   changeRequestDeleteManyMock.mockReset();
   changeRequestDeleteManyMock.mockResolvedValue({ count: 0 });
   clearLoginLimitMock.mockReset();
+  memberDeleteManyMock.mockReset();
+  memberDeleteManyMock.mockResolvedValue({ count: 0 });
   clearLoginLimitMock.mockResolvedValue(undefined);
 
   checkRateLimitMock.mockResolvedValue({ allowed: true });
@@ -91,6 +95,7 @@ beforeEach(() => {
       accountToken: { updateMany: updateManyTokenMock, deleteMany: deleteManyTokenMock },
       user: { update: updateUserMock },
       emailChangeRequest: { deleteMany: changeRequestDeleteManyMock },
+      workspaceMember: { deleteMany: memberDeleteManyMock },
     }),
   );
 });
@@ -165,7 +170,7 @@ describe("POST /api/auth/reset-password", () => {
 
     expect(findUniqueTokenMock).toHaveBeenCalledWith({
       where: { tokenHash: hashAccountToken(RAW_TOKEN) },
-      include: { user: { select: { emailVerifiedAt: true, email: true } } },
+      include: { user: { select: { emailVerifiedAt: true, googleLinkedAt: true, email: true } } },
     });
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual(INVALID_BODY);
@@ -323,5 +328,42 @@ describe("POST /api/auth/reset-password", () => {
     await expect(response.json()).resolves.toEqual({ error: "Failed to reset password." });
 
     consoleSpy.mockRestore();
+  });
+});
+
+// Red team 2026-12-24: whoever registered the address first may have joined
+// their own workspace with it, then make the real person its owner after the
+// reset. A reset that first proves the mailbox takes the account out of them.
+describe("POST /api/auth/reset-password: workspaces joined before the address was confirmed", () => {
+  const reset = () => POST(req({ token: RAW_TOKEN, password: "brandnewpassword" }));
+
+  it("leaves every workspace the unconfirmed account was only a member of, in the same transaction", async () => {
+    memberDeleteManyMock.mockResolvedValue({ count: 1 });
+
+    const response = await reset();
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, leftWorkspaces: true });
+    expect(memberDeleteManyMock).toHaveBeenCalledWith({ where: { userId: "user-1", role: "member" } });
+  });
+
+  it("says nothing of it when there were none", async () => {
+    await expect((await reset()).json()).resolves.toEqual({ ok: true });
+  });
+
+  it.each([
+    ["confirmed", { emailVerifiedAt: new Date(), googleLinkedAt: null }],
+    ["linked to Google", { emailVerifiedAt: null, googleLinkedAt: new Date() }],
+  ])("keeps the memberships of an account already %s", async (_what, user) => {
+    findUniqueTokenMock.mockResolvedValue(makeTokenRow({ user: { ...user, email: "owner@example.test" } }));
+
+    expect((await reset()).status).toBe(200);
+    expect(memberDeleteManyMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves none when the link was used in the meantime", async () => {
+    updateManyTokenMock.mockResolvedValue({ count: 0 });
+
+    expect((await reset()).status).toBe(400);
+    expect(memberDeleteManyMock).not.toHaveBeenCalled();
   });
 });

@@ -8,6 +8,7 @@ import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { requireOwnerContext } from "@/lib/workspace";
 import { THEIR_ROLE_CHANGED_MESSAGE, demoteAnswer, type DemoteAnswer } from "@/lib/memberRoleAnswer";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
+import { emailVerificationAvailable } from "@/lib/workspaceStatus";
 import { payerRefusal } from "@/server/billing/payerRefusal";
 import { resolvePlatformCaptions } from "@/server/jobs/posting";
 import { notifyOwnersOfApprovalRequest } from "@/server/notifications/approvalRequested";
@@ -234,7 +235,7 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
 
   const membership = await prisma.workspaceMember.findFirst({
     where: { workspaceId, userId: targetUserId },
-    select: { role: true },
+    select: { role: true, user: { select: { emailVerifiedAt: true, googleLinkedAt: true } } },
   });
   if (!membership) {
     return memberGone();
@@ -250,6 +251,19 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
   // "member"` guard keeps the update conditional (a concurrent change between
   // the read and the write matches nothing -> 404).
   if (role === "owner") {
+    // Red team 2026-12-24: an unconfirmed account may be on an address that
+    // isn't its holder's, and ownership would outlive the real person's
+    // password reset, leaving them a co-owner they never chose.
+    if (emailVerificationAvailable() && !membership.user.emailVerifiedAt && !membership.user.googleLinkedAt) {
+      return NextResponse.json(
+        {
+          error:
+            "This person hasn't confirmed their email address yet. Once they confirm it, you can make them an owner.",
+          code: "EMAIL_UNCONFIRMED",
+        },
+        { status: 403 },
+      );
+    }
     const { count } = await prisma.workspaceMember.updateMany({
       where: { workspaceId, userId: targetUserId, role: "member" },
       data: { role: "owner" },

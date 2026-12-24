@@ -132,3 +132,10 @@ describe("resetFormProblem", () => {
     expect(resetFormProblem("x".repeat(72), "x".repeat(72))).toBeNull();
   });
 });
+
+describe("submitReset: workspaces left by a reset that first confirms the address (red team 2026-12-24)", () => {
+  it("carries it from the answer", async () => {
+    const answer = (async () => Response.json({ ok: true, leftWorkspaces: true })) as unknown as typeof fetch;
+    await expect(submitReset(answer, "tok", "new-password")).resolves.toEqual({ kind: "done", leftWorkspaces: true });
+  });
+});

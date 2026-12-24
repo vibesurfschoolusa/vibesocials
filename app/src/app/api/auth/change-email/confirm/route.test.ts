@@ -491,3 +491,37 @@ describe("POST /api/auth/change-email/confirm: an operator moving off ADMIN_EMAI
     expect(kindsSent()).not.toContain("operator-email-changed");
   });
 });
+
+// Red team 2026-12-24: a stranger can ask to move their own account to an
+// operator's address. Its owner opening the link must not make that account,
+// whose password the stranger knows, an operator.
+describe("POST /api/auth/change-email/confirm: moving onto an ADMIN_EMAILS address", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const REFUSED =
+    "This address can open Vibe Socials' admin pages, so another account can't move to it. Nothing was changed. If you didn't ask for this change, ignore the email. To use this address, sign up with it, then set a password with Forgot password.";
+
+  it.each([
+    ["a confirmed account", { email: "old@example.com", emailVerifiedAt: new Date(NOW - 1000), googleLinkedAt: null }],
+    ["an unconfirmed account on another listed address", { email: "boss@example.com", emailVerifiedAt: null, googleLinkedAt: null }],
+  ])("refuses %s and changes nothing", async (_who, user) => {
+    vi.stubEnv("ADMIN_EMAILS", "boss@example.com, New@Example.com");
+    findUniqueMock.mockResolvedValue(record({ user }));
+
+    const response = await POST(request({ token: "raw-token" }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: REFUSED, reason: "operator_address" });
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(userUpdateMock).not.toHaveBeenCalled();
+    expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+  });
+
+  it("lets an operator move to another listed address", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "old@example.com new@example.com");
+
+    expect((await POST(request({ token: "raw-token" }))).status).toBe(200);
+    expect(userUpdateMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // vi.mock + vi.hoisted are hoisted above imports by vitest (mirrors
 // workspaces/active/route.test.ts). route.ts imports `@/lib/db`,
@@ -413,7 +413,7 @@ describe("PATCH /api/workspaces/members/[userId]", () => {
     await expect(response.json()).resolves.toEqual(MEMBER_GONE_ANSWER);
     expect(findFirstMock).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1", userId: "user-ghost" },
-      select: { role: true },
+      select: { role: true, user: { select: { emailVerifiedAt: true, googleLinkedAt: true } } },
     });
     expect(updateManyMock).not.toHaveBeenCalled();
     expect(executeRawMock).not.toHaveBeenCalled();
@@ -835,5 +835,44 @@ describe("members/[userId]: the owners hear about the person's own connections",
     deleteManyMock.mockResolvedValue({ count: 0 });
     await DELETE(deleteReq(), ctx("user-2"));
     expect(leaverNoticeMock).not.toHaveBeenCalled();
+  });
+});
+
+// Red team 2026-12-24: a stranger can register someone's address, join their
+// own workspace with it and make it an owner. The real person then takes over
+// that account with a reset, and shares the workspace with the stranger.
+describe("PATCH /api/workspaces/members/[userId]: making an owner needs their confirmed email", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const member = (emailVerifiedAt: Date | null, googleLinkedAt: Date | null = null) => ({
+    role: "member",
+    user: { emailVerifiedAt, googleLinkedAt },
+  });
+
+  it("refuses a member whose email is not confirmed, and writes nothing", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    findFirstMock.mockResolvedValue(member(null));
+
+    const response = await PATCH(patchReq("owner"), ctx("user-2"));
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: "This person hasn't confirmed their email address yet. Once they confirm it, you can make them an owner.",
+      code: "EMAIL_UNCONFIRMED",
+    });
+    expect(updateManyMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a confirmed member", "re_test", member(new Date())],
+    ["a member linked to Google", "re_test", member(null, new Date())],
+    ["an unconfirmed member while the app can't send email", "", member(null)],
+  ])("promotes %s", async (_who, key, membership) => {
+    vi.stubEnv("RESEND_API_KEY", key);
+    findFirstMock.mockResolvedValue(membership);
+
+    expect((await PATCH(patchReq("owner"), ctx("user-2"))).status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledTimes(1);
   });
 });

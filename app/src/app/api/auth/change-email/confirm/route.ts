@@ -7,7 +7,7 @@ import { prisma } from "@/lib/db";
 import { addressHeldSentence, emailChangeLockedSentence } from "@/lib/displayDate";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
-import { emailChangeEndsOperator } from "@/lib/operator";
+import { emailChangeEndsOperator, emailChangeMakesOperator } from "@/lib/operator";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
@@ -61,6 +61,18 @@ const usedLinkResponse = () =>
   NextResponse.json(
     { error: "This link was already used. If you just confirmed it, your email has changed.", used: true },
     { status: 400 },
+  );
+
+// Red team 2026-12-24: said only here, to the address's own mailbox. The
+// request route answers as usual, so it never tells which addresses are listed.
+const operatorAddressResponse = () =>
+  NextResponse.json(
+    {
+      error:
+        "This address can open Vibe Socials' admin pages, so another account can't move to it. Nothing was changed. If you didn't ask for this change, ignore the email. To use this address, sign up with it, then set a password with Forgot password.",
+      reason: "operator_address",
+    },
+    { status: 403 },
   );
 
 type Outcome = { kind: "changed" } | { kind: "used" } | { kind: "locked"; until: Date } | { kind: "held"; until: Date };
@@ -123,6 +135,9 @@ export async function POST(request: Request) {
     }
     if (!record || record.expiresAt <= now) {
       return deadLinkResponse();
+    }
+    if (emailChangeMakesOperator(record.user, record.newEmail)) {
+      return operatorAddressResponse();
     }
 
     // R7-new-customer H1: only a confirmed address may undo. One never
