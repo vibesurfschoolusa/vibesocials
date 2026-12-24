@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   updateRow: vi.fn(),
   mediaCount: vi.fn(),
   logoCount: vi.fn(),
+  coverCount: vi.fn(),
   loggerInfo: vi.fn(),
 }));
 
@@ -19,6 +20,7 @@ vi.mock("@/lib/db", () => ({
     pendingBlobDeletion: { findMany: m.findMany, deleteMany: m.deleteRow, updateMany: m.updateRow },
     mediaItem: { count: m.mediaCount },
     workspace: { count: m.logoCount },
+    postJob: { count: m.coverCount },
   },
 }));
 
@@ -39,6 +41,7 @@ beforeEach(() => {
   m.updateRow.mockResolvedValue({ count: 1 });
   m.mediaCount.mockResolvedValue(0);
   m.logoCount.mockResolvedValue(0);
+  m.coverCount.mockResolvedValue(0);
   vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
   vi.stubEnv("BLOB_STORE_ID", "");
 });
@@ -71,6 +74,27 @@ describe("drainPendingBlobDeletions", () => {
     m.findMany.mockResolvedValue([row("a")]);
     await drainPendingBlobDeletions();
     expect(m.logoCount).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-23 isolation review: a post's video cover has no media row, so a
+  // queued file that a post still uses as its cover is kept.
+  it("keeps a queued file that a post still uses as its video cover", async () => {
+    const cover = url("covers/ws-victim/1700000000000-ab12cd34-cover");
+    m.findMany.mockResolvedValue([{ id: "c", url: cover, attempts: 0, createdAt: new Date() }]);
+    m.coverCount.mockImplementation(async ({ where }: { where: { coverImageUrl: { in: string[] } } }) =>
+      where.coverImageUrl.in.includes(cover) ? 1 : 0,
+    );
+
+    await expect(drainPendingBlobDeletions()).resolves.toEqual({ deleted: 0, kept: 1, left: 0 });
+
+    expect(m.del).not.toHaveBeenCalled();
+    expect(m.deleteRow).toHaveBeenCalledWith({ where: { id: "c" } });
+  });
+
+  it("asks nothing of the posts for an ordinary media file", async () => {
+    m.findMany.mockResolvedValue([row("a")]);
+    await drainPendingBlobDeletions();
+    expect(m.coverCount).not.toHaveBeenCalled();
   });
 
   it("takes up to 200 rows, fewest attempts first, then oldest", async () => {

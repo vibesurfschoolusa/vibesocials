@@ -97,6 +97,55 @@ describe("deleteBlobUnlessShared", () => {
     });
   });
 
+  // 2026-12-23 isolation review: a video cover has no media row of its own
+  // (PostJob.coverImageUrl), so a media row that points at one (refused at
+  // POST /api/media and POST /api/posts since then, but a row may predate that)
+  // must not be able to delete it, another workspace's least of all.
+  describe("a file a post uses as its video cover", () => {
+    const COVER = "https://abc123.public.blob.vercel-storage.com/covers/ws-victim/1700000000000-ab12cd34-cover.jpg";
+
+    function withCovers(rows: Row[], coverUrls: string[]) {
+      const made = makeTx(rows);
+      const postJobCount = vi.fn(async ({ where }: { where: { coverImageUrl: { in: string[] } } }) =>
+        coverUrls.filter((cover) => where.coverImageUrl.in.includes(cover)).length,
+      );
+      (made.tx as unknown as { postJob: unknown }).postJob = { count: postJobCount };
+      (made.tx as unknown as { workspace: unknown }).workspace = { count: vi.fn(async () => 0) };
+      return { ...made, postJobCount };
+    }
+
+    it("is kept while a post uses it as its cover, even with no other media row", async () => {
+      const { tx, postJobCount } = withCovers([{ id: "attacker", storageLocation: COVER, deletedAt: null }], [COVER]);
+
+      await expect(deleteBlobUnlessShared(tx, { id: "attacker", storageLocation: COVER })).resolves.toBe(
+        "kept_shared",
+      );
+
+      expect(delMock).not.toHaveBeenCalled();
+      expect(postJobCount).toHaveBeenCalledWith({ where: { coverImageUrl: { in: [COVER] } } });
+    });
+
+    it("is matched by another spelling of the address too", async () => {
+      const { tx } = withCovers([], [COVER]);
+      await expect(
+        deleteBlobUnlessShared(tx, { id: "attacker", storageLocation: `${COVER}?download=1` }),
+      ).resolves.toBe("kept_shared");
+      expect(delMock).not.toHaveBeenCalled();
+    });
+
+    it("is deleted once no post uses it any more", async () => {
+      const { tx } = withCovers([], []);
+      await expect(deleteBlobUnlessShared(tx, { id: "attacker", storageLocation: COVER })).resolves.toBe("deleted");
+      expect(delMock).toHaveBeenCalledWith(COVER, TIMED);
+    });
+
+    it("asks nothing of the posts for an ordinary media file", async () => {
+      const { tx, postJobCount } = withCovers([], [COVER]);
+      await expect(deleteBlobUnlessShared(tx, { id: "a", storageLocation: U })).resolves.toBe("deleted");
+      expect(postJobCount).not.toHaveBeenCalled();
+    });
+  });
+
   it("deletes the blob when no other live row references it", async () => {
     const { tx } = makeTx([{ id: "a", storageLocation: U, deletedAt: null }]);
 

@@ -96,11 +96,29 @@ beforeEach(() => {
   m.executeRaw.mockResolvedValue(0);
   m.mediaFindMany.mockImplementation(fakeFindMany);
   m.coverFindMany.mockImplementation(
-    async ({ where, take }: { where: { workspaceId: { in: string[] }; id?: { gt: string } }; take?: number }) =>
-      m.covers
-        .filter((row) => where.workspaceId.in.includes(row.workspaceId) && (!where.id || row.id > where.id.gt))
+    async ({
+      where,
+      take,
+    }: {
+      where: {
+        workspaceId: { in?: string[]; notIn?: string[] };
+        coverImageUrl?: { in?: string[] };
+        id?: { gt: string };
+      };
+      take?: number;
+    }) => {
+      const { notIn } = where.workspaceId;
+      if (notIn) {
+        // The surviving workspaces' posts that use one of these files as a cover.
+        return m.covers
+          .filter((row) => !notIn.includes(row.workspaceId) && where.coverImageUrl?.in?.includes(row.coverImageUrl))
+          .map((row) => ({ coverImageUrl: row.coverImageUrl }));
+      }
+      return m.covers
+        .filter((row) => where.workspaceId.in?.includes(row.workspaceId) && (!where.id || row.id > where.id.gt))
         .sort((a, b) => (a.id < b.id ? -1 : 1))
-        .slice(0, take ?? Infinity),
+        .slice(0, take ?? Infinity);
+    },
   );
   m.logoQuery.mockResolvedValue([]);
   m.survivingLogos.mockResolvedValue([]);
@@ -296,6 +314,42 @@ describe("queueWorkspaceFiles", () => {
     m.rows.push({ id: "m1", workspaceId: "ws-1", storageLocation: url("a"), deletedAt: null });
     await queueWorkspaceFiles(tx, ["ws-1"]);
     expect(m.survivingLogos).not.toHaveBeenCalled();
+  });
+
+  // 2026-12-23 isolation review: a media row in the deleted workspace that
+  // points at a surviving workspace's video cover (PostJob.coverImageUrl, no
+  // media row of its own) must not get that cover deleted.
+  it("does not queue another workspace's video cover that a media row here points at", async () => {
+    const victim = url("covers/ws-victim/1700000000000-ab12cd34-cover");
+    m.rows.push(
+      { id: "m1", workspaceId: "ws-attacker", storageLocation: victim, deletedAt: null },
+      { id: "m2", workspaceId: "ws-attacker", storageLocation: url("own"), deletedAt: null },
+    );
+    m.covers.push({ id: "p1", workspaceId: "ws-victim", coverImageUrl: victim });
+
+    await queueWorkspaceFiles(tx, ["ws-attacker"]);
+
+    expect(queuedUrls()).toEqual([url("own")]);
+    expect(m.coverFindMany).toHaveBeenCalledWith({
+      where: { coverImageUrl: { in: [victim] }, workspaceId: { notIn: ["ws-attacker"] } },
+      select: { coverImageUrl: true },
+    });
+  });
+
+  it("still queues the deleted workspace's own covers", async () => {
+    const own = url("covers/ws-1/1700000000000-ab12cd34-cover");
+    m.covers.push({ id: "p1", workspaceId: "ws-1", coverImageUrl: own });
+    await queueWorkspaceFiles(tx, ["ws-1"]);
+    expect(queuedUrls()).toEqual([own]);
+  });
+
+  it("asks nothing more of the posts when no file is under covers/", async () => {
+    m.rows.push({ id: "m1", workspaceId: "ws-1", storageLocation: url("a"), deletedAt: null });
+    await queueWorkspaceFiles(tx, ["ws-1"]);
+    const askedAboutFiles = m.coverFindMany.mock.calls.some(
+      ([args]) => (args as { where: { coverImageUrl?: { in?: unknown } } }).where.coverImageUrl?.in !== undefined,
+    );
+    expect(askedAboutFiles).toBe(false);
   });
 
   it("queues nothing for a workspace with no media", async () => {

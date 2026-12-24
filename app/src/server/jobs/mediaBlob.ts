@@ -2,10 +2,28 @@ import type { Prisma } from "@prisma/client";
 import { del } from "@vercel/blob";
 
 import { guardBlobKey } from "@/lib/blobUrl";
+import { isCoverAddress } from "@/lib/coverBlobPath";
 import { isLogoAddress } from "@/lib/workspaceLogo";
 
 /** The slice of a Prisma transaction client {@link deleteBlobUnlessShared} needs. */
-export type MediaBlobTx = Pick<Prisma.TransactionClient, "$executeRaw" | "mediaItem" | "workspace">;
+export type MediaBlobTx = Pick<Prisma.TransactionClient, "$executeRaw" | "mediaItem" | "workspace" | "postJob">;
+
+/**
+ * True when some post's video cover (PostJob.coverImageUrl) is this file. A
+ * cover has no MediaItem row of its own, so a media row that points at one
+ * (the covers/ prefix is refused as media at every client route, but a row may
+ * predate that, and may be another workspace's) must not delete it. Only
+ * addresses under covers/ are asked about: every cover is stored there
+ * (lib/coverBlobPath.ts), so other files cost no query.
+ */
+export async function isLiveCover(
+  db: { postJob: Pick<Prisma.TransactionClient["postJob"], "count"> },
+  key: string,
+  spellings: string[],
+): Promise<boolean> {
+  if (!isCoverAddress(key)) return false;
+  return (await db.postJob.count({ where: { coverImageUrl: { in: spellings } } })) > 0;
+}
 
 /**
  * True when a workspace's report logo (Workspace.logoUrl) is this file. A logo
@@ -98,7 +116,11 @@ export async function deleteBlobUnlessShared(
       deletedAt: null,
     },
   });
-  if (otherLiveReferences > 0 || (await isLiveLogo(tx, key, spellings))) {
+  if (
+    otherLiveReferences > 0 ||
+    (await isLiveLogo(tx, key, spellings)) ||
+    (await isLiveCover(tx, key, spellings))
+  ) {
     return "kept_shared";
   }
 

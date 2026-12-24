@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import { guardBlobKey } from "@/lib/blobUrl";
+import { isCoverAddress } from "@/lib/coverBlobPath";
 import { isLogoAddress } from "@/lib/workspaceLogo";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
@@ -230,6 +231,18 @@ export async function queueWorkspaceFiles(
         select: { logoUrl: true },
       });
       for (const { logoUrl } of liveLogos) if (logoUrl) usedElsewhere.add(logoUrl);
+    }
+    // Likewise a surviving workspace's video cover (PostJob.coverImageUrl): a
+    // media row here that points at one (refused as media since 2026-12-23, but
+    // a row may predate that) must not get it deleted. Covers live only under
+    // covers/ (lib/coverBlobPath.ts), so other files cost no query.
+    const coverSpellings = allSpellings.filter((value) => isCoverAddress(value));
+    if (coverSpellings.length > 0) {
+      const liveCovers = await tx.postJob.findMany({
+        where: { coverImageUrl: { in: coverSpellings }, workspaceId: { notIn: workspaceIds } },
+        select: { coverImageUrl: true },
+      });
+      for (const { coverImageUrl } of liveCovers) if (coverImageUrl) usedElsewhere.add(coverImageUrl);
     }
     for (const key of chunk) {
       if (![...(spellingsByKey.get(key) ?? [])].some((value) => usedElsewhere.has(value))) {
