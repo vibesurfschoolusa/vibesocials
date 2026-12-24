@@ -206,3 +206,13 @@ describe("latestTry", () => {
     }
   });
 });
+
+// 2026-12-23: the address example names no real business (it was the surf
+// school's own Page, which made a client think they were in someone's account).
+describe("LinkedInSetupDialog: the Page address example", () => {
+  it("shows a made-up address, never a real business's", () => {
+    const html = rendered("linkedin_setup=true");
+    expect(html).toContain('placeholder="e.g., https://www.linkedin.com/company/your-business"');
+    expect(html).not.toMatch(/surf/i);
+  });
+});

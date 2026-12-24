@@ -9,6 +9,14 @@ import HelpPage from "./page";
 describe("Help: connecting your accounts", () => {
   const html = () => renderToStaticMarkup(HelpPage());
 
+  // 2026-12-23: not every business takes bookings; the condition is the consent itself.
+  it("says to include photos that may show a child only with the parents' consent", () => {
+    expect(html()).toContain(
+      "Include them only if you have the parents&#x27; consent to post them, for example on a photo consent form.",
+    );
+    expect(html()).not.toContain("booking form");
+  });
+
   it("says a client can connect their own accounts through a client connect link", () => {
     expect(html()).toContain(
       "Only a workspace owner can connect an account there. A client can connect their own accounts through a client connect link an owner sends them.",

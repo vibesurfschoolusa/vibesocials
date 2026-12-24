@@ -107,7 +107,8 @@ export default function HelpPage() {
             </li>
             <li>
               Photos and videos that may show a child are left out unless an owner chooses Include them in
-              Settings. Include them only if your booking form covers photo consent.
+              Settings. Include them only if you have the parents&apos; consent to post them, for example on a photo
+              consent form.
             </li>
             <li>
               TikTok is not included: TikTok asks you to choose each post&apos;s settings yourself.

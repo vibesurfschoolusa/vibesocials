@@ -53,7 +53,7 @@ export const SETTINGS_MAYBE_SAVED_MESSAGE = answerLostText(
 // Mirrors tiktok-post-settings.tsx's checkbox styling for a consistent look
 // across the app's few native checkbox controls.
 const BRAND_VOICE_PLACEHOLDER =
-  "Friendly and short. We say 'surf fam'. No exclamation marks in a row. Always mention the beach we are on.";
+  "Friendly and short. We call our regulars 'neighbors'. No exclamation marks in a row. Always mention our neighborhood.";
 
 const checkboxClass =
   "h-4 w-4 rounded border-input accent-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";

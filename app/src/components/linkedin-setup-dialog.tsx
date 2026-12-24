@@ -189,7 +189,7 @@ export function LinkedInSetupDialog({ workspaceId }: { workspaceId: string }) {
               setVanityName(e.target.value);
               if (fieldError) setFieldError(null);
             }}
-            placeholder="e.g., https://www.linkedin.com/company/vibe-surf-school-usa"
+            placeholder="e.g., https://www.linkedin.com/company/your-business"
             disabled={isConnecting}
             aria-invalid={fieldError ? true : undefined}
             aria-describedby={fieldError ? "vanity-name-error" : "vanity-name-hint"}

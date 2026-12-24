@@ -12,6 +12,15 @@ import { guideNote, PLATFORM_GUIDES, platformHelpHref, readyToConnectSentence } 
 const ALL_PLATFORMS = Object.keys(PLATFORM_LABELS) as Platform[];
 
 describe("PLATFORM_GUIDES", () => {
+  // 2026-12-23: Google holds an unverified Business Profile's posts as Pending,
+  // off Search and Maps (support.google.com/business/answer/7342169), so a
+  // client checks that before connecting.
+  it("asks for a Business Profile that Google has verified, and says why", () => {
+    expect(PLATFORM_GUIDES.google_business_profile.needs).toContain(
+      "Google has verified the Business Profile. Until it has, Google holds its posts as Pending and does not show them on Search or Maps.",
+    );
+  });
+
   it("has a guide for every platform, with at least one need and one step", () => {
     for (const platform of ALL_PLATFORMS) {
       const guide = PLATFORM_GUIDES[platform];

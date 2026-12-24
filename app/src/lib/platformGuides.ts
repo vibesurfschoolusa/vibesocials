@@ -73,7 +73,10 @@ export const PLATFORM_GUIDES: Record<Platform, PlatformGuide> = {
   },
   google_business_profile: {
     anchor: "google-business-profile",
-    needs: ["You are an owner or manager of the Business Profile."],
+    needs: [
+      "You are an owner or manager of the Business Profile.",
+      "Google has verified the Business Profile. Until it has, Google holds its posts as Pending and does not show them on Search or Maps.",
+    ],
     steps: [
       "Sign in with Google and allow access.",
       "Then, back in Settings, choose the Maps location to post to.",

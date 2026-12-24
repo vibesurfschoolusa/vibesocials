@@ -302,7 +302,7 @@ export function AutoFillForm({
                 disabled={!isOwner || saving}
                 onChange={() => setIncludeChildren(true)}
               />
-              <span>Include them: our booking form covers photo consent</span>
+              <span>Include them: we have the parents&apos; consent to post them</span>
             </label>
           </div>
         </Row>

@@ -51,7 +51,9 @@ describe("the weekly auto-fill card", () => {
     expect(page).toContain("TikTok is not offered: TikTok asks you to choose each post's settings yourself.");
     expect(page).toContain("Children");
     expect(page).toContain("Leave out photos and videos that may show a child");
-    expect(page).toContain("Include them: our booking form covers photo consent");
+    // 2026-12-23: not every business takes bookings, so the reason is the consent itself.
+    expect(page).toContain("Include them: we have the parents' consent to post them");
+    expect(page).not.toContain("booking form");
     expect(page).toContain("Uses");
     expect(page).toContain("Photos and videos added in the last 60 days that have not been posted.");
     expect(html()).toContain('href="#posting-times"');

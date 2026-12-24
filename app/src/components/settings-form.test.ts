@@ -132,9 +132,11 @@ describe("SettingsForm — Brand voice", () => {
   it("uses the brief's example as the placeholder and limits the description to 600 characters", () => {
     const html = render(SETTINGS);
 
+    // 2026-12-23: any business reads this example, so it names none (it was the surf school's).
     expect(html).toContain(
-      'placeholder="Friendly and short. We say &#x27;surf fam&#x27;. No exclamation marks in a row. Always mention the beach we are on."',
+      'placeholder="Friendly and short. We call our regulars &#x27;neighbors&#x27;. No exclamation marks in a row. Always mention our neighborhood."',
     );
+    expect(html).not.toMatch(/surf|beach/i);
     expect(html).toMatch(/<textarea[^>]*maxLength="600"[^>]*id="brandVoice"|<textarea[^>]*id="brandVoice"[^>]*maxLength="600"/);
   });
 
