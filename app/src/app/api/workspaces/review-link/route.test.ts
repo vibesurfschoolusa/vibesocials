@@ -29,6 +29,12 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/lib/workspace", () => ({ requireOwnerContext: requireOwnerContextMock }));
+// Red team 2026-12-24: the confirmed-email gate reads the workspace's
+// unconfirmed rule; a fresh account's workspace is one the free limits count.
+vi.mock("@/app/api/upload/uploadBudget", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/api/upload/uploadBudget")>()),
+  unconfirmedRuleFor: vi.fn(async () => ({ counted: true, confirmedOwner: false })),
+}));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 vi.mock("@/lib/inviteToken", async () => {
   const actual = await vi.importActual<typeof import("@/lib/inviteToken")>("@/lib/inviteToken");
@@ -50,7 +56,7 @@ import { DELETE, GET, POST } from "./route";
 
 const RAW = "R".repeat(43);
 const OWNER_CONTEXT = {
-  user: { id: "user-1" },
+  user: { id: "user-1", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") },
   workspace: { id: "ws-1", name: "Surf Co" },
   role: "owner" as const,
 };
@@ -187,6 +193,19 @@ describe("GET /api/workspaces/review-link", () => {
 });
 
 describe("POST /api/workspaces/review-link", () => {
+  // Red team 2026-12-24: a review link shows the upcoming posts, so an account
+  // registered on an address its maker does not own cannot make one.
+  it("refuses an owner whose email is not confirmed, making no link", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    requireOwnerContextMock.mockResolvedValue({ ...OWNER_CONTEXT, user: { ...OWNER_CONTEXT.user, emailVerifiedAt: null } });
+    const response = await POST(bodyRequest("POST"));
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: "Confirm your email address to make a client review link. If the confirmation email is gone, use Resend email in the banner at the top of the page.", code: "EMAIL_UNCONFIRMED" });
+    expect(createMock).not.toHaveBeenCalled();
+    expect(transactionMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
   it("revokes the old link and creates the new one in one locked transaction", async () => {
     const response = await POST(bodyRequest("POST"));
 

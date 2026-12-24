@@ -25,6 +25,25 @@ describe("attemptVerify", () => {
     expect(ok).toHaveBeenCalledWith("/api/auth/verify-email", expect.objectContaining({ method: "POST", body: JSON.stringify({ token: "tok" }) }));
   });
 
+  // Red team 2026-12-24: an operator's address is confirmed only by setting a password.
+  it("reads an answer that asks for a password to be set", async () => {
+    await expect(attemptVerify(respond(200, { ok: true, setPassword: true }), "tok")).resolves.toEqual({ attempt: "set_password" });
+  });
+
+  it("tells the holder of an operator's address to set a password, and links the page that does it", () => {
+    for (const account of ["signed_out", "unverified", "unknown"] as const) {
+      expect(verifyView("set_password", account)).toEqual({
+        verified: false,
+        title: "One more step",
+        message:
+          "This address can open Vibe Socials' admin pages, so it is confirmed only when you set a password. Choose Set a password, enter this address, and use the link we email you.",
+        next: { href: "/forgot-password", label: "Set a password" },
+        offerResend: false,
+        offerRetry: false,
+      });
+    }
+  });
+
   // R5 pages L7: a network failure is not an invalid link.
   it("tells apart an invalid link, too many tries, a server failure and no network", async () => {
     await expect(attemptVerify(respond(400), "tok")).resolves.toEqual({ attempt: "invalid" });

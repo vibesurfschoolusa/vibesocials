@@ -22,10 +22,30 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * its frames are stored, because the AI needs them to rank and caption it.
  * The frames JSON can be about 1 MB per video, so it is never selected here;
  * only the run reads it (loadFirstFrames).
+ *
+ * Red team 2026-12-24: when the workspace requires approval, a member's own
+ * post waits for an owner (lib/approval.ts), so a file a member uploaded is
+ * left out here too. Owner uploads stay, and so do files sent through an
+ * upload link: the owner made the link for auto-fill to post from.
  */
 export async function loadAutoFillPool(workspaceId: string, now: Date): Promise<PoolFile[]> {
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { requireApproval: true, members: { where: { role: "owner" }, select: { userId: true } } },
+  });
+  const ownersOnly: Prisma.MediaItemWhereInput[] = workspace?.requireApproval
+    ? [
+        {
+          OR: [
+            { userId: { in: workspace.members.map((member) => member.userId) } },
+            { metadata: { path: ["source"], equals: "upload_link" } },
+          ],
+        },
+      ]
+    : [];
   const rows = await prisma.mediaItem.findMany({
     where: {
+      ...(ownersOnly.length > 0 ? { AND: ownersOnly } : {}),
       workspaceId,
       deletedAt: null,
       lastUsedAt: null,

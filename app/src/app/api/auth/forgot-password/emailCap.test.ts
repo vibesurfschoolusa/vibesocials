@@ -90,20 +90,20 @@ describe("POST /api/auth/forgot-password: the caps per address", () => {
     vi.useRealTimers();
   });
 
-  it("resets 2 minutes apart all go, 20 a UTC day; the 21st is not sent and the answer is still the same 200", async () => {
+  it("resets 2 minutes apart all go, 5 a UTC day; the 6th is not sent and the answer is still the same 200", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
-    for (let i = 0; i < 21; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       vi.setSystemTime(new Date(START.getTime() + i * 2 * 60 * 1000));
       const response = await POST(req(i % 2 ? "Ana@Example.com" : "ana@example.com"));
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ ok: true });
-      expect(sendMock).toHaveBeenCalledTimes(Math.min(i + 1, 20));
+      expect(sendMock).toHaveBeenCalledTimes(Math.min(i + 1, 5));
     }
   });
 
-  // R85-A fix round 2: past the 20, the holder is never without a working link
+  // R85-A fix round 2: past the 5, the holder is never without a working link
   // for longer than one link's lifetime (60 minutes).
-  it("past 20, a request while the last link is live is skipped; after it expires one is sent; a used link counts as none", async () => {
+  it("past 5, a request while the last link is live is skipped; after it expires one is sent; a used link counts as none", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const at = async (minutes: number) => {
       vi.setSystemTime(new Date(START.getTime() + minutes * 60 * 1000));
@@ -111,20 +111,20 @@ describe("POST /api/auth/forgot-password: the caps per address", () => {
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ ok: true });
     };
-    for (let i = 0; i < 20; i += 1) await at(i * 2);
-    expect(sendMock).toHaveBeenCalledTimes(20);
-    // The 20th link (sent at minute 38) works until minute 98.
-    await at(40);
-    await at(97);
-    expect(sendMock).toHaveBeenCalledTimes(20);
-    await at(99);
-    expect(sendMock).toHaveBeenCalledTimes(21);
+    for (let i = 0; i < 5; i += 1) await at(i * 2);
+    expect(sendMock).toHaveBeenCalledTimes(5);
+    // The 5th link (sent at minute 8) works until minute 68.
+    await at(10);
+    await at(67);
+    expect(sendMock).toHaveBeenCalledTimes(5);
+    await at(69);
+    expect(sendMock).toHaveBeenCalledTimes(6);
     // That link is used: none is live, so the next request (2 minutes on) sends.
-    for (const row of store.rows) row.usedAt = new Date(START.getTime() + 100 * 60 * 1000);
-    await at(101);
-    expect(sendMock).toHaveBeenCalledTimes(22);
+    for (const row of store.rows) row.usedAt = new Date(START.getTime() + 70 * 60 * 1000);
+    await at(71);
+    expect(sendMock).toHaveBeenCalledTimes(7);
     // A live one again: skipped.
-    await at(103);
-    expect(sendMock).toHaveBeenCalledTimes(22);
+    await at(73);
+    expect(sendMock).toHaveBeenCalledTimes(7);
   });
 });

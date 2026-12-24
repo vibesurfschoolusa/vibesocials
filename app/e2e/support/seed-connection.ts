@@ -77,3 +77,28 @@ export async function seedWorkspaceConnection(
     await prisma.$disconnect();
   }
 }
+
+/**
+ * Red team 2026-12-24: making an invite or a client link needs the owner's
+ * email confirmed (src/lib/confirmedOwner.ts), and a test user registered
+ * through the API never gets the email. Marks it confirmed, against the same
+ * throwaway test database only (E2E_DATABASE_URL, never DATABASE_URL).
+ */
+export async function confirmUserEmail(email: string): Promise<void> {
+  const url = process.env.E2E_DATABASE_URL;
+  if (!url) {
+    throw new Error(
+      "confirmUserEmail: E2E_DATABASE_URL is not set — refusing to write. " +
+        "This helper must only ever run against a throwaway, migrated test database.",
+    );
+  }
+  const prisma = new PrismaClient({ datasourceUrl: url });
+  try {
+    const { count } = await prisma.user.updateMany({ where: { email, emailVerifiedAt: null }, data: { emailVerifiedAt: new Date() } });
+    if (count === 0 && !(await prisma.user.findUnique({ where: { email }, select: { id: true } }))) {
+      throw new Error(`confirmUserEmail: no user found for ${email}`);
+    }
+  } finally {
+    await prisma.$disconnect();
+  }
+}

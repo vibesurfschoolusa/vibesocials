@@ -7,6 +7,8 @@ import { logger } from "@/lib/logger";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
+import { normalizeEmail } from "@/lib/email";
+import { parseAdminEmails } from "@/lib/operator";
 
 /**
  * POST /api/auth/verify-email — the consume half of the email-verification flow
@@ -73,12 +75,22 @@ export async function POST(request: Request) {
     // claim below can skip a redundant (re-stamping) user write.
     const record = await prisma.accountToken.findUnique({
       where: { tokenHash },
-      include: { user: { select: { emailVerifiedAt: true } } },
+      include: { user: { select: { emailVerifiedAt: true, email: true } } },
     });
 
     if (!record || record.type !== "email_verify" || record.usedAt || record.expiresAt <= now) {
       return invalidTokenResponse();
     }
+
+    // Red team 2026-12-24: anyone can register an address on ADMIN_EMAILS that
+    // has no account yet, choosing the password. Confirming it here would make
+    // that account an operator (lib/operator.ts) while the stranger still
+    // knows the password, so an operator's address is confirmed only by a
+    // password reset: it proves the mailbox, replaces the password and signs
+    // out every other session (api/auth/reset-password). The link is still
+    // used up, and only its holder (the mailbox) learns why.
+    const operatorAddress =
+      record.user.emailVerifiedAt === null && parseAdminEmails(process.env.ADMIN_EMAILS).has(normalizeEmail(record.user.email));
 
     const succeeded = await prisma.$transaction(async (tx) => {
       // Atomic single-use claim + re-validation (TOCTOU guard). Matching
@@ -94,7 +106,7 @@ export async function POST(request: Request) {
 
       // Idempotent: only stamp the FIRST verification. An already-verified user
       // keeps their original timestamp (the token is still consumed above).
-      if (record.user.emailVerifiedAt === null) {
+      if (record.user.emailVerifiedAt === null && !operatorAddress) {
         await tx.user.update({
           where: { id: record.userId },
           data: { emailVerifiedAt: now },
@@ -108,7 +120,7 @@ export async function POST(request: Request) {
       return invalidTokenResponse();
     }
 
-    return NextResponse.json({ ok: true }, { status: 200 });
+    return NextResponse.json(operatorAddress ? { ok: true, setPassword: true } : { ok: true }, { status: 200 });
   } catch (error) {
     logger.error("[POST /api/auth/verify-email] Unexpected error", { error });
     return NextResponse.json({ error: "Failed to verify email." }, { status: 500 });

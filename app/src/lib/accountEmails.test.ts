@@ -452,11 +452,13 @@ describe("deliverAccountEmail: caps by kind", () => {
     }
   });
 
-  it("password resets 2 minutes apart all go, 20 a UTC day to one address; the 21st does not", async () => {
-    const sent = await resets(21, 2);
-    expect(sent.slice(0, 20)).toEqual(Array(20).fill(true));
-    expect(sent[20]).toBe(false);
-    expect(sendMock).toHaveBeenCalledTimes(20);
+  // Red team 2026-12-24: 5, not 20, so a few addresses cannot spend the
+  // service's day of account emails on resets.
+  it("password resets 2 minutes apart all go, 5 a UTC day to one address; the 6th does not", async () => {
+    const sent = await resets(6, 2);
+    expect(sent.slice(0, 5)).toEqual(Array(5).fill(true));
+    expect(sent[5]).toBe(false);
+    expect(sendMock).toHaveBeenCalledTimes(5);
     // One line, never the address.
     expect(loggerWarnMock).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(loggerWarnMock.mock.calls)).not.toMatch(/ana@example\.com/i);
@@ -482,8 +484,8 @@ describe("deliverAccountEmail: caps by kind", () => {
     expect(sendMock).toHaveBeenCalledTimes(2);
   });
 
-  it("past the 20 a day, a reset still goes when the holder has no live reset link (the gap still applies)", async () => {
-    await resets(20, 2);
+  it("past the 5 a day, a reset still goes when the holder has no live reset link (the gap still applies)", async () => {
+    await resets(5, 2);
     const at = (minutes: number) => vi.setSystemTime(new Date(START.getTime() + minutes * MINUTE));
     at(40);
     await expect(deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => true })).resolves.toBe(false);
@@ -499,7 +501,7 @@ describe("deliverAccountEmail: caps by kind", () => {
     await expect(
       deliverAccountEmail("ana@example.com", email, "password-reset", { hasLiveResetLink: async () => Promise.reject(new Error("db down")) }),
     ).resolves.toBe(false);
-    expect(sendMock).toHaveBeenCalledTimes(21);
+    expect(sendMock).toHaveBeenCalledTimes(6);
   });
 
   it("the holder's own security notices always go, even after 30 resets to the address", async () => {
@@ -551,6 +553,29 @@ describe("deliverAccountEmail: caps by kind", () => {
     });
   });
 
+  // Red team 2026-12-24: anyone can ask for resets to their own addresses, so
+  // resets never take more than half the day's account emails.
+  it("password resets take at most half the service's day, so sign-up confirmations still go", async () => {
+    vi.stubEnv("LIMIT_ACCOUNT_EMAILS_PER_DAY", "4");
+    const reasons: string[] = [];
+    const onSkipped = (reason: string) => reasons.push(reason);
+    await expect(deliverAccountEmail("a@example.com", email, "password-reset", { onSkipped })).resolves.toBe(true);
+    await expect(deliverAccountEmail("b@example.com", email, "password-reset", { onSkipped })).resolves.toBe(true);
+    await expect(deliverAccountEmail("c@example.com", email, "password-reset", { onSkipped })).resolves.toBe(false);
+    expect(reasons).toEqual(["service-day"]);
+    await expect(deliverAccountEmail("d@example.com", email, "verify")).resolves.toBe(true);
+    await expect(deliverAccountEmail("e@example.com", email, "verify")).resolves.toBe(true);
+    expect(counts.get(SERVICE_KEY)).toBe(4);
+    expect(sendMock).toHaveBeenCalledTimes(4);
+    expect(consumeFixedWindowMock).toHaveBeenCalledWith({
+      key: "account-emails:password-reset:2026-12-04",
+      limit: 2,
+      resetAt: new Date("2026-12-05T00:00:00.000Z"),
+    });
+    expect(notifyOperatorMock).toHaveBeenCalledWith("email-cap", "Password reset emails stopped for today", expect.any(Array));
+    expect(JSON.stringify(notifyOperatorMock.mock.calls)).not.toContain("@example.com");
+  });
+
   it("the service cap is 80 a day when LIMIT_ACCOUNT_EMAILS_PER_DAY is unset (below Resend's free 100)", async () => {
     await deliverAccountEmail("ana@example.com", email, "verify");
     expect(consumeFixedWindowMock).toHaveBeenCalledWith(expect.objectContaining({ key: SERVICE_KEY, limit: 80 }));
@@ -581,7 +606,8 @@ describe("deliverAccountEmail: caps by kind", () => {
 
   it("the counters fail open (no failClosed): a store that can't count lets the email go", async () => {
     await expect(deliverAccountEmail("ana@example.com", email, "password-reset")).resolves.toBe(true);
-    expect(consumeFixedWindowMock).toHaveBeenCalledTimes(2);
+    // The address's day, the resets' half of the service's day, the service's day.
+    expect(consumeFixedWindowMock).toHaveBeenCalledTimes(3);
     expect(gapRows.size).toBe(1);
     for (const [options] of consumeFixedWindowMock.mock.calls) {
       expect(options).not.toHaveProperty("failClosed", true);

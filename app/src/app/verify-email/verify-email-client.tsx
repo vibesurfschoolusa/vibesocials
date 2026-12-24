@@ -66,7 +66,7 @@ export function VerifyEmailClient() {
     setBusy(true);
     const { attempt, waitSeconds } = await attemptVerify(fetch, window.location.hash.slice(1));
     // Only a failure needs to know who is reading (lib comment in verifyOutcome.ts).
-    const account = attempt === "ok" ? "unknown" : await readAccountState(fetch);
+    const account = attempt === "ok" || attempt === "set_password" ? "unknown" : await readAccountState(fetch);
     setView(verifyView(attempt, account, { retried, waitSeconds }));
     setBusy(false);
   }

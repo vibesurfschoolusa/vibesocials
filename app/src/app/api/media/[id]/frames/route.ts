@@ -22,8 +22,12 @@ interface FramesRouteContext {
  * (weekly auto-fill). The background planner cannot decode video, so the
  * browser captures the frames (as the composer does for captions) and sends
  * them here, or says the capture failed so the Media page stops retrying.
- * Any member of the workspace may send them. A photo, a deleted file and
- * another workspace's file all answer the same 404.
+ * Any member of the workspace may send them for a video that has none yet
+ * (no stills and no failed capture stored).
+ * Red team 2026-12-24: the AI picks and captions a video from these stills,
+ * so replacing stored ones is left to the person who added the video and to
+ * owners. A photo, a deleted file and another workspace's file all answer the
+ * same 404.
  */
 export async function PUT(request: Request, context: FramesRouteContext) {
   const workspaceContext = await getWorkspaceContext();
@@ -71,13 +75,22 @@ export async function PUT(request: Request, context: FramesRouteContext) {
   // Under the row lock the Media delete and the retention sweep take: they
   // remove the stills when they mark the file deleted, so stills written after
   // that would outlive the file.
-  const saved = await prisma.$transaction(async (tx) => {
+  const saved = await prisma.$transaction(async (tx): Promise<boolean | "not-yours"> => {
     await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${id} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
     const item = await tx.mediaItem.findFirst({
       where: { id, workspaceId, deletedAt: null },
-      select: { id: true, mimeType: true },
+      select: { id: true, mimeType: true, userId: true },
     });
     if (!item || !item.mimeType.startsWith("video/")) return false;
+    if (workspaceContext.role !== "owner" && item.userId !== workspaceContext.user.id) {
+      // A failed capture counts too: its owner saw it fail, and stills put on
+      // it would take it into auto-fill unseen.
+      const stored = await tx.mediaVideoFrames.findFirst({
+        where: { mediaItemId: id },
+        select: { mediaItemId: true },
+      });
+      if (stored) return "not-yours";
+    }
     await tx.mediaVideoFrames.upsert({
       where: { mediaItemId: id },
       create: { mediaItemId: id, workspaceId, ...data },
@@ -86,6 +99,12 @@ export async function PUT(request: Request, context: FramesRouteContext) {
     return true;
   });
   if (!saved) return NextResponse.json({ error: MEDIA_GONE_TEXT }, { status: 404 });
+  if (saved === "not-yours") {
+    return NextResponse.json(
+      { error: "Only the person who added this video, or an owner, can replace its stills.", code: "NOT_YOUR_VIDEO" },
+      { status: 403 },
+    );
+  }
 
   return NextResponse.json({ ok: true, autoFillFrames: captureFailed ? "failed" : "saved" });
 }

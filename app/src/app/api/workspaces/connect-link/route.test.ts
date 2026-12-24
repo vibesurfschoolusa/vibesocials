@@ -28,6 +28,12 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/lib/workspace", () => ({ requireOwnerContext: h.requireOwnerContext, isWorkspaceOwner: h.isOwner }));
+// Red team 2026-12-24: the confirmed-email gate reads the workspace's
+// unconfirmed rule; a fresh account's workspace is one the free limits count.
+vi.mock("@/app/api/upload/uploadBudget", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/api/upload/uploadBudget")>()),
+  unconfirmedRuleFor: vi.fn(async () => ({ counted: true, confirmedOwner: false })),
+}));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: h.rateLimit }));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/inviteToken", async () => {
@@ -45,7 +51,7 @@ const ORIGIN = "https://vibesocials.example";
 const RAW = "R".repeat(43);
 const NOW = new Date("2026-11-11T08:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
-const OWNER = { user: { id: "user-1" }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
+const OWNER = { user: { id: "user-1", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
 const BASE = "http://localhost/api/workspaces/connect-link";
 
 /** The Settings group sends the workspace its page was rendered for (F3). */
@@ -153,6 +159,17 @@ describe("GET", () => {
 });
 
 describe("POST: create", () => {
+  // Red team 2026-12-24: an account registered on an address its maker does
+  // not own cannot hand out a link that connects accounts into it.
+  it("refuses an owner whose email is not confirmed, making no link", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    h.requireOwnerContext.mockResolvedValue({ ...OWNER, user: { ...OWNER.user, emailVerifiedAt: null } });
+    const res = await POST(body("POST", { platforms: ["instagram"] }));
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({ error: "Confirm your email address to make a client connect link. If the confirmation email is gone, use Resend email in the banner at the top of the page.", code: "EMAIL_UNCONFIRMED" });
+    expect(h.create).not.toHaveBeenCalled();
+  });
+
   it("revokes the old link and makes one that offers the ticked platforms for 14 days, under a lock", async () => {
     const res = await POST(body("POST", { platforms: ["instagram", "tiktok"], workspaceId: "ws-1" }));
 

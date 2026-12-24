@@ -137,12 +137,31 @@ function orientedSize(metadata: Metadata): { width: number; height: number } {
 }
 
 /**
+ * Red team 2026-12-24: the store keeps whatever bytes a page uploaded under a
+ * photo's type, so bytes that open as markup (an SVG, HTML) or a PDF are
+ * refused before sharp parses them, as the logo path refuses SVG. A byte-order
+ * mark and leading whitespace are skipped.
+ */
+function looksLikeMarkupOrPdf(input: Buffer): boolean {
+  let start = 0;
+  if (input[0] === 0xef && input[1] === 0xbb && input[2] === 0xbf) start = 3;
+  while (start < input.length && start < 1024 && /\s/.test(String.fromCharCode(input[start]))) start += 1;
+  return input[start] === 0x3c /* < */ || input.subarray(start, start + 5).toString("latin1") === "%PDF-";
+}
+
+/**
  * The photo as Instagram accepts it: an upright JPEG, at most
  * {@link INSTAGRAM_MAX_WIDTH} wide, and for the feed cropped into range. A Story
  * copy keeps its shape. A JPEG that already fits is returned as is.
  */
 export async function toInstagramJpeg(input: Buffer, fit: InstagramPhotoFit = "feed"): Promise<Buffer> {
+  if (looksLikeMarkupOrPdf(input)) {
+    throw new Error("The file is not a photo (SVG, HTML or PDF)");
+  }
   const metadata = await sharp(input, { failOn: "none" }).metadata();
+  if (metadata.format === "svg" || metadata.format === "pdf") {
+    throw new Error("The file is not a photo (SVG or PDF)");
+  }
   const { width, height } = orientedSize(metadata);
   if (!width || !height) {
     throw new Error("Could not read the photo's size");
@@ -189,7 +208,11 @@ export async function instagramPhotoWouldCrop(src: string, timeoutMs: number): P
     );
     if (!response.ok || !response.body) return false;
     const head = await readHead(response.body, INSTAGRAM_SHAPE_READ_BYTES);
-    const { width, height } = orientedSize(await sharp(head, { failOn: "none" }).metadata());
+    // Red team 2026-12-24: never draw an SVG or a PDF here either (toInstagramJpeg).
+    if (looksLikeMarkupOrPdf(head)) return false;
+    const metadata = await sharp(head, { failOn: "none" }).metadata();
+    if (metadata.format === "svg" || metadata.format === "pdf") return false;
+    const { width, height } = orientedSize(metadata);
     return width > 0 && height > 0 && instagramCropSize(width, height) !== null;
   } catch {
     return false;

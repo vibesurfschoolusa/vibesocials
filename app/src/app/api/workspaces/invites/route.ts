@@ -10,6 +10,7 @@ import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { requireOwnerContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 import { appLinkBase } from "@/lib/siteOrigin";
+import { unconfirmedOwnerRefusal } from "@/lib/confirmedOwner";
 
 /**
  * GET /api/workspaces/invites
@@ -112,6 +113,10 @@ export async function POST(request: Request) {
   const refusal = renderedWorkspaceRefusal(body.workspaceId, context);
   if (refusal) {
     return refusal;
+  }
+  const unconfirmed = await unconfirmedOwnerRefusal(context.user, context.workspace.id, "invite");
+  if (unconfirmed) {
+    return unconfirmed;
   }
   const pinned = "replacesId" in body;
   if (pinned && body.replacesId !== null && (typeof body.replacesId !== "string" || body.replacesId === "")) {

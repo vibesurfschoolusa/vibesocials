@@ -164,7 +164,8 @@ describe("shareGoogleToken", () => {
    * matches its WHERE against the rows as they are when it runs. `beforeWrite`
    * runs between the read and the first write (another sign-in committing).
    */
-  function client(rows: FakeRow[], beforeWrite: () => void = () => {}) {
+  /** Owners by workspace; a workspace not listed is owned by user-1, as ws-new is. */
+  function client(rows: FakeRow[], beforeWrite: () => void = () => {}, owners: Record<string, string[]> = {}) {
     let wrote = false;
     const updateMany = vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
       if (!wrote) {
@@ -178,9 +179,16 @@ describe("shareGoogleToken", () => {
     return {
       socialConnection: {
         findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
-          rows.filter((r) => matchesConnectionWhere(r, where)).map((r) => ({ id: r.id, refreshToken: r.refreshToken, metadata: { ...r.metadata } })),
+          rows
+            .filter((r) => matchesConnectionWhere(r, where))
+            .map((r) => ({ id: r.id, refreshToken: r.refreshToken, metadata: { ...r.metadata }, workspaceId: r.workspaceId })),
         ),
         updateMany,
+      },
+      workspaceMember: {
+        findMany: vi.fn(async ({ where }: { where: { workspaceId: { in: string[] } } }) =>
+          where.workspaceId.in.flatMap((workspaceId) => (owners[workspaceId] ?? ["user-1"]).map((userId) => ({ workspaceId, userId }))),
+        ),
       },
       $executeRaw: vi.fn().mockResolvedValue(1),
     };
@@ -193,17 +201,39 @@ describe("shareGoogleToken", () => {
     ],
   });
 
+  // Red team 2026-12-24: customers are separate people, so a workspace with no
+  // owner in common (one that once held this Google account: a former agency,
+  // or a client lured into connecting on its /c link) keeps its own token.
+  it("never gives the token to a connection in a workspace with no owner in common", async () => {
+    const rows = [row("conn-a", "old-a"), row("conn-b", "old-b", { platform: "youtube", needsReconnect: true, lastRefreshErrorCode: "TOKEN_REFRESH_FAILED" })];
+    const tx = client(rows, () => {}, { "ws-conn-b": ["stranger"] });
+    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(1);
+    expect(rows.map((r) => r.refreshToken)).toEqual(["new-refresh", "old-b"]);
+    expect(rows[1].needsReconnect).toBe(true);
+    expect(tx.workspaceMember.findMany).toHaveBeenCalledWith({
+      where: { workspaceId: { in: ["ws-new", "ws-conn-a", "ws-conn-b"] }, role: "owner" },
+      select: { workspaceId: true, userId: true },
+    });
+  });
+
+  it("shares with another workspace when one of its owners also owns this one (an operator's client workspace)", async () => {
+    const rows = [row("conn-a", "old-a")];
+    const tx = client(rows, () => {}, { "ws-new": ["operator", "client"], "ws-conn-a": ["operator"] });
+    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(1);
+    expect(rows[0].refreshToken).toBe("new-refresh");
+  });
+
   it("gives the newest token, and its tag, to every other connection of the same Google account whose needs it covers, in guarded statements", async () => {
     const rows = [row("conn-a", "old-a"), row("conn-b", "old-b", { platform: "youtube" })];
     const tx = client(rows);
-    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(2);
+    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(2);
     expect(tx.socialConnection.findMany.mock.calls[0][0]).toEqual({
       where: {
         id: { not: "conn-new" },
         platform: { in: ["youtube", "google_business_profile"] },
         metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: "g-1" },
       },
-      select: { id: true, refreshToken: true, metadata: true },
+      select: { id: true, refreshToken: true, metadata: true, workspaceId: true },
     });
     expect(tx.socialConnection.updateMany.mock.calls[0][0]).toEqual({
       where: guard([["conn-a", "old-a"], ["conn-b", "old-b"]]),
@@ -226,7 +256,7 @@ describe("shareGoogleToken", () => {
       rows[1].refreshToken = "account-b-token";
       rows[1].metadata = withGoogleAccountId({}, "g-2", "account-b-token") as Record<string, unknown>;
     });
-    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(1);
+    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(1);
     expect(rows[0].refreshToken).toBe("new-refresh");
     expect(rows[1].refreshToken).toBe("account-b-token");
   });
@@ -235,7 +265,7 @@ describe("shareGoogleToken", () => {
     const stale = { ...row("conn-stale", "old-a"), refreshToken: "account-b-token" };
     const rows = [row("conn-a", "old-a"), stale];
     const tx = client(rows);
-    await shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token });
+    await shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: ALL_SCOPES, ...token });
     expect(stale.refreshToken).toBe("account-b-token");
   });
 
@@ -250,7 +280,7 @@ describe("shareGoogleToken", () => {
       for (const r of rows) r.metadata = withGoogleAccountId(r.metadata, "g-1", "new-refresh") as Record<string, unknown>;
       return rows.length;
     });
-    await shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token });
+    await shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: ALL_SCOPES, ...token });
     expect(rows.filter((r) => r.needsReconnect).map((r) => r.id)).toEqual(["conn-other"]);
     expect([...TOKEN_ONLY_RECONNECT_CODES].sort()).toEqual([
       "GBP_RECONNECT_REQUIRED",
@@ -271,7 +301,7 @@ describe("shareGoogleToken", () => {
     const unopened = { ...row("conn-x", "old-x"), refreshToken: null as unknown as string };
     const rows = [row("conn-a", "old-a"), unopened];
     const tx = client(rows);
-    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(1);
+    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: ALL_SCOPES, ...token })).resolves.toBe(1);
     expect(rows[0].refreshToken).toBe("new-refresh");
     expect(unopened.refreshToken).toBeNull();
     expect(tx.socialConnection.updateMany.mock.calls[0][0].where).toEqual(guard([["conn-a", "old-a"]]));
@@ -279,13 +309,13 @@ describe("shareGoogleToken", () => {
 
   it("a YouTube connection keeps its own token when the new one lacks the YouTube permissions", async () => {
     const tx = client([row("conn-a", "old-a")]);
-    await shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: [...GOOGLE_BUSINESS_PROFILE_SCOPES], ...token });
+    await shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: [...GOOGLE_BUSINESS_PROFILE_SCOPES], ...token });
     expect(tx.socialConnection.findMany.mock.calls[0][0].where.platform).toEqual({ in: ["google_business_profile"] });
   });
 
   it("a token whose scopes are unknown is shared with nobody", async () => {
     const tx = client([row("conn-a", "old-a")]);
-    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", scopes: undefined, ...token })).resolves.toBe(0);
+    await expect(shareGoogleToken(tx as never, { googleAccountId: "g-1", fromId: "conn-new", workspaceId: "ws-new", scopes: undefined, ...token })).resolves.toBe(0);
     expect(tx.socialConnection.findMany).not.toHaveBeenCalled();
     expect(tx.socialConnection.updateMany).not.toHaveBeenCalled();
   });

@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   txFindMany: vi.fn(),
   txExecuteRaw: vi.fn(),
   transaction: vi.fn(),
+  memberFindMany: vi.fn(),
 }));
 vi.mock("@/lib/db", () => ({
   prisma: {
@@ -82,17 +83,29 @@ function tokenWrites() {
 /** The share's guard: still account g-1, and still the first connection's token as read. */
 const FIRST_STILL = googleRowsStillWhere("g-1", [{ id: "conn-first", tag: googleTokenTag("old-refresh") }]);
 
+/** Owners by workspace for the Google share's same-owner check; a workspace not listed is owned by user-1. */
+const OWNERS: Record<string, string[]> = {};
+function ownerRows({ where }: { where: { workspaceId: { in: string[] } } }) {
+  return where.workspaceId.in.flatMap((workspaceId) => (OWNERS[workspaceId] ?? ["user-1"]).map((userId) => ({ workspaceId, userId })));
+}
+
 beforeEach(() => {
   for (const fn of Object.values(h)) fn.mockReset();
+  for (const key of Object.keys(OWNERS)) delete OWNERS[key];
+  h.memberFindMany.mockImplementation(async (args: Parameters<typeof ownerRows>[0]) => ownerRows(args));
   h.create.mockResolvedValue({ id: "conn-new" });
   h.updateMany.mockResolvedValue({ count: 1 });
   h.txCreate.mockResolvedValue({ id: "conn-new" });
   h.txUpdateMany.mockResolvedValue({ count: 1 });
   // The first workspace's connection of the same Google account, labelled for its own token.
-  h.txFindMany.mockResolvedValue([{ id: "conn-first", refreshToken: "old-refresh", metadata: withGoogleAccountId({}, "g-1", "old-refresh") }]);
+  h.txFindMany.mockResolvedValue([{ id: "conn-first", workspaceId: "ws-first", refreshToken: "old-refresh", metadata: withGoogleAccountId({}, "g-1", "old-refresh") }]);
   h.txExecuteRaw.mockResolvedValue(1);
   h.transaction.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) =>
-    work({ socialConnection: { create: h.txCreate, updateMany: h.txUpdateMany, findMany: h.txFindMany }, $executeRaw: h.txExecuteRaw }),
+    work({
+      socialConnection: { create: h.txCreate, updateMany: h.txUpdateMany, findMany: h.txFindMany },
+      workspaceMember: { findMany: h.memberFindMany },
+      $executeRaw: h.txExecuteRaw,
+    }),
   );
 });
 

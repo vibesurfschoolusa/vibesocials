@@ -1,15 +1,17 @@
 import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mediaFindMany, framesFindMany } = vi.hoisted(() => ({
+const { mediaFindMany, framesFindMany, workspaceFindUnique } = vi.hoisted(() => ({
   mediaFindMany: vi.fn(),
   framesFindMany: vi.fn(),
+  workspaceFindUnique: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
     mediaItem: { findMany: mediaFindMany },
     mediaVideoFrames: { findMany: framesFindMany },
+    workspace: { findUnique: workspaceFindUnique },
   },
 }));
 
@@ -21,6 +23,7 @@ const FRAME = "data:image/jpeg;base64,AAAA";
 
 beforeEach(() => {
   vi.resetAllMocks();
+  workspaceFindUnique.mockResolvedValue({ requireApproval: false, members: [{ userId: "owner-1" }] });
 });
 
 describe("loadAutoFillPool", () => {
@@ -45,6 +48,29 @@ describe("loadAutoFillPool", () => {
     });
     expect(args.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
     expect(args.take).toBe(30);
+  });
+
+  // Red team 2026-12-24: a member's own post waits for an owner when the
+  // workspace requires approval (lib/approval.ts), so auto-fill must not post
+  // that member's upload unseen. Owner uploads and files sent through an
+  // upload link (recorded under the owner who made the link) stay in.
+  it("with approval required, leaves out files a member uploaded and keeps owner and upload-link files", async () => {
+    workspaceFindUnique.mockResolvedValue({ requireApproval: true, members: [{ userId: "owner-1" }, { userId: "owner-2" }] });
+    mediaFindMany.mockResolvedValue([]);
+    await loadAutoFillPool("ws1", now);
+
+    expect(workspaceFindUnique).toHaveBeenCalledWith({
+      where: { id: "ws1" },
+      select: { requireApproval: true, members: { where: { role: "owner" }, select: { userId: true } } },
+    });
+    expect(mediaFindMany.mock.calls[0][0].where.AND).toEqual([
+      {
+        OR: [
+          { userId: { in: ["owner-1", "owner-2"] } },
+          { metadata: { path: ["source"], equals: "upload_link" } },
+        ],
+      },
+    ]);
   });
 
   it("never selects the frames", async () => {

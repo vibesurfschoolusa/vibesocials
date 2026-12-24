@@ -43,6 +43,12 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
+// Red team 2026-12-24: the confirmed-email gate reads the workspace's
+// unconfirmed rule; a fresh account's workspace is one the free limits count.
+vi.mock("@/app/api/upload/uploadBudget", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/api/upload/uploadBudget")>()),
+  unconfirmedRuleFor: vi.fn(async () => ({ counted: true, confirmedOwner: false })),
+}));
 vi.mock("@/lib/rateLimit", () => ({
   checkRateLimit: vi.fn(async ({ userId, route, limit }: { userId: string; route: string; limit: number }) => {
     const key = `${userId}:${route}`;
@@ -83,7 +89,7 @@ function req(workspaceId: string | null = "ws-1", query = ""): Request {
 }
 
 const OWNER_CONTEXT = {
-  user: { id: "user-1", email: "owner@example.com", name: "Owner" },
+  user: { id: "user-1", email: "owner@example.com", name: "Owner", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") },
   workspace: { id: "ws-1", name: "Acme", companyWebsite: null, defaultHashtags: null },
   role: "owner" as const,
   memberCount: 2,
@@ -271,6 +277,25 @@ describe("POST /api/workspaces/invites", () => {
 
     expect(response.status).toBe(403);
     expect(transactionMock).not.toHaveBeenCalled();
+  });
+
+  // Red team 2026-12-24: anyone can register an address they don't own and
+  // sign in unconfirmed, so an invite (a way to plant a second owner before the
+  // real person recovers the account) waits for the email to be confirmed.
+  it("refuses an owner whose email is not confirmed, making no invite", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    requireOwnerContextMock.mockResolvedValue({ ...OWNER_CONTEXT, user: { ...OWNER_CONTEXT.user, emailVerifiedAt: null } });
+
+    const response = await POST(inviteRequest("POST"));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: "Confirm your email address to make an invite link. If the confirmation email is gone, use Resend email in the banner at the top of the page.",
+      code: "EMAIL_UNCONFIRMED",
+    });
+    expect(transactionMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
   });
 
   it("revokes prior active invites for this workspace before creating the new one (single-active policy)", async () => {

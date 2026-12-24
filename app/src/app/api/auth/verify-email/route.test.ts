@@ -43,7 +43,7 @@ function makeTokenRow(overrides: Partial<Record<string, unknown>> = {}) {
     expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     usedAt: null,
     createdAt: new Date("2026-07-01T00:00:00Z"),
-    user: { emailVerifiedAt: null },
+    user: { emailVerifiedAt: null, email: "owner@example.com" },
     ...overrides,
   };
 }
@@ -117,7 +117,7 @@ describe("POST /api/auth/verify-email", () => {
 
     expect(findUniqueTokenMock).toHaveBeenCalledWith({
       where: { tokenHash: hashAccountToken(RAW_TOKEN) },
-      include: { user: { select: { emailVerifiedAt: true } } },
+      include: { user: { select: { emailVerifiedAt: true, email: true } } },
     });
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual(INVALID_BODY);
@@ -183,6 +183,32 @@ describe("POST /api/auth/verify-email", () => {
     expect(updateManyTokenMock.mock.invocationCallOrder[0]).toBeLessThan(
       updateUserMock.mock.invocationCallOrder[0],
     );
+  });
+
+  // Red team 2026-12-24: anyone can register an address on ADMIN_EMAILS that
+  // has no account yet, choosing the password. Confirming it through this link
+  // would make that account an operator while the stranger still knows the
+  // password, so an operator's address is confirmed only by a password reset
+  // (which proves the mailbox, replaces the password and signs out the rest).
+  it("an operator's address is not confirmed by this link: the link is used up and the answer says to set a password", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "someone@example.com, Boss@Example.com");
+    findUniqueTokenMock.mockResolvedValue(makeTokenRow({ user: { emailVerifiedAt: null, email: "boss@example.com" } }));
+
+    const response = await POST(req({ token: RAW_TOKEN }));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, setPassword: true });
+    expect(updateManyTokenMock).toHaveBeenCalledTimes(1);
+    expect(updateUserMock).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it("an ordinary address is confirmed as before", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "boss@example.com");
+    const response = await POST(req({ token: RAW_TOKEN }));
+    await expect(response.json()).resolves.toEqual({ ok: true });
+    expect(updateUserMock).toHaveBeenCalledWith({ where: { id: "user-1" }, data: { emailVerifiedAt: expect.any(Date) } });
+    vi.unstubAllEnvs();
   });
 
   it("is idempotent — an already-verified user still consumes the token but is NOT re-stamped, still 200", async () => {

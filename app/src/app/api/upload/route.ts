@@ -269,6 +269,10 @@ export async function POST(request: Request): Promise<NextResponse> {
           // cover limit for a cover: the store refuses a larger file, so what
           // was counted is what can be stored.
           maximumSizeInBytes: coverToken ? Math.min(declared.size, COVER_IMAGE_MAX_BYTES) : declared.size,
+          // Red team 2026-12-24: the page chooses the address (only its shape
+          // is checked above), so the token itself forbids replacing a file
+          // already stored there, as the client upload link's token does.
+          allowOverwrite: false,
           tokenPayload: JSON.stringify({
             userId: user.id,
             uploadedAt: new Date().toISOString(),

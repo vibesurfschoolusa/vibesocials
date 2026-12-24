@@ -32,6 +32,12 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 vi.mock("@/lib/workspace", () => ({ requireOwnerContext: m.requireOwnerContext, isWorkspaceOwner: m.isWorkspaceOwner }));
+// Red team 2026-12-24: the confirmed-email gate reads the workspace's
+// unconfirmed rule; a fresh account's workspace is one the free limits count.
+vi.mock("@/app/api/upload/uploadBudget", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/api/upload/uploadBudget")>()),
+  unconfirmedRuleFor: vi.fn(async () => ({ counted: true, confirmedOwner: false })),
+}));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: m.checkRateLimit }));
 vi.mock("@/lib/inviteToken", async () => {
   const actual = await vi.importActual<typeof import("@/lib/inviteToken")>("@/lib/inviteToken");
@@ -52,7 +58,7 @@ import { DELETE, GET, POST } from "./route";
  * review link in one press, so a former owner's copies stop working.
  */
 
-const OWNER_CONTEXT = { user: { id: "user-1" }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
+const OWNER_CONTEXT = { user: { id: "user-1", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
 const CREATED = new Date("2026-11-14T10:00:00Z");
 
 function request(body: unknown = { workspaceId: "ws-1" }): Request {
@@ -131,6 +137,18 @@ afterEach(() => {
 });
 
 describe("POST /api/workspaces/client-links", () => {
+  // Red team 2026-12-24: new client links wait for the maker's confirmed email.
+  it("refuses an owner whose email is not confirmed, making no links", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    m.requireOwnerContext.mockResolvedValue({ ...OWNER_CONTEXT, user: { ...OWNER_CONTEXT.user, emailVerifiedAt: null } });
+    const response = await POST(request());
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: "Confirm your email address to make new client links. If the confirmation email is gone, use Resend email in the banner at the top of the page.", code: "EMAIL_UNCONFIRMED" });
+    expect(m.uploadCreate).not.toHaveBeenCalled();
+    expect(m.reviewCreate).not.toHaveBeenCalled();
+    expect(m.connectCreate).not.toHaveBeenCalled();
+  });
+
   it("replaces both links in one transaction, under both link locks, and shows the new ones once", async () => {
     const response = await POST(request());
 

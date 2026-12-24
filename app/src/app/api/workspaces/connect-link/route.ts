@@ -20,6 +20,7 @@ import { planFeatureResponse } from "@/lib/planFeatureResponse";
 import { clientLinkCreateRefusal, clientLinkPanelStatus } from "@/server/clientLinkPanelStatus";
 import { isWorkspaceOwner, requireOwnerContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal, type ActiveWorkspace } from "@/lib/workspaceChanged";
+import { unconfirmedOwnerRefusal } from "@/lib/confirmedOwner";
 
 /**
  * The workspace's client connect link (2026-11-11), for its owners only.
@@ -119,6 +120,8 @@ export async function POST(request: Request) {
   if (blocked) return NextResponse.json({ error: blocked, code: "WORKSPACE_BLOCKED" }, { status: 403 });
   const notIncluded = planFeatureResponse(context.workspace, "clientLinks");
   if (notIncluded) return notIncluded;
+  const unconfirmed = await unconfirmedOwnerRefusal(context.user, context.workspace.id, "connect");
+  if (unconfirmed) return unconfirmed;
 
   const parsed = parseConnectLinkPlatforms(body.platforms);
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });

@@ -56,6 +56,8 @@ vi.mock("@/lib/db", () => {
     },
     // No post with several photos here.
     postJobMedia: { count: async () => 0 },
+    // Approval off: the pool takes every uploader's files.
+    workspace: { findUnique: async () => ({ requireApproval: false, members: [] }) },
     $executeRaw: async () => 1,
     $transaction: async (callback: (tx: unknown) => unknown) => callback(db),
   };

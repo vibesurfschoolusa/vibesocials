@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeWorkspaceContext } from "../../../__test-helpers__/workspaceContextMock";
 
-const { findFirstMock, upsertMock, executeRawMock, transactionMock, getWorkspaceContextMock, checkRateLimitMock } =
+const { findFirstMock, framesFindFirstMock, upsertMock, executeRawMock, transactionMock, getWorkspaceContextMock, checkRateLimitMock } =
   vi.hoisted(() => ({
     findFirstMock: vi.fn(),
+    framesFindFirstMock: vi.fn(),
     upsertMock: vi.fn(),
     executeRawMock: vi.fn(),
     transactionMock: vi.fn(),
@@ -36,23 +37,92 @@ function call(body: unknown, id = "media-1") {
 }
 
 beforeEach(() => {
-  for (const mock of [findFirstMock, upsertMock, executeRawMock, transactionMock, getWorkspaceContextMock, checkRateLimitMock]) {
+  for (const mock of [findFirstMock, framesFindFirstMock, upsertMock, executeRawMock, transactionMock, getWorkspaceContextMock, checkRateLimitMock]) {
     mock.mockReset();
   }
   transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
     callback({
       $executeRaw: executeRawMock,
       mediaItem: { findFirst: findFirstMock },
-      mediaVideoFrames: { upsert: upsertMock },
+      mediaVideoFrames: { upsert: upsertMock, findFirst: framesFindFirstMock },
     }),
   );
   getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext());
   checkRateLimitMock.mockResolvedValue({ allowed: true });
-  findFirstMock.mockResolvedValue({ id: "media-1", mimeType: "video/mp4" });
+  findFirstMock.mockResolvedValue({ id: "media-1", mimeType: "video/mp4", userId: "user-1" });
+  framesFindFirstMock.mockResolvedValue(null);
   upsertMock.mockResolvedValue({});
 });
 
 describe("PUT /api/media/[id]/frames", () => {
+  // Red team 2026-12-24: the AI picks and captions a video from its stills, so
+  // a member must not swap the stills of a video someone else added.
+  describe("who may replace stored stills", () => {
+    const member = () => getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext({ role: "member", userId: "member-1" }));
+    const someoneElsesVideo = () => findFirstMock.mockResolvedValue({ id: "media-1", mimeType: "video/mp4", userId: "owner-9" });
+
+    it("refuses a member replacing the stored stills of a video someone else added, writing nothing", async () => {
+      member();
+      someoneElsesVideo();
+      framesFindFirstMock.mockResolvedValue({ mediaItemId: "media-1" });
+      const response = await call({ workspaceId: "ws-1", frames: [JPEG], durationSec: 5 });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        error: "Only the person who added this video, or an owner, can replace its stills.",
+        code: "NOT_YOUR_VIDEO",
+      });
+      expect(framesFindFirstMock).toHaveBeenCalledWith({
+        where: { mediaItemId: "media-1" },
+        select: { mediaItemId: true },
+      });
+      expect(upsertMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses a member marking someone else's captured video as failed", async () => {
+      member();
+      someoneElsesVideo();
+      framesFindFirstMock.mockResolvedValue({ mediaItemId: "media-1" });
+      const response = await call({ workspaceId: "ws-1", captureFailed: true });
+      expect(response.status).toBe(403);
+      expect(upsertMock).not.toHaveBeenCalled();
+    });
+
+    // A failed capture's row has no stills, but the video's owner saw it fail:
+    // stills planted on it would put it into auto-fill unseen.
+    it("refuses a member putting stills on someone else's video whose capture failed", async () => {
+      member();
+      someoneElsesVideo();
+      framesFindFirstMock.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+        "frames" in where ? null : { mediaItemId: "media-1" },
+      );
+      const response = await call({ workspaceId: "ws-1", frames: [JPEG], durationSec: 5 });
+      expect(response.status).toBe(403);
+      expect(upsertMock).not.toHaveBeenCalled();
+    });
+
+    it("lets a member store stills for someone else's video that has none yet", async () => {
+      member();
+      someoneElsesVideo();
+      const response = await call({ workspaceId: "ws-1", frames: [JPEG], durationSec: 5 });
+      expect(response.status).toBe(200);
+      expect(upsertMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets a member replace the stills of their own video, and an owner any video's", async () => {
+      member();
+      findFirstMock.mockResolvedValue({ id: "media-1", mimeType: "video/mp4", userId: "member-1" });
+      framesFindFirstMock.mockResolvedValue({ mediaItemId: "media-1" });
+      expect((await call({ workspaceId: "ws-1", frames: [JPEG], durationSec: 5 })).status).toBe(200);
+
+      getWorkspaceContextMock.mockResolvedValue(makeWorkspaceContext({ role: "owner" }));
+      someoneElsesVideo();
+      expect((await call({ workspaceId: "ws-1", frames: [JPEG], durationSec: 5 })).status).toBe(200);
+      expect(upsertMock).toHaveBeenCalledTimes(2);
+      // An owner, or the person who added it, never needs the extra look.
+      expect(framesFindFirstMock).not.toHaveBeenCalled();
+    });
+  });
+
   it("answers 401 when signed out", async () => {
     getWorkspaceContextMock.mockResolvedValue(null);
     const response = await call({ workspaceId: "ws-1", frames: [JPEG], durationSec: 5 });

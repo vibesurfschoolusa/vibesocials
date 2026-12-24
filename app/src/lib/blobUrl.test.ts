@@ -51,9 +51,27 @@ describe("isAllowedBlobUrl", () => {
     expect(isAllowedBlobUrl("http://localhost:9366/media/x.png")).toBe(true);
   });
 
-  it("allows localhost over http even when NODE_ENV is production (CI e2e)", () => {
+  it("allows localhost over http when NODE_ENV is production and the Blob API is the local mock (CI e2e)", () => {
     vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VERCEL_BLOB_API_URL", "http://localhost:9366");
     expect(isAllowedBlobUrl("http://localhost:9366/?pathname=x")).toBe(true);
+    vi.stubEnv("VERCEL_BLOB_API_URL", "http://127.0.0.1:9366");
+    expect(isAllowedBlobUrl("http://localhost:9366/?pathname=x")).toBe(true);
+  });
+
+  // Red team 2026-12-24: on the live site a loopback address would make the
+  // server fetch from its own machine when it publishes.
+  it("refuses loopback addresses in production when the Blob API is not local", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VERCEL_BLOB_API_URL", "");
+    // The browser's copy of the setting is not enough on its own.
+    vi.stubEnv("NEXT_PUBLIC_VERCEL_BLOB_API_URL", "http://localhost:9366");
+    for (const url of ["http://localhost:9366/x.png", "http://127.0.0.1:3000/x.png", "http://[::1]:80/x.png", "https://localhost/x.png"]) {
+      expect(isAllowedBlobUrl(url), url).toBe(false);
+      expect(canonicalBlobUrl(url), url).toBeNull();
+    }
+    vi.stubEnv("VERCEL_BLOB_API_URL", "https://blob.vercel-storage.com");
+    expect(isAllowedBlobUrl("http://localhost:9366/x.png")).toBe(false);
   });
 
   it("rejects non-loopback http hosts", () => {

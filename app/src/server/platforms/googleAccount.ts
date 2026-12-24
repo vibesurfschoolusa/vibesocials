@@ -187,13 +187,41 @@ export async function readGoogleAccountId(accessToken: string, timeoutMs: number
 
 type ShareClient = {
   socialConnection: Pick<Prisma.TransactionClient["socialConnection"], "findMany" | "updateMany">;
+  workspaceMember: Pick<Prisma.TransactionClient["workspaceMember"], "findMany">;
   $executeRaw: Prisma.TransactionClient["$executeRaw"];
 };
+
+/**
+ * Red team 2026-12-24: a Google sign-in is shared only between workspaces that
+ * have an owner in common (one person's own workspaces, or the client
+ * workspaces an operator made under their own login). Customers are separate
+ * people now, so one who once held another's Google connection (a former
+ * agency, or a client lured into connecting on their /c link) never gets that
+ * person's later sign-in. Returns `workspaceId` itself plus every candidate
+ * with one of its owners as an owner.
+ */
+export async function workspacesSharingAnOwner(
+  client: { workspaceMember: Pick<Prisma.TransactionClient["workspaceMember"], "findMany"> },
+  workspaceId: string,
+  candidates: readonly string[],
+): Promise<Set<string>> {
+  const ids = [...new Set([workspaceId, ...candidates])];
+  const owners = await client.workspaceMember.findMany({
+    where: { workspaceId: { in: ids }, role: "owner" },
+    select: { workspaceId: true, userId: true },
+  });
+  const ownersHere = new Set(owners.filter((owner) => owner.workspaceId === workspaceId).map((owner) => owner.userId));
+  const shared = new Set<string>([workspaceId]);
+  for (const owner of owners) if (ownersHere.has(owner.userId)) shared.add(owner.workspaceId);
+  return shared;
+}
 
 export interface SharedGoogleToken {
   googleAccountId: string;
   /** The connection the token was just saved on. */
   fromId: string;
+  /** That connection's workspace: only workspaces sharing an owner with it get the token. */
+  workspaceId: string;
   accessToken: string;
   refreshToken: string;
   expiresAt: Date | null;
@@ -243,7 +271,8 @@ export async function retagGoogleRows(
 
 /**
  * Inside the transaction that saves a new Google refresh token: every other
- * connection of the same Google account (any workspace, YouTube or Business
+ * connection of the same Google account (in any workspace sharing an owner
+ * with this one: workspacesSharingAnOwner, red team 2026-12-24; YouTube or Business
  * Profile, owner-made or link-made) whose id is trusted gets the same tokens
  * and their tag, when they cover what that connection needs. One whose needs
  * they don't cover keeps its own token: that happens when Google's answer
@@ -263,10 +292,13 @@ export async function shareGoogleToken(tx: ShareClient, token: SharedGoogleToken
       platform: { in: platforms },
       metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: token.googleAccountId },
     },
-    select: { id: true, refreshToken: true, metadata: true },
+    select: { id: true, refreshToken: true, metadata: true, workspaceId: true },
   });
-  const rows: ReadGoogleRow[] = found
-    .filter((row) => trustedGoogleAccountId(row) === token.googleAccountId)
+  const trusted = found.filter((row) => trustedGoogleAccountId(row) === token.googleAccountId);
+  if (trusted.length === 0) return 0;
+  const sameOwner = await workspacesSharingAnOwner(tx, token.workspaceId, trusted.map((row) => row.workspaceId));
+  const rows: ReadGoogleRow[] = trusted
+    .filter((row) => sameOwner.has(row.workspaceId))
     .map((row) => ({ id: row.id, tag: googleTokenTag(row.refreshToken as string) }));
   if (rows.length === 0) return 0;
   const { count } = await tx.socialConnection.updateMany({

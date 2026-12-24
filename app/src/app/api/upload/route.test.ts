@@ -380,6 +380,17 @@ describe("POST /api/upload — declared size and the day's bytes", () => {
     expect(captured.options?.allowedContentTypes).toEqual([...UPLOAD_ALLOWED_CONTENT_TYPES]);
   });
 
+  // Red team 2026-12-24: the page picks the file's address, so a token must
+  // never let it replace a file that is already stored (another workspace's).
+  it("signs media and cover tokens that can never replace a stored file", async () => {
+    const media = captureTokenOptions();
+    await tokenWith(JSON.stringify({ size: 2 * MB }));
+    expect(media.options?.allowOverwrite).toBe(false);
+    const cover = captureTokenOptions();
+    await tokenWith(JSON.stringify({ size: 300_000 }), "covers/ws-1/1731600000000-ab12cd34-cover.jpg");
+    expect(cover.options?.allowOverwrite).toBe(false);
+  });
+
   it("refuses a token request with no size, before anything is counted or signed", async () => {
     for (const clientPayload of [null, "{}", "not json", JSON.stringify({ size: "big" })]) {
       const res = await tokenWith(clientPayload);

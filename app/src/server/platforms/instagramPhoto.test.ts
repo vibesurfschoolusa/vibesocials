@@ -123,6 +123,20 @@ describe("toInstagramJpeg", () => {
     return { format: metadata.format, width: metadata.width, height: metadata.height };
   }
 
+  // Red team 2026-12-24: the store keeps whatever bytes a page uploads under a
+  // photo's type, so an SVG (or a PDF) labelled image/jpeg must never reach
+  // the renderer, as the logo path already refuses SVG.
+  it("refuses an SVG or a PDF whatever its type said, before it is drawn", async () => {
+    const svg = Buffer.from(
+      '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><rect width="1000" height="1000"/></svg>',
+    );
+    const padded = Buffer.concat([Buffer.from("\ufeff  \n"), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')]);
+    const pdf = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF");
+    for (const input of [svg, padded, pdf]) {
+      await expect(toInstagramJpeg(input)).rejects.toThrow("not a photo");
+    }
+  });
+
   it("crops a 3:4 JPEG to 4:5", async () => {
     const out = await toInstagramJpeg(await solid(768, 1024).jpeg().toBuffer());
     expect(await sizeOf(out)).toEqual({ format: "jpeg", width: 768, height: 960 });

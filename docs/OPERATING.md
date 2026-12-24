@@ -495,6 +495,7 @@ Every environment variable the app reads, set in Vercel (project `vibesocials`, 
 | `BLOB_STORE_ID` | no | The Blob store's id, used only when the token is missing or malformed. | taken from the token | A different store from the token's is a misconfiguration. |
 | `BLOB_ALLOWED_HOSTS` | no | Extra file hosts accepted besides our own Blob store, comma-separated. | only our store | A wrong host: files from it are refused. |
 | `BLOB_STORAGE_LIMIT_BYTES` | no | The service's file-storage ceiling; self-serve uploads stop at 70%. | 1000000000 (Vercel Hobby's 1 GB) | See "File storage is filling". |
+| `VERCEL_BLOB_API_URL` | no | Points file storage at another Blob API. Only CI's browser tests set it, to their local mock store; on a loopback address it also lets file addresses on this machine through. | the real Vercel Blob API | Never set it in Vercel: uploads would go nowhere, and a loopback value would let the live site fetch from its own machine. |
 | `LIMIT_POSTS_PER_DAY` | no | Posts going out per UTC day per workspace (0 blocks all). | 20 | Workspaces are refused sooner or later than meant. |
 | `LIMIT_X_POSTS_PER_MONTH` | no | X posts per UTC month per workspace. | 30 | As above; X costs about 2 cents a post. |
 | `LIMIT_YOUTUBE_UPLOADS_PER_DAY` | no | YouTube uploads per Pacific day per workspace. | 10 | As above. |

@@ -15,6 +15,7 @@ import { uploadLinkUrl } from "@/lib/uploadLink";
 import { isWorkspaceOwner, requireOwnerContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { clientLinkBlockKind, clientLinkCreateRefusal } from "@/server/clientLinkPanelStatus";
+import { unconfirmedOwnerRefusal } from "@/lib/confirmedOwner";
 
 /**
  * POST /api/workspaces/client-links { workspaceId }
@@ -106,6 +107,8 @@ export async function POST(request: Request) {
   if (!planIncludes(context.workspace, "clientLinks")) {
     return NextResponse.json({ error: CLIENT_LINKS_NOT_INCLUDED_MESSAGE, code: PLAN_FEATURE_CODE }, { status: 403 });
   }
+  const unconfirmed = await unconfirmedOwnerRefusal(context.user, context.workspace.id, "client-links");
+  if (unconfirmed) return unconfirmed;
 
   const rateLimit = await checkRateLimit({
     userId: context.user.id,

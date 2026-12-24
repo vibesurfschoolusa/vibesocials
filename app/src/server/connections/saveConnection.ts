@@ -308,11 +308,13 @@ function googleShare(
   platform: Platform,
   googleAccountId: string | null | undefined,
   create: Omit<Prisma.SocialConnectionUncheckedCreateInput, "userId" | "workspaceId" | "platform">,
+  workspaceId: string,
 ): Omit<SharedGoogleToken, "fromId"> | null {
   if (!GOOGLE_TOKEN_PLATFORMS.includes(platform) || !googleAccountId) return null;
   if (typeof create.refreshToken !== "string" || !create.refreshToken) return null;
   return {
     googleAccountId,
+    workspaceId,
     accessToken: create.accessToken,
     refreshToken: create.refreshToken,
     expiresAt: create.expiresAt ? new Date(create.expiresAt) : null,
@@ -363,7 +365,7 @@ export async function saveSocialConnection({
   const where = { workspaceId_platform: { workspaceId, platform } };
   const incoming = { platform, accountIdentifier: create.accountIdentifier, metadata: create.metadata, accessToken: create.accessToken };
   const google = googleAccountId !== undefined && GOOGLE_TOKEN_PLATFORMS.includes(platform);
-  const share = googleShare(platform, googleAccountId, create);
+  const share = googleShare(platform, googleAccountId, create, workspaceId);
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
     const existing = await prisma.socialConnection.findUnique({
       where,

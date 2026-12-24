@@ -2791,6 +2791,20 @@ describe("POST /api/posts - an overlong alt text (R69)", () => {
     expect(createPostJobOnlyMock).not.toHaveBeenCalled();
   }, 30_000);
 
+  // Red team 2026-12-24: each file is looked up in the store (one billed
+  // operation each), so a post with no caption is refused before any lookup.
+  it("refuses a post with no caption before looking up any of its files", async () => {
+    headMock.mockClear();
+    const list = await POST(jsonRequest({ media: [photo(1), photo(2), photo(3)], platforms: ["instagram"] }));
+    expect(list.status).toBe(400);
+    await expect(list.json()).resolves.toEqual({ error: "baseCaption is required" });
+    const single = await POST(jsonRequest({ ...photo(1), baseCaption: "   " }));
+    expect(single.status).toBe(400);
+    await expect(single.json()).resolves.toEqual({ error: "baseCaption is required" });
+    expect(headMock).not.toHaveBeenCalled();
+    expect(createPostJobOnlyMock).not.toHaveBeenCalled();
+  });
+
   it("accepts 10,000 characters and cleans them as before", async () => {
     const altText = ` A dog\non a beach. ${"x".repeat(9_981)}`;
     expect(altText).toHaveLength(10_000);

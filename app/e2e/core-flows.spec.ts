@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 import { seedConnectLink, seedReviewLink } from "./support/seed-client-links";
-import { seedWorkspaceConnection } from "./support/seed-connection";
+import { confirmUserEmail, seedWorkspaceConnection } from "./support/seed-connection";
 
 /**
  * Health track H3 — authenticated core-flow scaffold.
@@ -342,6 +342,8 @@ test.describe(
         "Member-posts step needs a real publish path (see compose test / e2e/README.md) — set E2E_STUBS_READY",
       );
       const owner = await loginAsFreshUser(page, request, "invite-owner");
+      // Making an invite needs the owner's email confirmed (red team 2026-12-24).
+      await confirmUserEmail(owner.email);
 
       // Simpler and more stable than driving the Team section's Create/Copy
       // UI (src/components/team-section.tsx) for what this test actually

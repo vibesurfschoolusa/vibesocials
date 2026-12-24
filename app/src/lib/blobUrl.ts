@@ -9,10 +9,10 @@
  * Allowed by default:
  * - Vercel Blob public hosts (`*.public.blob.vercel-storage.com`,
  *   `*.blob.vercel-storage.com`)
- * - Loopback (`localhost` / `127.0.0.1` / `[::1]`) for local filesystem
- *   storage and the e2e mock blob server (CI runs `next start` with
- *   NODE_ENV=production against http://localhost:9366 — loopback is still
- *   not a remote SSRF target for cloud metadata / internal VPC)
+ * - Loopback (`localhost` / `127.0.0.1` / `[::1]`), only off production or
+ *   when the Blob API is itself on loopback: the e2e mock blob server (CI runs
+ *   `next start` with NODE_ENV=production against http://localhost:9366).
+ *   On the live site it is refused (red team 2026-12-24, loopbackMediaAllowed).
  * - Hosts listed in `BLOB_ALLOWED_HOSTS` (comma-separated), for custom CDNs
  *
  * Protocol: https for remote hosts; http allowed only for loopback.
@@ -85,6 +85,25 @@ function isLocalDevHost(hostname: string): boolean {
   );
 }
 
+function isLoopbackUrl(value: string | undefined): boolean {
+  if (!value?.trim()) return false;
+  try {
+    return isLocalDevHost(new URL(value.trim()).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Red team 2026-12-24: loopback addresses are media only off production (dev,
+ * tests) or when the Blob API itself is the local mock (CI's e2e runs
+ * `next start` with NODE_ENV=production and VERCEL_BLOB_API_URL=http://localhost:9366).
+ * On the live site one would make the server fetch from its own machine.
+ */
+function loopbackMediaAllowed(): boolean {
+  return process.env.NODE_ENV !== "production" || isLoopbackUrl(process.env.VERCEL_BLOB_API_URL);
+}
+
 /**
  * Returns true when `url` is a well-formed absolute URL whose host is on the
  * allowlist and whose protocol is acceptable for this environment.
@@ -103,12 +122,15 @@ export function isAllowedBlobUrl(url: string): boolean {
 
   const host = parsed.hostname.toLowerCase();
   const isLocal = isLocalDevHost(host);
+  if (isLocal && !loopbackMediaAllowed()) {
+    return false;
+  }
 
   if (parsed.protocol === "https:") {
     // ok for any allowed host
   } else if (parsed.protocol === "http:" && isLocal) {
     // Loopback over http: local storage + e2e mock blob (CI uses production
-    // NODE_ENV with NEXT_PUBLIC_VERCEL_BLOB_API_URL=http://localhost:9366).
+    // NODE_ENV with VERCEL_BLOB_API_URL=http://localhost:9366).
   } else {
     return false;
   }

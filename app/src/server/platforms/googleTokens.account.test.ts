@@ -22,11 +22,13 @@ const h = vi.hoisted(() => ({
   txFindMany: vi.fn(),
   txExecuteRaw: vi.fn(),
   warn: vi.fn(),
+  memberFindMany: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
     socialConnection: { update: h.update, updateMany: h.updateMany, findUnique: h.findUnique, findMany: h.findMany },
+    workspaceMember: { findMany: h.memberFindMany },
     $executeRaw: h.executeRaw,
     $transaction: h.transaction,
   },
@@ -99,6 +101,12 @@ function tokenRequests(fetch: ReturnType<typeof google>): string[] {
     .map(([, init]) => new URLSearchParams(String((init as RequestInit).body)).get("refresh_token") ?? "");
 }
 
+/** Owners by workspace for the Google share's same-owner check; a workspace not listed is owned by user-1. */
+const OWNERS: Record<string, string[]> = {};
+function ownerRows({ where }: { where: { workspaceId: { in: string[] } } }) {
+  return where.workspaceId.in.flatMap((workspaceId) => (OWNERS[workspaceId] ?? ["user-1"]).map((userId) => ({ workspaceId, userId })));
+}
+
 const READ_AT = new Date("2020-01-01T00:00:00Z");
 const REFRESHED_AT = new Date("2026-12-05T10:00:00Z");
 
@@ -117,12 +125,15 @@ beforeEach(() => {
   h.transaction.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) =>
     work({
       socialConnection: { update: h.txUpdate, updateMany: h.txUpdateMany, findMany: h.txFindMany },
+      workspaceMember: { findMany: h.memberFindMany },
       $executeRaw: h.txExecuteRaw,
     }),
   );
   // The stored tokens are still the ones the refresh used.
   h.findUnique.mockResolvedValue({ accessToken: "old-access", refreshToken: "old-refresh" });
   h.findMany.mockResolvedValue([]);
+  for (const key of Object.keys(OWNERS)) delete OWNERS[key];
+  h.memberFindMany.mockImplementation(async (args: Parameters<typeof ownerRows>[0]) => ownerRows(args));
   h.executeRaw.mockResolvedValue(1);
   vi.stubEnv("GOOGLE_GBP_CLIENT_ID", "client-id");
   vi.stubEnv("GOOGLE_GBP_CLIENT_SECRET", "client-secret");
@@ -202,7 +213,7 @@ const ownGuard = {
 
 describe("refreshGoogleToken: a refresh token Google returns", () => {
   it("is saved, and given to the account's other connections in the same transaction", async () => {
-    h.txFindMany.mockResolvedValue([{ id: "conn-2", refreshToken: "old-2", metadata: withGoogleAccountId({}, "g-1", "old-2") as Prisma.JsonValue }]);
+    h.txFindMany.mockResolvedValue([{ id: "conn-2", workspaceId: "ws-2", refreshToken: "old-2", metadata: withGoogleAccountId({}, "g-1", "old-2") as Prisma.JsonValue }]);
     google({ "old-refresh": ok({ refresh_token: "rotated-refresh", scope: ALL_SCOPES.join(" ") }) });
     await refreshGoogleToken(makeConnection());
 
@@ -223,7 +234,7 @@ describe("refreshGoogleToken: a refresh token Google returns", () => {
   });
 
   it("this row was relinked to another Google account meanwhile: nothing written, nothing shared (superseded)", async () => {
-    h.txFindMany.mockResolvedValue([{ id: "conn-2", refreshToken: "old-2", metadata: withGoogleAccountId({}, "g-1", "old-2") as Prisma.JsonValue }]);
+    h.txFindMany.mockResolvedValue([{ id: "conn-2", workspaceId: "ws-2", refreshToken: "old-2", metadata: withGoogleAccountId({}, "g-1", "old-2") as Prisma.JsonValue }]);
     h.txUpdateMany.mockResolvedValueOnce({ count: 0 });
     google({ "old-refresh": ok({ refresh_token: "rotated-refresh", scope: ALL_SCOPES.join(" ") }) });
     await expect(refreshGoogleToken(makeConnection())).rejects.toMatchObject({ code: "TOKEN_REFRESH_SUPERSEDED" });
@@ -236,8 +247,25 @@ describe("refreshGoogleToken: a refresh token Google returns", () => {
 describe("refreshGoogleToken: invalid_grant while the same Google account has a newer token", () => {
   const sibling = (fields: Record<string, unknown> = {}) => {
     const refreshToken = (fields.refreshToken as string | undefined) ?? "newer-refresh";
-    return { id: "conn-2", refreshToken, scopes: ALL_SCOPES, metadata: withGoogleAccountId({}, "g-1", refreshToken) as Prisma.JsonValue, ...fields };
+    return { id: "conn-2", workspaceId: "ws-2", refreshToken, scopes: ALL_SCOPES, metadata: withGoogleAccountId({}, "g-1", refreshToken) as Prisma.JsonValue, ...fields };
   };
+
+  // Red team 2026-12-24: customers are separate people. Another customer's
+  // sign-in of the same Google account is never borrowed.
+  it("never borrows the newer token of a workspace with no owner in common: flagged as before", async () => {
+    const fetch = google({ "old-refresh": invalidGrant, "newer-refresh": ok() });
+    h.findMany.mockResolvedValue([sibling()]);
+    OWNERS["ws-2"] = ["stranger"];
+
+    await expect(refreshGoogleToken(makeConnection())).rejects.toBeTruthy();
+
+    expect(tokenRequests(fetch)).toEqual(["old-refresh"]);
+    expect(h.memberFindMany).toHaveBeenCalledWith({
+      where: { workspaceId: { in: ["ws-1", "ws-2"] }, role: "owner" },
+      select: { workspaceId: true, userId: true },
+    });
+    expect(flagged()).toBe(true);
+  });
 
   it("uses the other connection's newer token, saves it, and does not flag Reconnect", async () => {
     const fetch = google({ "old-refresh": invalidGrant, "newer-refresh": ok() });

@@ -18,7 +18,8 @@ export const VERIFY_RESEND_MAYBE_SENT_MESSAGE = answerLostText(
   "Look in your inbox before you ask for another.",
 );
 
-export type VerifyAttempt = "ok" | "invalid" | "rate_limited" | "server" | "network";
+/** "set_password": an operator's address, confirmed only by setting a password (red team 2026-12-24). */
+export type VerifyAttempt = "ok" | "set_password" | "invalid" | "rate_limited" | "server" | "network";
 /** A try's answer; a 429 names its wait (R48 pages-a L2), when the route sent one. */
 export type VerifyAnswer = { attempt: VerifyAttempt; waitSeconds?: number };
 export type AccountState = "verified" | "unverified" | "signed_out" | "unknown";
@@ -44,7 +45,11 @@ export async function attemptVerify(fetchImpl: typeof fetch, token: string): Pro
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) },
       fetchImpl,
     );
-    if (response.ok) return { attempt: "ok" };
+    if (response.ok) {
+      const data: unknown = await response.json().catch(() => null);
+      const setPassword = typeof data === "object" && data !== null && (data as { setPassword?: unknown }).setPassword === true;
+      return { attempt: setPassword ? "set_password" : "ok" };
+    }
     if (response.status === 429) {
       const data: unknown = await response.json().catch(() => null);
       const waitSeconds = waitSecondsOf(data, response.headers.get("Retry-After"));
@@ -89,6 +94,15 @@ export function verifyView(
 
   if (attempt === "ok") {
     return { ...base, verified: true, next: CONTINUE, title: "Email verified", message: "Email verified. You're all set." };
+  }
+  if (attempt === "set_password") {
+    return {
+      ...base,
+      next: { href: "/forgot-password", label: "Set a password" },
+      title: "One more step",
+      message:
+        "This address can open Vibe Socials' admin pages, so it is confirmed only when you set a password. Choose Set a password, enter this address, and use the link we email you.",
+    };
   }
   // R28 NN2: the link may have verified the email before the answer was lost.
   // Try again is safe: a used link then shows "already verified" when signed in.

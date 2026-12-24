@@ -895,6 +895,16 @@ export async function POST(request: Request) {
     );
   }
 
+  // Red team 2026-12-24: every file below is looked up in the store (head(),
+  // one billed operation each), so a post with no caption is refused first.
+  // The same two checks run again below, unchanged, where they always were.
+  if (typeof body?.baseCaption !== "string" || !body.baseCaption.trim()) {
+    return NextResponse.json(
+      { error: textOnly ? TEXT_POST_EMPTY_MESSAGE : "baseCaption is required" },
+      { status: 400 },
+    );
+  }
+
   // The blobUrl path creates a MediaItem from the client-supplied metadata, so
   // it is validated (reuse of an existing item ignores these fields).
   let mediaFields: PostMediaFields | undefined;

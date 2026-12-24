@@ -214,8 +214,9 @@ export function buildAccountDeletedEmail(): AccountEmail {
  *    (password changed, email changed to the old address, account deleted, the
  *    undo's reset link). Never capped and never counted here; the day of all
  *    email (emailAllowance.ts) counts it but never holds it (R100-I).
- *  - "password-reset": one per address per 2 minutes, 20 a UTC day (and the
- *    route's own per-address and per-network limits). Past the 20 one still
+ *  - "password-reset": one per address per 2 minutes, 5 a UTC day (and the
+ *    route's own per-address and per-network limits), and at most half the
+ *    service's day (red team 2026-12-24). Past the 5 one still
  *    goes when the holder has no live reset link (fix round 2), so a flood
  *    never leaves them without a working link for longer than one lifetime.
  *  - "verify": sign-up verification and resend, 3 a UTC day per address (a
@@ -227,7 +228,10 @@ export type AccountEmailKind = "notice" | "password-reset" | "verify" | "email-c
 
 /** R85-A: the account emails of each capped kind one address may be sent in a UTC day. */
 export const ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY: Record<Exclude<AccountEmailKind, "notice">, number> = {
-  "password-reset": 20,
+  // Red team 2026-12-24: 5, not 20, so a few addresses cannot spend the
+  // service's day on resets. Past it a reset still goes to a holder with no
+  // live reset link (accountEmailAllowed).
+  "password-reset": 5,
   verify: 3,
   "email-change": 5,
 };
@@ -329,6 +333,25 @@ async function accountEmailAllowed(
     return false;
   }
   const serviceLimit = accountEmailsPerDay();
+  // Red team 2026-12-24: anyone can ask for resets to their own addresses, so
+  // resets never take more than half the day: a flood of them cannot stop
+  // sign-up confirmations on its own.
+  if (kind === "password-reset") {
+    const resetLimit = Math.floor(serviceLimit / 2);
+    const resets = await consumeFixedWindow({ key: `account-emails:password-reset:${day}`, limit: resetLimit, resetAt });
+    if (!resets.allowed) {
+      logger.warn("[Account] Account email skipped: password resets have had their half of today's account emails", {
+        kind,
+        limit: resetLimit,
+      });
+      options.onSkipped?.("service-day");
+      await notifyOperatorAfterResponse("email-cap", "Password reset emails stopped for today", [
+        `Vibe Socials has sent ${resetLimit} password reset emails today (UTC), half of the ${serviceLimit} account emails a day, so the other half stays for sign-up confirmations.`,
+        "Further resets are skipped until 00:00 UTC. Many resets at once can be abuse: look at the newest accounts in /admin. To allow more, raise LIMIT_ACCOUNT_EMAILS_PER_DAY within Resend's daily quota.",
+      ]);
+      return false;
+    }
+  }
   const service = await consumeFixedWindow({ key: `account-emails:${day}`, limit: serviceLimit, resetAt });
   if (!service.allowed) {
     logger.warn("[Account] Account email skipped: the service has sent today's account emails", { kind, limit: serviceLimit });

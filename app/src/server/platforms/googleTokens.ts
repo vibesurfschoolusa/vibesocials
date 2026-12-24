@@ -23,6 +23,7 @@ import {
   readGoogleAccountId,
   retagGoogleRows,
   shareGoogleToken,
+  workspacesSharingAnOwner,
   trustedGoogleAccountId,
   withGoogleAccountId,
 } from "./googleAccount";
@@ -149,7 +150,7 @@ async function refreshWithAccountToken(
   const googleAccountId = trustedGoogleAccountId(connection);
   if (!googleAccountId) return null;
   const { prisma } = await import("@/lib/db");
-  let others: Array<{ id: string; refreshToken: string | null; scopes: Prisma.JsonValue; metadata: Prisma.JsonValue }>;
+  let others: Array<{ id: string; refreshToken: string | null; scopes: Prisma.JsonValue; metadata: Prisma.JsonValue; workspaceId: string }>;
   try {
     others = await prisma.socialConnection.findMany({
       where: {
@@ -159,8 +160,14 @@ async function refreshWithAccountToken(
         metadata: { path: [GOOGLE_ACCOUNT_ID_KEY], equals: googleAccountId },
       },
       orderBy: { updatedAt: "desc" },
-      select: { id: true, refreshToken: true, scopes: true, metadata: true },
+      select: { id: true, refreshToken: true, scopes: true, metadata: true, workspaceId: true },
     });
+    // Red team 2026-12-24: only a workspace with an owner in common, never an
+    // unrelated customer's sign-in of the same Google account.
+    if (others.length > 0) {
+      const sameOwner = await workspacesSharingAnOwner(prisma, connection.workspaceId, others.map((row) => row.workspaceId));
+      others = others.filter((row) => sameOwner.has(row.workspaceId));
+    }
   } catch (error) {
     logger.warn("[GoogleTokens] Could not look for the Google account's newer sign-in", {
       connectionId: connection.id,
@@ -466,6 +473,7 @@ export async function refreshGoogleToken(
           await shareGoogleToken(tx, {
             googleAccountId,
             fromId: connection.id,
+            workspaceId: connection.workspaceId,
             accessToken: tokenData.access_token,
             refreshToken: newRefreshToken,
             expiresAt,

@@ -55,3 +55,14 @@ describe("instagramPhotoWouldCrop with a large header", () => {
     expect(await instagramPhotoWouldCrop("https://blob.example/photo.jpg", 3_000)).toBe(false);
   });
 });
+
+// Red team 2026-12-24: the crop note reads the stored file's head too, so an
+// SVG or PDF stored under a photo type is never handed to sharp here either.
+describe("instagramPhotoWouldCrop with a file that is not a photo", () => {
+  it("says nothing about the shape of a wide SVG or a PDF", async () => {
+    serveWhole(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="500"><rect width="2000" height="500"/></svg>'));
+    expect(await instagramPhotoWouldCrop("https://blob.example/photo.jpg", 3_000)).toBe(false);
+    serveWhole(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"));
+    expect(await instagramPhotoWouldCrop("https://blob.example/photo.jpg", 3_000)).toBe(false);
+  });
+});

@@ -16,6 +16,7 @@ import { planFeatureResponse } from "@/lib/planFeatureResponse";
 import { clientLinkCreateRefusal, clientLinkPanelStatus } from "@/server/clientLinkPanelStatus";
 import { requireOwnerContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal, type ActiveWorkspace } from "@/lib/workspaceChanged";
+import { unconfirmedOwnerRefusal } from "@/lib/confirmedOwner";
 
 /**
  * The workspace's client review link (2026-11-10), for its owners only. Built
@@ -117,6 +118,8 @@ export async function POST(request: Request) {
   if (blocked) return NextResponse.json({ error: blocked, code: "WORKSPACE_BLOCKED" }, { status: 403 });
   const notIncluded = planFeatureResponse(context.workspace, "clientLinks");
   if (notIncluded) return notIncluded;
+  const unconfirmed = await unconfirmedOwnerRefusal(context.user, context.workspace.id, "review");
+  if (unconfirmed) return unconfirmed;
 
   const rateLimit = await checkRateLimit({
     userId: context.user.id,
