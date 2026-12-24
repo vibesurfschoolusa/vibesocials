@@ -34,6 +34,9 @@ vi.mock("@/lib/accountEmails", async (importOriginal) => ({
   deliverAccountEmail: deliverAccountEmailMock,
 }));
 
+const { capMock } = vi.hoisted(() => ({ capMock: vi.fn(async () => true) }));
+vi.mock("@/server/notifications/dailyNoticeCap", () => ({ dailyNoticeAllowed: capMock }));
+
 import { POST } from "./route";
 
 let currentHash: string;
@@ -239,4 +242,14 @@ describe("POST /api/auth/change-password", () => {
 
     expect(response.status).toBe(200);
   });
+});
+
+// Red team 2026-12-24: changing a password in a loop could use the whole service's email for the day.
+it("changes the password without another notice once the day's notices went", async () => {
+  capMock.mockResolvedValueOnce(false);
+  const response = await POST(request({ currentPassword: "old-password", newPassword: "new-password" }));
+  expect(response.status).toBe(200);
+  expect(userUpdateMock).toHaveBeenCalledTimes(1);
+  expect(capMock).toHaveBeenLastCalledWith("password-changed", "owner@example.com");
+  expect(deliverAccountEmailMock).not.toHaveBeenCalled();
 });

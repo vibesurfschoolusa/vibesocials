@@ -142,6 +142,9 @@ vi.mock("next/server", async (importOriginal) => ({
   },
 }));
 
+const { noticeCapMock } = vi.hoisted(() => ({ noticeCapMock: vi.fn(async () => true) }));
+vi.mock("@/server/notifications/dailyNoticeCap", () => ({ dailyNoticeAllowed: noticeCapMock }));
+
 import { DELETE } from "./route";
 import { matchesConnectionWhere, type ConnectionRow } from "@/server/connections/connectionWhere.testkit";
 
@@ -747,6 +750,17 @@ describe("DELETE /api/auth/account", () => {
     expect(m.del).not.toHaveBeenCalled();
     expect(m.workspaceDeleteMany).toHaveBeenCalledWith({ where: { id: { in: [] } } });
     expect(m.userDelete).toHaveBeenCalledWith({ where: { id: USER_ID } });
+  });
+
+  // Red team 2026-12-24: signing up and deleting the same address in a loop emailed it each time.
+  it("deletes the account without another email once the address had the day's deletion notices", async () => {
+    memberships = [];
+    noticeCapMock.mockResolvedValueOnce(false);
+
+    expect((await DELETE(request({ password: "right-password" }))).status).toBe(200);
+    expect(m.userDelete).toHaveBeenCalledWith({ where: { id: USER_ID } });
+    expect(noticeCapMock).toHaveBeenLastCalledWith("account-deleted", expect.any(String));
+    expect(m.deliverAccountEmail).not.toHaveBeenCalled();
   });
 
   describe("re-checks the plan inside the transaction", () => {

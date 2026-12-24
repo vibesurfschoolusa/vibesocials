@@ -35,11 +35,12 @@ export const POST_SUCCESS_EMAIL_LABEL = "post-success";
  * The email kinds (sendEmail's label, else its idempotency key's first
  * segment) that are routine: a post that only succeeded, a new Google review
  * alert (server/jobs/reviewAlerts.ts), a client-upload notice (server/uploadLink.ts),
+ * a new-member notice (memberJoinedEmail.ts; the Team list shows who joined),
  * a monthly report (server/jobs/monthlyReportEmail.ts; R105-B: on the 1st about
  * 40 workspaces' reports would use the whole day; a held one is sent on the
  * next run day). Every other kind is essential.
  */
-const ROUTINE_KINDS: ReadonlySet<string> = new Set([POST_SUCCESS_EMAIL_LABEL, "reviews", "client-upload", "monthly-report"]);
+const ROUTINE_KINDS: ReadonlySet<string> = new Set([POST_SUCCESS_EMAIL_LABEL, "reviews", "client-upload", "member-joined", "monthly-report"]);
 
 export function emailPriority(kind: string): EmailPriority {
   return ROUTINE_KINDS.has(kind) ? "routine" : "essential";
@@ -47,6 +48,23 @@ export function emailPriority(kind: string): EmailPriority {
 
 /** The label lib/accountEmails.ts gives a security notice: never held, still counted. */
 export const SECURITY_NOTICE_EMAIL_LABEL = "security-notice";
+
+/**
+ * Red team 2026-12-24: the share of the day one address may get, so no loop of
+ * actions that email someone can use everyone's day. Account emails have their
+ * own caps (lib/accountEmails.ts), security notices are never held, and
+ * operator notices go to the operators, so those are neither held nor counted.
+ * As in the whole day, routine email stops at 60% of the share, so an owner's
+ * success emails never use the room their failure emails need.
+ */
+const RECIPIENT_SHARE = 0.3;
+const NOT_IN_RECIPIENT_SHARE: ReadonlySet<string> = new Set([SECURITY_NOTICE_EMAIL_LABEL, "account-email", "operator-notice", "free-run-ceiling"]);
+const recipientKey = (day: string, to: string) => `emails-to:${day}:${limitKeyHash(to.trim().toLowerCase())}`;
+
+/** The address's row for the day, or null when this kind is not in its share. */
+function recipientRow(day: string, kind: string, to: string | undefined): string | null {
+  return to && !NOT_IN_RECIPIENT_SHARE.has(kind) ? recipientKey(day, to) : null;
+}
 
 /**
  * R100-I: the longest the store may take to read the day's count, or to count
@@ -144,17 +162,26 @@ export async function emailAllowed(
   const limit = emailDailyLimit();
   const priority = emailPriority(kind);
   const ceiling = priority === "routine" ? routineEmailCeiling(limit) : limit;
+  const toKey = recipientRow(day, kind, identity.to);
+  const countAt = async (key: string) =>
+    (await prisma.rateLimitEntry.findUnique({ where: { key }, select: { count: true } }))?.count ?? 0;
   let sent: number;
+  let sentToAddress: number;
   try {
-    sent =
-      (await withinStoreBound(prisma.rateLimitEntry.findUnique({ where: { key: sentKey(day) }, select: { count: true } })))
-        ?.count ?? 0;
+    [sent, sentToAddress] = await withinStoreBound(Promise.all([countAt(sentKey(day)), toKey ? countAt(toKey) : 0]));
   } catch (error) {
     console.error("[Notifications] Email count store error, letting the email go", error);
     return true;
   }
-  if (sent < ceiling) return true;
-  logger.warn("[Notifications] Email held: the day's email allowance is used", { kind, priority, limit });
+  const share = Math.floor(limit * RECIPIENT_SHARE);
+  const addressFull = sentToAddress >= (priority === "routine" ? routineEmailCeiling(share) : share);
+  if (sent < ceiling && !addressFull) return true;
+  logger.warn(
+    addressFull
+      ? "[Notifications] Email held: this address has had its share of the day's email"
+      : "[Notifications] Email held: the day's email allowance is used",
+    { kind, priority, limit },
+  );
   if (await firstHoldToday(kind, identity, now)) {
     await addOne(priority === "routine" ? heldKey(day) : heldEssentialKey(day), now);
   }
@@ -167,15 +194,23 @@ export async function emailAllowed(
  * lost answer, a replay and the two halves of a Feed and Story pair count once.
  * Logged, never thrown, and never longer than EMAIL_STORE_BOUND_MS (R100-I).
  */
-export async function countAcceptedEmail(idempotencyKey: string | undefined, now: Date = new Date()): Promise<void> {
+export async function countAcceptedEmail(
+  idempotencyKey: string | undefined,
+  now: Date = new Date(),
+  sent: { kind: string; to: string } | null = null,
+): Promise<void> {
   try {
-    await withinStoreBound(countAccepted(idempotencyKey, now));
+    await withinStoreBound(countAccepted(idempotencyKey, now, sent));
   } catch (error) {
     console.error("[Notifications] Email count store error (ignored)", error);
   }
 }
 
-async function countAccepted(idempotencyKey: string | undefined, now: Date): Promise<void> {
+async function countAccepted(
+  idempotencyKey: string | undefined,
+  now: Date,
+  sent: { kind: string; to: string } | null,
+): Promise<void> {
   if (idempotencyKey) {
     const key = keyMark(idempotencyKey);
     const expiresAt = new Date(now.getTime() + KEY_MARK_MS);
@@ -188,11 +223,17 @@ async function countAccepted(idempotencyKey: string | undefined, now: Date): Pro
       if (renewed.count === 0) return;
     }
   }
-  await prisma.rateLimitEntry.upsert({
-    where: { key: sentKey(utcDayKey(now)) },
-    create: { key: sentKey(utcDayKey(now)), count: 1, expiresAt: utcDayRange(now).end },
-    update: { count: { increment: 1 } },
-  });
+  const day = utcDayKey(now);
+  const toKey = sent ? recipientRow(day, sent.kind, sent.to) : null;
+  await Promise.all(
+    [sentKey(day), ...(toKey ? [toKey] : [])].map((key) =>
+      prisma.rateLimitEntry.upsert({
+        where: { key },
+        create: { key, count: 1, expiresAt: utcDayRange(now).end },
+        update: { count: { increment: 1 } },
+      }),
+    ),
+  );
 }
 
 /** Resend refused an email for its daily or monthly quota: counted for the self-check. */
@@ -226,7 +267,7 @@ export async function emailAllowanceSelfCheckLine(now: Date): Promise<string | n
   const was = (n: number) => countWord(n, "was", "were");
   const parts = [
     held > 0
-      ? `${held} routine ${countWord(held, "email", "emails")} (post successes, review alerts, upload notices, monthly reports) ${was(held)} held to keep room for important ones`
+      ? `${held} routine ${countWord(held, "email", "emails")} (post successes, review alerts, uploads, new members, reports) ${was(held)} held to keep room for important ones`
       : null,
     heldEssential > 0
       ? `${heldEssential} important ${countWord(heldEssential, "email", "emails")} ${was(heldEssential)} held at the limit`

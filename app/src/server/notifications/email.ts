@@ -290,7 +290,7 @@ export async function sendEmailOutcome(
   // quota...) by RESOLVING { data: null, error } — it does not throw.
   const { error } = response;
   if (!error) {
-    await countAcceptedEmail(idempotencyKey);
+    await countAcceptedEmail(idempotencyKey, new Date(), { kind, to });
     return SENT;
   }
 

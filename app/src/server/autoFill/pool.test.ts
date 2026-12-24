@@ -39,7 +39,7 @@ describe("loadAutoFillPool", () => {
       autoFillSkippedAt: null,
       createdAt: { gte: new Date(now.getTime() - 60 * DAY) },
       OR: [
-        { mimeType: { startsWith: "image/" } },
+        { mimeType: { startsWith: "image/", not: "image/gif" } },
         {
           mimeType: { startsWith: "video/" },
           videoFrames: { is: { frames: { not: Prisma.DbNull } } },

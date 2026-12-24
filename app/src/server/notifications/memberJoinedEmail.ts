@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { dailyNoticeAllowed } from "@/server/notifications/dailyNoticeCap";
 import { sendEmail } from "@/server/notifications/email";
 import { workspaceLink } from "@/server/notifications/links";
 
@@ -79,6 +80,7 @@ export async function notifyOwnersOfMemberJoined(params: {
       appBaseUrl: process.env.NEXTAUTH_URL || null,
     });
     for (const owner of owners) {
+      if (!(await dailyNoticeAllowed("member-joined", owner.user.email))) continue;
       await sendEmail({ to: owner.user.email, ...email }, { label: "member-joined" });
     }
   } catch (error) {

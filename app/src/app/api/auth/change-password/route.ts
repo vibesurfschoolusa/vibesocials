@@ -12,6 +12,8 @@ import { limitUncheckedResponse } from "@/lib/limitUnchecked";
 import { newPasswordProblem, sameToBcrypt } from "@/lib/passwordRule";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 
+import { dailyNoticeAllowed } from "@/server/notifications/dailyNoticeCap";
+
 /**
  * POST /api/auth/change-password { currentPassword, newPassword }
  *
@@ -94,11 +96,13 @@ export async function POST(request: Request) {
   }
 
   // Best-effort: deliverAccountEmail logs and returns false on any failure.
-  await deliverAccountEmail(
-    user.email,
-    buildPasswordChangedEmail({ baseUrl: process.env.NEXTAUTH_URL ?? "" }),
-    "notice",
-  );
+  if (await dailyNoticeAllowed("password-changed", user.email)) {
+    await deliverAccountEmail(
+      user.email,
+      buildPasswordChangedEmail({ baseUrl: process.env.NEXTAUTH_URL ?? "" }),
+      "notice",
+    );
+  }
 
   return NextResponse.json({ ok: true }, { status: 200 });
 }

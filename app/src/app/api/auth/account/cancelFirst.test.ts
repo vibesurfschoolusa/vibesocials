@@ -85,6 +85,8 @@ vi.mock("@/server/account/deleteWorkspace", async (importOriginal) => ({
 import { DeletionRefusedError } from "@/server/account/deleteWorkspace";
 import { CANCEL_FAILED_MESSAGE } from "@/server/billing/cancelOnDelete";
 
+vi.mock("@/server/notifications/dailyNoticeCap", () => ({ dailyNoticeAllowed: async () => true }));
+
 import { DELETE } from "./route";
 
 const request = () =>

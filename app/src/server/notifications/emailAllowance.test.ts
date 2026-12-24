@@ -134,6 +134,7 @@ describe("emailPriority", () => {
     expect(emailPriority("client-upload")).toBe("routine");
     // R105-B: the 1st's reports must not use the room password resets need.
     expect(emailPriority("monthly-report")).toBe("routine");
+    expect(emailPriority("member-joined")).toBe("routine");
     for (const kind of [
       "post-outcome",
       "post-outcome-pair",
@@ -448,7 +449,7 @@ describe("emailAllowanceSelfCheckLine", () => {
     rows.set("emails-held:2026-12-05", { key: "emails-held:2026-12-05", count: 99, expiresAt: new Date("2026-12-08T00:00:00Z") });
 
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 12 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, 4 important emails were held at the limit, and 3 emails were refused by Resend." +
+      "Yesterday 12 routine emails (post successes, review alerts, uploads, new members, reports) were held to keep room for important ones, 4 important emails were held at the limit, and 3 emails were refused by Resend." +
         TAIL,
     );
   });
@@ -456,7 +457,7 @@ describe("emailAllowanceSelfCheckLine", () => {
   it("leaves out the parts that are zero", async () => {
     put("emails-held", 1);
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 1 routine email (post successes, review alerts, upload notices, monthly reports) was held to keep room for important ones." + TAIL,
+      "Yesterday 1 routine email (post successes, review alerts, uploads, new members, reports) was held to keep room for important ones." + TAIL,
     );
     rows.clear();
     put("emails-held-essential", 1);
@@ -470,7 +471,7 @@ describe("emailAllowanceSelfCheckLine", () => {
     put("emails-held", 5);
     put("emails-refused", 1);
     await expect(emailAllowanceSelfCheckLine(AT_CHECK)).resolves.toBe(
-      "Yesterday 5 routine emails (post successes, review alerts, upload notices, monthly reports) were held to keep room for important ones, and 1 email was refused by Resend." +
+      "Yesterday 5 routine emails (post successes, review alerts, uploads, new members, reports) were held to keep room for important ones, and 1 email was refused by Resend." +
         TAIL,
     );
   });
@@ -531,5 +532,47 @@ describe("every send path goes through the shared sender", () => {
     const keyOf = (file: string) => /idempotencyKey:\s*`([a-z-]+)\//.exec(files.find((f) => f.file === file)!.source)?.[1];
     expect(emailPriority(keyOf("server/jobs/reviewAlerts.ts")!)).toBe("routine");
     expect(emailPriority(keyOf("server/uploadLink.ts")!)).toBe("routine");
+  });
+});
+
+// Red team 2026-12-24: any loop that emails someone (submit a post, reject it,
+// submit again) could use the whole service's day. One address never gets
+// more than 30% of it.
+describe("one address's share of the day", () => {
+  const send = (to: string, label: string) => sendEmail({ ...message, to }, { label });
+
+  it("stops at 30 of 100 for one address, whatever the kinds and the letter case, and others still get theirs", async () => {
+    for (let i = 0; i < 30; i += 1) {
+      await expect(send(i % 2 ? "Owner@Example.com" : "owner@example.com", i % 3 ? "approval-requested" : "approval-decision")).resolves.toBe(true);
+    }
+    await expect(send("owner@example.com", "digest")).resolves.toBe(false);
+    await expect(send("other@example.com", "digest")).resolves.toBe(true);
+    expect(sendMock).toHaveBeenCalledTimes(31);
+    for (const key of rows.keys()) expect(key.toLowerCase()).not.toContain("example.com");
+  });
+
+  it("keeps room in it for important email: success emails stop at 18 of the 30, and a failure email still goes", async () => {
+    for (let i = 0; i < 30; i += 1) await send("owner@example.com", POST_SUCCESS_EMAIL_LABEL);
+    expect(sendMock).toHaveBeenCalledTimes(18);
+    await expect(send("owner@example.com", "post-outcome")).resolves.toBe(true);
+    await expect(send("other@example.com", POST_SUCCESS_EMAIL_LABEL)).resolves.toBe(true);
+  });
+
+  it("never holds account emails, security notices or operator notices for it, nor counts them", async () => {
+    for (let i = 0; i < 30; i += 1) await send("owner@example.com", "approval-decision");
+    for (const label of ["account-email", "security-notice", "operator-notice", "free-run-ceiling"]) {
+      await expect(send("owner@example.com", label), label).resolves.toBe(true);
+      await send("fresh@example.com", label);
+    }
+    expect([...rows.values()].filter((row) => row.key.startsWith("emails-to:"))).toHaveLength(1);
+  });
+
+  it("starts again the next UTC day, and grows with EMAIL_DAILY_LIMIT", async () => {
+    for (let i = 0; i < 31; i += 1) await send("owner@example.com", "approval-decision");
+    vi.setSystemTime(new Date("2026-12-05T09:00:00.000Z"));
+    await expect(send("owner@example.com", "approval-decision")).resolves.toBe(true);
+    vi.stubEnv("EMAIL_DAILY_LIMIT", "200");
+    for (let i = 0; i < 59; i += 1) await expect(send("owner@example.com", "approval-decision")).resolves.toBe(true);
+    await expect(send("owner@example.com", "approval-decision")).resolves.toBe(false);
   });
 });

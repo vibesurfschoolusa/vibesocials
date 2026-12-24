@@ -21,7 +21,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * post, not marked "not for auto-fill", newest 30. A video counts only once
  * its frames are stored, because the AI needs them to rank and caption it.
  * The frames JSON can be about 1 MB per video, so it is never selected here;
- * only the run reads it (loadFirstFrames).
+ * only the run reads it (loadFirstFrames). GIFs are left out: the AI reads no
+ * animated ones, and one would refuse the whole pick (red team 2026-12-24).
  *
  * Red team 2026-12-24: when the workspace requires approval, a member's own
  * post waits for an owner (lib/approval.ts), so a file a member uploaded is
@@ -52,7 +53,7 @@ export async function loadAutoFillPool(workspaceId: string, now: Date): Promise<
       autoFillSkippedAt: null,
       createdAt: { gte: new Date(now.getTime() - AUTO_FILL_POOL_DAYS * DAY_MS) },
       OR: [
-        { mimeType: { startsWith: "image/" } },
+        { mimeType: { startsWith: "image/", not: "image/gif" } },
         {
           mimeType: { startsWith: "video/" },
           videoFrames: { is: { frames: { not: Prisma.DbNull } } },

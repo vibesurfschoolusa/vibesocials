@@ -15,6 +15,9 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/server/notifications/email", () => ({ sendEmail: sendEmailMock }));
 vi.mock("@/lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
+const { capMock } = vi.hoisted(() => ({ capMock: vi.fn(async () => true) }));
+vi.mock("@/server/notifications/dailyNoticeCap", () => ({ dailyNoticeAllowed: capMock }));
+
 import { buildMemberJoinedEmail, notifyOwnersOfMemberJoined } from "./memberJoinedEmail";
 
 const BASE = "https://vibesocials.wtf";
@@ -115,4 +118,18 @@ describe("notifyOwnersOfMemberJoined", () => {
     await notifyOwnersOfMemberJoined({ workspaceId: "ws-1", member: { name: null, email: "sam@example.com" } });
     expect(sendEmailMock).not.toHaveBeenCalled();
   });
+});
+
+// Red team 2026-12-24: joining and leaving in a loop emailed the owner each time.
+it("sends an owner nothing more once they had the day's new-member notices", async () => {
+  vi.clearAllMocks();
+  workspaceFindUniqueMock.mockResolvedValue({ name: "Surf Co" });
+  memberFindManyMock.mockResolvedValue([{ user: { email: "a@example.com" } }, { user: { email: "b@example.com" } }]);
+  capMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+  await notifyOwnersOfMemberJoined({ workspaceId: "ws_1", member: { name: "Sam", email: "sam@example.com" } });
+
+  expect(capMock.mock.calls).toEqual([["member-joined", "a@example.com"], ["member-joined", "b@example.com"]]);
+  expect(sendEmailMock).toHaveBeenCalledTimes(1);
+  expect(sendEmailMock.mock.calls[0][0].to).toBe("b@example.com");
 });

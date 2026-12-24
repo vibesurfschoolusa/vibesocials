@@ -1,7 +1,11 @@
 import { chatCompletionSettings, type LlmConfig } from "@/lib/llm";
+import { logger } from "@/lib/logger";
 
 /** One call ranks up to 30 files; a slow provider gets this long before the run gives up. */
 export const PICK_TIMEOUT_MS = 90_000;
+
+/** The most calls one pick makes while it looks for the pictures the provider refuses. */
+export const PICK_MAX_CALLS = 24;
 
 export interface PickCandidate {
   id: string;
@@ -78,14 +82,69 @@ export function parsePickAnswer(
     order.push(image);
     if (child === true) mayShowChild.push(image);
   }
-  return order.length > 0 ? { order, mayShowChild } : null;
+  // An empty list is an answer: the AI kept none. Only invalid picks are not.
+  return order.length > 0 || picks.length === 0 ? { order, mayShowChild } : null;
 }
 
-/** Throws on a provider error, a timeout or an answer that cannot be read: the run decides what that means. */
-export async function pickBestFiles(
-  llm: LlmConfig,
-  candidates: PickCandidate[],
-): Promise<{ orderedIds: string[]; mayShowChildIds: string[] }> {
+type Picked = { orderedIds: string[]; mayShowChildIds: string[] };
+
+/** The provider refused the request itself (400): what one unreadable picture causes. */
+class PickRefusedError extends Error {}
+
+/**
+ * Throws on a provider error, a timeout or an answer that cannot be read: the
+ * run decides what that means.
+ *
+ * Red team 2026-12-24: one picture the provider can't read (damaged, or a
+ * HEIC named .jpg) refuses the whole call, which stopped a workspace's
+ * auto-fill until the file was gone. So a refused group is halved until the
+ * refused file is alone, and only that one is left out. Bounded by
+ * PICK_MAX_CALLS and by the one PICK_TIMEOUT_MS for all calls together; files
+ * not reached by then are left out of this run. The groups' rankings are
+ * merged best with best, since they can't be compared.
+ */
+export async function pickBestFiles(llm: LlmConfig, candidates: PickCandidate[]): Promise<Picked> {
+  const signal = AbortSignal.timeout(PICK_TIMEOUT_MS);
+  const ranked: Picked[] = [];
+  const queue: PickCandidate[][] = [candidates];
+  let refusal: PickRefusedError | null = null;
+  for (let calls = 0; calls < PICK_MAX_CALLS && queue.length > 0; calls += 1) {
+    const group = queue.shift() as PickCandidate[];
+    try {
+      ranked.push(await rankGroup(llm, group, signal));
+    } catch (error) {
+      if (!(error instanceof PickRefusedError)) {
+        // A timeout or an outage part way: book from what is ranked already.
+        if (!ranked.some((done) => done.orderedIds.length > 0)) throw error;
+        queue.unshift(group);
+        break;
+      }
+      refusal = error;
+      if (group.length === 1) {
+        logger.warn("[autoFill] The AI refused a file, so this pick leaves it out", { mediaItemId: group[0].id });
+        continue;
+      }
+      const half = Math.ceil(group.length / 2);
+      queue.push(group.slice(0, half), group.slice(half));
+    }
+  }
+  if (queue.length > 0) {
+    logger.warn("[autoFill] The pick stopped early; some files were not ranked", {
+      files: queue.reduce((sum, group) => sum + group.length, 0),
+    });
+  }
+  if (!ranked.some((group) => group.orderedIds.length > 0)) {
+    throw ranked.length === 0 && refusal ? refusal : new Error(`${llm.providerLabel} kept none of the files.`);
+  }
+  const orderedIds: string[] = [];
+  const longest = Math.max(...ranked.map((group) => group.orderedIds.length));
+  for (let place = 0; place < longest; place += 1) {
+    for (const group of ranked) if (place < group.orderedIds.length) orderedIds.push(group.orderedIds[place]);
+  }
+  return { orderedIds, mayShowChildIds: ranked.flatMap((group) => group.mayShowChildIds) };
+}
+
+async function rankGroup(llm: LlmConfig, candidates: PickCandidate[], signal: AbortSignal): Promise<Picked> {
   // bare-fetch-ok: AI provider call, headers and body bounded by its own AbortSignal.timeout.
   const response = await fetch(`${llm.baseUrl}/chat/completions`, {
     method: "POST",
@@ -98,10 +157,11 @@ export async function pickBestFiles(
       messages: buildPickMessages(candidates),
       ...chatCompletionSettings(llm.provider, llm.visionModel, { temperature: 0.2, maxTokens: 600 }),
     }),
-    signal: AbortSignal.timeout(PICK_TIMEOUT_MS),
+    signal,
   });
   if (!response.ok) {
-    throw new Error(`${llm.providerLabel} could not rank the files (status ${response.status}).`);
+    const message = `${llm.providerLabel} could not rank the files (status ${response.status}).`;
+    throw response.status === 400 ? new PickRefusedError(message) : new Error(message);
   }
   const data = await response.json();
   const content = data.choices?.[0]?.message?.content;

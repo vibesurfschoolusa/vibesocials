@@ -8,6 +8,7 @@ import { accountDeleteLockedSentence } from "@/lib/displayDate";
 import { normalizeEmail } from "@/lib/email";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
+import { dailyNoticeAllowed } from "@/server/notifications/dailyNoticeCap";
 import { personLabel } from "@/lib/usageLimits";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
@@ -198,7 +199,9 @@ export async function DELETE(request: Request) {
   }
 
   // Best-effort: deliverAccountEmail logs and returns false on any failure.
-  await deliverAccountEmail(user.email, buildAccountDeletedEmail(), "notice");
+  if (await dailyNoticeAllowed("account-deleted", user.email)) {
+    await deliverAccountEmail(user.email, buildAccountDeletedEmail(), "notice");
+  }
 
   return NextResponse.json({ deleted: true }, { status: 200 });
 }
