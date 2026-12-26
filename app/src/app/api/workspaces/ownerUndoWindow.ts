@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 
-import { formatDisplayDate } from "@/lib/displayDate";
+import { undoLockedSentence, type UndoLockKind } from "@/lib/displayDate";
 import { accountUndoWindowUntil } from "@/server/auth/undoWindow";
 
 /**
@@ -20,11 +20,14 @@ import { accountUndoWindowUntil } from "@/server/auth/undoWindow";
  */
 type Db = Pick<Prisma.TransactionClient, "workspaceMember" | "emailChangeRequest">;
 
-/** Why it is refused, for the 409, and until when. */
-export type OwnerUndoLock = { error: string; until: string };
+/** The 409's body: `undoLock` and `until` let the page write the date in the viewer's time zone. */
+export type OwnerUndoLock = { error: string; undoLock: UndoLockKind; until: string };
 
-const ownChange = (can: string, until: Date) =>
-  `You changed your email recently. You can ${can} after ${formatDisplayDate(until)}, or undo the change from the link sent to your previous address.`;
+const lockOf = (undoLock: UndoLockKind, until: Date): OwnerUndoLock => ({
+  error: undoLockedSentence(undoLock, until),
+  undoLock,
+  until: until.toISOString(),
+});
 
 /** Null when nobody in the workspace, whatever their role, is in the window; with several, the last to end counts. */
 export async function workspaceDeleteLock(
@@ -37,14 +40,7 @@ export async function workspaceDeleteLock(
     const until = await accountUndoWindowUntil(db, userId, now);
     if (until && (!last || until > last.until)) last = { userId, until };
   }
-  if (!last) return null;
-  return {
-    error:
-      last.userId === callerId
-        ? ownChange("delete this workspace", last.until)
-        : `Someone in this workspace changed their email address recently, so it can't be deleted until after ${formatDisplayDate(last.until)}.`,
-    until: last.until.toISOString(),
-  };
+  return last && lockOf(last.userId === callerId ? "delete_own" : "delete_other", last.until);
 }
 
 /** For an owner stepping down or leaving on their own: null when they are not in the window. */
@@ -53,9 +49,5 @@ export async function ownerStaysLock(
   { ownerId, action, now }: { ownerId: string; action: "step_down" | "leave"; now: Date },
 ): Promise<OwnerUndoLock | null> {
   const until = await accountUndoWindowUntil(db, ownerId, now);
-  if (!until) return null;
-  return {
-    error: ownChange(action === "leave" ? "leave this workspace" : "become a member", until),
-    until: until.toISOString(),
-  };
+  return until && lockOf(action, until);
 }

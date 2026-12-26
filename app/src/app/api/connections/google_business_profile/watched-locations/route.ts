@@ -58,14 +58,14 @@ export async function GET(request: Request) {
  * the review-alert markers written meanwhile are kept.
  */
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
   const { user, workspace } = contextOrError;
 
   const limited = await googleRouteRateLimit(user.id, "google_business_profile/watched-locations");
   if (limited) return limited;
-
-  const body = await readJsonObject(request);
   if (!body) return invalidJsonBodyResponse();
   const refusal = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (refusal) return refusal;

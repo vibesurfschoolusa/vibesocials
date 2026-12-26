@@ -654,6 +654,19 @@ describe("autoFillRun (auto-fill-run)", () => {
       expect(sendAutoFillEmails).toHaveBeenCalledWith("run1", { couldNotFill: true });
     });
 
+    // Review 2026-12-25: a workspace whose only new files are damaged was told to try again.
+    it("tells the email when the AI could read none of the files", async () => {
+      vi.mocked(markRunFailed).mockResolvedValue({ sendCouldNotFill: true, runId: "run1" });
+
+      await failAutoFillRun({
+        ...failure(WEEK_DATA),
+        error: new Error("The AI could read none of the files. OpenAI could not rank the files (status 400)."),
+        step: fakeStep(),
+      });
+
+      expect(sendAutoFillEmails).toHaveBeenCalledWith("run1", { couldNotFill: true, noneReadable: true });
+    });
+
     it("sends nothing when the run may still be tried again", async () => {
       vi.mocked(markRunFailed).mockResolvedValue({ sendCouldNotFill: false, runId: "run1" });
       const step = fakeStep();

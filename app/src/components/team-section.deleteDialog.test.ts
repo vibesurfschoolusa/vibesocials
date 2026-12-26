@@ -55,6 +55,19 @@ describe("Delete workspace dialog", () => {
     expect(dialog()).toMatch(/<p role="alert"[^>]*>Could not delete this workspace\. Try again\.<\/p>/);
   });
 
+  // Review 2026-12-25: the owner typed the name first and only then heard it must wait.
+  it("says at once when an email change here makes it wait, and asks for no name", () => {
+    const html = renderToStaticMarkup(
+      createElement(DeleteWorkspace, {
+        workspaceId: "ws-1",
+        workspaceName: "Surf Co",
+        deletion: { ...DELETION, undoLock: { undoLock: "delete_other", until: "2026-12-28T12:00:00.000Z" } },
+      }),
+    );
+    expect(html).toContain("can&#x27;t be deleted until after December 28, 2026.");
+    expect(html).not.toContain("delete-workspace-confirm");
+  });
+
   it("has no alert without an error", () => {
     expect(dialog()).not.toContain('role="alert"');
   });

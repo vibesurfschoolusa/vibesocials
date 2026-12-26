@@ -101,6 +101,8 @@ interface AutoCaptionRequestBody {
 }
 
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const parsedBody = await readJsonObject(request);
   // Set once the request says what it asks for; the catch below reads it.
   let failedMessage = CAPTION_FAILED_MESSAGE;
   try {
@@ -117,8 +119,6 @@ export async function POST(request: Request) {
     if (!context) {
       return signedOutResponse();
     }
-
-    const parsedBody = await readJsonObject(request);
     if (!parsedBody) {
       return invalidJsonBodyResponse();
     }

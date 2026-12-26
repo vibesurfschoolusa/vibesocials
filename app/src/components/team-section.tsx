@@ -35,7 +35,7 @@ import { SETTINGS_INVITE_LEAVE_MESSAGE, SETTINGS_LEAVE_MESSAGE, dropLeaveGuards 
 import { removeBulkDrafts } from "@/lib/bulkDraft";
 import { browserDraftStorage, removeCreateDrafts } from "@/lib/createDraft";
 import { CLIENT_LINKS_NOT_MADE_MESSAGE, copiesWorkAgainWhen, type ClientLinkBlockKind } from "@/lib/clientLinkWording";
-import { formatDisplayDate } from "@/lib/displayDate";
+import { formatDisplayDate, undoLockedAnswer, type UndoLockKind } from "@/lib/displayDate";
 import { workspaceNameMatches } from "@/lib/workspaceNameMatch";
 import { focusAfterPress } from "@/lib/focusAfter";
 import { memberRemovalOutcome, type MemberRemovalOutcome } from "@/lib/memberRemoval";
@@ -105,6 +105,8 @@ export function inviteFailureText(status: number, data: { error?: unknown } | nu
  * after the work was done, so `maybe`; any other refusal changed nothing.
  */
 export function answerFailureText(status: number, data: { error?: unknown } | null, maybe: string, refused: string): string {
+  const locked = undoLockedAnswer(data);
+  if (locked) return locked;
   if (typeof data?.error === "string" && data.error) return data.error;
   if (status >= 500 || (status >= 200 && status < 300)) return maybe;
   return refused;
@@ -308,6 +310,8 @@ export interface WorkspaceDeletionInfo {
   scheduledCount: number;
   /** The sentence the server would refuse with, or null when it is allowed. */
   refusal: string | null;
+  /** An email change here can still be undone, so it waits until then (app/api/workspaces/ownerUndoWindow.ts). */
+  undoLock?: { undoLock: UndoLockKind; until: string };
   /** S1: deleting cancels a paid plan (app/settings/paidPlans.ts). */
   paidPlan?: boolean;
 }
@@ -1671,6 +1675,7 @@ export function DeleteWorkspace({
     setConfirmName("");
     setError(null);
   });
+  const refusal = deletion.refusal ?? undoLockedAnswer(deletion.undoLock);
 
   async function handleDelete() {
     setBusy(true);
@@ -1733,8 +1738,8 @@ export function DeleteWorkspace({
             platform.
           </p>
           {deletion.paidPlan ? <p>{PAID_PLAN_WORKSPACE_DELETE_SENTENCE}</p> : null}
-          {deletion.refusal ? (
-            <Alert variant="danger">{deletion.refusal}</Alert>
+          {refusal ? (
+            <Alert variant="danger">{refusal}</Alert>
           ) : (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="delete-workspace-confirm">
@@ -1757,7 +1762,7 @@ export function DeleteWorkspace({
           <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
             Cancel
           </Button>
-          {deletion.refusal ? null : (
+          {refusal ? null : (
             <Button
               variant="destructive"
               loading={busy}

@@ -46,6 +46,7 @@ const base = {
   reconnect: [] as ("linkedin" | "x")[],
   noUsablePlatform: false,
   noFreeTimes: false,
+  noneReadable: false,
   uploadLink: null as string | null,
   timeZone: "America/New_York",
 };
@@ -201,6 +202,19 @@ describe("buildAutoFillEmail", () => {
     expect(e.text).not.toContain("before it stopped");
     const some = buildAutoFillEmail({ ...base, kind: "could_not_fill", runKind: "now", posts: threePosts.slice(0, 1) });
     expect(some.text).toContain("1 post was booked before it stopped. You can see it in the Queue.");
+  });
+
+  // Review 2026-12-25: "try again" could not help while the only new files were ones the AI refuses.
+  it("could not fill because the AI refused the new files: says so and what to do", () => {
+    for (const runKind of ["week", "now"] as const) {
+      const text = buildAutoFillEmail({ ...base, kind: "could_not_fill", runKind, noneReadable: true }).text;
+      expect(text).toContain(
+        "The AI refused the new photos and videos, so none could be picked. One or more may be damaged or in a format it can't open.",
+      );
+      expect(text).toContain("Add new ones, or check the files in Media and delete the ones that don't open.");
+      expect(text).toContain("If they all open, press Fill the next 7 days now in Settings, Weekly auto-fill, later.");
+      expect(text).not.toContain("couldn't fill");
+    }
   });
 
   // Red team follow-up 2026-12-24: a file the AI refuses was left out unsaid.

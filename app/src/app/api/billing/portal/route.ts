@@ -22,6 +22,8 @@ export const dynamic = "force-dynamic";
  * key: the JSON 404.
  */
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const sentBody = await readJsonObject(request);
   if (!stripeReachable()) return adminNotFoundResponse();
 
   let contextOrError = await requireOwnerContext();
@@ -47,7 +49,7 @@ export async function POST(request: Request) {
   if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
 
   // F3: the workspace the Plan section was rendered for (one cookie for every tab).
-  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, context);
+  const refusal = renderedWorkspaceRefusal(sentBody?.workspaceId, context);
   if (refusal) return refusal;
 
   const result = await openPortal({

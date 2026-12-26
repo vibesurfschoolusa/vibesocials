@@ -980,6 +980,7 @@ describe("PATCH demote while the owner's email change can still be undone", () =
     await expect(response.json()).resolves.toEqual({
       error:
         "You changed your email recently. You can become a member after December 27, 2026, or undo the change from the link sent to your previous address.",
+      undoLock: "step_down",
       until: until.toISOString(),
     });
     expect(executeRawMock.mock.invocationCallOrder[0]).toBeLessThan(undoWindowMock.mock.invocationCallOrder.at(-1) ?? 0);

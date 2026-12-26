@@ -83,6 +83,8 @@ vi.mock("@/server/account/accountDeletion", () => ({
   loadAccountDeletion: deletion.load,
   accountDeletionPreview: deletion.preview,
 }));
+const deleteLockMock = vi.hoisted(() => vi.fn<() => Promise<{ error: string; undoLock: "delete_other"; until: string } | null>>(async () => null));
+vi.mock("@/app/api/workspaces/ownerUndoWindow", () => ({ workspaceDeleteLock: deleteLockMock }));
 vi.mock("@/server/account/deleteWorkspace", () => ({
   workspaceDeletionRefusal: async () => null,
   isOnlyWorkspace: (memberships: number) => memberships <= 1,
@@ -538,6 +540,16 @@ describe("SettingsPage — the rendered workspace", () => {
       expect(sectionProps.TeamSection?.onlyWorkspace).toBe(memberships === 1);
       expect(membershipCountMock).toHaveBeenCalledWith({ where: { userId: "user-1" } });
     }
+  });
+
+  // Review 2026-12-25: the owner typed the name first and only then heard it must wait.
+  it("tells the Delete workspace dialog when an email change here makes it wait", async () => {
+    const until = "2026-12-28T12:00:00.000Z";
+    deleteLockMock.mockResolvedValueOnce({ error: "in the server's zone", undoLock: "delete_other", until });
+    await render("owner");
+    expect(sectionProps.TeamSection?.deletion).toMatchObject({ undoLock: { undoLock: "delete_other", until } });
+    await render("owner");
+    expect(sectionProps.TeamSection?.deletion).not.toHaveProperty("undoLock");
   });
 
   // R62 client-journey-2 L1: a Feed and Story post is two jobs but one post.

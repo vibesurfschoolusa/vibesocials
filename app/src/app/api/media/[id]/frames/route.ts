@@ -30,10 +30,10 @@ interface FramesRouteContext {
  * same 404.
  */
 export async function PUT(request: Request, context: FramesRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   const workspaceContext = await getWorkspaceContext();
   if (!workspaceContext) return signedOutResponse();
-
-  const body = await readJsonObject(request);
   if (!body) return invalidJsonBodyResponse();
 
   const workspaceRefusal = renderedWorkspaceRefusal(body.workspaceId, workspaceContext);

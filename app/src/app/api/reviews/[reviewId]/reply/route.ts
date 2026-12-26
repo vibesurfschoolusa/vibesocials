@@ -98,6 +98,8 @@ function movedOn(now: ReviewNow, comment: string, sentBefore: string[], shownRep
  * Google failure does, never posts blind. Without them: as before.
  */
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   // R12 L1: who reads the answer. Until the context is read, nobody is offered a reconnect.
   let role: ReviewsReader = "member";
   // The row whose token the Google calls send: a token Google refuses is flagged with it.
@@ -109,8 +111,6 @@ export async function POST(request: Request) {
       return signedOutResponse();
     }
     role = context.role;
-
-    const body = await readJsonObject(request);
     if (!body) {
       return invalidJsonBodyResponse();
     }

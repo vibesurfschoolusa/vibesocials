@@ -94,7 +94,15 @@ type Ranked = { orderedIds: string[]; mayShowChildIds: string[] };
 type Picked = Ranked & { unreadableIds: string[] };
 
 /** The provider refused the request itself (400): what one unreadable picture causes. */
-class PickRefusedError extends Error {}
+export class PickRefusedError extends Error {}
+
+/**
+ * Review 2026-12-25: starts the error's message when the provider refused every
+ * group it was shown, whether or not the calls lasted to single files. The run's failure handler gets only that message (Inngest), and the
+ * could-not-fill email then says the files are the likely reason. They are not
+ * marked: a provider that refuses everything may be the one at fault.
+ */
+export const NO_FILE_READABLE = "The AI could read none of the files.";
 
 /**
  * Throws on a provider error, a timeout or an answer that cannot be read: the
@@ -197,7 +205,7 @@ export async function pickBestFiles(
     });
   }
   if (!anyRanked()) {
-    throw ranked.length === 0 && refusal ? refusal : new Error(`${llm.providerLabel} kept none of the files.`);
+    throw ranked.length === 0 && refusal ? new PickRefusedError(`${NO_FILE_READABLE} ${refusal.message}`) : new Error(`${llm.providerLabel} kept none of the files.`);
   }
   const orderedIds: string[] = [];
   const longest = Math.max(...ranked.map((group) => group.orderedIds.length));

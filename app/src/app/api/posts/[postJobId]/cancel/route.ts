@@ -56,6 +56,8 @@ const MUTATE_RATE_LIMIT = { route: "posts/mutate", limit: 60, windowMs: 5 * 60 *
  * keeps R2's `pair` string too, for a tab still running the old Queue.
  */
 export async function POST(request: NextRequest, context: PostJobRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   const workspaceContext = await getWorkspaceContext();
 
   if (!workspaceContext) {
@@ -68,7 +70,6 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   }
 
   const { postJobId } = await Promise.resolve(context.params);
-  const body = await readJsonObject(request);
   // R31 pages L2: the page's workspace, so a tab left on another workspace acts on nothing.
   const workspaceRefusal = renderedWorkspaceRefusal(body?.workspaceId, workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;

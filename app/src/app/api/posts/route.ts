@@ -788,11 +788,14 @@ function postTargetingErrorResponse(error: PostTargetingError) {
  * 409; an absent id or an unreadable body leaves the refusal as it was, and
  * nothing else is read, throttled or written.
  */
-async function staleTabRefusal(request: Request, context: ActiveWorkspace): Promise<Response | null> {
+function staleTabRefusal(
+  request: Request,
+  sentBody: Record<string, unknown> | null,
+  context: ActiveWorkspace,
+): Response | null {
   if (!(request.headers.get("content-type") || "").includes("application/json")) return null;
-  const body = (await readJsonObject(request)) as CreatePostBody | null;
-  if (!body) return null;
-  const refusal = createWorkspaceRefusal(body.workspaceId, context);
+  if (!sentBody) return null;
+  const refusal = createWorkspaceRefusal(sentBody.workspaceId, context);
   return refusal?.status === 409 ? refusal : null;
 }
 
@@ -806,6 +809,8 @@ function createWorkspaceRefusal(sent: unknown, context: ActiveWorkspace): Respon
 }
 
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const parsedBody = await readJsonObject(request);
   const context = await getWorkspaceContext();
 
   if (!context) {
@@ -814,7 +819,7 @@ export async function POST(request: Request) {
 
   // Pause (2026-11-10): a paused workspace cannot create or move work.
   const blocked = accessBlockResponse(context);
-  if (blocked) return (await staleTabRefusal(request, context)) ?? blocked;
+  if (blocked) return staleTabRefusal(request, parsedBody, context) ?? blocked;
 
   const contentType = request.headers.get("content-type") || "";
 
@@ -826,7 +831,6 @@ export async function POST(request: Request) {
   }
 
   // `null` / an array / a primitive is valid JSON but not a body we can index.
-  const parsedBody = await readJsonObject(request);
   if (!parsedBody) {
     return invalidJsonBodyResponse();
   }

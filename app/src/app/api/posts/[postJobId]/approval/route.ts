@@ -118,13 +118,13 @@ const MUTATE_RATE_LIMIT = {
  *    results (`DISPATCH_FAILED`) and 503s instead of leaving it in_progress.
  */
 export async function POST(request: NextRequest, context: PostJobRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const parsedBody = await readJsonObject(request);
   const workspaceContext = await getWorkspaceContext();
 
   if (!workspaceContext) {
     return signedOutResponse();
   }
-
-  const parsedBody = await readJsonObject(request);
   if (!parsedBody) {
     return invalidJsonBodyResponse();
   }

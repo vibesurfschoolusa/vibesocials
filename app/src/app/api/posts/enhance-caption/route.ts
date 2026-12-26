@@ -84,6 +84,8 @@ const adaptFailedMessage = (platform: Platform) => `Couldn't adapt the caption f
  * POST /api/posts/enhance-caption - Generate AI-enhanced SEO-optimized caption
  */
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   // Set once the request names a platform to adapt for; the catch below reads it.
   let failedMessage = ENHANCE_FAILED_MESSAGE;
   try {
@@ -96,8 +98,6 @@ export async function POST(request: Request) {
     if (!context) {
       return signedOutResponse();
     }
-
-    const body = await readJsonObject(request);
     if (!body) {
       return invalidJsonBodyResponse();
     }

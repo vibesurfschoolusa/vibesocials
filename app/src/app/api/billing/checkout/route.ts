@@ -18,9 +18,11 @@ export const dynamic = "force-dynamic";
  * or "year", monthly when absent so older pages still work). Owner only, for the active
  * workspace. Answers { url } of a Stripe Checkout page for the plan; the
  * page sends the browser there. Writes no plan column: the webhook does.
- * With payments not configured: the app's JSON 404, before anything is read.
+ * With payments not configured: the app's JSON 404, whoever asks.
  */
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   if (!paymentsConfigured()) return adminNotFoundResponse();
 
   const contextOrError = await requireOwnerContext();
@@ -38,8 +40,6 @@ export async function POST(request: Request) {
   if (rateLimit.unavailable) return limitUncheckedResponse();
   // R43 security L1: the limit is an hour, so the refusal names the real wait.
   if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
-
-  const body = await readJsonObject(request);
   if (!body) return invalidJsonBodyResponse();
   // F3: the workspace the Plan section was rendered for; the active one is a
   // cookie every tab shares, so a stale tab must not buy a plan for another.

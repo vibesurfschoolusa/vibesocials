@@ -140,6 +140,19 @@ async function runAfterCallbacks() {
 }
 
 describe("DELETE /api/connections/[platform]", () => {
+  // Review 2026-12-25: a request held open past a demotion disconnected the account anyway.
+  it("made a member while the body was still coming: refused, nothing deleted", async () => {
+    const request = {
+      json: async () => {
+        requireOwnerContextMock.mockResolvedValue(NextResponse.json({ error: "Owner only" }, { status: 403 }));
+        return { workspaceId: "ws-1" };
+      },
+    } as unknown as NextRequest;
+    const response = await DELETE(request, { params: Promise.resolve({ platform: "tiktok" }) } as never);
+    expect(response.status).toBe(403);
+    nothingDeleted();
+  });
+
   // R31 security-billing L1: an unfinished account choice holds sealed tokens
   // for every account it offered; the privacy page says Disconnect deletes them.
   it("deletes this workspace's waiting account choices for that platform only, in the same transaction", async () => {

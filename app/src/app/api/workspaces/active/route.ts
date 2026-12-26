@@ -54,13 +54,13 @@ const NAME_MAX_LENGTH = 60;
  * handled here.
  */
 export async function PATCH(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) {
     return contextOrError;
   }
   const context = contextOrError;
-
-  const body = await readJsonObject(request);
   if (!body) {
     return invalidJsonBodyResponse();
   }

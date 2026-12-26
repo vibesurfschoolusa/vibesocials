@@ -554,6 +554,7 @@ describe("POST /api/workspaces/leave while the caller's email change can still b
     await expect(response.json()).resolves.toEqual({
       error:
         "You changed your email recently. You can leave this workspace after December 27, 2026, or undo the change from the link sent to your previous address.",
+      undoLock: "leave",
       until: until.toISOString(),
     });
     expect(deleteMock).not.toHaveBeenCalled();

@@ -98,13 +98,15 @@ export async function GET(request: NextRequest, context: PlatformRouteContext) {
  * first, so it revokes the old account the same way.
  */
 export async function DELETE(request: NextRequest, context: PlatformRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const sentBody = await readJsonObject(request);
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) {
     return contextOrError;
   }
   const { workspace } = contextOrError;
 
-  const body = (await readJsonObject(request)) ?? {};
+  const body = sentBody ?? {};
   const refusal = renderedWorkspaceRefusal(body.workspaceId, contextOrError);
   if (refusal) {
     return refusal;

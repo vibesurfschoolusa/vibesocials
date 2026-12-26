@@ -19,6 +19,7 @@ import { RemountOnClientLinksReplaced } from "@/components/client-links-refresh"
 import { TeamSection, type WorkspaceDeletionInfo } from "@/components/team-section";
 import { AccountSection } from "@/components/account-section";
 import { accountDeletionPreview, loadAccountDeletion } from "@/server/account/accountDeletion";
+import { workspaceDeleteLock } from "@/app/api/workspaces/ownerUndoWindow";
 import { isOnlyWorkspace, workspaceDeletionRefusal } from "@/server/account/deleteWorkspace";
 import { UsageSection } from "@/components/usage-section";
 import { WorkspaceLogoControl } from "@/components/workspace-logo-control";
@@ -587,15 +588,17 @@ async function loadWorkspaceDeletion(
   workspaceId: string,
   userId: string,
 ): Promise<WorkspaceDeletionInfo> {
-  const [memberCount, scheduledCount, refusal, paidPlan] = await Promise.all([
+  const [memberCount, scheduledCount, refusal, lock, paidPlan] = await Promise.all([
     getWorkspaceMemberCount(workspaceId),
     // R62 client-journey-2 L1: a Feed and Story pair is one post.
     prisma.postJob
       .findMany({ where: { workspaceId, status: "scheduled" }, select: { id: true, storyOfPostJobId: true } })
       .then(countPostsOnce),
     workspaceDeletionRefusal(workspaceId, userId),
+    workspaceDeleteLock(prisma, { workspaceId, callerId: userId, now: new Date() }),
     workspacesHavePaidPlan([workspaceId]),
   ]);
-  // Without a paid plan the dialog's props are exactly as before.
-  return { memberCount, scheduledCount, refusal, ...(paidPlan ? { paidPlan } : {}) };
+  // Without a lock or a paid plan the dialog's props are exactly as before.
+  const undoLock = lock && { undoLock: lock.undoLock, until: lock.until };
+  return { memberCount, scheduledCount, refusal, ...(undoLock ? { undoLock } : {}), ...(paidPlan ? { paidPlan } : {}) };
 }

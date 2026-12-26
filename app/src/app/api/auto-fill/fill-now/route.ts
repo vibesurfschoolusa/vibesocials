@@ -22,12 +22,14 @@ export const FILL_NOW_STARTED_MESSAGE = "Filling the next 7 days. You'll get an 
 const FILL_NOW_FAILED_MESSAGE = "Couldn't start the fill. Nothing was booked. Try again in a minute.";
 
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const sentBody = await readJsonObject(request);
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
   const context = contextOrError;
   const workspaceId = context.workspace.id;
 
-  const mismatch = renderedWorkspaceRefusal(((await readJsonObject(request)) ?? {}).workspaceId, context);
+  const mismatch = renderedWorkspaceRefusal((sentBody ?? {}).workspaceId, context);
   if (mismatch) return mismatch;
   const blocked = accessBlockResponse(context);
   if (blocked) return blocked;

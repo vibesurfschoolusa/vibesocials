@@ -31,6 +31,7 @@ describe("workspaceDeleteLock", () => {
     expect(await ask()).toEqual({
       error:
         "You changed your email recently. You can delete this workspace after December 27, 2026, or undo the change from the link sent to your previous address.",
+      undoLock: "delete_own",
       until: LATE.toISOString(),
     });
   });
@@ -40,6 +41,7 @@ describe("workspaceDeleteLock", () => {
     windows.set("user-2", LATE);
     expect(await ask()).toEqual({
       error: "Someone in this workspace changed their email address recently, so it can't be deleted until after December 27, 2026.",
+      undoLock: "delete_other",
       until: LATE.toISOString(),
     });
   });
@@ -56,6 +58,6 @@ describe("ownerStaysLock", () => {
     ["leave", "You changed your email recently. You can leave this workspace after December 27, 2026, or undo the change from the link sent to your previous address."],
   ] as const)("%s says when it can be done", async (action, error) => {
     windows.set("user-2", LATE);
-    expect(await ownerStaysLock(db, { ownerId: "user-2", action, now: NOW })).toEqual({ error, until: LATE.toISOString() });
+    expect(await ownerStaysLock(db, { ownerId: "user-2", action, now: NOW })).toEqual({ error, undoLock: action, until: LATE.toISOString() });
   });
 });

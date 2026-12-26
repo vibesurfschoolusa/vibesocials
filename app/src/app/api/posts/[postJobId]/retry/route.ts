@@ -114,13 +114,13 @@ async function needsReconnect(workspaceId: string, platform: Platform): Promise<
  * `post/retry.requested` for the `retryPlatforms` Inngest function.
  */
 export async function POST(request: NextRequest, context: RetryRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const rawBody = await readJsonObject(request);
   const workspaceContext = await getWorkspaceContext();
 
   if (!workspaceContext) {
     return signedOutResponse();
   }
-
-  const rawBody = await readJsonObject(request);
   if (!rawBody) {
     return invalidJsonBodyResponse();
   }

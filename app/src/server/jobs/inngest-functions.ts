@@ -63,6 +63,7 @@ import { notifyOwnersToReconnect, sendConnectionNotices } from "@/server/jobs/co
 import { collectProblemDigests, sendProblemDigests } from "@/server/jobs/problemDigest";
 import { runMonthlyReportEmails } from "@/server/jobs/monthlyReportEmail";
 import { runSelfCheck } from "@/server/jobs/selfCheck";
+import { NO_FILE_READABLE } from "@/server/autoFill/pick";
 import {
   AUTO_FILL_RUN_EVENT,
   bookForRun,
@@ -3283,7 +3284,10 @@ export async function failAutoFillRun({ event, error, step }: AutoFillRunFailure
   });
   const { runId } = failed;
   if (failed.sendCouldNotFill && runId) {
-    await step.run("email-could-not-fill", () => sendAutoFillEmails(runId, { couldNotFill: true }));
+    const noneReadable = error instanceof Error && error.message.includes(NO_FILE_READABLE);
+    await step.run("email-could-not-fill", () =>
+      sendAutoFillEmails(runId, { couldNotFill: true, ...(noneReadable ? { noneReadable } : {}) }),
+    );
   }
 }
 

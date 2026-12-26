@@ -40,6 +40,8 @@ const MUTATE_RATE_LIMIT = { route: "posts/mutate", limit: 60, windowMs: 5 * 60 *
  * a draft or scheduled.
  */
 export async function POST(request: NextRequest, context: PostJobRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const sentBody = await readJsonObject(request);
   const workspaceContext = await getWorkspaceContext();
 
   if (!workspaceContext) {
@@ -60,7 +62,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   const { postJobId } = await Promise.resolve(context.params);
   const workspaceId = workspaceContext.workspace.id;
   // R31 pages L2: the page's workspace, so a tab left on another workspace acts on nothing.
-  const workspaceRefusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, workspaceContext);
+  const workspaceRefusal = renderedWorkspaceRefusal(sentBody?.workspaceId, workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;
 
   // R31 publishing L1: what happened to this post (postMovedOnText), and that

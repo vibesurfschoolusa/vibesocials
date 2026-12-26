@@ -246,6 +246,8 @@ export async function GET(request: Request, { params }: PendingRouteContext) {
  * `{ ok: true, platform }`.
  */
 export async function POST(request: Request, { params }: PendingRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   // No workspace is known yet, so the before-save sentence names no card button.
   const contextOrError = await ownerGate("POST", choiceFailedText("before_save", "settings"));
   if (contextOrError instanceof NextResponse) {
@@ -261,8 +263,6 @@ export async function POST(request: Request, { params }: PendingRouteContext) {
   if (!rateLimit.allowed) {
     return tooManyTriesResponse(rateLimit);
   }
-
-  const body = await readJsonObject(request);
   if (!body) {
     return invalidJsonBodyResponse();
   }
@@ -373,11 +373,13 @@ async function refusedChoice(
 
 /** DELETE → cancels the pending connect. */
 export async function DELETE(request: Request, { params }: PendingRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const sentBody = await readJsonObject(request);
   const contextOrError = await ownerGate("DELETE", cancelFailedText("settings", null, hintedLabel(request)));
   if (contextOrError instanceof NextResponse) {
     return contextOrError;
   }
-  const refusal = renderedWorkspaceRefusal((await readJsonObject(request))?.workspaceId, contextOrError);
+  const refusal = renderedWorkspaceRefusal(sentBody?.workspaceId, contextOrError);
   if (refusal) {
     return refusal;
   }

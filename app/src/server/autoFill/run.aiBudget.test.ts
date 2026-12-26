@@ -1,3 +1,4 @@
+import { NonRetriableError } from "inngest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Red team follow-up 2026-12-24: the pick's extra calls and the captions share
@@ -57,6 +58,7 @@ vi.mock("./pool", () => ({ loadAutoFillPool: m.pool, loadFirstFrames: async () =
 vi.mock("./book", () => ({ bookAutoFillPosts: m.book }));
 vi.mock("@/server/ai/captionWriter", () => ({ writeCaption: m.write, readRecentCaptions: async () => [] }));
 
+import { NO_FILE_READABLE } from "./pick";
 import { bookForRun, captionForRun, pickForRun } from "./run";
 
 /** 30 files, those in `bad` refused; returns the fetch mock, whose calls are the pick's. */
@@ -138,4 +140,13 @@ describe("a pick that has to search for bad files, on a 20-call day", () => {
     expect(fetchMock.mock.calls.length).toBeGreaterThan(13);
     expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(24);
   });
+});
+
+// Review 2026-12-25: a retry refuses the same files, and with the day's calls
+// used up its "budget" error hid the reason from the could-not-fill email.
+it("every file refused: ends the run at once, with the reason, instead of retrying", async () => {
+  thirtyFiles(Array.from({ length: 30 }, (_, i) => i));
+  const error = await pickForRun("run1").catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(NonRetriableError);
+  expect((error as Error).message).toContain(NO_FILE_READABLE);
 });

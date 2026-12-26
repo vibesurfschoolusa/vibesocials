@@ -455,6 +455,7 @@ describe("DELETE /api/workspaces/active", () => {
     await expect(response.json()).resolves.toEqual({
       error:
         "You changed your email recently. You can delete this workspace after December 27, 2026, or undo the change from the link sent to your previous address.",
+      undoLock: "delete_own",
       until: until.toISOString(),
     });
     expect(m.callLog).toEqual([]);

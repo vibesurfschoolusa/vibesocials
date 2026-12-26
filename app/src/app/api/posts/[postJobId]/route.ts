@@ -198,6 +198,8 @@ export async function GET(request: NextRequest, context: PostJobRouteContext) {
  * to the exact status the rule was decided on. Owners are unaffected.
  */
 export async function PATCH(request: NextRequest, context: PostJobRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const parsedBody = await readJsonObject(request);
   const workspaceContext = await getWorkspaceContext();
 
   if (!workspaceContext) {
@@ -210,7 +212,6 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   const { postJobId } = await Promise.resolve(context.params);
 
   // `null` / an array / a primitive is valid JSON but not a body we can index.
-  const parsedBody = await readJsonObject(request);
   if (!parsedBody) {
     return invalidJsonBodyResponse();
   }
@@ -565,6 +566,8 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
  * Story card) deletes the other half too, in one transaction (pairRule.ts).
  */
 export async function DELETE(request: NextRequest, context: PostJobRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   const workspaceContext = await getWorkspaceContext();
 
   if (!workspaceContext) {
@@ -576,7 +579,6 @@ export async function DELETE(request: NextRequest, context: PostJobRouteContext)
 
   const { postJobId } = await Promise.resolve(context.params);
   const workspaceId = workspaceContext.workspace.id;
-  const body = await readJsonObject(request);
   // R31 pages L2: the page's workspace, so a tab left on another workspace acts on nothing.
   const workspaceRefusal = renderedWorkspaceRefusal(body?.workspaceId, workspaceContext);
   if (workspaceRefusal) return workspaceRefusal;

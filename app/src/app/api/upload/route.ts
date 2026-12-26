@@ -90,6 +90,8 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   // Usage limits (2026-11-10): the active workspace, whose storage the upload uses.
   const context = await getWorkspaceContext();
 
@@ -152,7 +154,6 @@ export async function POST(request: Request): Promise<NextResponse> {
   // Parsed before the try below: a malformed body used to throw straight out
   // of the handler as an unhandled 500. `handleUpload` validates the body's
   // shape itself (an unknown `type` throws into the catch -> 400).
-  const body = await readJsonObject(request);
   if (!body) {
     return invalidJsonBodyResponse();
   }

@@ -26,6 +26,11 @@ const LOCATION_NOT_LISTED_MESSAGE =
  * disconnect / switch platform accounts, GBP location" is owner-only).
  */
 export async function POST(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const isJson = (request.headers.get("content-type") || "").includes("application/json");
+  const sent: Record<string, unknown> | null = isJson
+    ? await readJsonObject(request)
+    : Object.fromEntries((await request.formData().catch(() => new FormData())).entries());
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) {
     return contextOrError;
@@ -35,22 +40,8 @@ export async function POST(request: Request) {
   const limited = await googleRouteRateLimit(user.id, "google_business_profile/location");
   if (limited) return limited;
 
-  const contentType = request.headers.get("content-type") || "";
-
-  let locationNameRaw: unknown;
-  let workspaceIdRaw: unknown;
-  if (contentType.includes("application/json")) {
-    const body = await readJsonObject(request);
-    if (!body) {
-      return invalidJsonBodyResponse();
-    }
-    locationNameRaw = body.locationName;
-    workspaceIdRaw = body.workspaceId;
-  } else {
-    const form = await request.formData();
-    locationNameRaw = form.get("locationName");
-    workspaceIdRaw = form.get("workspaceId");
-  }
+  if (!sent) return invalidJsonBodyResponse();
+  const { locationName: locationNameRaw, workspaceId: workspaceIdRaw } = sent;
   const refusal = renderedWorkspaceRefusal(workspaceIdRaw, contextOrError);
   if (refusal) {
     return refusal;

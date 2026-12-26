@@ -17,7 +17,7 @@ import { readRecentCaptions, writeCaption, type CaptionMedia } from "@/server/ai
 
 import { aiCallsLeft } from "./aiCallsLeft";
 import { bookAutoFillPosts, type BookItem } from "./book";
-import { PICK_MAX_CALLS, pickBestFiles, type PickCandidate } from "./pick";
+import { PICK_MAX_CALLS, PickRefusedError, pickBestFiles, type PickCandidate } from "./pick";
 import { loadAutoFillPool, loadFirstFrames, type PoolFile } from "./pool";
 
 /**
@@ -342,7 +342,12 @@ export async function pickForRun(runId: string): Promise<{
     async () => (await checkWorkspaceAiQuota(workspaceId)).allowed,
     Math.min(PICK_MAX_CALLS, 1 + left - forCaptions),
     Math.min(PICK_MAX_CALLS, left),
-  );
+  ).catch((error: unknown) => {
+    // Review 2026-12-25: a retry minutes later refuses the same files, and once
+    // the day's calls are used up its error hides this one from the email. The
+    // weekly run is tried again the next day anyway.
+    throw error instanceof PickRefusedError ? new NonRetriableError(error.message) : error;
+  });
   await leaveOutUnreadable(picked.unreadableIds, workspaceId, createdAt);
   const mayShowChild = new Set(picked.mayShowChildIds);
   let leftOutForChildren = 0;

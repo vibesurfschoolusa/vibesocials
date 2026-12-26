@@ -105,13 +105,13 @@ interface PublishBody {
  * scheduling a draft schedules both at the same time.
  */
 export async function POST(request: NextRequest, context: PostJobRouteContext) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const parsedBody = await readJsonObject(request);
   const workspaceContext = await getWorkspaceContext();
 
   if (!workspaceContext) {
     return signedOutResponse();
   }
-
-  const parsedBody = await readJsonObject(request);
   // R31 pages L2: the page's workspace first (lead review: before the pause and plan
   // checks), so a tab left on another workspace acts on nothing and never gets that
   // workspace's pause sentence.

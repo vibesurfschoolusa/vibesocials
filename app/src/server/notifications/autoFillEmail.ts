@@ -61,6 +61,8 @@ export function buildAutoFillEmail(params: {
   noUsablePlatform: boolean;
   /** A Fill now found no free posting time (nothing_booked only). */
   noFreeTimes: boolean;
+  /** The AI refused every request to look at the new files (could_not_fill only). */
+  noneReadable: boolean;
   uploadLink: string | null;
   timeZone: string | null;
 }): { subject: string; html: string; text: string } {
@@ -80,6 +82,11 @@ export function buildAutoFillEmail(params: {
     const k = params.leftOutUnreadable;
     return `<p>${k} file${plural(k)} could not be read, so ${k === 1 ? "it was" : "they were"} left out of auto-fill. To have ${k === 1 ? "it" : "them"} tried again, press Undo on ${k === 1 ? "it" : "them"} in Media.</p>`;
   };
+  // Not named or marked: a provider that refuses every file may be the one at fault.
+  const noneReadableLines = () => [
+    "<p>The AI refused the new photos and videos, so none could be picked. One or more may be damaged or in a format it can't open.</p>",
+    "<p>Add new ones, or check the files in Media and delete the ones that don't open. If they all open, press Fill the next 7 days now in Settings, Weekly auto-fill, later.</p>",
+  ];
   const reconnectLines = () =>
     params.reconnect.map(
       (p) =>
@@ -157,7 +164,11 @@ export function buildAutoFillEmail(params: {
   } else if (params.runKind === "now") {
     subject = `The next 7 days couldn't be filled for ${workspaceName}`;
     lines.push(
-      "<p>Vibe Socials couldn't fill the next 7 days. Try Fill the next 7 days now again later in Settings, Weekly auto-fill.</p>",
+      ...(params.noneReadable
+        ? noneReadableLines()
+        : [
+            "<p>Vibe Socials couldn't fill the next 7 days. Try Fill the next 7 days now again later in Settings, Weekly auto-fill.</p>",
+          ]),
     );
     if (n > 0) {
       lines.push(
@@ -167,7 +178,11 @@ export function buildAutoFillEmail(params: {
   } else {
     subject = `Next week couldn't be filled for ${workspaceName}`;
     lines.push(
-      "<p>Vibe Socials couldn't fill next week automatically. Try Fill the next 7 days now in Settings, Weekly auto-fill.</p>",
+      ...(params.noneReadable
+        ? noneReadableLines()
+        : [
+            "<p>Vibe Socials couldn't fill next week automatically. Try Fill the next 7 days now in Settings, Weekly auto-fill.</p>",
+          ]),
     );
   }
 
@@ -208,14 +223,14 @@ function countUnreadable(run: { workspaceId: string; createdAt: Date }): Promise
 /**
  * Emails every owner of the run's workspace. `couldNotFill` sends the failure
  * email instead (its own idempotency key, so it never collides with a booked
- * email of the same run); `noFreeTimes` says the run found no free posting
- * time. Throws on a transient send failure (throwOnRetryable) so the calling
+ * email of the same run), and with `noneReadable` it says the AI refused the
+ * new files; `noFreeTimes` says the run found no free posting time. Throws on a transient send failure (throwOnRetryable) so the calling
  * Inngest step retries; owners already sent are no-ops then, because Resend
  * drops a repeated idempotency key.
  */
 export async function sendAutoFillEmails(
   runId: string,
-  options: { couldNotFill?: true; noFreeTimes?: true } = {},
+  options: { couldNotFill?: true; noFreeTimes?: true; noneReadable?: true } = {},
 ): Promise<{ sent: number; failed: number }> {
   const result = { sent: 0, failed: 0 };
   const run = await prisma.autoFillRun.findUnique({ where: { id: runId } });
@@ -296,6 +311,7 @@ export async function sendAutoFillEmails(
       reconnect,
       noUsablePlatform,
       noFreeTimes: options.noFreeTimes === true,
+      noneReadable: options.noneReadable === true,
       uploadLink,
       // R7: the run's posting times were chosen in the workspace's zone.
       timeZone: usableTimeZone(owner.user.timeZone) ?? workspace.autoFillTimeZone,

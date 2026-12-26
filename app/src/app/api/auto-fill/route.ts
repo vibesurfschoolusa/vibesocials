@@ -32,11 +32,11 @@ export async function GET(request: Request) {
 }
 
 export async function PUT(request: Request) {
+  // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
+  const body = await readJsonObject(request);
   const contextOrError = await requireOwnerContext();
   if (contextOrError instanceof NextResponse) return contextOrError;
   const context = contextOrError;
-
-  const body = await readJsonObject(request);
   if (!body) return invalidJsonBodyResponse();
   const mismatch = renderedWorkspaceRefusal(body.workspaceId, context);
   if (mismatch) return mismatch;

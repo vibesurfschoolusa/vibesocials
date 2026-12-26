@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PICK_MAX_CALLS, PICK_TIMEOUT_MS, buildPickMessages, parsePickAnswer, pickBestFiles } from "./pick";
+import { NO_FILE_READABLE, PICK_MAX_CALLS, PICK_TIMEOUT_MS, buildPickMessages, parsePickAnswer, pickBestFiles } from "./pick";
 
 const llm = {
   provider: "openai",
@@ -220,6 +220,12 @@ describe("pickBestFiles: a picture the provider refuses", () => {
   it("throws when every file is refused, and calls once for any other status", async () => {
     provider(["f0", "f1"]);
     await expect(pickBestFiles(llm, files(2))).rejects.toThrow("status 400");
+    // Review 2026-12-25: said in the message, which is all that reaches the run's failure handler.
+    await expect(pickBestFiles(llm, files(2))).rejects.toThrow(NO_FILE_READABLE);
+    // Also when the calls ran out before each file was tried on its own.
+    provider(files(30).map((f) => f.id));
+    await expect(pickBestFiles(llm, files(30))).rejects.toThrow(NO_FILE_READABLE);
+    await expect(pickBestFiles(llm, files(8), async () => false)).rejects.toThrow(NO_FILE_READABLE);
     const down = provider(["f0"], 500);
     await expect(pickBestFiles(llm, files(8))).rejects.toThrow("status 500");
     expect(down).toHaveBeenCalledTimes(1);

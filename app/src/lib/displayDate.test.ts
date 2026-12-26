@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { accountDeleteLockedSentence, addressHeldSentence, emailChangeLockedSentence, formatDisplayDate } from "./displayDate";
+import { accountDeleteLockedSentence, addressHeldSentence, emailChangeLockedSentence, formatDisplayDate, undoLockedAnswer, undoLockedSentence } from "./displayDate";
 
 // R6-pages L8: one date format across Settings (account, team, connect link).
 describe("formatDisplayDate", () => {
@@ -58,5 +58,35 @@ describe("accountDeleteLockedSentence", () => {
     expect(accountDeleteLockedSentence("2026-11-17T12:00:00.000Z")).toBe(
       "You changed your email recently. You can delete the account after November 17, 2026, or undo the change from the link sent to your previous address.",
     );
+  });
+});
+
+// Review 2026-12-25: the server's date could be a day off for the person reading it.
+describe("undoLockedAnswer", () => {
+  const until = "2026-12-28T20:00:00.000Z";
+
+  it("writes the refusal again from its kind and time", () => {
+    for (const kind of ["delete_own", "delete_other", "step_down", "leave"] as const) {
+      expect(undoLockedAnswer({ error: "the server's words", undoLock: kind, until })).toBe(undoLockedSentence(kind, until));
+    }
+  });
+
+  it("uses the reader's own date", () => {
+    const zone = process.env.TZ;
+    try {
+      process.env.TZ = "Australia/Sydney";
+      expect(undoLockedAnswer({ undoLock: "leave", until })).toContain("after December 29, 2026");
+      process.env.TZ = "UTC";
+      expect(undoLockedAnswer({ undoLock: "leave", until })).toContain("after December 28, 2026");
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
+  it("null for any other answer", () => {
+    for (const data of [null, undefined, {}, { error: "x" }, { until }, { undoLock: "toString", until }, { undoLock: "leave", until: "soon" }]) {
+      expect(undoLockedAnswer(data)).toBeNull();
+    }
   });
 });

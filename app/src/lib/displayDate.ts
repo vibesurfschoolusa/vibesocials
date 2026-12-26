@@ -33,3 +33,35 @@ export function accountDeleteLockedSentence(until: string | Date): string {
 export function addressHeldSentence(until: string | Date): string {
   return `This address was another Vibe Socials account's sign-in email until recently, and that account can take it back until ${formatDisplayDate(until)}, so your email is unchanged. After that, ask for the change again in Settings, Account.`;
 }
+
+/**
+ * Red team follow-up 2026-12-24: what waits while an email change here can
+ * still be undone (app/api/workspaces/ownerUndoWindow.ts). `delete_other`:
+ * someone else's change, never saying whose. The Team card writes the sentence
+ * again in the viewer's time zone, as Settings, Account does.
+ */
+const UNDO_LOCKED_SENTENCES = {
+  delete_own: (date: string) => ownChangeLocked("delete this workspace", date),
+  delete_other: (date: string) =>
+    `Someone in this workspace changed their email address recently, so it can't be deleted until after ${date}.`,
+  step_down: (date: string) => ownChangeLocked("become a member", date),
+  leave: (date: string) => ownChangeLocked("leave this workspace", date),
+};
+
+export type UndoLockKind = keyof typeof UNDO_LOCKED_SENTENCES;
+
+function ownChangeLocked(can: string, date: string): string {
+  return `You changed your email recently. You can ${can} after ${date}, or undo the change from the link sent to your previous address.`;
+}
+
+export function undoLockedSentence(kind: UndoLockKind, until: string | Date): string {
+  return UNDO_LOCKED_SENTENCES[kind](formatDisplayDate(until));
+}
+
+/** The sentence for a refusal that carries `undoLock` and `until`, or null for any other answer. */
+export function undoLockedAnswer(data: unknown): string | null {
+  const { undoLock, until } = (data ?? {}) as { undoLock?: unknown; until?: unknown };
+  if (typeof undoLock !== "string" || !Object.hasOwn(UNDO_LOCKED_SENTENCES, undoLock)) return null;
+  if (typeof until !== "string" || formatDisplayDate(until) === "") return null;
+  return undoLockedSentence(undoLock as UndoLockKind, until);
+}
