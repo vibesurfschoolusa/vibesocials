@@ -1,6 +1,7 @@
 import type { Platform } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { googleLocationMissing } from "@/lib/googleLocation";
 import { logger } from "@/lib/logger";
 import { platformFilesReason, platformSizeReason } from "@/lib/platformLimits";
 import { PLATFORM_ORDER } from "@/lib/platforms";
@@ -32,6 +33,30 @@ export function platformsForFile(
     if (platformFilesReason(platform, file.mimeType) !== null) return false;
     return platformSizeReason(platform, [file]) === null;
   });
+}
+
+/**
+ * The ticked platforms auto-fill can post to now: a working connection, not
+ * TikTok (see above), and for Google a chosen business location, without which
+ * every post to it fails.
+ */
+export function usableOf(
+  connections: readonly { platform: Platform; needsReconnect: boolean; metadata: unknown }[],
+): Set<Platform> {
+  return new Set(
+    connections.flatMap((c) =>
+      c.needsReconnect || c.platform === "tiktok" || googleLocationMissing(c) ? [] : [c.platform],
+    ),
+  );
+}
+
+/** {@link usableOf} the workspace's connections for the ticked platforms. */
+export async function usableAutoFillPlatforms(workspaceId: string, ticked: readonly Platform[]): Promise<Set<Platform>> {
+  const connections = await prisma.socialConnection.findMany({
+    where: { workspaceId, platform: { in: [...ticked] } },
+    select: { platform: true, needsReconnect: true, metadata: true },
+  });
+  return usableOf(connections);
 }
 
 /**

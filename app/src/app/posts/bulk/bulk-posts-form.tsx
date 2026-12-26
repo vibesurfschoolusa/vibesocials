@@ -21,6 +21,7 @@ import { useLeaveWarning } from "@/hooks/useLeaveWarning";
 import { BULK_LEAVE_MESSAGE, bulkLeaveLevel } from "@/lib/leaveWarning";
 import { generateBlobKey, uploadSizePayload } from "@/lib/blobKey";
 import { focusAfterPress } from "@/lib/focusAfter";
+import { GOOGLE_LOCATION_NEEDED_MESSAGE, GOOGLE_LOCATION_REASON } from "@/lib/googleLocation";
 import {
   BULK_CAPTION_TOO_LONG_MESSAGE,
   BULK_DRAFTS_NOTE,
@@ -606,7 +607,10 @@ export function BulkPostsForm({
   );
   const tiktokConnected = connections?.some((c) => c.platform === "tiktok" && c.connected) ?? false;
   const [deselected, setDeselected] = useState<Set<Platform>>(new Set());
-  const selectedPlatforms = offeredPlatforms.filter((platform) => !deselected.has(platform));
+  // Connected with no business location chosen: every Google post would fail.
+  const googleNeedsLocation = connections?.some((c) => c.needsLocation === true) ?? false;
+  const cantPostTo = (platform: Platform) => googleNeedsLocation && platform === "google_business_profile";
+  const selectedPlatforms = offeredPlatforms.filter((platform) => !deselected.has(platform) && !cantPostTo(platform));
 
 
   // R41 publishing L1, L2: each row's running AI requests, so typing in a box lets its own go.
@@ -1251,11 +1255,13 @@ export function BulkPostsForm({
   };
   const googleShown = selectedPlatforms.includes("google_business_profile");
   const googleError = googleShown ? bulkGoogleMetadataError(googleMetadata) : null;
-  // Both finish buttons are disabled with nothing ticked; say why, in the sentence Create uses. Nothing is ticked only after the person unticks: every offered platform starts ticked, so no alert fires on load.
+  // Both finish buttons are disabled with nothing ticked; say why, in the sentence Create uses. Nothing is ticked only after the person unticks: every offered platform starts ticked, so no alert fires on load (except Google alone with no location, which can't be ticked).
   const noPlatformLine =
     connections && !connectionsError && offeredPlatforms.length > 0
       ? selectedPlatforms.length === 0
-        ? NO_PLATFORM_SELECTED_MESSAGE
+        ? offeredPlatforms.every(cantPostTo)
+          ? GOOGLE_LOCATION_NEEDED_MESSAGE
+          : NO_PLATFORM_SELECTED_MESSAGE
         : null
       : null;
   const pinterestTestMode = connections?.some((c) => c.platform === "pinterest" && c.testMode === true) ?? false;
@@ -1567,12 +1573,13 @@ export function BulkPostsForm({
               {offeredPlatforms.map((platform) => (
                 <label
                   key={platform}
-                  className={`flex min-h-11 ${sendingMode !== null ? "cursor-not-allowed opacity-50" : "cursor-pointer"} items-center gap-2 rounded-[var(--radius)] border border-input px-3 text-sm`}
+                  className={`flex min-h-11 ${sendingMode !== null || cantPostTo(platform) ? "cursor-not-allowed opacity-50" : "cursor-pointer"} items-center gap-2 rounded-[var(--radius)] border border-input px-3 text-sm`}
                 >
                   <input
                     type="checkbox"
                     className="h-5 w-5"
-                    checked={!deselected.has(platform)}
+                    checked={selectedPlatforms.includes(platform)}
+                    disabled={cantPostTo(platform)}
                     onChange={(event) =>
                       setDeselected((current) => {
                         const next = new Set(current);
@@ -1583,6 +1590,7 @@ export function BulkPostsForm({
                     }
                   />
                   {platformLabel(platform)}
+                  {cantPostTo(platform) ? <span className="text-xs">({GOOGLE_LOCATION_REASON})</span> : null}
                 </label>
               ))}
             </div>

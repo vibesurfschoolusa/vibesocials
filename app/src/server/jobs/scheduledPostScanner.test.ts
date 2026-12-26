@@ -9,10 +9,11 @@ import { inngest } from "@/lib/inngest";
 // event builder stay REAL, so the chunking, step ids, byte-bounded sends and event
 // shapes are asserted for real. Events are sent with `inngest.send` (spied below);
 // only the no-connections notifications go through `step.sendEvent`.
-const { claimDueMock, reconcileMock, notifyGivenUpMock, giveUpLateMock, prepareDeferredMock, ownerFindUniqueMock, sendMock } =
+const { claimDueMock, resendMock, reconcileMock, notifyGivenUpMock, giveUpLateMock, prepareDeferredMock, ownerFindUniqueMock, sendMock } =
   vi.hoisted(() => ({
     claimDueMock: vi.fn(),
     giveUpLateMock: vi.fn(),
+    resendMock: vi.fn<(now: Date, deps: { send: (events: never[]) => Promise<unknown> }) => Promise<number>>(async () => 0),
     reconcileMock: vi.fn(),
     notifyGivenUpMock: vi.fn(),
     prepareDeferredMock: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock("@/server/jobs/scheduledScanner", async (importOriginal) => ({
   claimDueScheduledJobs: claimDueMock,
   reconcileStuckInProgressJobs: reconcileMock,
   notifyGivenUpPosts: notifyGivenUpMock,
+  resendUnsentPublishes: resendMock,
   giveUpLateScheduledJobs: giveUpLateMock,
 }));
 vi.mock("@/server/jobs/posting", async (importOriginal) => ({
@@ -141,6 +143,20 @@ describe("scheduledPostScanner - posts too late to send", () => {
     expect(reconcileMock.mock.invocationCallOrder[0]).toBeLessThan(giveUpLateMock.mock.invocationCallOrder[0]);
     expect(giveUpLateMock.mock.invocationCallOrder[0]).toBeLessThan(notifyGivenUpMock.mock.invocationCallOrder[0]);
     expect(giveUpLateMock.mock.invocationCallOrder[0]).toBeLessThan(claimDueMock.mock.invocationCallOrder[0]);
+  });
+
+  // Review 2026-12-25: a hand-over Inngest refused is tried again each tick.
+  it("hands unsent posts over again with inngest.send after the reconcile, and still claims when that fails", async () => {
+    claimDueMock.mockResolvedValue([]);
+    resendMock.mockClear();
+    resendMock.mockRejectedValueOnce(new Error("db blip"));
+
+    await runScanner(fakeStep());
+
+    expect(reconcileMock.mock.invocationCallOrder[0]).toBeLessThan(resendMock.mock.invocationCallOrder[0]);
+    expect(claimDueMock).toHaveBeenCalledTimes(1);
+    await resendMock.mock.calls[0][1].send([]);
+    expect(sendMock).toHaveBeenCalledWith([]);
   });
 
   it("still claims when the give-up fails (the claim itself never takes a late post)", async () => {

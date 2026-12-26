@@ -99,7 +99,7 @@ describe("GET /api/connections", () => {
 
     expect(findManyMock).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1" },
-      select: { platform: true, needsReconnect: true, expiresAt: true, accessToken: true, refreshToken: true, refreshExpiresAt: true },
+      select: { platform: true, needsReconnect: true, expiresAt: true, accessToken: true, refreshToken: true, refreshExpiresAt: true, metadata: true },
     });
     expect(body.connections.find((c) => c.platform === "youtube")).toEqual({
       platform: "youtube",
@@ -119,6 +119,19 @@ describe("GET /api/connections", () => {
       needsReconnect: false,
       expiry: null,
     });
+  });
+
+  // Review 2026-12-25: every post to Google fails until a location is chosen.
+  it.each([
+    [null, true],
+    [{ locationName: null, locationTitle: "Secret title" }, true],
+    [{ locationName: "accounts/1/locations/2" }, undefined],
+  ])("says only whether Google still needs its location (metadata %j)", async (metadata, needsLocation) => {
+    findManyMock.mockResolvedValue([{ platform: "google_business_profile", needsReconnect: false, metadata }]);
+    const text = await (await GET(req())).text();
+    const google = JSON.parse(text).connections.find((c: { platform: string }) => c.platform === "google_business_profile");
+    expect(google.needsLocation).toBe(needsLocation);
+    expect(text).not.toMatch(/Secret|locations\/2|metadata/);
   });
 
   // 2026-11-10: Pinterest's code ships before Pinterest approves the app. The

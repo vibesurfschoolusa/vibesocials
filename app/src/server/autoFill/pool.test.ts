@@ -1,21 +1,22 @@
 import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mediaFindMany, framesFindMany, workspaceFindUnique } = vi.hoisted(() => ({
+const { mediaFindMany, mediaCount, framesFindMany, workspaceFindUnique } = vi.hoisted(() => ({
   mediaFindMany: vi.fn(),
+  mediaCount: vi.fn(),
   framesFindMany: vi.fn(),
   workspaceFindUnique: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
-    mediaItem: { findMany: mediaFindMany },
+    mediaItem: { findMany: mediaFindMany, count: mediaCount },
     mediaVideoFrames: { findMany: framesFindMany },
     workspace: { findUnique: workspaceFindUnique },
   },
 }));
 
-import { loadAutoFillPool, loadFirstFrames } from "./pool";
+import { countLeftOutFiles, loadAutoFillPool, loadFirstFrames } from "./pool";
 
 const now = new Date("2026-12-17T12:00:00.000Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -27,7 +28,7 @@ beforeEach(() => {
 });
 
 describe("loadAutoFillPool", () => {
-  it("asks for unused, not-skipped, recent photos and videos with frames, newest first, at most 30", async () => {
+  it("asks for unused, not-skipped, recent photos and videos with frames, newest first", async () => {
     mediaFindMany.mockResolvedValue([]);
     await loadAutoFillPool("ws1", now);
 
@@ -47,7 +48,7 @@ describe("loadAutoFillPool", () => {
       ],
     });
     expect(args.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
-    expect(args.take).toBe(30);
+    expect(args.take).toBe(300);
   });
 
   // Red team 2026-12-24: a member's own post waits for an owner when the
@@ -100,6 +101,43 @@ describe("loadAutoFillPool", () => {
       { id: "a", mimeType: "image/jpeg", storageLocation: "https://b/a.jpg", sizeBytes: 5, kind: "photo", durationSec: null, createdAt },
       { id: "b", mimeType: "video/mp4", storageLocation: "https://b/b.mp4", sizeBytes: 9, kind: "video", durationSec: 12.5, createdAt },
     ]);
+  });
+});
+
+const photoRow = (id: string) => ({
+  id, mimeType: "image/jpeg", storageLocation: "https://b/x.jpg", sizeBytes: 1, createdAt: now, videoFrames: null,
+});
+const videoRow = (id: string) => ({ ...photoRow(id), mimeType: "video/mp4", videoFrames: { durationSec: 5 } });
+const videosOnly = (file: { kind: string }) => file.kind === "video";
+
+describe("files no platform takes", () => {
+  it("are dropped before the 30 are cut, so 40 newer photos don't hide a video", async () => {
+    mediaFindMany.mockResolvedValue([...Array.from({ length: 40 }, (_, i) => photoRow(`p${i}`)), videoRow("v")]);
+    expect((await loadAutoFillPool("ws1", now, videosOnly)).map((file) => file.id)).toEqual(["v"]);
+    expect(await loadAutoFillPool("ws1", now)).toHaveLength(30);
+  });
+
+  it("are counted for the email, with the videos that have no stills", async () => {
+    mediaFindMany.mockResolvedValue([photoRow("a"), photoRow("b"), videoRow("v")]);
+    mediaCount.mockResolvedValue(2);
+    expect(await countLeftOutFiles("ws1", now, videosOnly)).toEqual({ videosWithoutStills: 2, needApproval: 0, noPlatform: 2 });
+    // No approval needed: only the videos are counted.
+    expect(mediaCount).toHaveBeenCalledTimes(1);
+    expect(mediaCount.mock.calls[0][0].where).toMatchObject({
+      workspaceId: "ws1",
+      mimeType: { startsWith: "video/" },
+      lastUsedAt: null,
+      OR: [{ videoFrames: { is: null } }, { videoFrames: { is: { frames: { equals: Prisma.DbNull } } } }],
+    });
+  });
+
+  it("with approval required, members' files are all files less the ones auto-fill may use", async () => {
+    workspaceFindUnique.mockResolvedValue({ requireApproval: true, members: [{ userId: "owner-1" }] });
+    mediaFindMany.mockResolvedValue([]);
+    mediaCount.mockImplementation(async ({ where }: { where: { AND?: unknown; mimeType?: unknown } }) =>
+      where.mimeType ? 0 : where.AND ? 3 : 7,
+    );
+    expect(await countLeftOutFiles("ws1", now, () => true)).toEqual({ videosWithoutStills: 0, needApproval: 4, noPlatform: 0 });
   });
 });
 

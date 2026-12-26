@@ -14,7 +14,12 @@ import { coverJobColumns, type PostCover } from "@/lib/videoCover";
 import { postJobStatusForIntent, type PostJobIntent } from "@/lib/scheduling";
 import { platformAcceptsMedia, platformAcceptsTextOnly } from "@/lib/platformLimits";
 import { connectionGoneMessage, reconnectRequiredMessage } from "@/lib/publishFailureText";
-import { finishPostJob, recomputeAndStorePostJobStatus } from "@/server/jobs/failPendingResults";
+import {
+  finishPostJob,
+  recomputeAndStorePostJobStatus,
+  RECOMPUTE_TX_MAX_WAIT_MS,
+  RECOMPUTE_TX_TIMEOUT_MS,
+} from "@/server/jobs/failPendingResults";
 import { recomputePostJobStatus } from "@/server/jobs/postStatus";
 import { SERVICE_DAILY_POST_LIMIT_CODE } from "@/lib/usageLimits";
 import { BILLING_FIELDS_SELECT } from "@/lib/billing";
@@ -1441,6 +1446,24 @@ async function refusedWithPartner(job: { id: string; storyOfPostJobId: string | 
 }
 
 /**
+ * Review 2026-12-25: makes a post's results, or answers false when it has some
+ * already. Checked under the post's row lock (the one the finalizers and the
+ * requeue take): two overlapping runs of one scanner step each counted none and
+ * both wrote, and the spare row later failed with a Retry that posts twice.
+ */
+async function createResultsOnce(postJobId: string, rows: Prisma.PostJobResultCreateManyInput[]): Promise<boolean> {
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT 1 FROM "PostJob" WHERE "id" = ${postJobId} FOR UPDATE`;
+      if ((await tx.postJobResult.count({ where: { postJobId } })) > 0) return false;
+      await tx.postJobResult.createMany({ data: rows });
+      return true;
+    },
+    { maxWait: RECOMPUTE_TX_MAX_WAIT_MS, timeout: RECOMPUTE_TX_TIMEOUT_MS },
+  );
+}
+
+/**
  * Roadmap Phase 5 — the review's KEY correctness fix (§6.3): materialize a
  * scheduled/draft job's per-platform `PostJobResult`s from the connections that
  * exist NOW (run time), not at schedule time. Pre-creating them at schedule
@@ -1455,8 +1478,9 @@ async function refusedWithPartner(job: { id: string; storyOfPostJobId: string | 
  * `inngest.send` in the route); on no connections it marks the job `failed`
  * (mirroring the existing no-connections path) and returns `ok: false`.
  *
- * Result creation is guarded by a "no results yet" check so a retried cron step
- * can't duplicate rows. Caption/overrides come from the job's own snapshot
+ * Result creation is guarded by a "no results yet" check, under the post's row
+ * lock (createResultsOnce), so neither a retried cron step nor one still running
+ * beside its retry can duplicate rows; the run that finds them made decides from them. Caption/overrides come from the job's own snapshot
  * (`PostJob.baseCaption` / `perPlatformOverrides`, as a unit — see
  * resolvePostCaptionSource), the media item only for legacy jobs without one —
  * so a scheduled reuse uses the caption the user typed for THIS post, not the
@@ -1509,6 +1533,8 @@ export async function prepareDeferredPostJobDispatch(
      * claim, so nothing is reserved or written here; the route takes it back.
      */
     reserved?: boolean;
+    /** Handing an unsent post over again: its send belongs to the day it was picked up, not today. */
+    sendDay?: Date;
     unitRefusal?: SendRefusal;
   } = {},
 ): Promise<DeferredDispatchResult> {
@@ -1540,7 +1566,7 @@ export async function prepareDeferredPostJobDispatch(
   // Idempotent: only create the fan-out if it hasn't been created yet, so a
   // retried caller step never duplicates result rows.
   const existingResults = await prisma.postJobResult.count({ where: { postJobId } });
-  const sendDay = options.serviceCapAt ?? new Date();
+  const sendDay = options.serviceCapAt ?? options.sendDay ?? new Date();
   const feedId = job.storyOfPostJobId ?? postJobId;
 
   if (rows.length === 0) {
@@ -1562,9 +1588,11 @@ export async function prepareDeferredPostJobDispatch(
     : null;
   if (block && existingResults === 0) {
     const failure = blockedResultFailure(block.code);
-    await prisma.postJobResult.createMany({
-      data: rows.map((row) => (row.status === "pending" ? { ...row, status: "failed" as const, ...failure } : row)),
-    });
+    const made = await createResultsOnce(
+      postJobId,
+      rows.map((row) => (row.status === "pending" ? { ...row, status: "failed" as const, ...failure } : row)),
+    );
+    if (!made) return prepareDeferredPostJobDispatch(postJobId, options);
     await recomputeAndStorePostJobStatus(postJobId);
     return { ok: false, reason: "BLOCKED" };
   }
@@ -1609,9 +1637,12 @@ export async function prepareDeferredPostJobDispatch(
       else refusal = { errorCode: reservation.refusal.code, errorMessage: reservation.refusal.error };
     }
     if (refusal) {
-      await prisma.postJobResult.createMany({
-        data: rows.map((row) => (row.status === "pending" ? { ...row, status: "failed" as const, ...refusal } : row)),
-      });
+      const failure = refusal;
+      const made = await createResultsOnce(
+        postJobId,
+        rows.map((row) => (row.status === "pending" ? { ...row, status: "failed" as const, ...failure } : row)),
+      );
+      if (!made) return prepareDeferredPostJobDispatch(postJobId, options);
       await recomputeAndStorePostJobStatus(postJobId);
       // Its other half is refused with it; that half's own turn then finds it refused.
       if (partner) await prepareDeferredPostJobDispatch(partner, { unitRefusal: refusal });
@@ -1619,8 +1650,13 @@ export async function prepareDeferredPostJobDispatch(
     }
   }
 
-  if (existingResults === 0) {
-    await prisma.postJobResult.createMany({ data: rows });
+  if (existingResults === 0 && !(await createResultsOnce(postJobId, rows))) {
+    // The other run made them, and may have refused the post: decide from its
+    // rows. A run this call reserved is still answered, for the caller to take back.
+    const again = await prepareDeferredPostJobDispatch(postJobId, options);
+    return again.ok && reserved.length > 0
+      ? { ...again, sendsWritten: { postJobIds: reserved, day: sendDay } }
+      : again;
   }
 
   if (!rows.some((row) => row.status === "pending")) {

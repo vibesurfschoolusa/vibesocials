@@ -19,7 +19,6 @@ const m = vi.hoisted(() => ({
   mediaFindMany: vi.fn(),
   mediaUpdateMany: vi.fn(),
   connFindMany: vi.fn(),
-  connCount: vi.fn(),
   isOwner: vi.fn(),
   quota: vi.fn(),
   llm: vi.fn(),
@@ -45,7 +44,7 @@ vi.mock("@/lib/db", () => ({
     },
     postJob: { findMany: m.jobFindMany, count: m.jobCount },
     mediaItem: { findFirst: m.mediaFindFirst, findMany: m.mediaFindMany, updateMany: m.mediaUpdateMany },
-    socialConnection: { findMany: m.connFindMany, count: m.connCount },
+    socialConnection: { findMany: m.connFindMany },
   },
 }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -55,7 +54,11 @@ vi.mock("@/lib/llm", () => ({ resolveLlmConfig: m.llm }));
 vi.mock("./pool", () => ({ loadAutoFillPool: m.loadPool, loadFirstFrames: m.loadFrames }));
 vi.mock("./pick", () => ({ pickBestFiles: m.pick, PICK_MAX_CALLS: 24 }));
 vi.mock("./aiCallsLeft", () => ({ aiCallsLeft: async () => 100 }));
-vi.mock("./book", () => ({ bookAutoFillPosts: m.book }));
+vi.mock("./book", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./book")>()),
+  bookAutoFillPosts: m.book,
+}));
+vi.mock("@/server/jobs/posting", () => ({ createPostJobForExistingMedia: vi.fn(), MediaItemUnavailableError: class extends Error {} }));
 vi.mock("@/server/ai/captionWriter", () => ({ writeCaption: m.write, readRecentCaptions: m.recent }));
 
 import {
@@ -147,7 +150,7 @@ beforeEach(() => {
   m.jobFindMany.mockResolvedValue([]);
   m.jobCount.mockResolvedValue(0);
   // By default one ticked platform has a working connection.
-  m.connCount.mockResolvedValue(1);
+  m.connFindMany.mockResolvedValue([{ platform: "instagram", needsReconnect: false, metadata: null }]);
   m.isOwner.mockResolvedValue(true);
   m.quota.mockResolvedValue({ allowed: true });
   m.llm.mockReturnValue(LLM);
@@ -318,7 +321,7 @@ describe("prepareAutoFillRun", () => {
         create: { workspaceId: "ws1", kind: "week", weekKey: WEEK_KEY, periodStart: WEEK_START, periodEnd: WEEK_END },
       }),
     );
-    expect(m.loadPool).toHaveBeenCalledWith("ws1", THU);
+    expect(m.loadPool).toHaveBeenCalledWith("ws1", THU, expect.any(Function));
   });
 
   it("leaves out a time a post already holds", async () => {
@@ -344,12 +347,15 @@ describe("prepareAutoFillRun", () => {
 
   // R17 step 2: nothing could be booked, so the AI is not asked to rank or caption.
   it("with no ticked platform connected and working, finishes the run with the pool's size and only the email is left", async () => {
-    m.connCount.mockResolvedValue(0);
+    m.connFindMany.mockResolvedValue([{ platform: "instagram", needsReconnect: true, metadata: null }]);
     const prepared = await prepareAutoFillRun(WEEK_EVENT, THU);
     expect(prepared).toEqual({ outcome: "finished", runId: "run1", noFreeTimes: false });
-    expect(m.connCount).toHaveBeenCalledWith({
-      where: { workspaceId: "ws1", needsReconnect: false, platform: { in: ["instagram", "youtube"] } },
+    expect(m.connFindMany).toHaveBeenCalledWith({
+      where: { workspaceId: "ws1", platform: { in: ["instagram", "youtube"] } },
+      select: { platform: true, needsReconnect: true, metadata: true },
     });
+    // Every file stays in: the email names the platforms, not the files.
+    expect(m.loadPool).toHaveBeenCalledWith("ws1", THU, undefined);
     expect(m.runUpdate).toHaveBeenCalledWith({
       where: { id: "run1" },
       data: { status: "done", postsBooked: 0, emptyTimes: 2, filesConsidered: 2, leftOutForChildren: 0 },
@@ -553,6 +559,39 @@ describe("pickForRun", () => {
   });
 });
 
+// Review 2026-12-25: photos took the posting times of a workspace that only
+// fills YouTube, and the booking then left them all empty.
+describe("the files no usable platform takes", () => {
+  const video = poolFile("v", { kind: "video", mimeType: "video/mp4" });
+  const conn = (platform: string, metadata: unknown = null) => ({ platform, needsReconnect: false, metadata });
+  const takes = () => m.loadPool.mock.calls[0][2] as (file: PoolFile) => boolean;
+
+  it.each([
+    ["prepare", () => prepareAutoFillRun(WEEK_EVENT, THU)],
+    ["pick", () => pickForRun("run1")],
+  ])("%s asks the pool only for files a usable ticked platform takes", async (_step, run) => {
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: [] });
+    m.connFindMany.mockResolvedValue([conn("youtube")]);
+    await run();
+    expect(takes()(poolFile("a"))).toBe(false);
+    expect(takes()(video)).toBe(true);
+  });
+
+  it("the last working platform lost between prepare and pick: the files still count as in, and the AI is not asked", async () => {
+    m.connFindMany.mockResolvedValue([{ platform: "instagram", needsReconnect: true, metadata: null }]);
+    expect(await pickForRun("run1")).toEqual({ chosen: [], leftOutForChildren: 0, considered: 2 });
+    expect(m.pick).not.toHaveBeenCalled();
+  });
+
+  it("Google with no business location chosen is not usable; with one it is", async () => {
+    m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillPlatforms: ["google_business_profile"] }));
+    m.connFindMany.mockResolvedValue([conn("google_business_profile", { locationName: null })]);
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toMatchObject({ outcome: "finished" });
+    m.connFindMany.mockResolvedValue([conn("google_business_profile", { locationName: "accounts/1/locations/2" })]);
+    expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toMatchObject({ outcome: "ready" });
+  });
+});
+
 describe("captionForRun", () => {
   beforeEach(() => {
     m.mediaFindFirst.mockResolvedValue({ mimeType: "image/jpeg", storageLocation: "https://blob.example/a.jpg" });
@@ -624,11 +663,8 @@ describe("bookForRun", () => {
     m.mediaFindMany.mockResolvedValue([mediaRow("a"), mediaRow("b"), mediaRow("c")]);
     // Answers like the database would for the where it is given.
     m.connFindMany.mockImplementation(
-      async ({ where }: { where: { workspaceId: string; needsReconnect?: boolean; platform?: { in: string[] } } }) =>
-        connections
-          .filter((c) => where.needsReconnect === undefined || c.needsReconnect === where.needsReconnect)
-          .filter((c) => !where.platform || where.platform.in.includes(c.platform))
-          .map((c) => ({ platform: c.platform })),
+      async ({ where }: { where: { workspaceId: string; platform: { in: string[] } } }) =>
+        connections.filter((c) => where.platform.in.includes(c.platform)).map((c) => ({ ...c, metadata: null })),
     );
   });
 

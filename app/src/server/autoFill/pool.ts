@@ -16,6 +16,35 @@ export interface PoolFile {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Rows read before the platform rule narrows them to AUTO_FILL_MAX_CANDIDATES. */
+const POOL_READ_LIMIT = 300;
+
+/** Whether a file can go to at least one platform the run may use. */
+export type TakesFile = (file: PoolFile) => boolean;
+
+const unusedRecent = (workspaceId: string, now: Date) => ({
+  workspaceId,
+  deletedAt: null,
+  lastUsedAt: null,
+  autoFillSkippedAt: null,
+  createdAt: { gte: new Date(now.getTime() - AUTO_FILL_POOL_DAYS * DAY_MS) },
+});
+
+/** With approval required, the files auto-fill may use: an owner's, or sent through an upload link. */
+async function approvalFilter(workspaceId: string): Promise<Prisma.MediaItemWhereInput | null> {
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { requireApproval: true, members: { where: { role: "owner" }, select: { userId: true } } },
+  });
+  if (!workspace?.requireApproval) return null;
+  return {
+    OR: [
+      { userId: { in: workspace.members.map((member) => member.userId) } },
+      { metadata: { path: ["source"], equals: "upload_link" } },
+    ],
+  };
+}
+
 /**
  * The files auto-fill may book: added in the last 60 days, never used in a
  * post, not marked "not for auto-fill", newest 30. A video counts only once
@@ -28,30 +57,21 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * post waits for an owner (lib/approval.ts), so a file a member uploaded is
  * left out here too. Owner uploads stay, and so do files sent through an
  * upload link: the owner made the link for auto-fill to post from.
+ *
+ * Review 2026-12-25: `takes` leaves out the files no usable platform accepts
+ * before the 30 are cut, so photos can't take the posting times (or the 30
+ * places) of a workspace that only fills YouTube.
  */
-export async function loadAutoFillPool(workspaceId: string, now: Date): Promise<PoolFile[]> {
-  const workspace = await prisma.workspace.findUnique({
-    where: { id: workspaceId },
-    select: { requireApproval: true, members: { where: { role: "owner" }, select: { userId: true } } },
-  });
-  const ownersOnly: Prisma.MediaItemWhereInput[] = workspace?.requireApproval
-    ? [
-        {
-          OR: [
-            { userId: { in: workspace.members.map((member) => member.userId) } },
-            { metadata: { path: ["source"], equals: "upload_link" } },
-          ],
-        },
-      ]
-    : [];
+export async function loadAutoFillPool(workspaceId: string, now: Date, takes: TakesFile = () => true): Promise<PoolFile[]> {
+  return (await readPool(workspaceId, now)).filter(takes).slice(0, AUTO_FILL_MAX_CANDIDATES);
+}
+
+async function readPool(workspaceId: string, now: Date): Promise<PoolFile[]> {
+  const ownersOnly = await approvalFilter(workspaceId);
   const rows = await prisma.mediaItem.findMany({
     where: {
-      ...(ownersOnly.length > 0 ? { AND: ownersOnly } : {}),
-      workspaceId,
-      deletedAt: null,
-      lastUsedAt: null,
-      autoFillSkippedAt: null,
-      createdAt: { gte: new Date(now.getTime() - AUTO_FILL_POOL_DAYS * DAY_MS) },
+      ...(ownersOnly ? { AND: [ownersOnly] } : {}),
+      ...unusedRecent(workspaceId, now),
       OR: [
         { mimeType: { startsWith: "image/", not: "image/gif" } },
         {
@@ -61,7 +81,7 @@ export async function loadAutoFillPool(workspaceId: string, now: Date): Promise<
       ],
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: AUTO_FILL_MAX_CANDIDATES,
+    take: POOL_READ_LIMIT,
     select: {
       id: true,
       mimeType: true,
@@ -82,20 +102,56 @@ export async function loadAutoFillPool(workspaceId: string, now: Date): Promise<
   }));
 }
 
+/** Unused recent files auto-fill passed over, by reason, for the run's email. */
+export interface LeftOutFiles {
+  /** Videos with no stored stills, so the AI can't see them. */
+  videosWithoutStills: number;
+  /** Members' files while posts need an owner's approval. */
+  needApproval: number;
+  /** Files no usable ticked platform takes. */
+  noPlatform: number;
+}
+
+/**
+ * Review 2026-12-25: an owner whose new files were all passed over was told
+ * that none came in. The members' files are a difference of two counts: a NOT
+ * on the metadata would drop the rows that have none.
+ */
+export async function countLeftOutFiles(workspaceId: string, now: Date, takes: TakesFile): Promise<LeftOutFiles> {
+  const ownersOnly = await approvalFilter(workspaceId);
+  const and = ownersOnly ? { AND: [ownersOnly] } : {};
+  const unused = unusedRecent(workspaceId, now);
+  const photoOrVideo: Prisma.MediaItemWhereInput[] = [
+    { mimeType: { startsWith: "image/", not: "image/gif" } },
+    { mimeType: { startsWith: "video/" } },
+  ];
+  const [videosWithoutStills, all, allowed, pool] = await Promise.all([
+    prisma.mediaItem.count({
+      where: {
+        ...and,
+        ...unused,
+        mimeType: { startsWith: "video/" },
+        OR: [{ videoFrames: { is: null } }, { videoFrames: { is: { frames: { equals: Prisma.DbNull } } } }],
+      },
+    }),
+    ownersOnly ? prisma.mediaItem.count({ where: { ...unused, OR: photoOrVideo } }) : 0,
+    ownersOnly ? prisma.mediaItem.count({ where: { ...and, ...unused, OR: photoOrVideo } }) : 0,
+    readPool(workspaceId, now),
+  ]);
+  return {
+    videosWithoutStills,
+    needApproval: Math.max(0, all - allowed),
+    noPlatform: pool.filter((file) => !takes(file)).length,
+  };
+}
+
 /**
  * Red team follow-up 2026-12-24: the unused GIFs the pool leaves out, for the
  * email of a run that found nothing else.
  */
 export async function countUnusedGifs(workspaceId: string, now: Date): Promise<number> {
   return prisma.mediaItem.count({
-    where: {
-      workspaceId,
-      mimeType: "image/gif",
-      deletedAt: null,
-      lastUsedAt: null,
-      autoFillSkippedAt: null,
-      createdAt: { gte: new Date(now.getTime() - AUTO_FILL_POOL_DAYS * DAY_MS) },
-    },
+    where: { ...unusedRecent(workspaceId, now), mimeType: "image/gif" },
   });
 }
 

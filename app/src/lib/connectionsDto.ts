@@ -31,6 +31,12 @@ export interface ConnectionStatus {
    * of Pinterest before sending. The page never reads the environment itself.
    */
   testMode?: true;
+  /**
+   * Google Business Profile only: connected, but no business location chosen
+   * (lib/googleLocation.ts), so every post to it fails. Create and Add many
+   * grey it out with the reason.
+   */
+  needsLocation?: true;
 }
 
 export interface ConnectionsResponse {

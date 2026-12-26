@@ -649,7 +649,7 @@ describe("deliverPostOutcomeNotification", () => {
     expect(sendEmailMock).not.toHaveBeenCalled();
   });
 
-  it("swallows a database error — logs, does not throw", async () => {
+  it("a database error before the send is logged and thrown, so the step retries", async () => {
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
     findUniqueUserMock.mockRejectedValue(new Error("db down"));
     findUniquePostJobMock.mockResolvedValue(jobRow({ results: [] }));
@@ -657,7 +657,7 @@ describe("deliverPostOutcomeNotification", () => {
 
     await expect(
       deliverPostOutcomeNotification({ userId: "user-1", postJobId: "job-1" }),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow("db down");
 
     expect(consoleSpy).toHaveBeenCalled();
     expect(sendEmailMock).not.toHaveBeenCalled();
@@ -803,15 +803,15 @@ describe("deliverPostOutcomeNotification - retryable delivery", () => {
     expect(consoleSpy).toHaveBeenCalled();
   });
 
-  it("still swallows a database error", async () => {
+  it("throws a database error on the scanner's path too, for its caller to log", async () => {
     vi.stubEnv("RESEND_API_KEY", "re_test_key");
     findUniqueUserMock.mockRejectedValue(new Error("db down"));
     findUniquePostJobMock.mockResolvedValue(jobRow({ results: [] }));
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     await expect(
-      deliverPostOutcomeNotification({ userId: "user-1", postJobId: "job-1" }),
-    ).resolves.toBeUndefined();
+      deliverPostOutcomeNotification({ userId: "user-1", postJobId: "job-1", scanNotice: true }),
+    ).rejects.toThrow("db down");
   });
 });
 

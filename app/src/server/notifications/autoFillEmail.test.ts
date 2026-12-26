@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
   connectionFindMany: vi.fn(),
   linkFindFirst: vi.fn(),
   mediaCount: vi.fn(),
+  mediaFindMany: vi.fn(),
   sendEmailOutcome: vi.fn(),
   openSecret: vi.fn(),
 }));
@@ -20,11 +21,12 @@ vi.mock("@/lib/db", () => ({
     workspace: { findUnique: m.workspaceFindUnique },
     workspaceMember: { findMany: m.memberFindMany },
     socialConnection: { findMany: m.connectionFindMany },
-    mediaItem: { count: m.mediaCount },
+    mediaItem: { count: m.mediaCount, findMany: m.mediaFindMany },
     workspaceUploadLink: { findFirst: m.linkFindFirst },
   },
 }));
 vi.mock("@/server/notifications/email", () => ({ sendEmailOutcome: m.sendEmailOutcome }));
+vi.mock("@/server/jobs/posting", () => ({ createPostJobForExistingMedia: vi.fn(), MediaItemUnavailableError: class extends Error {} }));
 vi.mock("@/lib/tokenCrypto", () => ({ openSecret: m.openSecret }));
 vi.mock("@/lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -43,6 +45,8 @@ const base = {
   leftOutForChildren: 0,
   leftOutUnreadable: 0,
   unusedGifs: 0,
+  leftOut: { videosWithoutStills: 0, needApproval: 0, noPlatform: 0 },
+  googleNeedsLocation: false,
   reconnect: [] as ("linkedin" | "x")[],
   noUsablePlatform: false,
   noFreeTimes: false,
@@ -236,6 +240,33 @@ describe("buildAutoFillEmail", () => {
     expect(buildAutoFillEmail({ ...base, kind: "nothing_came_in" }).text).not.toContain("GIF");
   });
 
+  // Review 2026-12-25: these owners were told that no new files came in.
+  describe("files that came in but were passed over", () => {
+    const leftOut = { videosWithoutStills: 1, needApproval: 2, noPlatform: 5 };
+
+    it("nothing usable: never says none came in, and gives each reason with what to do", () => {
+      const { subject, text } = buildAutoFillEmail({ ...base, kind: "nothing_came_in", filesConsidered: 0, leftOut });
+      expect(subject).toBe("Nothing was booked for next week for Vibe Surf School");
+      expect(text).not.toContain("came in");
+      expect(text).toContain("None of the new photos and videos could be used, so nothing was booked.");
+      expect(text).toContain("5 files were left out because none of your working auto-fill platforms can take them.");
+      expect(text).toContain("2 files were left out because a team member added them and posts need an owner's approval.");
+      expect(text).toContain("1 video was left out because auto-fill has no still pictures of it to look at.");
+    });
+
+    it("some booked, some times empty: says how many could be used, not how many came in", () => {
+      const { text } = buildAutoFillEmail({ ...base, posts: threePosts.slice(0, 1), filesConsidered: 1, emptyTimes: 2, leftOut });
+      expect(text).toContain("Only 1 new file could be used, so 2 posting times are empty.");
+      expect(text).toContain("5 files were left out");
+    });
+
+    it("Google with no business location says so, and never that no platform is connected", () => {
+      const { text } = buildAutoFillEmail({ ...base, kind: "nothing_booked", noUsablePlatform: true, googleNeedsLocation: true });
+      expect(text).toContain("has no business location chosen, so it was left out. Choose one in Settings, Connections.");
+      expect(text).not.toContain("is connected");
+    });
+  });
+
   it("escapes captions in the HTML", () => {
     const e = buildAutoFillEmail({
       ...base,
@@ -277,6 +308,7 @@ describe("sendAutoFillEmails", () => {
     m.connectionFindMany.mockResolvedValue([]);
     m.linkFindFirst.mockResolvedValue(null);
     m.mediaCount.mockResolvedValue(0);
+    m.mediaFindMany.mockResolvedValue([]);
     m.sendEmailOutcome.mockResolvedValue({ sent: true });
     m.runUpdate.mockResolvedValue({});
     m.openSecret.mockReturnValue("tok");
@@ -437,7 +469,7 @@ describe("sendAutoFillEmails", () => {
     // One read of the ticked platforms' connections answers both questions.
     expect(m.connectionFindMany.mock.calls[0][0]).toEqual({
       where: { workspaceId: "ws1", platform: { in: ["instagram", "linkedin"] } },
-      select: { platform: true, needsReconnect: true },
+      select: { platform: true, needsReconnect: true, metadata: true },
     });
   });
 
@@ -446,6 +478,25 @@ describe("sendAutoFillEmails", () => {
     m.postFindMany.mockResolvedValue([{ scheduledFor: threePosts[0].at, baseCaption: "one" }]);
     await sendAutoFillEmails("run1");
     expect(m.sendEmailOutcome.mock.calls[0][0].text).toContain("Only 2 new files came in, so 2 posting times are empty.");
+  });
+
+  it("a YouTube-only workspace that got photos is told why they were left out", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 0, postsBooked: 0, emptyTimes: 2 });
+    m.postFindMany.mockResolvedValue([]);
+    m.workspaceFindUnique.mockResolvedValue({ name: "Surf", autoFillTimeZone: "UTC", autoFillPlatforms: ["youtube"] });
+    m.connectionFindMany.mockResolvedValue([{ platform: "youtube", needsReconnect: false, metadata: null }]);
+    m.mediaFindMany.mockResolvedValue(
+      ["a", "b"].map((id) => ({ id, mimeType: "image/jpeg", storageLocation: "x", sizeBytes: 1, createdAt: new Date(), videoFrames: null })),
+    );
+    await sendAutoFillEmails("run1");
+    const { subject, text } = m.sendEmailOutcome.mock.calls[0][0];
+    expect(subject).toBe("Nothing was booked for next week for Surf");
+    expect(text).toContain("2 files were left out because none of your working auto-fill platforms can take them.");
+  });
+
+  it("a week with no empty time reads no left-out counts", async () => {
+    await sendAutoFillEmails("run1");
+    expect(m.mediaFindMany).not.toHaveBeenCalled();
   });
 
   it("a link key that will not open counts as no link", async () => {

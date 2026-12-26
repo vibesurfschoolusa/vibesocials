@@ -43,7 +43,7 @@ vi.mock("@/lib/db", () => ({
       findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
         where.id.in.map((id) => ({ id, mimeType: "image/jpeg", storageLocation: "x", sizeBytes: 1, createdAt: new Date(), videoFrames: null })),
     },
-    socialConnection: { findMany: async () => [{ platform: "instagram" }] },
+    socialConnection: { findMany: async () => [{ platform: "instagram", needsReconnect: false, metadata: null }] },
   },
 }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -55,7 +55,11 @@ vi.mock("@/lib/llm", () => ({
 }));
 vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: vi.fn(async () => {}) }));
 vi.mock("./pool", () => ({ loadAutoFillPool: m.pool, loadFirstFrames: async () => new Map() }));
-vi.mock("./book", () => ({ bookAutoFillPosts: m.book }));
+vi.mock("./book", () => ({
+  bookAutoFillPosts: m.book,
+  platformsForFile: () => ["instagram"],
+  usableAutoFillPlatforms: async () => new Set(["instagram"]),
+}));
 vi.mock("@/server/ai/captionWriter", () => ({ writeCaption: m.write, readRecentCaptions: async () => [] }));
 
 import { NO_FILE_READABLE } from "./pick";

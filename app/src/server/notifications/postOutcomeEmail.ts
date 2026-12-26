@@ -614,10 +614,13 @@ export interface DeliverPostOutcomeNotificationResult {
  * if `shouldSendPostOutcomeEmail` allows it, sends the email built by
  * `buildPostOutcomeEmail`.
  *
- * Throws ONLY a retryable delivery failure (`isRetryableEmailError`: a Resend
+ * Throws a retryable delivery failure (`isRetryableEmailError`: a Resend
  * 429 / 5xx / network error; 2026-11-01 scale audit, jobs notifications), so the
  * `deliver-notification` step is retried instead of the email being dropped.
- * Missing job, missing user, a DB error, or any other email error are all either
+ * Review 2026-12-25: and any error before the send, since a database that didn't
+ * answer lost the owner's "post failed" email for good. Nothing was sent then,
+ * and a claimed key is claimed again by the same attempt.
+ * Missing job, missing user, or any other email error are either
  * a clean early return or caught right here. That is defense-in-depth on top of
  * `sendEmail`'s own try/catch: the invariant ("posting is never affected by
  * notifications") is owned end-to-end by this module, not by the caller - the
@@ -629,6 +632,7 @@ export async function deliverPostOutcomeNotification({
   afterPairWait = false,
   scanNotice = false,
 }: DeliverPostOutcomeNotificationParams): Promise<DeliverPostOutcomeNotificationResult | undefined> {
+  let sending = false;
   try {
     const hasApiKey = Boolean(process.env.RESEND_API_KEY);
 
@@ -744,6 +748,7 @@ export async function deliverPostOutcomeNotification({
     // R92-E: an email that reports only successes is routine, so a busy day of
     // them leaves the day's last emails for failures, resets and notices.
     const onlySuccesses = rows.length > 0 && rows.every((result) => result.status === "success" && !result.notSent);
+    sending = true;
     await sendEmail(
       { to: user.email, subject, html },
       // Keyed on the outcome, not on who asked: a replay, a lost ack, or a second
@@ -762,6 +767,7 @@ export async function deliverPostOutcomeNotification({
       postJobId,
       error,
     });
+    if (!sending) throw error;
   }
   return undefined;
 }

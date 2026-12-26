@@ -328,7 +328,7 @@ describe("decisionOutcome (approval route response)", () => {
     ).toEqual({
       kind: "update",
       patch: { status: "scheduled", approvalState: "approved", scheduledFor: "2026-12-01T10:00:00.000Z" },
-      message: "Approved — it will publish at its scheduled time.",
+      message: "Approved — it will publish at its scheduled time or up to about 10 minutes after.",
     });
   });
   it("approve -> in_progress removes the card", () => {
@@ -1003,7 +1003,7 @@ describe("the outcomes carry the post's new version, only from a pinned write", 
     expect(decisionOutcome("approve", { ok: true, status: "scheduled", scheduledFor: V, updatedAt: V })).toEqual({
       kind: "update",
       patch: { status: "scheduled", approvalState: "approved", scheduledFor: V },
-      message: "Approved — it will publish at its scheduled time.",
+      message: "Approved — it will publish at its scheduled time or up to about 10 minutes after.",
     });
   });
 });

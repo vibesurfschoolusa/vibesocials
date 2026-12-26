@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 
 import { withoutPairedStories } from "@/lib/countOnce";
 import { prisma } from "@/lib/db";
+import { googleLocationMissing } from "@/lib/googleLocation";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { getWorkspaceContext } from "@/lib/workspace";
@@ -173,9 +174,10 @@ export async function GET(request: Request) {
       : Promise.resolve(null),
     otherWorkspaces(context.user.id, context.workspace, now),
   ]);
-  const locationName = (google?.metadata as { locationName?: unknown } | null | undefined)?.locationName;
   const chooseGoogleLocation =
-    google && !(typeof locationName === "string" && locationName.trim()) ? context.workspace.name : null;
+    google && googleLocationMissing({ platform: "google_business_profile", metadata: google.metadata })
+      ? context.workspace.name
+      : null;
 
   let nextScheduled: DashboardSummary["nextScheduled"] = null;
   if (next?.scheduledFor) {

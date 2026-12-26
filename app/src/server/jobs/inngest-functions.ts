@@ -32,6 +32,7 @@ import {
   materializeAndDispatchChunk,
   notifyGivenUpPosts,
   reconcileStuckInProgressJobs,
+  resendUnsentPublishes,
   STUCK_PASS_MAX_ERRORS_IN_A_ROW,
   type ChunkDispatchResult,
 } from "@/server/jobs/scheduledScanner";
@@ -2069,6 +2070,16 @@ export const scheduledPostScanner = inngest.createFunction(
         logger.error("[Inngest] Reconciling stuck in_progress jobs failed (claiming anyway)", { error });
       }
 
+      // Review 2026-12-25: posts whose hand-over to Inngest failed go again, in
+      // this step (no extra execution). A failure is only logged; the next tick
+      // tries again until the stuck-job pass above ends the post.
+      try {
+        const resent = await resendUnsentPublishes(new Date(), { send: (events) => inngest.send(events) });
+        if (resent > 0) logger.info("[Inngest] Handed over unsent scheduled posts again", { resent });
+      } catch (error) {
+        logger.error("[Inngest] Handing over unsent scheduled posts failed (next tick retries)", { error });
+      }
+
       // R82-OP: a post whose slot is more than SEND_GIVE_UP_MS ago is failed, not
       // sent days late after Inngest resumes; before the notify pass below, so
       // its owner is told in this tick. The claim never takes such a post, so a
@@ -2170,7 +2181,8 @@ export const scheduledPostScanner = inngest.createFunction(
  * `step.sendEvent` — which only enqueues and does NOT await this function.
  * All of its real work is delegated to `deliverPostOutcomeNotification`, which
  * is itself fully env-gated (no-ops with no DB access when `RESEND_API_KEY` is
- * unset) and swallows everything except a RETRYABLE delivery failure. This
+ * unset) and swallows everything except a RETRYABLE delivery failure or an
+ * error before the send (a database that didn't answer). This
  * function's job is the Inngest entry point + step-memoization boundary.
  *
  * 2026-11-01 scale audit (jobs, notifications): a burst of outcome emails used to

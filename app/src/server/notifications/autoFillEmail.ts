@@ -1,12 +1,14 @@
 import type { Platform } from "@prisma/client";
 
 import { prisma } from "@/lib/db";
+import { googleLocationMissing } from "@/lib/googleLocation";
 import { logger } from "@/lib/logger";
 import { platformLabel } from "@/lib/platforms";
 import { graphemeCount, truncateGraphemes } from "@/lib/truncate";
 import { openSecret } from "@/lib/tokenCrypto";
 import { uploadLinkUrl } from "@/lib/uploadLink";
-import { countUnusedGifs } from "@/server/autoFill/pool";
+import { platformsForFile, usableOf } from "@/server/autoFill/book";
+import { countLeftOutFiles, countUnusedGifs, type LeftOutFiles } from "@/server/autoFill/pool";
 import { sendEmailOutcome } from "@/server/notifications/email";
 import { emailDateTime, usableTimeZone } from "@/server/notifications/emailTime";
 import { workspaceLink } from "@/server/notifications/links";
@@ -21,6 +23,8 @@ import { htmlToPlainText } from "@/server/notifications/plainText";
 export type AutoFillEmailKind = "booked" | "nothing_came_in" | "nothing_booked" | "could_not_fill";
 
 const CAPTION_CUT = 60;
+
+const NONE_LEFT_OUT: LeftOutFiles = { videosWithoutStills: 0, needApproval: 0, noPlatform: 0 };
 
 /** Same entity table as clientUploadEmail.ts. */
 function escapeHtml(value: string): string {
@@ -56,7 +60,11 @@ export function buildAutoFillEmail(params: {
   leftOutUnreadable: number;
   /** Unused GIFs in the library, which auto-fill never uses (nothing_came_in only). */
   unusedGifs: number;
+  /** New files the run passed over, by reason; all 0 when no posting time was left empty. */
+  leftOut: LeftOutFiles;
   reconnect: Platform[];
+  /** Google is ticked and connected, but no business location was chosen, so it was left out. */
+  googleNeedsLocation: boolean;
   /** No ticked platform has a working connection (nothing_booked only). */
   noUsablePlatform: boolean;
   /** A Fill now found no free posting time (nothing_booked only). */
@@ -87,11 +95,41 @@ export function buildAutoFillEmail(params: {
     "<p>The AI refused the new photos and videos, so none could be picked. One or more may be damaged or in a format it can't open.</p>",
     "<p>Add new ones, or check the files in Media and delete the ones that don't open. If they all open, press Fill the next 7 days now in Settings, Weekly auto-fill, later.</p>",
   ];
-  const reconnectLines = () =>
-    params.reconnect.map(
+  const reconnectLines = () => [
+    ...params.reconnect.map(
       (p) =>
         `<p>${escapeHtml(platformLabel(p))} needs reconnecting, so it was left out. Reconnect it in Settings, Connections.</p>`,
-    );
+    ),
+    ...(params.googleNeedsLocation
+      ? [
+          `<p>${escapeHtml(platformLabel("google_business_profile"))} has no business location chosen, so it was left out. Choose one in Settings, Connections.</p>`,
+        ]
+      : []),
+  ];
+  const { videosWithoutStills, needApproval, noPlatform } = params.leftOut;
+  const anyLeftOut = videosWithoutStills + needApproval + noPlatform > 0;
+  const leftOutLines = () => {
+    const out: string[] = [];
+    const were = (k: number, noun: string) => `${k} ${noun}${plural(k)} ${k === 1 ? "was" : "were"} left out because`;
+    const them = (k: number) => (k === 1 ? "it" : "them");
+    if (noPlatform > 0) {
+      out.push(
+        `<p>${were(noPlatform, "file")} none of your working auto-fill platforms can take ${them(noPlatform)}. Tick or connect another platform in Settings, or post ${them(noPlatform)} yourself from Create.</p>`,
+      );
+    }
+    if (needApproval > 0) {
+      out.push(
+        `<p>${were(needApproval, "file")} a team member added ${them(needApproval)} and posts need an owner's approval. You can post ${them(needApproval)} yourself from Create.</p>`,
+      );
+    }
+    if (videosWithoutStills > 0) {
+      const k = videosWithoutStills;
+      out.push(
+        `<p>${were(k, "video")} auto-fill has no still pictures of ${them(k)} to look at. Open Media so Vibe Socials can try to make them, or post ${them(k)} yourself from Create.</p>`,
+      );
+    }
+    return out;
+  };
 
   let subject: string;
   if (kind === "booked") {
@@ -117,17 +155,29 @@ export function buildAutoFillEmail(params: {
       // M1: too few files is the reason only when fewer came in than there were
       // free times; otherwise the children and reconnect lines below say why.
       if (f < n + e) {
-        lines.push(`<p>Only ${f} new file${plural(f)} came in, so ${empty}</p>`);
+        lines.push(`<p>Only ${f} new file${plural(f)} ${anyLeftOut ? "could be used" : "came in"}, so ${empty}</p>`);
+        lines.push(...leftOutLines());
         lines.push(uploadLine());
       } else {
         lines.push(`<p>${empty}</p>`);
+        lines.push(...leftOutLines());
       }
     }
     if (params.leftOutForChildren > 0) lines.push(childrenLine());
     lines.push(...reconnectLines());
   } else if (kind === "nothing_came_in") {
-    subject = `No new photos or videos for ${workspaceName}`;
-    lines.push("<p>No new photos or videos came in, so nothing was booked.</p>");
+    // Review 2026-12-25: "none came in" only when that is true.
+    if (anyLeftOut) {
+      subject =
+        params.runKind === "week"
+          ? `Nothing was booked for next week for ${workspaceName}`
+          : `Nothing was booked for the next 7 days for ${workspaceName}`;
+      lines.push("<p>None of the new photos and videos could be used, so nothing was booked.</p>");
+      lines.push(...leftOutLines());
+    } else {
+      subject = `No new photos or videos for ${workspaceName}`;
+      lines.push("<p>No new photos or videos came in, so nothing was booked.</p>");
+    }
     if (params.unusedGifs > 0) {
       const g = params.unusedGifs;
       lines.push(
@@ -151,10 +201,13 @@ export function buildAutoFillEmail(params: {
     const reasons: string[] = [];
     if (params.noUsablePlatform) {
       reasons.push(
-        "<p>None of the platforms ticked in Settings, Weekly auto-fill is connected. Connect one in Settings, Connections.</p>",
+        params.googleNeedsLocation
+          ? "<p>None of the platforms ticked in Settings, Weekly auto-fill is ready to post to.</p>"
+          : "<p>None of the platforms ticked in Settings, Weekly auto-fill is connected. Connect one in Settings, Connections.</p>",
       );
     }
     if (params.leftOutForChildren > 0) reasons.push(childrenLine());
+    reasons.push(...leftOutLines());
     reasons.push(...reconnectLines());
     // The no-free-times line is itself the reason and the step to take.
     if (reasons.length === 0 && !params.noFreeTimes) {
@@ -268,10 +321,22 @@ export async function sendAutoFillEmails(
       ? []
       : await prisma.socialConnection.findMany({
           where: { workspaceId: run.workspaceId, platform: { in: workspace.autoFillPlatforms } },
-          select: { platform: true, needsReconnect: true },
+          select: { platform: true, needsReconnect: true, metadata: true },
         });
   const reconnect = connections.flatMap((c) => (c.needsReconnect ? [c.platform] : []));
-  const noUsablePlatform = !connections.some((c) => !c.needsReconnect);
+  const googleNeedsLocation = connections.some((c) => !c.needsReconnect && googleLocationMissing(c));
+  const usable = usableOf(connections);
+  const noUsablePlatform = usable.size === 0;
+  // Only where a posting time stayed empty; with no usable platform the email
+  // names that instead of every file.
+  const leftOut =
+    kind === "could_not_fill" || options.noFreeTimes || (kind === "booked" && run.emptyTimes === 0)
+      ? NONE_LEFT_OUT
+      : await countLeftOutFiles(
+          run.workspaceId,
+          new Date(),
+          (file) => noUsablePlatform || platformsForFile(workspace.autoFillPlatforms, usable, file).length > 0,
+        );
 
   const leftOutUnreadable = await countUnreadable(run);
   const unusedGifs = kind === "nothing_came_in" ? await countUnusedGifs(run.workspaceId, new Date()) : 0;
@@ -308,7 +373,9 @@ export async function sendAutoFillEmails(
       leftOutForChildren: run.leftOutForChildren,
       leftOutUnreadable,
       unusedGifs,
+      leftOut,
       reconnect,
+      googleNeedsLocation,
       noUsablePlatform,
       noFreeTimes: options.noFreeTimes === true,
       noneReadable: options.noneReadable === true,

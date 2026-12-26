@@ -99,6 +99,7 @@ import {
   notifyGivenUpPosts,
   reconcileStuckInProgressJobs,
   REQUEUE_QUIET_MS,
+  resendUnsentPublishes,
   SEND_GIVE_UP_MS,
   splitEventsBySize,
   STUCK_IN_PROGRESS_MS,
@@ -851,6 +852,57 @@ describe("reconcileStuckInProgressJobs - a scheduled post that was never sent (F
       where: { id: "stuck-r", status: "in_progress" },
       data: { status: "completed" },
     });
+  });
+});
+
+// Review 2026-12-25: a hand-over Inngest refused left the post waiting, and it
+// was failed two hours later without another try.
+describe("resendUnsentPublishes", () => {
+  const event = (postJobId: string) => ({ postJobId, userId: "u", workspaceId: "w", mediaItemId: null, baseCaption: "Hi", perPlatformOverrides: null });
+
+  it("takes only posts the scanner picked up in the last 2 hours that no run has touched", async () => {
+    findManyMock.mockResolvedValue([]);
+    const send = vi.fn();
+    expect(await resendUnsentPublishes(NOW, { send })).toBe(0);
+    expect(findManyMock.mock.calls[0][0]).toMatchObject({
+      where: {
+        status: "in_progress",
+        scheduledFor: { not: null },
+        pickedUpAt: { gte: new Date(NOW.getTime() - STUCK_IN_PROGRESS_MS) },
+        updatedAt: { lt: new Date(NOW.getTime() - REQUEUE_QUIET_MS) },
+        results: {
+          some: { status: "pending" },
+          none: { OR: [{ status: "success" }, { claimRunId: { not: null } }, { deferredUntil: { not: null } }] },
+        },
+      },
+      orderBy: { scheduledFor: "asc" },
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("sends the post's own event id again, which Inngest drops if it already has it", async () => {
+    const claimed = new Date("2026-07-09T23:50:00Z");
+    findManyMock.mockResolvedValue([{ id: "a", updatedAt: claimed }, { id: "b", updatedAt: claimed }]);
+    prepareDeferredMock.mockImplementation(async (id: string) =>
+      id === "b" ? Promise.reject(new Error("db blip")) : { ok: true, event: event(id) },
+    );
+    vi.spyOn(logger, "error").mockImplementation(() => {});
+    const send = vi.fn().mockResolvedValue(undefined);
+    expect(await resendUnsentPublishes(NOW, { send })).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toEqual([
+      { id: "publish-a", name: "post/publish.requested", data: { ...event("a"), immediate: false } },
+    ]);
+    // Past the limits already, so none is checked again; its send is the claim day's, not today's.
+    expect(prepareDeferredMock).toHaveBeenCalledWith("a", { sendDay: claimed });
+  });
+
+  it("a hand-over that fails again takes back the send it recorded and does not throw", async () => {
+    findManyMock.mockResolvedValue([{ id: "a", updatedAt: NOW }]);
+    prepareDeferredMock.mockResolvedValue({ ok: true, event: event("a"), sendsWritten: { postJobIds: ["a"], day: NOW } });
+    vi.spyOn(logger, "error").mockImplementation(() => {});
+    expect(await resendUnsentPublishes(NOW, { send: vi.fn().mockRejectedValue(new Error("Inngest down")) })).toBe(0);
+    expect(withdrawSendMock).toHaveBeenCalledWith({ postJobIds: ["a"], day: NOW });
   });
 });
 

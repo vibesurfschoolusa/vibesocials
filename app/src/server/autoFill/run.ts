@@ -16,7 +16,7 @@ import { youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
 import { readRecentCaptions, writeCaption, type CaptionMedia } from "@/server/ai/captionWriter";
 
 import { aiCallsLeft } from "./aiCallsLeft";
-import { bookAutoFillPosts, type BookItem } from "./book";
+import { bookAutoFillPosts, platformsForFile, usableAutoFillPlatforms, type BookItem } from "./book";
 import { PICK_MAX_CALLS, PickRefusedError, pickBestFiles, type PickCandidate } from "./pick";
 import { loadAutoFillPool, loadFirstFrames, type PoolFile } from "./pool";
 
@@ -137,7 +137,14 @@ export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date):
     return { outcome: "skip", reason: "no_times" };
   }
 
-  const pool = await loadAutoFillPool(workspaceId, now);
+  const usable = await usableAutoFillPlatforms(workspaceId, row.autoFillPlatforms);
+  // With no usable platform every file would be left out, and the email would
+  // say none could be used instead of naming the platform problem.
+  const pool = await loadAutoFillPool(
+    workspaceId,
+    now,
+    usable.size === 0 ? undefined : (file) => platformsForFile(row.autoFillPlatforms, usable, file).length > 0,
+  );
   // R9: no step after this one writes the counts, and the email reads them.
   if (pool.length === 0) {
     await finishRun(runId, { filesConsidered: 0, leftOutForChildren: 0, times: times.length });
@@ -145,10 +152,7 @@ export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date):
   }
   // R17: with no working connection on a ticked platform nothing could be
   // booked, so the AI is not asked to rank or caption; the email says why.
-  const usable = await prisma.socialConnection.count({
-    where: { workspaceId, needsReconnect: false, platform: { in: row.autoFillPlatforms } },
-  });
-  if (usable === 0) {
+  if (usable.size === 0) {
     await finishRun(runId, { filesConsidered: pool.length, leftOutForChildren: 0, times: times.length });
     return { outcome: "finished", runId, noFreeTimes: false };
   }
@@ -306,9 +310,17 @@ export async function pickForRun(runId: string): Promise<{
   const now = new Date();
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
-    select: { autoFillIncludeChildren: true, autoFillTimeZone: true, postingSlots: true },
+    select: { autoFillIncludeChildren: true, autoFillTimeZone: true, postingSlots: true, autoFillPlatforms: true },
   });
-  const pool = await loadAutoFillPool(workspaceId, now);
+  // Review 2026-12-25: a file no platform takes would use up a posting time
+  // (and an AI caption) that the booking then leaves empty.
+  const ticked = workspace?.autoFillPlatforms ?? [];
+  const usable = await usableAutoFillPlatforms(workspaceId, ticked);
+  if (usable.size === 0) {
+    // Lost since prepare: as there, the email names the platforms, so the files count as in.
+    return { chosen: [], leftOutForChildren: 0, considered: (await loadAutoFillPool(workspaceId, now)).length };
+  }
+  const pool = await loadAutoFillPool(workspaceId, now, (file) => platformsForFile(ticked, usable, file).length > 0);
   const frames = await loadFirstFrames(
     pool.filter((file) => file.kind === "video").map((file) => file.id),
     workspaceId,
@@ -480,11 +492,8 @@ export async function bookForRun(
   const captioned = captions
     .flatMap((entry) => (entry.caption ? [{ mediaItemId: entry.mediaItemId, caption: entry.caption }] : []))
     .slice(0, times.length);
-  const [connections, files] = await Promise.all([
-    prisma.socialConnection.findMany({
-      where: { workspaceId, needsReconnect: false, platform: { in: workspace.autoFillPlatforms } },
-      select: { platform: true },
-    }),
+  const [usable, files] = await Promise.all([
+    usableAutoFillPlatforms(workspaceId, workspace.autoFillPlatforms),
     loadFilesById(
       captioned.map((entry) => entry.mediaItemId),
       workspaceId,
@@ -501,7 +510,7 @@ export async function bookForRun(
     userId: workspace.autoFillUserId,
     items,
     ticked: workspace.autoFillPlatforms,
-    usable: new Set(connections.map((connection) => connection.platform)),
+    usable,
     youtubePrivacy: youtubePrivacyFromWorkspace(workspace.youtubePrivacyDefault),
   });
   const booked = await finishRun(runId, { ...counts, times: times.length });

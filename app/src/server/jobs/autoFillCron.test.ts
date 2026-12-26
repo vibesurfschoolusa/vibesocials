@@ -391,6 +391,7 @@ describe("autoFillRun (auto-fill-run)", () => {
       autoFillPlatforms: ["instagram", "facebook_page"],
     });
     connectionsAre([{ platform: "instagram", needsReconnect: true }]);
+    db.mediaFindMany.mockResolvedValue([]);
     db.jobFindMany.mockResolvedValue([]);
 
     const { step } = await runWeek();
@@ -608,7 +609,7 @@ describe("autoFillRun (auto-fill-run)", () => {
       },
     ]);
     db.framesFindMany.mockResolvedValue([{ mediaItemId: "w", frames: [] }]);
-    db.connFindMany.mockResolvedValue([]);
+    db.connFindMany.mockResolvedValue([{ platform: "instagram", needsReconnect: false, metadata: null }]);
     db.jobFindMany.mockResolvedValue([]);
     db.jobCount.mockResolvedValue(0);
     db.memberFindMany.mockResolvedValue([{ userId: "owner-1", user: { email: "owner@example.test", timeZone: null } }]);

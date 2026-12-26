@@ -275,7 +275,7 @@ export function decisionOutcome(decision: "approve" | "reject", data: unknown, p
         ...clientApprovalWithdrawn(r),
         ...newVersion(r, pinned),
       },
-      message: "Approved — it will publish at its scheduled time.",
+      message: "Approved — it will publish at its scheduled time or up to about 10 minutes after.",
     };
   }
   return { kind: "remove", message: "Approved — publishing now" };

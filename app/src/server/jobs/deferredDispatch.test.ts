@@ -18,7 +18,9 @@ const {
   withdrawSendMock,
   sendRecordedMock,
   memberFindManyMock,
+  lockMock,
 } = vi.hoisted(() => ({
+  lockMock: vi.fn(),
   memberFindManyMock: vi.fn(),
   postJobFindUniqueMock: vi.fn(),
   postJobUpdateMock: vi.fn(),
@@ -45,6 +47,9 @@ vi.mock("@/lib/db", () => ({
       createMany: resultCreateManyMock,
       findMany: resultFindManyMock,
     },
+    // createResultsOnce: the lock, the count and the write in one transaction.
+    $transaction: async (run: (tx: unknown) => Promise<unknown>) =>
+      run({ $executeRaw: lockMock, postJobResult: { count: resultCountMock, createMany: resultCreateManyMock } }),
   },
 }));
 
@@ -1150,6 +1155,71 @@ describe("a pair half whose run its partner recorded", () => {
 
 
 // R8-publishing L2: the rule unsentPairHalf uses, for the limit check of a pair going out now.
+// Review 2026-12-25: a step still running beside its own retry. Both counted no
+// results; the other one wrote first, so the count under the lock finds its rows.
+describe("two overlapping runs of one post", () => {
+  beforeEach(() => {
+    postJobFindUniqueMock.mockResolvedValue(makeJob());
+    connectionFindManyMock.mockResolvedValue([{ id: "c1", platform: "x", needsReconnect: false }]);
+    resultCountMock.mockResolvedValueOnce(0).mockResolvedValue(1);
+  });
+
+  it("checks for results under the post's row lock, before it writes", async () => {
+    resultCountMock.mockReset();
+    resultCountMock.mockResolvedValue(0);
+    lockMock.mockClear();
+    await prepareDeferredPostJobDispatch("job-1");
+    expect(lockMock.mock.calls[0][0].join("$")).toContain('FROM "PostJob" WHERE "id" = $ FOR UPDATE');
+    expect(lockMock.mock.calls[0][1]).toBe("job-1");
+    expect(lockMock.mock.invocationCallOrder[0]).toBeLessThan(resultCountMock.mock.invocationCallOrder[1]);
+    expect(resultCreateManyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("the later one writes no second set, and sends the same event (one id, one run)", async () => {
+    resultFindManyMock.mockResolvedValue([{ status: "pending", errorCode: null }]);
+    const result = await prepareDeferredPostJobDispatch("job-1", { serviceCapAt: new Date() });
+    expect(resultCreateManyMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: true, event: { postJobId: "job-1" } });
+  });
+
+  it("the later one still answers the run it reserved, for the caller to take back", async () => {
+    const day = new Date("2026-12-25T12:00:00Z");
+    reserveMock.mockResolvedValue({ ok: true, written: ["job-1"] });
+    resultFindManyMock.mockResolvedValue([{ status: "pending", errorCode: null }]);
+    expect(await prepareDeferredPostJobDispatch("job-1", { serviceCapAt: day })).toMatchObject({
+      ok: true,
+      sendsWritten: { postJobIds: ["job-1"], day },
+    });
+  });
+
+  it("the first one was refused by the day's limit: the later one is refused too, and sends nothing", async () => {
+    resultFindManyMock.mockResolvedValue([{ status: "failed", errorCode: "SERVICE_DAILY_POST_LIMIT" }]);
+    const result = await prepareDeferredPostJobDispatch("job-1", { serviceCapAt: new Date() });
+    expect(result).toMatchObject({ ok: false, reason: "LIMIT_REACHED" });
+    expect(resultCreateManyMock).not.toHaveBeenCalled();
+  });
+
+  it("the later one is refused by the limit the first one filled: the first one's results stand and it goes out", async () => {
+    reserveMock.mockResolvedValue(refusedBy({ errorCode: "SERVICE_DAILY_POST_LIMIT", errorMessage: "Full." }));
+    resultFindManyMock.mockResolvedValue([{ status: "pending", errorCode: null }]);
+    const result = await prepareDeferredPostJobDispatch("job-1", { serviceCapAt: new Date() });
+    expect(result).toMatchObject({ ok: true });
+    expect(resultCreateManyMock).not.toHaveBeenCalled();
+    expect(recomputeMock).not.toHaveBeenCalled();
+  });
+});
+
+it("an unsent post handed over again after midnight records its send for the day given, not today", async () => {
+  postJobFindUniqueMock.mockResolvedValue(makeJob());
+  connectionFindManyMock.mockResolvedValue([{ id: "c1", platform: "x", needsReconnect: false }]);
+  resultCountMock.mockResolvedValue(1);
+  resultFindManyMock.mockResolvedValue([{ status: "pending", errorCode: null }]);
+  const day = new Date("2026-07-09T23:50:00Z");
+  await prepareDeferredPostJobDispatch("job-1", { sendDay: day });
+  expect(recordSendMock).toHaveBeenCalledWith({ workspaceId: "workspace-1", postJobIds: ["job-1"], at: day });
+  expect(reserveMock).not.toHaveBeenCalled();
+});
+
 describe("deferredPostCanSend", () => {
   it("is true when a result it would get now is pending, by the post's own targets and media", async () => {
     postJobFindUniqueMock.mockResolvedValue(

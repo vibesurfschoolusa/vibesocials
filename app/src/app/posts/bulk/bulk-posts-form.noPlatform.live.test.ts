@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * does Add many, and both buttons point at the line.
  */
 
-const mockState = vi.hoisted(() => ({ connections: [{ platform: "x", connected: true }] as { platform: string; connected: boolean }[] }));
+const mockState = vi.hoisted(() => ({ connections: [{ platform: "x", connected: true }] as { platform: string; connected: boolean; needsLocation?: true }[] }));
 
 vi.mock("next/link", async () => {
   const { createElement: h } = await import("react");
@@ -124,6 +124,28 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
+});
+
+// Review 2026-12-25: every Google post fails until a business location is chosen.
+describe("Add many: Google with no business location chosen", () => {
+  const googleLabel = () =>
+    findAll(container, (n) => n.tagName === "LABEL" && String(n.textContent).includes("no business location chosen: an owner picks it in Settings"))[0];
+  const boxOf = (label: FakeNode) => label.childNodes.find((c) => c.tagName === "INPUT")!;
+
+  it("is unticked, disabled and says why; the other platform can still be sent to", async () => {
+    mockState.connections = [{ platform: "x", connected: true }, { platform: "google_business_profile", connected: true, needsLocation: true }];
+    await mountWithPhoto();
+    const box = props(boxOf(googleLabel())) as unknown as { checked: boolean; disabled: boolean };
+    expect([box.checked, box.disabled]).toEqual([false, true]);
+    expect(lineNode()).toBeUndefined();
+  });
+
+  it("alone, asks for the location instead of a tick nobody can make", async () => {
+    mockState.connections = [{ platform: "google_business_profile", connected: true, needsLocation: true }];
+    await mountWithPhoto();
+    expect(lineNode()).toBeUndefined();
+    expect(findAll(container, (n) => n.attributes?.role === "alert" && String(n.textContent).startsWith("Google has no business location yet."))).toHaveLength(1);
+  });
 });
 
 describe("Add many: no platform ticked", () => {

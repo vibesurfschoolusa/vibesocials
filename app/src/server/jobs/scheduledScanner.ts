@@ -408,7 +408,7 @@ export interface ChunkDispatchResult {
  * 2026-11-01 scale audit (jobs H6, ruling R20): materialize and send share ONE step
  * so the events never become memoized step output. Each sub-batch send has its own
  * try/catch: a rejected one is counted in `dispatchErrors` and its jobs stay
- * `in_progress` for the reconciler, as before; the other sub-batches still send. A
+ * `in_progress` for {@link resendUnsentPublishes}; the other sub-batches still send. A
  * re-run of the step is safe: materialize is idempotent and the event ids
  * (`publish-<postJobId>`) are stable, with `idempotency: event.data.postJobId` on
  * `publishToAllPlatforms`, so a second send of an event this code sent triggers no
@@ -441,7 +441,8 @@ export async function materializeAndDispatchChunk(
       await deps.send(subBatch);
       dispatched += subBatch.length;
     } catch (error) {
-      // The sub-batch's jobs stay in_progress; the stuck-job reconciler finalizes them.
+      // The sub-batch's jobs stay in_progress; the next ticks hand them over
+      // again (resendUnsentPublishes), and the stuck-job reconciler ends the rest.
       logger.error("[Inngest] Scheduled dispatch failed", {
         subBatchIndex,
         events: subBatch.length,
@@ -744,6 +745,78 @@ async function requeueUnsentScheduledJobs(
     });
   }
   return { requeued: requeued.length, gaveUp: gaveUp.length };
+}
+
+/**
+ * Posts handed over again per scanner tick, oldest first. Well above a busy
+ * tick's queue: posts only waiting their turn are among them, and a smaller
+ * number could keep one that was never sent from being reached.
+ */
+export const RESEND_UNSENT_BATCH = 200;
+
+/**
+ * Review 2026-12-25: a scheduled post whose hand-over to Inngest failed kept its
+ * results waiting and was failed two hours later. Each tick now hands over
+ * again the posts the scanner picked up in the last two hours that no publish
+ * run has touched: every result unclaimed, never deferred, none published. A
+ * post only waiting its turn in Inngest's queue looks the same, and sending it
+ * again is harmless: the event id is the post's own and Inngest keeps ids for
+ * 24 h, so an event it already has starts no second run.
+ *
+ * No limit is checked: these posts met them when their results were made, so only
+ * the send is recorded again if the failed hand-over took it back. It is recorded
+ * for the day the post was claimed (its `updatedAt`), so one still queued past
+ * midnight UTC does not also use up a post of the next day. The post's `updatedAt` does not move, so one that never gets
+ * through is still failed, and announced, by the stuck-job pass.
+ */
+export async function resendUnsentPublishes(
+  now: Date,
+  deps: { send: (events: PublishEvent[]) => Promise<unknown> },
+): Promise<number> {
+  const jobs = await prisma.postJob.findMany({
+    where: {
+      status: "in_progress",
+      scheduledFor: { not: null },
+      pickedUpAt: { gte: new Date(now.getTime() - STUCK_IN_PROGRESS_MS) },
+      updatedAt: { lt: new Date(now.getTime() - REQUEUE_QUIET_MS) },
+      results: {
+        some: { status: "pending" },
+        none: { OR: [{ status: "success" }, { claimRunId: { not: null } }, { deferredUntil: { not: null } }] },
+      },
+    },
+    orderBy: { scheduledFor: "asc" },
+    take: RESEND_UNSENT_BATCH,
+    select: { id: true, updatedAt: true },
+  });
+
+  const events: PublishEvent[] = [];
+  const sendsWritten = new Map<string, Date>();
+  for (const { id, updatedAt } of jobs) {
+    try {
+      const prep = await prepareDeferredPostJobDispatch(id, { sendDay: updatedAt });
+      if (!prep.ok) continue;
+      for (const sent of prep.sendsWritten?.postJobIds ?? []) sendsWritten.set(sent, prep.sendsWritten!.day);
+      events.push(buildPublishEvent(prep.event, { immediate: false }));
+    } catch (error) {
+      logger.error("[Inngest] Preparing an unsent post again failed (next tick retries)", { postJobId: id, error });
+    }
+  }
+
+  let resent = 0;
+  for (const batch of splitEventsBySize(events)) {
+    try {
+      await deps.send(batch);
+      resent += batch.length;
+    } catch (error) {
+      logger.error("[Inngest] Handing over unsent posts again failed (next tick retries)", { events: batch.length, error });
+      // One by one: they can belong to two days.
+      for (const { data } of batch) {
+        const day = sendsWritten.get(data.postJobId);
+        if (day) await withdrawSend({ postJobIds: [data.postJobId], day });
+      }
+    }
+  }
+  return resent;
 }
 
 /** Posts told per scanner tick; the next tick takes the rest. */

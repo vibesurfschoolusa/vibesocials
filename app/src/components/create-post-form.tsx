@@ -165,6 +165,7 @@ import type {
   TikTokPostMetadata,
   YouTubePostMetadata,
 } from "@/server/platforms/types";
+import { GOOGLE_LOCATION_NEEDED_MESSAGE, GOOGLE_LOCATION_REASON } from "@/lib/googleLocation";
 import type { GoogleButton } from "@/lib/googlePostOptions";
 import type { GoogleTypeMemory } from "./google-post-settings";
 import {
@@ -283,11 +284,11 @@ export function submittedBanner(args: {
     return series
       ? {
           title: "Posts scheduled",
-          text: `${series} posts scheduled. We'll publish each one at its own time. Edit or cancel them from the Queue until then.`,
+          text: `${series} posts scheduled. We'll publish each one at its own time or up to about 10 minutes after. Edit or cancel them from the Queue until then.`,
         }
       : {
           title: "Post scheduled",
-          text: "We'll publish this at the time you chose. Edit or cancel it from the Queue until then.",
+          text: "We'll publish this at the time you chose or up to about 10 minutes after. Edit or cancel it from the Queue until then.",
         };
   }
   return {
@@ -537,6 +538,8 @@ export function composerPageView(input: {
   durationSec?: number | null;
   /** A Story on Instagram, Pinterest's test mode: what the size rule also depends on. */
   sizeContext?: SizeRuleContext;
+  /** Google is connected with no business location chosen, so it can't be posted to. */
+  googleNeedsLocation?: boolean;
   mode: PublishMode;
   loading: boolean;
   triedSend: boolean;
@@ -557,6 +560,9 @@ export function composerPageView(input: {
         durationSec: index === 0 && typeof media === "string" ? input.durationSec : null,
       }));
   const choices = derived.choices.map((choice) => {
+    if (input.googleNeedsLocation && choice.platform === "google_business_profile") {
+      return { ...choice, checked: false, disabledReason: GOOGLE_LOCATION_REASON };
+    }
     if (choice.disabledReason !== null) return choice;
     const sizeReason = platformSizeReason(choice.platform, sizedFiles, input.sizeContext);
     return sizeReason === null ? choice : { ...choice, checked: false, disabledReason: sizeReason };
@@ -583,6 +589,7 @@ export function composerPageView(input: {
       allDisabled,
       noFile: textPage,
       triedSend: input.triedSend,
+      googleNeedsLocation: input.googleNeedsLocation,
     }),
     textNotice: textOnlyNotice({ noFile: textPage, connected: input.connected, deselected: input.deselected, selected }),
     buttonLabel: submitButtonLabel({ mode: input.mode, noFile: textPage, loading: input.loading }),
@@ -649,9 +656,11 @@ export function platformListAlert(state: {
   allDisabled: boolean;
   noFile: boolean;
   triedSend: boolean;
+  googleNeedsLocation?: boolean;
 }): string | null {
   if (state.selectedCount > 0) return null;
   if (!state.allDisabled) return "Select at least one platform.";
+  if (state.googleNeedsLocation) return GOOGLE_LOCATION_NEEDED_MESSAGE;
   if (!state.noFile) return "None of your connected platforms can publish this media.";
   return state.triedSend ? "None of your connected platforms can publish a post without a photo or video." : null;
 }
@@ -1113,6 +1122,7 @@ export interface ComposerSendCheck {
   ownCaptionWritten: boolean;
   selectedCount: number;
   allDisabled: boolean;
+  googleNeedsLocation?: boolean;
   /** A picked file, a reused item or attached photos. */
   hasMedia: boolean;
   photosNotReady: boolean;
@@ -1147,6 +1157,7 @@ export function composerSendRefusalBeforeDisclosure(state: ComposerSendCheck): s
   if (state.captionOver) return captionTooLongMessage("Caption");
   // Task 7: at least one target platform must stay selected.
   if (state.selectedCount === 0) {
+    if (state.allDisabled && state.googleNeedsLocation) return GOOGLE_LOCATION_NEEDED_MESSAGE;
     return state.allDisabled
       ? "None of your connected platforms can publish this media. Choose a different file."
       : "Select at least one platform to publish to.";
@@ -1204,9 +1215,11 @@ export function noFileSubmitError(state: {
   ownCaptionWritten?: boolean;
   selectedCount: number;
   allDisabled: boolean;
+  googleNeedsLocation?: boolean;
 }): string | null {
   if (!state.caption.trim()) return state.ownCaptionWritten ? TEXT_POST_MAIN_CAPTION_MESSAGE : TEXT_POST_EMPTY_MESSAGE;
   if (state.selectedCount === 0) {
+    if (state.allDisabled && state.googleNeedsLocation) return GOOGLE_LOCATION_NEEDED_MESSAGE;
     return state.allDisabled
       ? "None of your connected platforms can publish a post without a photo or video. Add a photo or video."
       : "Select at least one platform to publish to.";
@@ -1759,6 +1772,7 @@ function CreatePostFormInner({
   // R88-P: the single video's length, once read, for the platforms' length rules.
   const judgedDurationSec = photoSet.length === 0 && judgedType?.startsWith("video/") ? videoDurationSec : null;
   const pinterestTestMode = connections?.some((c) => c.platform === "pinterest" && c.testMode === true) ?? false;
+  const googleNeedsLocation = connections?.some((c) => c.needsLocation === true) ?? false;
   const pageView = useMemo(
     () =>
       composerPageView({
@@ -1770,6 +1784,7 @@ function CreatePostFormInner({
         sizeBytes: judgedSizeBytes,
         durationSec: judgedDurationSec,
         sizeContext: { instagramStory: instagramStoryChosen, instagramStoryOnly, pinterestTestMode },
+        googleNeedsLocation,
         mode: publishMode,
         loading: uploadLoading,
         triedSend,
@@ -1785,6 +1800,7 @@ function CreatePostFormInner({
       instagramStoryChosen,
       instagramStoryOnly,
       pinterestTestMode,
+      googleNeedsLocation,
       publishMode,
       uploadLoading,
       triedSend,
@@ -3356,6 +3372,7 @@ function CreatePostFormInner({
     ownCaptionWritten: Object.values(platformOverrides ?? {}).some((text) => (text ?? "").trim() !== ""),
     selectedCount: selectedPlatforms.length,
     allDisabled: platformChoices.every((choice) => choice.disabledReason !== null),
+    googleNeedsLocation,
     hasMedia: Boolean(reuseItem || uploadFile || photoSet.length > 0),
     photosNotReady: photoSet.length > 0 && !photoSetReady(photoSet),
     captionOver,
@@ -4203,7 +4220,7 @@ function CreatePostFormInner({
                 ) : null}
               </div>
               <p className="text-xs text-muted-foreground">
-                Times are in {localTimeZoneLabel()} (your browser&apos;s timezone).
+                Times are in {localTimeZoneLabel()} (your browser&apos;s timezone). Posts go out at that time or up to about 10 minutes after.
               </p>
               <RepeatControls
                 repeat={repeat}

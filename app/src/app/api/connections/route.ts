@@ -4,6 +4,7 @@ import { getWorkspaceContext } from "@/lib/workspace";
 import { CONNECTION_EXPIRY_SELECT, connectionExpiryState, type ConnectionExpiryState } from "@/lib/connectionExpiry";
 import { advertisedPlatforms } from "@/lib/advertisedPlatforms";
 import { prisma } from "@/lib/db";
+import { googleLocationMissing } from "@/lib/googleLocation";
 import { logger } from "@/lib/logger";
 import { pinterestApiEnv } from "@/lib/pinterestApi";
 import { Platform } from "@prisma/client";
@@ -40,13 +41,15 @@ export async function GET(request: Request) {
     const rows = await prisma.socialConnection.findMany({
       where: { workspaceId: context.workspace.id },
       // Roadmap Phase 4: needsReconnect is the connection-health flag itself
-      // (see server/platforms/connectionHealth.ts) — never scopes/metadata.
+      // (see server/platforms/connectionHealth.ts).
       // R7-pages L4: the expiry columns too, for the warning window. R124-T:
       // the tokens only so one that can't be opened reads needsReconnect
       // (lib/db.ts); neither leaves the server.
-      select: CONNECTION_EXPIRY_SELECT,
+      // metadata only for Google's chosen location, reduced to a yes or no here.
+      select: { ...CONNECTION_EXPIRY_SELECT, metadata: true },
     });
 
+    const needsLocation = rows.some((row) => googleLocationMissing(row));
     const now = new Date();
     const reconnectByPlatform = new Map(
       rows.map((row) => [row.platform, row.needsReconnect]),
@@ -67,6 +70,7 @@ export async function GET(request: Request) {
         needsReconnect: reconnectByPlatform.get(platform) ?? false,
         expiry: expiryByPlatform.get(platform) ?? null,
         ...(platform === "pinterest" && pinterestTestMode ? { testMode: true as const } : {}),
+        ...(platform === "google_business_profile" && needsLocation ? { needsLocation: true as const } : {}),
       }));
 
     const payload: ConnectionsResponse = { connections };

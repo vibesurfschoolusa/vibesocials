@@ -2133,11 +2133,37 @@ describe("automaticCaptionRefusedText keeps the route sentence's case", () => {
 
 // R57 publishing-flow-2 L1, L2: the banner after Post counts a series, and
 // Post now names the platforms chosen, not every connected one.
+// Review 2026-12-25: Google with no business location was ticked, and its post failed.
+describe("Google connected with no business location chosen", () => {
+  const view = (connected: Platform[], over: Partial<Parameters<typeof composerPageView>[0]> = {}) =>
+    composerPageView({
+      pageState: "file", connected, deselected: new Set(), mimeType: "image/jpeg", mode: "now",
+      loading: false, triedSend: false, googleNeedsLocation: true, ...over,
+    });
+
+  it("is greyed out with the reason and never sent; the others stay ticked", () => {
+    const v = view(["instagram", "google_business_profile"]);
+    expect(v.selected).toEqual(["instagram"]);
+    expect(v.choices.find((c) => c.platform === "google_business_profile")).toMatchObject({
+      checked: false,
+      disabledReason: "no business location chosen: an owner picks it in Settings",
+    });
+    expect(view(["google_business_profile"], { googleNeedsLocation: false }).selected).toEqual(["google_business_profile"]);
+  });
+
+  it("alone, says to choose the location, never that the media is wrong", () => {
+    expect(view(["google_business_profile"]).platformAlert).toMatch(/^Google has no business location yet\./);
+    expect(noFileSubmitError({ caption: "hi", selectedCount: 0, allDisabled: true, googleNeedsLocation: true })).toMatch(
+      /^Google has no business location yet\./,
+    );
+  });
+});
+
 describe("submittedBanner", () => {
   it("a series of 4, scheduled", () => {
     expect(submittedBanner({ mode: "schedule", awaitingApproval: false, seriesCount: 4 })).toEqual({
       title: "Posts scheduled",
-      text: "4 posts scheduled. We'll publish each one at its own time. Edit or cancel them from the Queue until then.",
+      text: "4 posts scheduled. We'll publish each one at its own time or up to about 10 minutes after. Edit or cancel them from the Queue until then.",
     });
   });
 
@@ -2152,7 +2178,7 @@ describe("submittedBanner", () => {
     for (const seriesCount of [null, 1]) {
       expect(submittedBanner({ mode: "schedule", awaitingApproval: false, seriesCount })).toEqual({
         title: "Post scheduled",
-        text: "We'll publish this at the time you chose. Edit or cancel it from the Queue until then.",
+        text: "We'll publish this at the time you chose or up to about 10 minutes after. Edit or cancel it from the Queue until then.",
       });
       expect(submittedBanner({ mode: "schedule", awaitingApproval: true, seriesCount })).toEqual({
         title: "Sent for approval",
