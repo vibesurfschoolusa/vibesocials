@@ -55,7 +55,7 @@ const TRIAL = { trialEndsAt: new Date(NOW.getTime() + 5 * DAY) };
 const EXEMPT_BY_FLAG = { ...STARTER, billingExempt: true };
 
 function ownerContext(billing: Record<string, unknown>) {
-  return { user: { id: "user-1" }, workspace: { id: "ws-1", name: "Surf Co", ...billing }, role: "owner" as const };
+  return { user: { id: "user-1", sessionVersion: 0 }, workspace: { id: "ws-1", name: "Surf Co", ...billing }, role: "owner" as const };
 }
 
 function linkRow() {
@@ -108,6 +108,8 @@ beforeEach(() => {
   h.transaction.mockImplementation(async (callback: (tx: unknown) => unknown) =>
     callback({
       $executeRaw: h.executeRaw,
+      // The caller, read again in the transaction (lib/currentAuthority.ts; refusals in staleAuthority.test.ts).
+      $queryRaw: async () => [{ sessionVersion: 0, role: "owner" }],
       workspaceUploadLink: { updateMany: h.updateMany, create: h.create },
       workspaceReviewLink: { updateMany: h.updateMany, create: h.create },
       workspaceConnectLink: { updateMany: h.updateMany, create: h.create },

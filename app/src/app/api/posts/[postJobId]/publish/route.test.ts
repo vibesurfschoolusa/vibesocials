@@ -679,7 +679,7 @@ describe("POST /api/posts/[postJobId]/publish", () => {
       expect(res.status).toBe(409);
       await expect(res.json()).resolves.toEqual({
         code: "AWAITING_APPROVAL",
-        error: "An owner needs to approve this post first. Ask an owner to use Send again.",
+        error: "Post approval is on, so only an owner can send this post again. Ask an owner to use Send again.",
       });
       expect(updateManyMock).not.toHaveBeenCalled();
     });

@@ -3,8 +3,10 @@ import type { Platform, PostJobStatus, Prisma } from "@prisma/client";
 import type { notifyOwnersOfApprovalRequest } from "@/server/notifications/approvalRequested";
 import type { resolvePlatformCaptions } from "@/server/jobs/posting";
 
+import { altTextOf, ALT_TEXT_MAX } from "./altText";
 import { buildCaptionWithFooter, type CaptionFooterUser } from "./captionFooter";
 import { chosenPlatforms } from "./chosenPlatforms";
+import type { PublishDetail } from "./googlePostOptions";
 import { platformAcceptsTextOnly } from "./platformLimits";
 import { PLATFORM_ORDER } from "./platforms";
 import type { PostJobIntent } from "./scheduling";
@@ -555,4 +557,18 @@ export function footerChangesPublishedText(before: CaptionFooterUser, after: Cap
   return [undefined, ...PLATFORM_ORDER].some(
     (platform) => buildCaptionWithFooter("", before, platform) !== buildCaptionWithFooter("", after, platform),
   );
+}
+
+/**
+ * Red team follow-up 2026-12-24: the descriptions (alt text) that publish with a
+ * post's photos, in the post's order, for the approver. A photo without one, and
+ * a video, have no line.
+ */
+export function altTextDetails(
+  files: ReadonlyArray<{ mimeType: string; altText?: string | null }>,
+): PublishDetail[] {
+  return files.flatMap((file, index) => {
+    const text = altTextOf(file, ALT_TEXT_MAX);
+    return text ? [{ label: files.length > 1 ? `Photo ${index + 1} description` : "Photo description", text }] : [];
+  });
 }

@@ -56,7 +56,7 @@ import { DELETE, GET, POST } from "./route";
 
 const RAW = "R".repeat(43);
 const OWNER_CONTEXT = {
-  user: { id: "user-1", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") },
+  user: { id: "user-1", sessionVersion: 0, emailVerifiedAt: new Date("2026-01-01T00:00:00Z") },
   workspace: { id: "ws-1", name: "Surf Co" },
   role: "owner" as const,
 };
@@ -115,6 +115,8 @@ beforeEach(() => {
   transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
     callback({
       $executeRaw: executeRawMock,
+      // The caller, read again in the transaction (lib/currentAuthority.ts; refusals in staleAuthority.test.ts).
+      $queryRaw: async () => [{ sessionVersion: 0, role: "owner" }],
       workspaceReviewLink: { updateMany: updateManyMock, create: createMock },
     }),
   );
@@ -210,16 +212,16 @@ describe("POST /api/workspaces/review-link", () => {
     const response = await POST(bodyRequest("POST"));
 
     expect(response.status).toBe(200);
-    expect(executeRawMock).toHaveBeenCalledTimes(1);
-    const lockSql = (executeRawMock.mock.calls[0][0] as TemplateStringsArray).join("?");
+    // The ws-owners lock first (the caller is still an owner), then the link's own.
+    expect(executeRawMock.mock.calls.map(([, key]) => key)).toEqual(["ws-owners:ws-1", "ws-review-link:ws-1"]);
+    const lockSql = (executeRawMock.mock.calls[1][0] as TemplateStringsArray).join("?");
     expect(lockSql).toContain("pg_advisory_xact_lock");
-    expect(executeRawMock.mock.calls[0][1]).toBe("ws-review-link:ws-1");
     expect(updateManyMock).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1", revokedAt: null },
       data: { revokedAt: expect.any(Date) },
     });
     // The lock is taken, then the old link revoked, then the new one made.
-    expect(executeRawMock.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(executeRawMock.mock.invocationCallOrder[1]).toBeLessThan(
       updateManyMock.mock.invocationCallOrder[0],
     );
     expect(updateManyMock.mock.invocationCallOrder[0]).toBeLessThan(
@@ -382,6 +384,8 @@ describe("the link the panel shows", () => {
     transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
       callback({
         $executeRaw: executeRawMock,
+      // The caller, read again in the transaction (lib/currentAuthority.ts; refusals in staleAuthority.test.ts).
+      $queryRaw: async () => [{ sessionVersion: 0, role: "owner" }],
         workspaceReviewLink: { updateMany: updateManyMock, create: createMock, findFirst: txFindFirst },
       }),
     );

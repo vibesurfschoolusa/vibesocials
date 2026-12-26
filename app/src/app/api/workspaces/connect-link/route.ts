@@ -9,6 +9,7 @@ import {
   connectLinkUrl,
   parseConnectLinkPlatforms,
 } from "@/lib/connectLink";
+import { ownerTransaction } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { readJsonObject } from "@/lib/http";
 import { generateInviteToken } from "@/lib/inviteToken";
@@ -144,7 +145,7 @@ export async function POST(request: Request) {
 
   let link;
   try {
-    link = await prisma.$transaction(async (tx) => {
+    link = await ownerTransaction(context, async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-connect-link:${workspaceId}`}))`;
       const now = new Date();
       if (pinned) {
@@ -175,6 +176,7 @@ export async function POST(request: Request) {
     logger.error("[POST /api/workspaces/connect-link] Unexpected error", { error, workspaceId, userId: context.user.id });
     return NextResponse.json({ error: "Couldn't make the link. Try again." }, { status: 500 });
   }
+  if (link instanceof NextResponse) return link;
   if (!link) return NextResponse.json({ error: CONNECT_LINK_NEWER_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
 
   return NextResponse.json({ link: toLinkDto(link, workspaceId) });
@@ -202,11 +204,14 @@ export async function DELETE(request: Request) {
   }
 
   const now = new Date();
-  const { count } = await prisma.workspaceConnectLink.updateMany({
-    where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId, revokedAt: null },
-    data: { revokedAt: now },
-  });
-  if (typeof body.id === "string" && count === 0) {
+  const revoked = await ownerTransaction(contextOrError, (tx) =>
+    tx.workspaceConnectLink.updateMany({
+      where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId, revokedAt: null },
+      data: { revokedAt: now },
+    }),
+  );
+  if (revoked instanceof NextResponse) return revoked;
+  if (typeof body.id === "string" && revoked.count === 0) {
     const live = await prisma.workspaceConnectLink.findFirst({
       where: { workspaceId, revokedAt: null, expiresAt: { gt: now } },
       select: { id: true },

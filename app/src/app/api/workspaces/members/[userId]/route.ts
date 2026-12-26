@@ -1,20 +1,24 @@
 import { NextResponse } from "next/server";
 
 import { heldPostCount, holdMembersScheduledPosts, notifyOwnersOfHeldPosts, type HeldPost } from "@/lib/approval";
+import { ownerAuthorityGone, sessionGone, type AuthorityGone } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
+import { signedOutResponse } from "@/lib/signedOutResponse";
 import { requireOwnerContext } from "@/lib/workspace";
-import { THEIR_ROLE_CHANGED_MESSAGE, demoteAnswer, type DemoteAnswer } from "@/lib/memberRoleAnswer";
+import { THEIR_ROLE_CHANGED_MESSAGE, YOUR_ROLE_CHANGED_MESSAGE, demoteAnswer, type DemoteAnswer } from "@/lib/memberRoleAnswer";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { emailVerificationAvailable } from "@/lib/workspaceStatus";
+import { lockWorkspaceOwners } from "@/server/account/deleteWorkspace";
 import { payerRefusal } from "@/server/billing/payerRefusal";
 import { resolvePlatformCaptions } from "@/server/jobs/posting";
 import { notifyOwnersOfApprovalRequest } from "@/server/notifications/approvalRequested";
 import { noticeOwnersOfLeaverConnections } from "@/server/notifications/leaverConnectionsEmail";
 
-import { noticeOwnersOfFormerOwner } from "../formerOwnerNotice";
+import { noticeDemotedOwner, noticeOwnersOfFormerOwner } from "../formerOwnerNotice";
+import { ownerStaysLock, type OwnerUndoLock } from "../../ownerUndoWindow";
 
 /**
  * R25 new-customer L2: the target is no longer in the workspace (removed by
@@ -40,6 +44,11 @@ function roleChanged(error: string = THEIR_ROLE_CHANGED_MESSAGE) {
   return NextResponse.json({ error, roleChanged: true }, { status: 409 });
 }
 
+/** The caller was signed out, or is no longer an owner, while the request was open. */
+function callerGone(gone: AuthorityGone) {
+  return gone === "signed_out" ? signedOutResponse() : roleChanged(YOUR_ROLE_CHANGED_MESSAGE);
+}
+
 async function stillMember(
   db: Pick<typeof prisma, "workspaceMember">,
   workspaceId: string,
@@ -50,7 +59,10 @@ async function stillMember(
 }
 
 type DemoteRefusal = Exclude<DemoteAnswer, { kind: "demote" }>;
-type DemoteOutcome = { refused: DemoteRefusal } | { joinLinksRevoked: number; held: HeldPost[] };
+type DemoteOutcome =
+  | { callerGone: AuthorityGone }
+  | { undoLock: OwnerUndoLock }
+  | { refused: DemoteRefusal } | { joinLinksRevoked: number; held: HeldPost[] };
 
 interface MemberRouteContext {
   params: Promise<{ userId: string }>;
@@ -83,6 +95,11 @@ interface MemberRouteContext {
  * `{ ok: true, invitesRevoked }` so the owner's UI can clear the link it is
  * showing. "Active" means `revokedAt: null`, exactly as the invites route
  * defines it.
+ *
+ * Red team follow-up 2026-12-24: each write here first takes the ws-owners
+ * lock and reads the caller's session and role again (lib/currentAuthority.ts),
+ * so a request held open past the caller's own demotion, removal or password
+ * reset changes nobody: 409 roleChanged about their role, or the signed-out 401.
  *
  * DELETE and PATCH carry `{ workspaceId }`, the workspace the Team card was
  * rendered for (F3): the active workspace is one cookie every tab shares and a
@@ -133,6 +150,10 @@ export async function DELETE(request: Request, { params }: MemberRouteContext) {
   }
 
   const outcome = await prisma.$transaction(async (tx) => {
+    await lockWorkspaceOwners(tx, context.workspace.id);
+    const gone = await ownerAuthorityGone(tx, context.user, context.workspace.id);
+    if (gone) return { callerGone: gone };
+
     const { count } = await tx.workspaceMember.deleteMany({
       where: { workspaceId: context.workspace.id, userId: targetUserId, role: { not: "owner" } },
     });
@@ -151,6 +172,9 @@ export async function DELETE(request: Request, { params }: MemberRouteContext) {
   // meanwhile and still here.
   if (!outcome) {
     return (await stillMember(prisma, context.workspace.id, targetUserId)) ? roleChanged() : memberGone();
+  }
+  if (outcome.callerGone) {
+    return callerGone(outcome.callerGone);
   }
 
   // R118-P item 5: a member who was an owner may have connected accounts with
@@ -174,8 +198,9 @@ export async function DELETE(request: Request, { params }: MemberRouteContext) {
  * (no existence oracle), an unknown role 400s.
  *
  * INVARIANT — a workspace always has >= 1 owner:
- *   - PROMOTE only ADDS an owner, so it can never zero the owner set: a plain
- *     role-guarded `updateMany`, no lock, no transaction.
+ *   - PROMOTE only ADDS an owner, so it can never zero the owner set: a
+ *     role-guarded `updateMany`. It still takes DEMOTE's lock, so the caller
+ *     can't be demoted between the read of their role and the write.
  *   - DEMOTE (including SELF-demotion) can REMOVE the last owner, so it runs
  *     inside a `$transaction` that FIRST takes a Postgres transaction-scoped
  *     advisory lock keyed `ws-owners:<workspaceId>` — the SAME key
@@ -191,6 +216,10 @@ export async function DELETE(request: Request, { params }: MemberRouteContext) {
  *
  * Self-demotion needs no special case: it flows through that same last-owner
  * guard, so an owner may step down to member iff another owner remains.
+ *
+ * Red team follow-up 2026-12-24: an owner whose email change can still be
+ * undone can't step down yet (../../ownerUndoWindow.ts): 409. Another owner
+ * can demote them, so a hijacker does not keep owner access.
  *
  * R111-A: while the workspace requires approval, the person's scheduled posts
  * nobody approved are held in the same transaction, as a new member post is
@@ -247,9 +276,10 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
   }
 
   // Promote member -> owner. Adding an owner can never drop the workspace to
-  // zero owners, so no advisory lock / transaction is needed. The `role:
-  // "member"` guard keeps the update conditional (a concurrent change between
-  // the read and the write matches nothing -> 404).
+  // zero owners, so the ws-owners lock is only for the caller's own role (see
+  // DELETE's doc comment). The `role: "member"` guard keeps the update
+  // conditional (a concurrent change between the read and the write matches
+  // nothing -> 404).
   if (role === "owner") {
     // Red team 2026-12-24: an unconfirmed account may be on an address that
     // isn't its holder's, and ownership would outlive the real person's
@@ -264,11 +294,19 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
         { status: 403 },
       );
     }
-    const { count } = await prisma.workspaceMember.updateMany({
-      where: { workspaceId, userId: targetUserId, role: "member" },
-      data: { role: "owner" },
+    const outcome = await prisma.$transaction(async (tx) => {
+      await lockWorkspaceOwners(tx, workspaceId);
+      const gone = await ownerAuthorityGone(tx, context.user, workspaceId);
+      if (gone) return { callerGone: gone };
+      return tx.workspaceMember.updateMany({
+        where: { workspaceId, userId: targetUserId, role: "member" },
+        data: { role: "owner" },
+      });
     });
-    if (count === 0) {
+    if ("callerGone" in outcome) {
+      return callerGone(outcome.callerGone);
+    }
+    if (outcome.count === 0) {
       return (await stillMember(prisma, workspaceId, targetUserId)) ? roleChanged() : memberGone();
     }
     return NextResponse.json({ ok: true, role }, { status: 200 });
@@ -277,7 +315,10 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
   // Demote owner -> member. This CAN remove the last owner, so serialize on the
   // shared ws-owners advisory lock and re-read the roles INSIDE it.
   const outcome = await prisma.$transaction(async (tx): Promise<DemoteOutcome> => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-owners:${workspaceId}`}))`;
+    await lockWorkspaceOwners(tx, workspaceId);
+    // The caller's role is demoteAnswer's to judge, below.
+    const gone = await sessionGone(tx, context.user);
+    if (gone) return { callerGone: gone };
 
     // R37 security L1: the read before the lock may be stale (a co-owner
     // stepped down, left, or demoted the caller meanwhile), so both roles are
@@ -302,6 +343,8 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
     if (answer.kind !== "demote") {
       return { refused: answer };
     }
+    const undoLock = self ? await ownerStaysLock(tx, { ownerId: targetUserId, action: "step_down", now: new Date() }) : null;
+    if (undoLock) return { undoLock };
 
     const { count } = await tx.workspaceMember.updateMany({
       where: { workspaceId, userId: targetUserId, role: "owner" },
@@ -326,6 +369,12 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
       : [];
     return { joinLinksRevoked: revoked.count, held };
   });
+  if ("callerGone" in outcome) {
+    return callerGone(outcome.callerGone);
+  }
+  if ("undoLock" in outcome) {
+    return NextResponse.json(outcome.undoLock, { status: 409 });
+  }
   if ("refused" in outcome) {
     const { refused } = outcome;
     if (refused.kind === "gone") return memberGone();
@@ -344,6 +393,17 @@ export async function PATCH(request: Request, { params }: MemberRouteContext) {
     joinLinksRevoked: outcome.joinLinksRevoked,
     demoted: true,
   });
+  // Red team follow-up 2026-12-24: the person themselves is told too, unless
+  // they stepped down on their own. Never throws.
+  if (targetUserId !== context.user.id) {
+    await noticeDemotedOwner({
+      workspaceId,
+      workspaceName: context.workspace.name,
+      demotedUserId: targetUserId,
+      demotedBy: context.user,
+      at: new Date(),
+    });
+  }
   // R118-P item 5: and about the connections they made with their own sign-in.
   await noticeOwnersOfLeaverConnections({
     workspaceId,

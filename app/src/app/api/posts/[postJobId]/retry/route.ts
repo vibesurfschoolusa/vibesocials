@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { NextResponse, type NextRequest } from "next/server";
 
+import { needsApproval } from "@/lib/approval";
 import { CLIENT_MARKS_CLEARED } from "@/lib/clientMarks";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
@@ -162,6 +163,7 @@ export async function POST(request: NextRequest, context: RetryRouteContext) {
     where: { id: postJobId, workspaceId: workspaceContext.workspace.id },
     select: {
       id: true,
+      approvedAt: true,
       mediaItemId: true,
       mediaItem: { select: { deletedAt: true } },
       // 07a: a post with several photos has one row per photo (none otherwise).
@@ -176,6 +178,25 @@ export async function POST(request: NextRequest, context: RetryRouteContext) {
   if (!postJob) {
     // R31 publishing L4: a sentence, never a bare "Not found".
     return NextResponse.json({ error: POST_GONE_TEXT }, { status: 404 });
+  }
+
+  // Red team follow-up 2026-12-24: the same rule as "Send again" (publish/route.ts),
+  // so a member can't send by Retry what an owner has not approved.
+  if (
+    needsApproval({
+      requireApproval: workspaceContext.workspace.requireApproval,
+      role: workspaceContext.role,
+      approvedAt: postJob.approvedAt,
+    })
+  ) {
+    return NextResponse.json(
+      {
+        code: "AWAITING_APPROVAL",
+        // True of an owner's own post too: approvedAt is set only by an approval.
+        error: "Post approval is on, so only an owner can retry this post. Ask an owner to use Retry.",
+      },
+      { status: 409 },
+    );
   }
 
   // The blob must still exist to re-fetch and re-publish (Phase 1 soft-delete

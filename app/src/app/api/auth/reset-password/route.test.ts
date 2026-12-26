@@ -32,7 +32,7 @@ const {
 vi.mock("bcryptjs", () => ({ default: { hash: bcryptHashMock } }));
 
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
-vi.mock("@/lib/loginLimit", () => ({ clearLoginLimitForNetwork: clearLoginLimitMock }));
+vi.mock("@/lib/loginLimit", () => ({ clearLoginLimitsAfterReset: clearLoginLimitMock }));
 
 vi.mock("@/lib/db", () => ({
   prisma: {
@@ -255,7 +255,7 @@ describe("POST /api/auth/reset-password", () => {
   // the reset locks out, so its link stops working too.
   // R32 new-customer L1: 10 wrong passwords, then Forgot password; the new
   // password must work at once from that network, not after the window ends.
-  it("after a reset, clears the sign-in limit for that address on the network the reset came from", async () => {
+  it("after a reset, clears the sign-in limits for that address (loginLimit.ts says which)", async () => {
     const response = await POST(req({ token: RAW_TOKEN, password: "brandnewpassword" }, { "x-forwarded-for": "203.0.113.9, 10.0.0.1" }));
     expect(response.status).toBe(200);
     expect(clearLoginLimitMock).toHaveBeenCalledTimes(1);

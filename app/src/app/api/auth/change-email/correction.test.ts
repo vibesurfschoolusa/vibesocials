@@ -39,6 +39,7 @@ vi.mock("@/server/auth/undoWindow", () => ({
 vi.mock("@/lib/accountEmails", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/accountEmails")>()),
   deliverAccountEmail: deliverAccountEmailMock,
+  accountEmailNetworkAllowed: async () => true,
 }));
 vi.mock("@/lib/db", () => {
   type Where = Record<string, unknown>;
@@ -88,6 +89,7 @@ vi.mock("@/lib/db", () => {
           : null;
       },
     },
+    $queryRaw: async () => [{ sessionVersion: 0 }],
     $transaction: (cb: (tx: unknown) => unknown) => cb(prisma),
   };
   return { prisma };
@@ -111,7 +113,7 @@ beforeEach(() => {
   store.user.email = "old@example.com";
   store.taken = [];
   getCurrentUserMock.mockReset();
-  getCurrentUserMock.mockImplementation(async () => ({ id: "user-1", email: store.user.email, passwordHash: hash }));
+  getCurrentUserMock.mockImplementation(async () => ({ id: "user-1", email: store.user.email, passwordHash: hash, sessionVersion: 0 }));
   deliverAccountEmailMock.mockReset();
 });
 

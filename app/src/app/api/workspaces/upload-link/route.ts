@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { ownerTransaction } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { readJsonObject } from "@/lib/http";
 import { generateInviteToken } from "@/lib/inviteToken";
@@ -157,7 +158,7 @@ export async function POST(request: Request) {
 
   let link;
   try {
-    link = await prisma.$transaction(async (tx) => {
+    link = await ownerTransaction(context, async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-upload-link:${workspaceId}`}))`;
       if (pinned) {
         // The link GET shows: the newest one not revoked.
@@ -189,6 +190,7 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ error: "Couldn't make the link. Try again." }, { status: 500 });
   }
+  if (link instanceof NextResponse) return link;
   if (!link) return NextResponse.json({ error: UPLOAD_LINK_NEWER_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
 
   return NextResponse.json({ link: toLinkDto(link, workspaceId) });
@@ -214,11 +216,14 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "Reload this page, then turn the link off again." }, { status: 400 });
   }
 
-  const { count } = await prisma.workspaceUploadLink.updateMany({
-    where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId, revokedAt: null },
-    data: { revokedAt: new Date() },
-  });
-  if (typeof body.id === "string" && count === 0) {
+  const revoked = await ownerTransaction(contextOrError, (tx) =>
+    tx.workspaceUploadLink.updateMany({
+      where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    }),
+  );
+  if (revoked instanceof NextResponse) return revoked;
+  if (typeof body.id === "string" && revoked.count === 0) {
     const live = await prisma.workspaceUploadLink.findFirst({ where: { workspaceId, revokedAt: null }, select: { id: true } });
     if (live) return NextResponse.json({ error: UPLOAD_LINK_REPLACED_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
   }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 
-import { buildVerifyEmail, deliverAccountEmail } from "@/lib/accountEmails";
+import { accountEmailNetworkAllowed, buildVerifyEmail, deliverAccountEmail } from "@/lib/accountEmails";
 import { issueAccountToken } from "@/lib/accountToken";
 import { prisma } from "@/lib/db";
 import { isEmailShaped, normalizeEmail } from "@/lib/email";
@@ -92,6 +92,14 @@ export async function POST(request: Request) {
   const displayName = cleanedName || null;
 
   try {
+    // Red team follow-up 2026-12-24: the network's daily share of account emails
+    // is counted before the lookup, for a taken address as for a free one, so
+    // what is left of it can't tell them apart. The send below is not given the
+    // IP, or it counts twice. Used up, the account is still made, without the
+    // email: the banner inside asks them to confirm without saying one was
+    // sent, and its Resend email says why none goes. With email off, none is sent.
+    const mayEmail = Boolean(process.env.RESEND_API_KEY) && (await accountEmailNetworkAllowed(ip));
+
     // SEC-1 — no email-existence oracle. Body shape is identical for new and
     // existing accounts (never return a real user id — `id: "ok"` vs a cuid
     // would reintroduce an oracle). Client always attempts signIn next: a new
@@ -135,7 +143,7 @@ export async function POST(request: Request) {
     // RESEND_API_KEY so a deployment with email disabled issues no token at all
     // (mirrors deliverAccountEmail's own env gate; keeps the token table clean).
     try {
-      if (process.env.RESEND_API_KEY) {
+      if (mayEmail) {
         const baseUrl = process.env.NEXTAUTH_URL ?? "";
         const delivered = await issueAccountToken(prisma, user.id, "email_verify", (rawToken) =>
           deliverAccountEmail(user.email, buildVerifyEmail({ to: user.email, rawToken, baseUrl }), "verify"),
@@ -143,6 +151,8 @@ export async function POST(request: Request) {
         // R53 new-customer L2: false (Resend refused or timed out) went unlogged.
         // No address: it is personal data.
         if (!delivered) logger.warn("[register] verification email failed", { kind: "not_sent" });
+      } else if (process.env.RESEND_API_KEY) {
+        logger.warn("[register] verification email failed", { kind: "network-day" });
       }
     } catch (error) {
       logger.warn("[register] verification email failed", { kind: "threw", error });

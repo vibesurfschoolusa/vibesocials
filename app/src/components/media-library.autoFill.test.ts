@@ -82,6 +82,12 @@ describe("Undo", () => {
     expect(init.method).toBe("PATCH");
     expect(JSON.parse(init.body as string)).toEqual({ workspaceId: "w1", leaveOutOfAutoFill: false });
   });
+
+  it("hands back the server's own sentence for a refusal", async () => {
+    const refused = vi.fn(async () => Response.json({ error: "Ask an owner to use Undo." }, { status: 403 }));
+    expect(await setLeftOutOfAutoFill("m1", "w1", false, refused as never)).toBe("Ask an owner to use Undo.");
+    expect(await setLeftOutOfAutoFill("m1", "w1", false, okFetch())).toBeNull();
+  });
 });
 
 describe("capture after upload", () => {

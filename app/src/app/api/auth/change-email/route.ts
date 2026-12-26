@@ -1,9 +1,15 @@
 import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
 
-import { buildEmailChangeEmail, deliverAccountEmail, type AccountEmailSkipReason } from "@/lib/accountEmails";
+import {
+  accountEmailNetworkAllowed,
+  buildEmailChangeEmail,
+  deliverAccountEmail,
+  type AccountEmailSkipReason,
+} from "@/lib/accountEmails";
 import { generateAccountToken } from "@/lib/accountToken";
 import { getCurrentUser } from "@/lib/auth";
+import { sessionGone } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { emailChangeLockedSentence } from "@/lib/displayDate";
 import { isEmailShaped, normalizeEmail } from "@/lib/email";
@@ -28,6 +34,10 @@ const DAY_CAP_SENTENCE: Partial<Record<AccountEmailSkipReason, string>> = {
     "We've sent the most confirmation emails we can to that address today. Try again after midnight UTC. Your email is unchanged.",
   "service-day": "We can't send more confirmation emails today. Try again after midnight UTC. Your email is unchanged.",
 };
+
+/** Red team follow-up 2026-12-24: the network's share (lib/accountEmails.ts) also lasts until 00:00 UTC. */
+const NETWORK_DAY_USED =
+  "People on this network have asked for the most account emails we send in a day. Your email is unchanged. Try again from another network, or after midnight UTC.";
 
 const RATE_LIMIT = { route: "auth/change-email", limit: 5, windowMs: 60 * 60 * 1000 } as const;
 /** R85-A: one network with many accounts can't send link after link to strangers' addresses. */
@@ -124,28 +134,43 @@ export async function POST(request: Request) {
       );
     }
 
+    // Asked before the address is looked up, so the refusal is the same for a
+    // taken address and a free one. The send below is not given the IP, or the
+    // email would count twice.
+    if (!(await accountEmailNetworkAllowed(ip))) {
+      return NextResponse.json({ error: NETWORK_DAY_USED }, { status: 429 });
+    }
+
     const taken =
       (await prisma.user.findUnique({ where: { email: newEmail }, select: { id: true } })) ||
       (await addressHeldUntil(prisma, newEmail, now));
-    if (taken) {
-      // No email goes out, so none can be accepted: an earlier change to
-      // another address is retired here too (R57 new-customer L1, below).
-      await prisma.emailChangeRequest.deleteMany({
-        where: { userId: user.id, usedAt: null, newEmail: { not: newEmail } },
-      });
-      return NextResponse.json(accepted, { status: 200 });
-    }
 
     const { raw, hash } = generateAccountToken();
-    const created = await prisma.emailChangeRequest.create({
-      data: {
-        userId: user.id,
-        newEmail,
-        tokenHash: hash,
-        expiresAt: new Date(now.getTime() + EMAIL_CHANGE_TTL_MS),
-      },
-      select: { id: true, createdAt: true },
+    // Red team follow-up 2026-12-24: a reset deletes the pending changes, so a
+    // request held open past it must not add one. Read before `taken` is acted
+    // on, so the answer tells nothing about the address.
+    const created = await prisma.$transaction(async (tx) => {
+      if (await sessionGone(tx, user)) return "signed_out" as const;
+      if (taken) {
+        // No email goes out, so none can be accepted: an earlier change to
+        // another address is retired here too (R57 new-customer L1, below).
+        await tx.emailChangeRequest.deleteMany({
+          where: { userId: user.id, usedAt: null, newEmail: { not: newEmail } },
+        });
+        return "taken" as const;
+      }
+      return tx.emailChangeRequest.create({
+        data: {
+          userId: user.id,
+          newEmail,
+          tokenHash: hash,
+          expiresAt: new Date(now.getTime() + EMAIL_CHANGE_TTL_MS),
+        },
+        select: { id: true, createdAt: true },
+      });
     });
+    if (created === "signed_out") return signedOutResponse();
+    if (created === "taken") return NextResponse.json(accepted, { status: 200 });
 
     // Only the newest link works, as with the other account links. A pending
     // change to another address is retired now, whatever the send's result:

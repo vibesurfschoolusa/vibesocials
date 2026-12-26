@@ -4,13 +4,20 @@ import { rateLimitWindow } from "./rateLimit";
 
 /**
  * Log in's per-(address, network) limit. auth.ts counts in it; a password
- * reset empties it (clearLoginLimitForNetwork). The other two login limits
- * stay in auth.ts: nothing clears them.
+ * reset empties it (clearLoginLimitsAfterReset). The per-network limit stays
+ * in auth.ts: nothing clears it.
  */
 export const LOGIN_EMAIL_IP_LIMIT = {
   route: "auth/login",
   limit: 10,
   windowMs: 15 * 60 * 1000,
+} as const;
+
+/** Log in's per-address hourly backstop, whatever the network; a password reset empties it too. */
+export const LOGIN_EMAIL_LIMIT = {
+  route: "auth/login-email",
+  limit: 100,
+  windowMs: 60 * 60 * 1000,
 } as const;
 
 /**
@@ -29,14 +36,17 @@ export function loginEmailUserId(email: string): string {
 
 /**
  * R32 new-customer L1: after 10 wrong passwords a person resets theirs, and
- * the new one must work at once from the same network. Only this bucket is
- * emptied: a reset needs the emailed link, so whoever completes one already
- * controls the account, and the per-network and per-address buckets (which
- * limit guessing at other addresses and from many networks) stay as they are.
- * The key is checkRateLimit's own for the current window (rateLimitWindow).
- * Throws on a store error.
+ * the new one must work at once from the same network. Red team follow-up
+ * 2026-12-24: strangers on three networks can use up the per-address backstop
+ * every hour, so it is emptied too, or the real person would have no way in.
+ * Safe: a reset needs the emailed link, so whoever completes one already
+ * controls the account, and the password guessed at until then no longer
+ * works. The per-network bucket, which limits guessing at other addresses,
+ * stays. The keys are checkRateLimit's own for the current windows
+ * (rateLimitWindow). Throws on a store error.
  */
-export async function clearLoginLimitForNetwork(email: string, ip: string): Promise<void> {
-  const { key } = rateLimitWindow(loginEmailIpUserId(email, ip), LOGIN_EMAIL_IP_LIMIT.route, LOGIN_EMAIL_IP_LIMIT.windowMs);
-  await prisma.rateLimitEntry.deleteMany({ where: { key } });
+export async function clearLoginLimitsAfterReset(email: string, ip: string): Promise<void> {
+  const network = rateLimitWindow(loginEmailIpUserId(email, ip), LOGIN_EMAIL_IP_LIMIT.route, LOGIN_EMAIL_IP_LIMIT.windowMs);
+  const address = rateLimitWindow(loginEmailUserId(email), LOGIN_EMAIL_LIMIT.route, LOGIN_EMAIL_LIMIT.windowMs);
+  await prisma.rateLimitEntry.deleteMany({ where: { key: { in: [network.key, address.key] } } });
 }

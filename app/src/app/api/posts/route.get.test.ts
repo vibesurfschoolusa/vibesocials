@@ -14,8 +14,10 @@ const {
   postJobFindManyMock,
   postMetricFindManyMock,
   postJobMediaGroupByMock,
+  postJobMediaFindManyMock,
 } = vi.hoisted(() => ({
   postJobMediaGroupByMock: vi.fn(),
+  postJobMediaFindManyMock: vi.fn(),
   getWorkspaceContextMock: vi.fn(),
   getWorkspaceMemberCountMock: vi.fn(),
   postJobFindManyMock: vi.fn(),
@@ -38,7 +40,7 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     postJob: { findMany: postJobFindManyMock },
     postMetric: { findMany: postMetricFindManyMock },
-    postJobMedia: { groupBy: postJobMediaGroupByMock },
+    postJobMedia: { groupBy: postJobMediaGroupByMock, findMany: postJobMediaFindManyMock },
   },
 }));
 
@@ -125,6 +127,7 @@ beforeEach(() => {
   postMetricFindManyMock.mockResolvedValue([]);
   // 07a: by default no post on the page has several photos.
   postJobMediaGroupByMock.mockReset();
+  postJobMediaFindManyMock.mockReset();
   postJobMediaGroupByMock.mockResolvedValue([]);
 });
 
@@ -1673,5 +1676,93 @@ describe("GET /api/posts - weekly auto-fill (autoFilled)", () => {
       ["old", undefined],
     ]);
     expect(text).not.toContain("run-1");
+  });
+});
+
+// Red team follow-up 2026-12-24: an approver could not see where a Google post's
+// button goes, nor the photo descriptions that publish with the post.
+describe("GET /api/posts - what else an approver is approving", () => {
+  const waiting = (id: string, over: object = {}) => ({
+    ...jobWithYouTube(),
+    id,
+    status: "draft",
+    mediaItemId: "media-1",
+    results: [],
+    mediaItem: { baseCaption: "c", storageLocation: "https://blob.example.com/1.jpg", mimeType: "image/jpeg", altText: "A dog." },
+    ...over,
+  });
+
+  it("sends the Google post's details and the photo's description", async () => {
+    postJobFindManyMock.mockResolvedValue([
+      waiting("job-1", {
+        publishMetadata: { googleBusinessProfile: { postType: "update", button: { type: "BOOK", url: "https://example.com/book" } } },
+      }),
+    ]);
+
+    const body = (await (await GET(getRequest())).json()) as PostsResponse;
+
+    expect(postJobFindManyMock.mock.calls[0][0].select.mediaItem.select.altText).toBe(true);
+    expect(body.jobs[0].publish?.googleDetails).toEqual([{ label: "Book button opens", text: "https://example.com/book" }]);
+    expect(body.jobs[0].altTexts).toEqual([{ label: "Photo description", text: "A dog." }]);
+    expect(postJobMediaFindManyMock).not.toHaveBeenCalled();
+  });
+
+  it("reads each photo's description for waiting posts with several, in one query", async () => {
+    postJobFindManyMock.mockResolvedValue([waiting("job-many"), waiting("job-sent", { status: "completed" })]);
+    postJobMediaGroupByMock.mockResolvedValue([
+      { postJobId: "job-many", _count: { _all: 3 } },
+      { postJobId: "job-sent", _count: { _all: 2 } },
+    ]);
+    postJobMediaFindManyMock.mockResolvedValue([
+      { postJobId: "job-many", mediaItem: { mimeType: "image/jpeg", altText: "A dog." } },
+      { postJobId: "job-many", mediaItem: { mimeType: "image/jpeg", altText: null } },
+      { postJobId: "job-many", mediaItem: { mimeType: "image/jpeg", altText: "A cat." } },
+    ]);
+
+    const body = (await (await GET(getRequest())).json()) as PostsResponse;
+
+    expect(postJobMediaFindManyMock).toHaveBeenCalledTimes(1);
+    expect(postJobMediaFindManyMock).toHaveBeenCalledWith({
+      where: { postJobId: { in: ["job-many"] } },
+      orderBy: { position: "asc" },
+      select: { postJobId: true, mediaItem: { select: { mimeType: true, altText: true } } },
+    });
+    expect(body.jobs[0].altTexts).toEqual([
+      { label: "Photo 1 description", text: "A dog." },
+      { label: "Photo 3 description", text: "A cat." },
+    ]);
+  });
+});
+
+// Red team follow-up 2026-12-24: a post with no Google options of its own gets
+// the workspace's default button at publish time, which the card never showed.
+describe("GET /api/posts - the workspace's default Google button", () => {
+  const details = [{ label: "Book button opens", text: "https://example.com/book" }];
+  const listed = async (over: object) => {
+    const context = makeWorkspaceContext();
+    Object.assign(context.workspace, { googleButtonType: "BOOK", googleButtonUrl: "https://example.com/book" });
+    getWorkspaceContextMock.mockResolvedValue(context);
+    postJobFindManyMock.mockResolvedValue([
+      {
+        ...jobWithYouTube(),
+        status: "draft",
+        results: [],
+        mediaItem: { baseCaption: "c", storageLocation: "https://blob.example.com/1.jpg", mimeType: "image/jpeg", altText: null },
+        ...over,
+      },
+    ]);
+    return ((await (await GET(getRequest())).json()) as PostsResponse).jobs[0].publish;
+  };
+
+  it("shows it on a waiting post, with or without a saved snapshot", async () => {
+    const publish = await listed({ publishMetadata: { targetPlatforms: ["google_business_profile"] } });
+    expect(publish?.googleDetails).toEqual(details);
+    expect(publish?.googleButton).toBe("BOOK");
+    expect((await listed({ publishMetadata: null }))?.googleDetails).toEqual(details);
+  });
+
+  it("shows none on a post that skips Google or has already run", async () => {
+    expect((await listed({}))?.googleDetails).toBeUndefined();
+    expect(await listed({ publishMetadata: null, status: "completed" })).toBeNull();
   });
 });

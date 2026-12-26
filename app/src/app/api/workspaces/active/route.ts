@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { after, NextResponse } from "next/server";
 
+import { AuthorityGoneError, authorityGoneResponse, ownerAuthorityGone, type AuthorityGone } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
@@ -35,6 +36,8 @@ import {
   type RevokeTarget,
 } from "@/server/connections/revokeAtPlatform";
 import { copyUsageBeforeDeletion } from "@/server/usage/usageLog";
+
+import { workspaceDeleteLock } from "../ownerUndoWindow";
 
 // The transaction is capped at 15 s and the file deletion after it at 20 s
 // (AFTER_COMMIT_BUDGET_MS), so this leaves room for both.
@@ -108,6 +111,10 @@ function collapseSpaces(value: string): string {
  * with no workspace a personal one. Only after the commit are the files
  * deleted; what is not done within AFTER_COMMIT_BUDGET_MS stays queued for the
  * hourly drain, and the request succeeds either way.
+ *
+ * Red team follow-up 2026-12-24: the caller's session and role are read again
+ * right before the first plan is cancelled and under the transaction's lock,
+ * so a request held open past a reset or demotion deletes nothing.
  */
 export async function DELETE(request: Request) {
   const contextOrError = await requireOwnerContext();
@@ -146,11 +153,24 @@ export async function DELETE(request: Request) {
     );
   }
 
+  // Red team follow-up 2026-12-24: as deleting the account (api/auth/account),
+  // refused while anyone here can still undo an email change. Asked before
+  // Stripe, and again under the transaction's lock.
+  const undoLock = await workspaceDeleteLock(prisma, { workspaceId, callerId: context.user.id, now: new Date() });
+  if (undoLock) {
+    return NextResponse.json(undoLock, { status: 409 });
+  }
+
   // 21b: cancel the plan at Stripe first; a no-op with payments not configured.
+  const caller: { gone: AuthorityGone | null } = { gone: null };
   const cancel = await cancelSubscriptionsBeforeDelete([workspaceId], {
-    precheck: () => workspaceDeletionRefusal(workspaceId, context.user.id),
+    precheck: async () => {
+      caller.gone = await ownerAuthorityGone(prisma, context.user, workspaceId);
+      return caller.gone ? new AuthorityGoneError(caller.gone).message : workspaceDeletionRefusal(workspaceId, context.user.id);
+    },
   });
   if (!cancel.ok) {
+    if (caller.gone) return authorityGoneResponse(caller.gone);
     return NextResponse.json({ error: cancel.error }, { status: cancel.status });
   }
   const cancelled = cancel.cancelled > 0;
@@ -158,9 +178,10 @@ export async function DELETE(request: Request) {
   let queued: QueuedFile[];
   let revokes: RevokeTarget[];
   try {
-    ({ queued, revokes } = await deleteInTransaction(workspaceId, context.user.id));
+    ({ queued, revokes } = await deleteInTransaction(workspaceId, context.user));
   } catch (error) {
-    if (error instanceof DeletionRefusedError) {
+    if (error instanceof AuthorityGoneError && !cancelled) return authorityGoneResponse(error.gone);
+    if (error instanceof DeletionRefusedError || error instanceof AuthorityGoneError) {
       const message = cancelled ? `${CANCELLED_WORKSPACE_KEPT_PREFIX} ${error.message}` : error.message;
       return NextResponse.json({ error: message }, { status: 409 });
     }
@@ -190,11 +211,16 @@ export async function DELETE(request: Request) {
 
 async function deleteInTransaction(
   workspaceId: string,
-  userId: string,
+  caller: { id: string; sessionVersion: number },
 ): Promise<{ queued: QueuedFile[]; revokes: RevokeTarget[] }> {
+  const userId = caller.id;
   return prisma.$transaction(
     async (tx) => {
       await lockWorkspaceOwners(tx, workspaceId);
+      const gone = await ownerAuthorityGone(tx, caller, workspaceId);
+      if (gone) throw new AuthorityGoneError(gone);
+      const undoLock = await workspaceDeleteLock(tx, { workspaceId, callerId: userId, now: new Date() });
+      if (undoLock) throw new DeletionRefusedError(undoLock.error);
       const refusal = await workspaceDeletionRefusal(workspaceId, userId, tx);
       if (refusal) {
         throw new DeletionRefusedError(refusal);

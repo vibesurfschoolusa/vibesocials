@@ -17,7 +17,10 @@ const {
   cookieSetMock,
   cookiesMock,
   notifyJoinedMock,
+  session,
 } = vi.hoisted(() => ({
+  // The User row as read again inside the transaction (lib/currentAuthority.ts).
+  session: { version: 0 },
   notifyJoinedMock: vi.fn(),
   getCurrentUserMock: vi.fn(),
   checkRateLimitMock: vi.fn(),
@@ -69,7 +72,7 @@ vi.mock("@/server/notifications/memberJoinedEmail", () => ({
 import { hashInviteToken } from "@/lib/inviteToken";
 import { POST } from "./route";
 
-const USER = { id: "user-1", email: "invitee@example.com", name: "Invitee" };
+const USER = { id: "user-1", email: "invitee@example.com", name: "Invitee", sessionVersion: 0 };
 const RAW_TOKEN = "some-raw-token-value";
 
 function makeInviteRow(overrides: Partial<Record<string, unknown>> = {}) {
@@ -91,6 +94,7 @@ function ctx(token: string) {
 }
 
 beforeEach(() => {
+  session.version = 0;
   getCurrentUserMock.mockReset();
   checkRateLimitMock.mockReset();
   findUniqueInviteMock.mockReset();
@@ -115,6 +119,7 @@ beforeEach(() => {
   updateManyInviteMock.mockResolvedValue({ count: 1 });
   transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
     callback({
+      $queryRaw: async () => [{ sessionVersion: session.version }],
       workspaceInvite: { updateMany: updateManyInviteMock },
       workspaceMember: { createMany: createMemberMock, count: makerMock },
     }),
@@ -387,4 +392,18 @@ describe("POST /api/invites/[token]/accept", () => {
     expect(invite).toBe(row);
     expect((db as { workspaceMember: { count: unknown } }).workspaceMember.count).toBe(makerMock);
   });
+});
+
+// Red team follow-up 2026-12-24: a reset of an unconfirmed account removes its
+// memberships. An accept already under way must not add one just after.
+it("signed out by a reset while joining: the signed-out answer, and nothing is written", async () => {
+  findUniqueInviteMock.mockResolvedValue(makeInviteRow());
+  session.version = 1;
+  const response = await POST(new Request("http://localhost", { method: "POST" }), ctx(RAW_TOKEN));
+  expect(response.status).toBe(401);
+  expect(response.headers.get("x-signed-out")).toBe("1");
+  expect(updateManyInviteMock).not.toHaveBeenCalled();
+  expect(createMemberMock).not.toHaveBeenCalled();
+  expect(notifyJoinedMock).not.toHaveBeenCalled();
+  expect(cookieSetMock).not.toHaveBeenCalled();
 });

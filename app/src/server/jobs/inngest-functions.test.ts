@@ -5763,6 +5763,122 @@ describe("publishToAllPlatforms and retryPlatforms — paused workspace", () => 
   });
 });
 
+// Red team follow-up 2026-12-24: the pause was read once, in the memoized setup
+// step, so a post waiting on a platform limit still went out hours after its
+// workspace was paused. Every re-run of a platform step reads it again.
+describe("a workspace paused while a post waits - re-runs read the pause again", () => {
+  const PAUSED = { ...WORKSPACE, pausedAt: new Date("2026-12-24T08:00:00Z"), pausedReason: "Unpaid invoice." };
+  const OPEN = { ...WORKSPACE, pausedAt: null, pausedReason: null };
+  const PAUSED_FAILURE = { errorCode: "WORKSPACE_PAUSED", errorMessage: "Not published: this workspace was paused." };
+
+  /** The first call on `platform` waits as `first` says and the workspace changes to `then`; later calls post. */
+  function waitThen(platform: Platform, first: () => unknown, then: Record<string, unknown>) {
+    let calls = 0;
+    db.postJobFindUnique.mockResolvedValue({
+      id: "job-1", workspaceId: WORKSPACE.id, mediaItemId: "media-1",
+      baseCaption: "c", perPlatformOverrides: null, publishMetadata: null,
+    });
+    db.workspaceFindUnique.mockResolvedValue(OPEN);
+    db.mediaItemFindUnique.mockResolvedValue({ id: "media-1", baseCaption: "c", deletedAt: null, mimeType: "video/mp4" });
+    db.connectionFindMany.mockResolvedValue([{ id: `conn-${platform}`, platform }]);
+    stubResults([platform]);
+    getPlatformClientMock.mockImplementation(() => ({
+      publishVideo: vi.fn(async () => {
+        calls += 1;
+        if (calls > 1) return { externalPostId: "ext-1" };
+        db.workspaceFindUnique.mockResolvedValue(then);
+        return first();
+      }),
+    }));
+    return () => calls;
+  }
+
+  const limitedOnce = (platform: Platform) => () => {
+    throw rateLimitedError(platform, "rate_limited", Date.now() + 3_600_000);
+  };
+  const continueOnce = () => ({ continuation: { resumeAt: null } });
+
+  const run = (kind: "publish" | "retry", platform: Platform, step: FakeStep) =>
+    kind === "publish"
+      ? handlerOf(publishToAllPlatforms)({
+          event: {
+            name: "post/publish.requested",
+            data: { postJobId: "job-1", userId: "user-1", mediaItemId: "media-1", baseCaption: "c", perPlatformOverrides: null },
+          },
+          step,
+        })
+      : handlerOf(retryPlatforms)({
+          event: { name: "post/retry.requested", data: { postJobId: "job-1", userId: "user-1", platforms: [platform] } },
+          step,
+        });
+
+  it.each([
+    ["publish", "a rate-limit wait", limitedOnce("x"), "publish-to-x-rl1"],
+    ["publish", "an upload continuation", continueOnce, "publish-to-x-c1"],
+    ["retry", "a rate-limit wait", limitedOnce("x"), "retry-x-rl1"],
+    ["retry", "an upload continuation", continueOnce, "retry-x-c1"],
+  ] as const)("%s: after %s nothing is posted and the result says the workspace was paused", async (kind, _wait, first, stepId) => {
+    const calls = waitThen("x", first, PAUSED);
+    const step = fakeStep();
+
+    await run(kind, "x", step);
+
+    expect(calls()).toBe(1);
+    // The same step id as before, so a run asleep at deploy time replays unchanged.
+    expect(step.order).toContain(`run:${stepId}`);
+    expect(step.outputs[stepId]).toEqual({ platform: "x", status: "failed", error: PAUSED_FAILURE.errorMessage });
+    expect(db.resultUpdate.mock.calls.at(-1)?.[0]).toMatchObject({
+      where: { id: "result-x", claimRunId: "run-1", status: "pending" },
+      data: { status: "failed", ...PAUSED_FAILURE },
+    });
+  });
+
+  it("a workspace that is still open posts after the wait", async () => {
+    const calls = waitThen("x", limitedOnce("x"), OPEN);
+    const step = fakeStep();
+    await run("publish", "x", step);
+    expect(calls()).toBe(2);
+    expect(step.outputs["publish-to-x-rl1"]).toEqual({ platform: "x", status: "success" });
+  });
+
+  it("a result another run settled during the wait is left alone, not failed as paused", async () => {
+    waitThen("x", limitedOnce("x"), PAUSED);
+    db.resultUpdateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValue({ count: 0 });
+    db.resultFindUnique.mockResolvedValue({ status: "success", claimRunId: null });
+    const step = fakeStep();
+    await run("publish", "x", step);
+    expect(step.outputs["publish-to-x-rl1"]).toEqual({ platform: "x", status: "skipped" });
+    expect(db.resultUpdate.mock.calls.filter((c) => c[0].data.status === "failed")).toEqual([]);
+  });
+
+  it("a failed read of the pause is thrown before the claim, so the step can simply run again", async () => {
+    waitThen("x", limitedOnce("x"), PAUSED);
+    const step = fakeStep();
+    step.sleepUntil.mockImplementation(async () => {
+      db.workspaceFindUnique.mockRejectedValue(new Error("db down"));
+    });
+    await expect(run("publish", "x", step)).rejects.toThrow("db down");
+    // Only the first step's claim: none is left for the retried step to find.
+    expect(db.resultUpdateMany.mock.calls.filter((c) => c[0].data.claimRunId === "run-1")).toHaveLength(1);
+  });
+
+  it.each([
+    [100, 2, { status: "success" }],
+    [60, 1, { status: "failed", error: PAUSED_FAILURE.errorMessage }],
+  ])("YouTube with %i of 100 bytes confirmed: the client runs %i time(s)", async (confirmedBytes, expectedCalls, outcome) => {
+    uploadStateMocks.createStore.mockImplementation(() => ({
+      load: async () => ({ data: { totalBytes: 100, confirmedBytes }, secret: { sessionUri: "https://upload.example/s" } }),
+      save: async () => {},
+      clear: async () => {},
+    }));
+    const calls = waitThen("youtube", continueOnce, PAUSED);
+    const step = fakeStep();
+    await run("publish", "youtube", step);
+    expect(calls()).toBe(expectedCalls);
+    expect(step.outputs["publish-to-youtube-c1"]).toEqual({ platform: "youtube", ...outcome });
+  });
+});
+
 // 21a: with billing on, a workspace whose trial or plan ended is blocked like a
 // paused one, with its own sentence on the results. The plan columns are read
 // in the same query and, like the pause columns, never memoized: a workspace

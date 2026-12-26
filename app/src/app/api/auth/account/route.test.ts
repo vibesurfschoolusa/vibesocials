@@ -43,6 +43,8 @@ const m = vi.hoisted(() => {
 
 /** True while the route's transaction callback runs (set by the $transaction mock). */
 const inTransaction = vi.hoisted(() => ({ value: false }));
+/** The User row as read again (lib/currentAuthority.ts). */
+const session = vi.hoisted(() => ({ version: 0 }));
 
 vi.mock("@/lib/auth", () => ({ getCurrentUser: m.getCurrentUser }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: m.checkRateLimit }));
@@ -65,7 +67,7 @@ vi.mock("@/lib/db", () => {
   const prisma: Record<string, unknown> = {
     $executeRaw: m.executeRaw,
     // The deleted workspaces' report logos, read under a row lock (none here).
-    $queryRaw: async () => [],
+    $queryRaw: async (sql: readonly string[]) => (sql.join("").includes('"User"') ? [{ sessionVersion: session.version }] : []),
     workspaceMember: { findMany: m.memberFindMany, count: m.memberCount },
     workspace: { findMany: m.workspaceFindMany, deleteMany: m.workspaceDeleteMany },
     // R109-C: deleteWorkspaceRows deletes the workspaces' admin action records first.
@@ -184,6 +186,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  session.version = 0;
   m.callLog.length = 0;
   for (const value of Object.values(m)) {
     if (typeof value === "function" && "mockReset" in value) value.mockReset();
@@ -212,7 +215,7 @@ beforeEach(() => {
   });
   rv.revokeAtPlatform.mockReset().mockResolvedValue(undefined);
 
-  m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", passwordHash });
+  m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", sessionVersion: 0, passwordHash });
   m.checkRateLimit.mockResolvedValue({ allowed: true });
   m.deliverAccountEmail.mockResolvedValue(false);
   // The loader reads the user's memberships once before the transaction and
@@ -340,7 +343,7 @@ describe("DELETE /api/auth/account", () => {
   });
 
   it("rejects a wrong email for a Google-only user", async () => {
-    m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", passwordHash: null });
+    m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", sessionVersion: 0, passwordHash: null });
 
     const response = await DELETE(request({ confirmEmail: "someone@example.com" }));
 
@@ -352,7 +355,7 @@ describe("DELETE /api/auth/account", () => {
   });
 
   it("accepts a Google-only user's email in any case and with spaces", async () => {
-    m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", passwordHash: null });
+    m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", sessionVersion: 0, passwordHash: null });
 
     const response = await DELETE(request({ confirmEmail: "  ME@Example.com " }));
 
@@ -991,8 +994,19 @@ describe("DELETE /api/auth/account: the owners hear about the person's own conne
   });
 
   it("nothing when the deletion was refused", async () => {
-    m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", passwordHash });
+    m.getCurrentUser.mockResolvedValue({ id: USER_ID, email: "me@example.com", sessionVersion: 0, passwordHash });
     expect((await DELETE(request({ password: "wrong-password" }))).status).toBe(400);
     expect(leaver.notice).not.toHaveBeenCalled();
   });
+});
+
+// Red team follow-up 2026-12-24: a request held open past a password reset must not erase the account.
+it("signed out by a reset while the request was open: the signed-out answer, nothing changed", async () => {
+  session.version = 1;
+  const response = await DELETE(request({ password: "right-password" }));
+  expect(response.status).toBe(401);
+  expect(response.headers.get("x-signed-out")).toBe("1");
+  expect(m.callLog).toContain("rollback");
+  expect(m.deliverAccountEmail).not.toHaveBeenCalled();
+  nothingChanged();
 });

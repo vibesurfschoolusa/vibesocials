@@ -25,7 +25,7 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/server/notifications/email", () => ({ sendEmail: m.sendEmail }));
 vi.mock("@/lib/logger", () => ({ logger: m.logger }));
 
-import { buildFormerOwnerEmail, noticeOwnersOfFormerOwner } from "./formerOwnerNotice";
+import { buildFormerOwnerEmail, noticeDemotedOwner, noticeOwnersOfFormerOwner } from "./formerOwnerNotice";
 
 /**
  * R5-security L1: an owner who is demoted or leaves could copy the client
@@ -505,5 +505,51 @@ describe("noticeOwnersOfFormerOwner: an ended trial or plan", () => {
     expect(sent.subject).toBe("Turn off client links for Surf Co");
     expect(sent.text).toContain("paused, because this workspace's plan doesn't include client links");
     expect(sent.text).not.toContain("work again once the workspace is active again");
+  });
+});
+
+// Red team follow-up 2026-12-24: the person made a member is told, by whom and what changed.
+describe("noticeDemotedOwner", () => {
+  const AT = new Date("2026-12-24T10:00:00Z");
+  const input = {
+    workspaceId: "ws-1",
+    workspaceName: "<Surf & Co>",
+    demotedUserId: "user-2",
+    demotedBy: { name: null, email: "olivia@example.com" },
+    at: AT,
+  };
+
+  it("emails them once, short and plain, naming the owner as a member may see them", async () => {
+    await noticeDemotedOwner(input);
+
+    expect(m.userFindUnique).toHaveBeenCalledWith({ where: { id: "user-2" }, select: { email: true } });
+    expect(m.sendEmail).toHaveBeenCalledTimes(1);
+    const [email, options] = m.sendEmail.mock.calls[0];
+    expect(email.to).toBe("sam@example.com");
+    expect(email.subject).toBe("You're now a member of <Surf & Co>, not an owner");
+    expect(email.text).toBe(
+      "olivia changed your role in <Surf & Co> from owner to member.\n\n" +
+        "You can still open the workspace, but only its owners can manage its people, connections and plan. " +
+        "If you didn't expect this, ask olivia.\n\n" +
+        "Open <Surf & Co>: https://app.example.com/go?w=ws-1&to=%2F\n",
+    );
+    expect(email.html).toContain("&lt;Surf &amp; Co&gt;");
+    expect(email.html).not.toContain("<Surf");
+    expect(options).toEqual({ idempotencyKey: `owner-demoted/ws-1/user-2/${AT.toISOString()}` });
+  });
+
+  it("sends nothing when the account is gone", async () => {
+    m.userFindUnique.mockResolvedValue(null);
+    await noticeDemotedOwner(input);
+    expect(m.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("never throws: a failed read or send is logged without the address", async () => {
+    m.userFindUnique.mockRejectedValueOnce(new Error("db down"));
+    await expect(noticeDemotedOwner(input)).resolves.toBeUndefined();
+    m.sendEmail.mockRejectedValueOnce(new Error("no sam@example.com"));
+    await expect(noticeDemotedOwner(input)).resolves.toBeUndefined();
+    expect(m.logger.error).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(m.logger.error.mock.calls)).not.toContain("sam@example.com");
   });
 });

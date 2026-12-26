@@ -10,13 +10,17 @@ const PLAN = { deleteWorkspaceIds: ["ws_1", "ws_2"], reassign: [], blocked: [] }
 
 const m = vi.hoisted(() => ({
   calls: [] as string[],
+  /** The User row's sessionVersion as read again (lib/currentAuthority.ts). */
+  version: 0,
   cancel: vi.fn(),
   refusal: vi.fn(),
   deleteRows: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => {
+  const $queryRaw = async () => [{ sessionVersion: m.version }];
   const tx = {
+    $queryRaw,
     pendingConnection: { deleteMany: async () => ({ count: 0 }) },
     oAuthHandshake: { deleteMany: async () => ({ count: 0 }) },
     workspaceInvite: { updateMany: async () => ({ count: 0 }) },
@@ -26,6 +30,7 @@ vi.mock("@/lib/db", () => {
   };
   return {
     prisma: {
+      $queryRaw,
       $transaction: async (cb: (t: unknown) => unknown) => {
         m.calls.push("transaction");
         return cb(tx);
@@ -34,7 +39,7 @@ vi.mock("@/lib/db", () => {
   };
 });
 vi.mock("@/lib/auth", () => ({
-  getCurrentUser: async () => ({ id: "user-1", email: "owner@example.com", passwordHash: null }),
+  getCurrentUser: async () => ({ id: "user-1", email: "owner@example.com", passwordHash: null, sessionVersion: 0 }),
 }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: async () => ({ allowed: true }) }));
 vi.mock("@/lib/accountEmails", async (importOriginal) => ({
@@ -83,6 +88,7 @@ vi.mock("@/server/account/deleteWorkspace", async (importOriginal) => ({
 }));
 
 import { DeletionRefusedError } from "@/server/account/deleteWorkspace";
+import { SIGNED_OUT_ERROR } from "@/lib/signedOutMessage";
 import { CANCEL_FAILED_MESSAGE } from "@/server/billing/cancelOnDelete";
 
 vi.mock("@/server/notifications/dailyNoticeCap", () => ({ dailyNoticeAllowed: async () => true }));
@@ -97,6 +103,7 @@ const request = () =>
 
 beforeEach(() => {
   m.calls = [];
+  m.version = 0;
   m.cancel.mockReset();
   m.cancel.mockImplementation(async () => {
     m.calls.push("cancel");
@@ -155,5 +162,29 @@ describe("DELETE /api/auth/account cancels the plans first", () => {
     m.deleteRows.mockRejectedValue(new Error("database unavailable"));
     const res = await DELETE(request());
     expect(await res.json()).toEqual({ error: "Could not delete your account. Nothing was changed. Try again." });
+  });
+});
+
+// Red team follow-up 2026-12-24: the session is read again right before the first cancel and in the transaction.
+describe("DELETE /api/auth/account when a reset signed the caller out meanwhile", () => {
+  it("before the cancel: the precheck refuses, so no plan is cancelled, and the answer is the signed-out one", async () => {
+    m.version = 1;
+    m.cancel.mockImplementation(async (_ids: string[], opts: { precheck: () => Promise<string | null> }) => ({
+      ok: false,
+      status: 409,
+      error: await opts.precheck(),
+    }));
+    const res = await DELETE(request());
+    expect(res.status).toBe(401);
+    expect(res.headers.get("x-signed-out")).toBe("1");
+    expect(m.calls).not.toContain("transaction");
+  });
+
+  it("after the cancel: deletes nothing and says the plan was cancelled", async () => {
+    m.version = 1;
+    const res = await DELETE(request());
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe(`Your plan was cancelled but your account could not be deleted. ${SIGNED_OUT_ERROR}`);
+    expect(m.calls).toEqual(["cancel", "transaction"]);
   });
 });

@@ -1258,3 +1258,55 @@ describe("POST /api/posts/[postJobId]/retry: the page's workspace id", () => {
     expect(postJobFindFirstMock).not.toHaveBeenCalled();
   });
 });
+
+// Red team follow-up 2026-12-24: "Send again" refuses a member's unapproved
+// post while approval is on; Retry sent the same post without asking.
+describe("POST /api/posts/[postJobId]/retry - approval", () => {
+  const asRole = (role: "owner" | "member", requireApproval = true) => {
+    const base = makeWorkspaceContext();
+    getWorkspaceContextMock.mockResolvedValue({
+      ...base,
+      role,
+      workspace: { ...base.workspace, requireApproval },
+    });
+  };
+  const failedJob = (approvedAt: Date | null) => ({
+    ...makeJob([{ platform: "x", status: "failed" }]),
+    approvedAt,
+  });
+
+  beforeEach(() => {
+    resultUpdateManyMock.mockResolvedValue({ count: 1 });
+  });
+
+  it.each([[{ platform: "x" }], [{ retryAllFailed: true }]])("refuses a member's unapproved post (%o), and claims nothing", async (body) => {
+    asRole("member");
+    postJobFindFirstMock.mockResolvedValue(failedJob(null));
+
+    const res = await POST(req(body), ctx("job-1"));
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({
+      code: "AWAITING_APPROVAL",
+      error: "Post approval is on, so only an owner can retry this post. Ask an owner to use Retry.",
+    });
+    expect(reserveRetryMock).not.toHaveBeenCalled();
+    expect(resultUpdateManyMock).not.toHaveBeenCalled();
+    expect(inngestSendMock).not.toHaveBeenCalled();
+    expect(postJobFindFirstMock.mock.calls[0][0].select).toMatchObject({ approvedAt: true });
+  });
+
+  it.each([
+    ["an owner", "owner", true, null],
+    ["a member, once an owner approved the post", "member", true, new Date("2026-12-20T10:00:00Z")],
+    ["a member with approval off", "member", false, null],
+  ] as const)("lets %s retry", async (_who, role, requireApproval, approvedAt) => {
+    asRole(role, requireApproval);
+    postJobFindFirstMock.mockResolvedValue(failedJob(approvedAt));
+
+    const res = await POST(req({ platform: "x" }), ctx("job-1"));
+
+    expect(res.status).toBe(202);
+    expect(inngestSendMock).toHaveBeenCalledTimes(1);
+  });
+});

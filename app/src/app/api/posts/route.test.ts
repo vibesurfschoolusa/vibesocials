@@ -127,7 +127,7 @@ import { BLOB_URL_REJECTED_MESSAGE, MAX_BLOB_URL_LENGTH, canonicalBlobUrl } from
 import { LOGO_ADDRESS_RESERVED_MESSAGE } from "@/lib/workspaceLogo";
 import { COVER_ADDRESS_NOT_MEDIA_MESSAGE } from "@/lib/coverBlobPath";
 import { PostTargetingError } from "@/lib/postTargets";
-import { MediaItemUnavailableError } from "@/server/jobs/posting";
+import { AltTextInUseError, MediaItemUnavailableError } from "@/server/jobs/posting";
 import {
   COMPOSER_DISPATCH_FAILED_MESSAGE,
   COMPOSER_DISPATCH_UNMARKED_MESSAGE,
@@ -2759,6 +2759,43 @@ describe("POST /api/posts - alt text (07d)", () => {
     for (const [args] of createPostJobForExistingMediaMock.mock.calls) {
       expect(args).not.toHaveProperty("altText");
     }
+  });
+});
+
+// Red team follow-up 2026-12-24: a description is shared by every post with the photo.
+describe("POST /api/posts - a member's description with approval on", () => {
+  const as = (role: "owner" | "member", requireApproval: boolean) => {
+    const base = makeWorkspaceContext();
+    getWorkspaceContextMock.mockResolvedValue({ ...base, role, workspace: { ...base.workspace, requireApproval } });
+  };
+  const body = { mediaItemId: "media-9", baseCaption: "hi", altText: "New words.", draft: true };
+
+  beforeEach(() => {
+    createPostJobForExistingMediaMock.mockResolvedValue({ postJobId: "job-2", mediaItemId: "media-9", resultIds: [] });
+    createPostJobOnlyMock.mockResolvedValue({ postJobId: "job-1", mediaItemId: "media-1", resultIds: [] });
+  });
+
+  it.each([
+    ["member", true, true],
+    ["owner", true, undefined],
+    ["member", false, undefined],
+  ] as const)("a %s with approval %s asks the create helper to protect other posts' photos: %s", async (role, on, expected) => {
+    as(role, on);
+    await POST(jsonRequest(body));
+    await POST(jsonRequest({ blobUrl: "https://test.public.blob.vercel-storage.com/a.jpg", filename: "a.jpg", mimeType: "image/jpeg", sizeBytes: 100, baseCaption: "hi", altText: "New words.", draft: true }));
+    expect(createPostJobForExistingMediaMock.mock.calls[0][0].altTextNeedsOwner).toBe(expected);
+    expect(createPostJobOnlyMock.mock.calls[0][0].altTextNeedsOwner).toBe(expected);
+  });
+
+  it("answers the refusal's own sentence as a 409", async () => {
+    as("member", true);
+    createPostJobForExistingMediaMock.mockRejectedValue(new AltTextInUseError(null));
+    const response = await POST(jsonRequest(body));
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      code: "ALT_TEXT_IN_USE",
+      error: expect.stringContaining("only an owner can change its description"),
+    });
   });
 });
 

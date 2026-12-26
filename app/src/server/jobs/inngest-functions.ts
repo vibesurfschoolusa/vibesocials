@@ -286,6 +286,42 @@ async function refreshJobHeartbeat(postJobId: string): Promise<void> {
 }
 
 /**
+ * Red team follow-up 2026-12-24: the setup step reads the pause once and Inngest
+ * memoizes it, so a post waiting out a platform limit (up to 26 h), or between
+ * two steps of a large upload, still went out after its workspace was paused or
+ * its plan ended. A step that re-runs a platform reads it again here; returns
+ * what to fail the result with, or null to go on. Read before the claim: a
+ * failed read throws with no claim left behind, so the step just runs again.
+ *
+ * Every client commits inside one step, so a waiting result has posted nothing.
+ * The one exception is a YouTube session that holds every byte with no answer
+ * yet: that video may exist, so its step goes on and records what YouTube says.
+ */
+async function blockedSinceSetup(
+  resultRecordId: string,
+  runId: string,
+  workspaceId: string,
+  platform: Platform,
+): Promise<PendingResultFailure | null> {
+  const row = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { pausedAt: true, pausedReason: true, ...billingFieldsSelect() },
+  });
+  const block = row && workspaceBlock(await withOperatorOwnership(workspaceId, row));
+  if (!block) return null;
+
+  if (platform === "youtube") {
+    const saved = await createUploadStateStore({ resultId: resultRecordId, runId, platform }).load<
+      { totalBytes?: number; confirmedBytes?: number },
+      unknown
+    >(YOUTUBE_UPLOAD_STATE_KIND);
+    const { totalBytes, confirmedBytes } = saved?.data ?? {};
+    if (totalBytes !== undefined && confirmedBytes !== undefined && confirmedBytes >= totalBytes) return null;
+  }
+  return blockedResultFailure(block.code);
+}
+
+/**
  * Claim the platform step's result before anything touches the platform
  * (2026-11-01 scale audit, jobs H6). Run at the start of every
  * `publish-to-<platform>` and `retry-<platform>` step; returns null when this
@@ -320,6 +356,9 @@ async function refreshJobHeartbeat(postJobId: string): Promise<void> {
  * `pending` and unclaimed, and a claim this run still holds can only be a dead
  * earlier try of THIS step - `held_by_this_run`, so PUBLISH_UNCONFIRMED, as above.
  * It refreshes the heartbeat first for the same reason as a rate-limit wait.
+ *
+ * Either kind of re-run also reads the workspace's pause and plan again
+ * (blockedSinceSetup) and, when blocked, fails the result it claimed.
  */
 async function claimOrSkip(
   resultRecordId: string,
@@ -327,15 +366,24 @@ async function claimOrSkip(
   context: {
     step: "publish" | "retry";
     postJobId: string;
+    workspaceId: string;
     platform: Platform;
     attempt: number;
     continuation: number;
   },
 ): Promise<PlatformStepOutcome | null> {
-  if (context.attempt > 0 || context.continuation > 0) await refreshJobHeartbeat(context.postJobId);
+  let blocked: PendingResultFailure | null = null;
+  if (context.attempt > 0 || context.continuation > 0) {
+    await refreshJobHeartbeat(context.postJobId);
+    blocked = await blockedSinceSetup(resultRecordId, runId, context.workspaceId, context.platform);
+  }
 
   const outcome = await claimResult(resultRecordId, runId);
-  if (outcome === "claimed") return null;
+  if (outcome === "claimed") {
+    if (!blocked) return null;
+    await finalizeClaimedResult(resultRecordId, runId, { status: "failed", ...blocked });
+    return { platform: context.platform, status: "failed", error: blocked.errorMessage };
+  }
 
   const label = context.step === "retry" ? "Retry" : "Publish";
   if (outcome === "held_by_this_run") {
@@ -1327,6 +1375,7 @@ export const publishToAllPlatforms = inngest.createFunction(
           const early = await claimOrSkip(resultRecord.id, runId, {
             step: "publish",
             postJobId,
+            workspaceId: setupData.workspace.id,
             platform: connection.platform,
             attempt,
             continuation,
@@ -1384,6 +1433,7 @@ export const publishToAllPlatforms = inngest.createFunction(
           const early = await claimOrSkip(resultRecord.id, runId, {
             step: "publish",
             postJobId,
+            workspaceId: setupData.workspace.id,
             platform: resultRecord.platform,
             attempt,
             continuation,
@@ -1832,6 +1882,7 @@ export const retryPlatforms = inngest.createFunction(
           const early = await claimOrSkip(resultRecord.id, runId, {
             step: "retry",
             postJobId,
+            workspaceId: workspace.id,
             platform,
             attempt,
             continuation,
@@ -3207,8 +3258,9 @@ interface AutoFillRunFailureArgs {
  * `onFailure` for autoFillRun: a run that used up its retries (the AI ranking
  * failed three times, the AI budget was spent) is marked failed, so the next
  * day's check tries the week again. After the owner's Sunday try, the week's
- * last, the owners get the could-not-fill email, in a step of its own so a
- * send that fails is retried without marking the run twice.
+ * last, or after a failed "Fill the next 7 days now", the owners get the
+ * could-not-fill email, in a step of its own so a send that fails is retried
+ * without marking the run twice.
  */
 export async function failAutoFillRun({ event, error, step }: AutoFillRunFailureArgs): Promise<void> {
   const data = autoFillRunEventData(event.data.event.data);

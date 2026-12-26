@@ -1,4 +1,4 @@
-import { Platform, type MediaItem, type Prisma, type SocialConnection } from "@prisma/client";
+import { Platform, type MediaItem, type PostJobStatus, type Prisma, type SocialConnection } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 
@@ -80,6 +80,12 @@ export interface PostJobSchedulingParams {
    * replayed by {@link prepareDeferredPostJobDispatch} at run time.
    */
   targetPlatforms?: Platform[];
+  /**
+   * Red team follow-up 2026-12-24: true for a member while approval is on. A
+   * sent description that would change what a reviewed post says is refused
+   * (assertAltTextMayChange). Absent: written as before.
+   */
+  altTextNeedsOwner?: boolean;
   /**
    * Repeat (2026-11-10): create one job per time in `series.times`, all in
    * this helper's one transaction, sharing the files written once. Absent = the
@@ -312,6 +318,52 @@ export class MediaItemUnavailableError extends Error {
     this.name = "MediaItemUnavailableError";
     this.code = code;
   }
+}
+
+/** A member's new description for a photo that a reviewed post also uses; nothing was created. */
+export class AltTextInUseError extends Error {
+  readonly code = "ALT_TEXT_IN_USE";
+
+  /** `photo`: its place from 1 in a post with several photos, else null. */
+  constructor(photo: number | null) {
+    super(
+      `${photo === null ? "" : `Photo ${photo}: `}This photo is also in a post that is scheduled, approved or waiting for approval, so only an owner can change its description. Clear the description to keep the photo's current one, or ask an owner.`,
+    );
+    this.name = "AltTextInUseError";
+  }
+}
+
+/**
+ * Red team follow-up 2026-12-24: the description lives on the photo, which every
+ * post with it shares, so a member's new post could rewrite the words of one an
+ * owner approved. Refused rather than dropped, so the member knows. A post still
+ * waiting for approval counts too: its description is what the owner is reading.
+ */
+async function assertAltTextMayChange(
+  tx: Prisma.TransactionClient,
+  args: { workspaceId: string; mediaItemId: string; altText: string; photo: number | null },
+): Promise<void> {
+  const { workspaceId, mediaItemId, altText, photo } = args;
+  const current = await tx.mediaItem.findUnique({ where: { id: mediaItemId }, select: { altText: true } });
+  if (current?.altText === altText) return;
+  const notSent = { in: ["draft", "in_progress", "failed"] satisfies PostJobStatus[] };
+  const reviewed = await tx.postJob.findFirst({
+    where: {
+      workspaceId,
+      AND: [
+        { OR: [{ mediaItemId }, { media: { some: { mediaItemId } } }] },
+        {
+          OR: [
+            { status: "scheduled" },
+            { status: notSent, submittedForApprovalAt: { not: null } },
+            { status: notSent, approvedAt: { not: null } },
+          ],
+        },
+      ],
+    },
+    select: { id: true },
+  });
+  if (reviewed) throw new AltTextInUseError(photo);
 }
 
 /**
@@ -605,21 +657,28 @@ export async function createPostJobOnly(
   // deleting one would remove the other's file. A lookup, not a unique index:
   // older data may hold such pairs. The update only touches a live row, so one
   // removed meanwhile gets a new row instead.
-  const reuseMediaItem = async (tx: Prisma.TransactionClient, file: PostFileInfo): Promise<{ id: string } | null> => {
+  const reuseMediaItem = async (
+    tx: Prisma.TransactionClient,
+    file: PostFileInfo,
+    photo: number | null,
+  ): Promise<{ id: string } | null> => {
     const existing = await tx.mediaItem.findFirst({
       where: { workspaceId, storageLocation: file.storageLocation, deletedAt: null },
       select: { id: true },
       orderBy: { createdAt: "asc" },
     });
     if (!existing) return null;
+    if (params.altTextNeedsOwner && file.altText) {
+      await assertAltTextMayChange(tx, { workspaceId, mediaItemId: existing.id, altText: file.altText, photo });
+    }
     const touched = await tx.mediaItem.updateMany({
       where: { id: existing.id, deletedAt: null },
       data: { lastUsedAt: now, ...(file.altText ? { altText: file.altText } : {}) },
     });
     return touched.count === 1 ? existing : null;
   };
-  const createMediaItem = async (tx: Prisma.TransactionClient, file: PostFileInfo) =>
-    (await reuseMediaItem(tx, file)) ??
+  const createMediaItem = async (tx: Prisma.TransactionClient, file: PostFileInfo, photo: number | null) =>
+    (await reuseMediaItem(tx, file, photo)) ??
     tx.mediaItem.create({
       data: {
         userId,
@@ -644,11 +703,11 @@ export async function createPostJobOnly(
   // (mirrors createPostJobForExistingMedia).
   const { postJob, postJobs, mediaItem, resultRecords, storyJob, sendsWritten } = await prisma.$transaction(
     async (tx) => {
-      const mediaItemRow = media ? await createMediaItem(tx, media) : null;
+      const mediaItemRow = media ? await createMediaItem(tx, media, extraMedia.length > 0 ? 1 : null) : null;
       // One after another, so the rows are created in the post's order.
       const extraRows = [];
-      for (const file of extraMedia) {
-        extraRows.push(await createMediaItem(tx, file));
+      for (const [index, file] of extraMedia.entries()) {
+        extraRows.push(await createMediaItem(tx, file, index + 2));
       }
 
       // A series writes the files once and one job per time; every job points
@@ -955,13 +1014,18 @@ export async function createPostJobForExistingMedia(
     });
     assertMediaItemReusable(locked, workspaceId);
 
+    const altText = mediaItem.mimeType.startsWith("image/") ? params.altText : undefined;
+    if (params.altTextNeedsOwner && altText) {
+      await assertAltTextMayChange(tx, { workspaceId, mediaItemId, altText, photo: null });
+    }
+
     await tx.mediaItem.update({
       where: { id: mediaItemId },
       data: {
         // Attach-time stamp, same rationale as createPostJobOnly.
         lastUsedAt: now,
         // 07d: the item was checked to be in this workspace under the lock above.
-        ...(params.altText && mediaItem.mimeType.startsWith("image/") ? { altText: params.altText } : {}),
+        ...(altText ? { altText } : {}),
       },
     });
 

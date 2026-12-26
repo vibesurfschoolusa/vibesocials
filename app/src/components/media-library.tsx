@@ -397,22 +397,25 @@ export async function backfillVideoFrames(
   }
 }
 
-/** The card's Undo (and the mark itself): PATCH leaveOutOfAutoFill. Returns whether the server accepted it. */
+/** The card's Undo (and the mark itself): PATCH leaveOutOfAutoFill. Null when the server accepted it, else what to tell the person. */
 export async function setLeftOutOfAutoFill(
   id: string,
   workspaceId: string,
   leaveOut: boolean,
   fetchFn: FrameDeps["fetch"] = browserFrameDeps.fetch,
-): Promise<boolean> {
+): Promise<string | null> {
+  const fallback = "Couldn't take this file back into auto-fill. Try again.";
   try {
     const response = await fetchFn(`/api/media/${encodeURIComponent(id)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ workspaceId, leaveOutOfAutoFill: leaveOut }),
     });
-    return response.ok;
+    if (response.ok) return null;
+    const { error } = (await response.json()) as { error?: unknown };
+    return typeof error === "string" ? error : fallback;
   } catch {
-    return false;
+    return fallback;
   }
 }
 
@@ -1026,9 +1029,9 @@ export function MediaLibrary({ workspaceId }: { workspaceId: string }) {
 
   const handleUndoLeftOut = useCallback(
     async (item: MediaItemDto) => {
-      const ok = await setLeftOutOfAutoFill(item.id, workspaceId, false);
-      if (!ok) {
-        toast.error("Couldn't take this file back into auto-fill. Try again.");
+      const refusal = await setLeftOutOfAutoFill(item.id, workspaceId, false);
+      if (refusal) {
+        toast.error(refusal);
         return;
       }
       setItems((prev) => prev.map((entry) => (entry.id === item.id ? { ...entry, leftOutOfAutoFill: false } : entry)));

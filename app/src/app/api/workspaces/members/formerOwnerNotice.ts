@@ -299,3 +299,43 @@ export async function noticeOwnersOfFormerOwner(input: {
   }
   return { clientLinksToReplace: true };
 }
+
+/**
+ * Red team follow-up 2026-12-24: tells an owner that another owner made them a
+ * member; until now only the owners who remain heard of it. Best-effort and
+ * never throws: the change it follows has already been made.
+ */
+export async function noticeDemotedOwner(input: {
+  workspaceId: string;
+  workspaceName: string;
+  demotedUserId: string;
+  demotedBy: { name: string | null; email: string };
+  at: Date;
+}): Promise<void> {
+  const { workspaceId, workspaceName, demotedUserId } = input;
+  try {
+    const person = await prisma.user.findUnique({ where: { id: demotedUserId }, select: { email: true } });
+    if (!person) return;
+    // The reader is a member now, so an owner with no name is shown as members see them.
+    const by = personLabel(input.demotedBy, false);
+    const href = workspaceLink(workspaceId, "/", process.env.NEXTAUTH_URL || null);
+    const lines = [
+      `${by} changed your role in ${workspaceName} from owner to member.`,
+      `You can still open the workspace, but only its owners can manage its people, connections and plan. If you didn't expect this, ask ${by}.`,
+    ];
+    await sendEmail(
+      {
+        to: person.email,
+        subject: `You're now a member of ${workspaceName}, not an owner`,
+        text: `${lines.join("\n\n")}\n\nOpen ${workspaceName}: ${href}\n`,
+        html: `${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("")}<p><a href="${escapeHtml(href)}">Open ${escapeHtml(workspaceName)}</a></p>`,
+      },
+      { idempotencyKey: `owner-demoted/${workspaceId}/${demotedUserId}/${input.at.toISOString()}` },
+    );
+  } catch (error) {
+    logger.error("[workspaces] Couldn't email the person who was made a member", {
+      error: error instanceof Error ? error.name : typeof error,
+      workspaceId,
+    });
+  }
+}

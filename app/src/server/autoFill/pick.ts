@@ -7,6 +7,9 @@ export const PICK_TIMEOUT_MS = 90_000;
 /** The most calls one pick makes while it looks for the pictures the provider refuses. */
 export const PICK_MAX_CALLS = 24;
 
+/** Once something is ranked, the search starts no call after this long, so the second tries fit in PICK_TIMEOUT_MS. */
+const PICK_SEARCH_MS = 60_000;
+
 export interface PickCandidate {
   id: string;
   /**
@@ -86,7 +89,9 @@ export function parsePickAnswer(
   return order.length > 0 || picks.length === 0 ? { order, mayShowChild } : null;
 }
 
-type Picked = { orderedIds: string[]; mayShowChildIds: string[] };
+type Ranked = { orderedIds: string[]; mayShowChildIds: string[] };
+/** `unreadableIds`: the files the provider refused twice, each alone, while it ranked others. */
+type Picked = Ranked & { unreadableIds: string[] };
 
 /** The provider refused the request itself (400): what one unreadable picture causes. */
 class PickRefusedError extends Error {}
@@ -102,30 +107,88 @@ class PickRefusedError extends Error {}
  * PICK_MAX_CALLS and by the one PICK_TIMEOUT_MS for all calls together; files
  * not reached by then are left out of this run. The groups' rankings are
  * merged best with best, since they can't be compared.
+ *
+ * Red team follow-up 2026-12-24: a file refused alone is asked about once more
+ * at the end, since a 400 also comes when the provider couldn't download a
+ * good file just then. Refused again, it is named in `unreadableIds`, so the
+ * run can leave it out for good; never when nothing was ranked, which may be
+ * the provider's own trouble. `mayCallAgain` is asked before every call after
+ * the first (the caller counted that one): it counts the call against the AI
+ * budget, and "no" ends the pick with what is ranked.
+ *
+ * Until something is ranked the search tries the largest groups first: bad
+ * files often sit together (one phone's uploads), and a run that ranks nothing
+ * books nothing. Then it takes the smallest group first, to reach a bad file
+ * it can name, so the next run has less to search; and it keeps one call for
+ * each second try. `maxCalls` lowers PICK_MAX_CALLS when the day's AI calls
+ * are few. The calls it saves are for captions, so while there is nothing to
+ * caption the search may use them, up to `maxCallsToRank`.
  */
-export async function pickBestFiles(llm: LlmConfig, candidates: PickCandidate[]): Promise<Picked> {
+export async function pickBestFiles(
+  llm: LlmConfig,
+  candidates: PickCandidate[],
+  mayCallAgain: () => Promise<boolean> = async () => true,
+  maxCalls: number = PICK_MAX_CALLS,
+  maxCallsToRank: number = PICK_MAX_CALLS,
+): Promise<Picked> {
+  const startedAt = Date.now();
   const signal = AbortSignal.timeout(PICK_TIMEOUT_MS);
-  const ranked: Picked[] = [];
+  const ranked: Ranked[] = [];
+  const refusedAlone: PickCandidate[] = [];
   const queue: PickCandidate[][] = [candidates];
   let refusal: PickRefusedError | null = null;
-  for (let calls = 0; calls < PICK_MAX_CALLS && queue.length > 0; calls += 1) {
-    const group = queue.shift() as PickCandidate[];
+  let calls = 0;
+  const anyRanked = () => ranked.some((done) => done.orderedIds.length > 0);
+  /** Whether one more call may go, leaving `keep` calls for later. The first always may. */
+  const mayCall = async (keep = 0) => {
+    const callLimit = Math.min(anyRanked() ? maxCalls : maxCallsToRank, PICK_MAX_CALLS);
+    if (calls > 0 && (calls + 1 + keep > callLimit || !(await mayCallAgain()))) return false;
+    calls += 1;
+    return true;
+  };
+  while (queue.length > 0) {
+    // Halves join the end, so the front is the largest group not tried yet.
+    let next = 0;
+    let secondTries = 0;
+    if (anyRanked()) {
+      if (Date.now() - startedAt >= PICK_SEARCH_MS) break;
+      queue.forEach((group, i) => {
+        if (group.length < queue[next].length) next = i;
+      });
+      // A file on its own may be refused, and then needs a second try too.
+      secondTries = refusedAlone.length + (queue[next].length === 1 ? 1 : 0);
+    }
+    if (!(await mayCall(secondTries))) break;
+    const [group] = queue.splice(next, 1);
     try {
       ranked.push(await rankGroup(llm, group, signal));
     } catch (error) {
       if (!(error instanceof PickRefusedError)) {
         // A timeout or an outage part way: book from what is ranked already.
-        if (!ranked.some((done) => done.orderedIds.length > 0)) throw error;
+        if (!anyRanked()) throw error;
         queue.unshift(group);
         break;
       }
       refusal = error;
       if (group.length === 1) {
         logger.warn("[autoFill] The AI refused a file, so this pick leaves it out", { mediaItemId: group[0].id });
+        refusedAlone.push(group[0]);
         continue;
       }
       const half = Math.ceil(group.length / 2);
       queue.push(group.slice(0, half), group.slice(half));
+    }
+  }
+  const unreadableIds: string[] = [];
+  if (ranked.length > 0) {
+    for (const file of refusedAlone) {
+      if (!(await mayCall())) break;
+      try {
+        ranked.push(await rankGroup(llm, [file], signal));
+      } catch (error) {
+        if (!(error instanceof PickRefusedError)) break;
+        unreadableIds.push(file.id);
+      }
     }
   }
   if (queue.length > 0) {
@@ -133,7 +196,7 @@ export async function pickBestFiles(llm: LlmConfig, candidates: PickCandidate[])
       files: queue.reduce((sum, group) => sum + group.length, 0),
     });
   }
-  if (!ranked.some((group) => group.orderedIds.length > 0)) {
+  if (!anyRanked()) {
     throw ranked.length === 0 && refusal ? refusal : new Error(`${llm.providerLabel} kept none of the files.`);
   }
   const orderedIds: string[] = [];
@@ -141,10 +204,10 @@ export async function pickBestFiles(llm: LlmConfig, candidates: PickCandidate[])
   for (let place = 0; place < longest; place += 1) {
     for (const group of ranked) if (place < group.orderedIds.length) orderedIds.push(group.orderedIds[place]);
   }
-  return { orderedIds, mayShowChildIds: ranked.flatMap((group) => group.mayShowChildIds) };
+  return { orderedIds, mayShowChildIds: ranked.flatMap((group) => group.mayShowChildIds), unreadableIds };
 }
 
-async function rankGroup(llm: LlmConfig, candidates: PickCandidate[], signal: AbortSignal): Promise<Picked> {
+async function rankGroup(llm: LlmConfig, candidates: PickCandidate[], signal: AbortSignal): Promise<Ranked> {
   // bare-fetch-ok: AI provider call, headers and body bounded by its own AbortSignal.timeout.
   const response = await fetch(`${llm.baseUrl}/chat/completions`, {
     method: "POST",

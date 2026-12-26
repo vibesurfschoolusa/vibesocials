@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/db";
-import { emailLimitKey } from "@/lib/emailLimitKey";
+import { emailLimitKey, limitKeyHash } from "@/lib/emailLimitKey";
 import { logger } from "@/lib/logger";
 import { consumeFixedWindow } from "@/lib/rateLimit";
 import { SUPPORT_EMAIL } from "@/lib/siteInfo";
@@ -222,7 +222,8 @@ export function buildAccountDeletedEmail(): AccountEmail {
  *  - "verify": sign-up verification and resend, 3 a UTC day per address (a
  *    stranger can register with someone else's address).
  *  - "email-change": the confirmation link to a new address, 5 a UTC day.
- * Every kind but "notice" also counts in the service's day, accountEmailsPerDay().
+ * Every kind but "notice" also counts in the service's day, accountEmailsPerDay(),
+ * and first in the asking network's share of it, ACCOUNT_EMAILS_PER_NETWORK_PER_DAY.
  */
 export type AccountEmailKind = "notice" | "password-reset" | "verify" | "email-change";
 
@@ -236,16 +237,31 @@ export const ACCOUNT_EMAILS_PER_RECIPIENT_PER_DAY: Record<Exclude<AccountEmailKi
   "email-change": 5,
 };
 
+/**
+ * Red team follow-up 2026-12-24: the account emails one network (IP address)
+ * may ask for in a UTC day, all capped kinds together, so one network with 8
+ * addresses can't use every reset (30) or every account email (60) the service
+ * sends. 15 leaves an office or a school behind one IP room for a day of
+ * sign-ups and resets, and is a quarter of the default day. A try counts even
+ * when a later cap stops its email.
+ */
+export const ACCOUNT_EMAILS_PER_NETWORK_PER_DAY = 15;
+
 /** R85-A: the shortest gap between two password-reset emails to one address. */
 export const PASSWORD_RESET_GAP_MS = 2 * 60 * 1000;
 
 /** R85-A: what the caller can tell deliverAccountEmail. */
 export type DeliverAccountEmailOptions = {
+  /**
+   * The asking network's IP address: counts the email in its daily share. Left
+   * out by a route that called accountEmailNetworkAllowed itself.
+   */
+  ip?: string;
   /** password-reset: whether the holder has an unused, unexpired reset link besides this one. */
   hasLiveResetLink?: () => Promise<boolean>;
   /**
    * Called when a cap stopped the email: the 2-minute reset gap, the address's
-   * day for this kind, or the service's day (of account emails, or of all
+   * day for this kind, the network's day, or the service's day (of account emails, or of all
    * email). A route whose answer depends on which (resend-verification) reads
    * it; the others need not.
    */
@@ -259,7 +275,7 @@ export type DeliverAccountEmailOptions = {
 };
 
 /** R85-A: which cap stopped an account email. */
-export type AccountEmailSkipReason = "gap" | "recipient-day" | "service-day";
+export type AccountEmailSkipReason = "gap" | "recipient-day" | "network-day" | "service-day";
 
 /**
  * R85-A fix round 2: a true 2-minute gap. One row per address holds when its
@@ -299,6 +315,25 @@ async function holderHasNoLiveResetLink(options: DeliverAccountEmailOptions): Pr
 }
 
 /**
+ * Red team follow-up 2026-12-24: counts one account email against the network's
+ * share of the UTC day and says whether it is within it. For a route that must
+ * ask before it looks an address up (change-email), so its refusal is the same
+ * for a taken address and a free one; that route then leaves `ip` out of
+ * deliverAccountEmail, or the email counts twice. Only a keyed hash of the IP
+ * is stored. A store that can't count lets the email go.
+ */
+export async function accountEmailNetworkAllowed(ip: string): Promise<boolean> {
+  const now = new Date();
+  const network = await consumeFixedWindow({
+    key: `account-emails-ip:${limitKeyHash(ip)}:${utcDayKey(now)}`,
+    limit: ACCOUNT_EMAILS_PER_NETWORK_PER_DAY,
+    resetAt: utcDayRange(now).end,
+  });
+  if (!network.allowed) logger.warn("[Account] Account email skipped: this network has had today's account emails");
+  return network.allowed;
+}
+
+/**
  * R85-A: whether one more capped account email may go now. The recipient's
  * limits are checked first, so a flooded address spends none of the service's
  * day. A store that can't count lets the email go, as the product limits do.
@@ -314,6 +349,13 @@ async function accountEmailAllowed(
   // R109-C: the per-address rows are keyed by a keyed hash of the normalised
   // address (lib/emailLimitKey.ts), so none holds the address.
   const addressKey = emailLimitKey(to);
+  // Red team follow-up 2026-12-24: before the address's own limits, so a
+  // network past its share can't hold someone else's address in the reset gap
+  // or use up its day with emails that never go.
+  if (options.ip && !(await accountEmailNetworkAllowed(options.ip))) {
+    options.onSkipped?.("network-day");
+    return false;
+  }
   if (kind === "password-reset") {
     if (!(await claimResetGap(addressKey, now))) {
       logger.warn("[Account] Account email skipped: one went to this address within 2 minutes", { kind });
@@ -358,7 +400,7 @@ async function accountEmailAllowed(
     options.onSkipped?.("service-day");
     await notifyOperatorAfterResponse("email-cap", "Account emails stopped for today", [
       `Vibe Socials has sent ${serviceLimit} account emails today (UTC): sign-up verifications, password resets and email-change confirmations.`,
-      "Those are skipped until 00:00 UTC. Security notices to account holders, post results, approvals and digests still go while the day's email allowance (EMAIL_DAILY_LIMIT) lasts.",
+      "Those are skipped until 00:00 UTC. Security notices to account holders still go. Post results, approvals and digests go until the day's email reaches 80% of EMAIL_DAILY_LIMIT.",
       "Many sign-ups at once can be abuse: look at the newest accounts in /admin. To allow more, raise LIMIT_ACCOUNT_EMAILS_PER_DAY within Resend's daily quota.",
     ]);
     return false;

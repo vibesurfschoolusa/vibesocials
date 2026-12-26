@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { CLIENT_LINKS_NOT_MADE_MESSAGE } from "@/lib/clientLinkWording";
 import { CONNECT_LINK_TTL_MS, configuredConnectLinkPlatforms, connectLinkUrl } from "@/lib/connectLink";
+import { ownerTransaction } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { readJsonObject } from "@/lib/http";
 import { generateInviteToken } from "@/lib/inviteToken";
@@ -121,7 +122,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const made = await prisma.$transaction(async (tx) => {
+    const made = await ownerTransaction(context, async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-review-link:${workspaceId}`}))`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-upload-link:${workspaceId}`}))`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-connect-link:${workspaceId}`}))`;
@@ -193,7 +194,7 @@ export async function POST(request: Request) {
       }
       return { uploadLink, reviewLink, connectLink, ...(connectLinkTurnedOff ? { connectLinkTurnedOff } : {}) };
     });
-    return NextResponse.json(made);
+    return made instanceof NextResponse ? made : NextResponse.json(made);
   } catch (error) {
     logger.error("[POST /api/workspaces/client-links] Unexpected error", { error, workspaceId });
     return NextResponse.json({ error: CLIENT_LINKS_NOT_MADE_MESSAGE }, { status: 500 });
@@ -208,14 +209,14 @@ export async function DELETE(request: Request) {
   if (mismatch) return mismatch;
 
   try {
-    await prisma.$transaction(async (tx) => {
+    const refused = await ownerTransaction(contextOrError, async (tx) => {
       const active = { workspaceId, revokedAt: null };
       const off = { revokedAt: new Date() };
       await tx.workspaceUploadLink.updateMany({ where: active, data: off });
       await tx.workspaceReviewLink.updateMany({ where: active, data: off });
       await tx.workspaceConnectLink.updateMany({ where: active, data: off });
     });
-    return NextResponse.json({ ok: true });
+    return refused ?? NextResponse.json({ ok: true });
   } catch (error) {
     logger.error("[DELETE /api/workspaces/client-links] Unexpected error", { error, workspaceId });
     return NextResponse.json({ error: TURN_OFF_FAILED_MESSAGE }, { status: 500 });

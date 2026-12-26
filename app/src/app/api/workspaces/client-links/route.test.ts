@@ -58,7 +58,7 @@ import { DELETE, GET, POST } from "./route";
  * review link in one press, so a former owner's copies stop working.
  */
 
-const OWNER_CONTEXT = { user: { id: "user-1", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
+const OWNER_CONTEXT = { user: { id: "user-1", sessionVersion: 0, emailVerifiedAt: new Date("2026-01-01T00:00:00Z") }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
 const CREATED = new Date("2026-11-14T10:00:00Z");
 
 function request(body: unknown = { workspaceId: "ws-1" }): Request {
@@ -121,6 +121,8 @@ beforeEach(() => {
     m.calls.push("transaction");
     return callback({
       $executeRaw: m.executeRaw,
+      // The caller, read again in the transaction (lib/currentAuthority.ts; refusals in staleAuthority.test.ts).
+      $queryRaw: async () => [{ sessionVersion: 0, role: "owner" }],
       workspaceUploadLink: { findFirst: m.uploadFindFirst, updateMany: m.uploadUpdateMany, create: m.uploadCreate },
       workspaceReviewLink: { findFirst: m.reviewFindFirst, updateMany: m.reviewUpdateMany, create: m.reviewCreate },
       workspaceConnectLink: { findFirst: m.connectFindFirst, updateMany: m.connectUpdateMany, create: m.connectCreate },
@@ -161,6 +163,7 @@ describe("POST /api/workspaces/client-links", () => {
     });
     expect(m.calls).toEqual([
       "transaction",
+      "lock ws-owners:ws-1",
       "lock ws-review-link:ws-1",
       "lock ws-upload-link:ws-1",
       "lock ws-connect-link:ws-1",

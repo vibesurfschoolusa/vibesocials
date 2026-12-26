@@ -3,6 +3,7 @@ import { after, NextResponse } from "next/server";
 
 import { buildAccountDeletedEmail, deliverAccountEmail } from "@/lib/accountEmails";
 import { getCurrentUser } from "@/lib/auth";
+import { AuthorityGoneError, authorityGoneResponse, sessionGone } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { accountDeleteLockedSentence } from "@/lib/displayDate";
 import { normalizeEmail } from "@/lib/email";
@@ -41,7 +42,7 @@ import {
   revokesAfterRemoval,
   type RevokeTarget,
 } from "@/server/connections/revokeAtPlatform";
-import { signedOutResponse } from "@/lib/signedOutResponse";
+import { SIGNED_OUT_ERROR, signedOutResponse } from "@/lib/signedOutResponse";
 
 // Same bound as DELETE /api/workspaces/active: a 15 s transaction, then at
 // most 20 s of file deletion.
@@ -57,6 +58,10 @@ const PLAN_CHANGED_MESSAGE =
  * Deletes the signed-in user. Everything acted on comes from the user's own
  * memberships and rows in the database, never from the body, so the only
  * workspaces deleted are ones this user owns with nobody else in them.
+ *
+ * Red team follow-up 2026-12-24: the session is read again right before the
+ * first plan is cancelled and under the transaction's locks, so a request held
+ * open past a password reset deletes nothing.
  *
  * Order: read the plan, refuse if blocked, then one transaction that locks,
  * plans again from fresh rows (refusing on any difference), queues the stored
@@ -129,10 +134,15 @@ export async function DELETE(request: Request) {
   }
 
   // 21b: cancel the deleted workspaces' plans at Stripe first; a no-op with payments not configured.
+  let signedOut = false;
   const cancel = await cancelSubscriptionsBeforeDelete(plan.deleteWorkspaceIds, {
-    precheck: () => accountDeletionRefusal(plan),
+    precheck: async () => {
+      signedOut = (await sessionGone(prisma, user)) !== null;
+      return signedOut ? SIGNED_OUT_ERROR : accountDeletionRefusal(plan);
+    },
   });
   if (!cancel.ok) {
+    if (signedOut) return signedOutResponse();
     return NextResponse.json({ error: cancel.error }, { status: cancel.status });
   }
   const cancelled = cancel.cancelled > 0;
@@ -142,9 +152,10 @@ export async function DELETE(request: Request) {
   let revokes: RevokeTarget[];
   let handedOver: HandedOverConnection[];
   try {
-    ({ queued, joinLinksRevoked, revokes, handedOver } = await deleteInTransaction(user.id, plan));
+    ({ queued, joinLinksRevoked, revokes, handedOver } = await deleteInTransaction(user, plan));
   } catch (error) {
-    if (error instanceof DeletionRefusedError) {
+    if (error instanceof AuthorityGoneError && !cancelled) return authorityGoneResponse(error.gone);
+    if (error instanceof DeletionRefusedError || error instanceof AuthorityGoneError) {
       const message = cancelled ? `${CANCELLED_ACCOUNT_KEPT_PREFIX} ${error.message}` : error.message;
       return NextResponse.json({ error: message }, { status: 409 });
     }
@@ -215,7 +226,7 @@ export async function DELETE(request: Request) {
 type HandedOverConnection = LeaverConnectionRow & { id: string; workspaceId: string };
 
 async function deleteInTransaction(
-  userId: string,
+  user: { id: string; sessionVersion: number },
   plan: AccountDeletionPlan,
 ): Promise<{
   queued: QueuedFile[];
@@ -223,6 +234,7 @@ async function deleteInTransaction(
   revokes: RevokeTarget[];
   handedOver: HandedOverConnection[];
 }> {
+  const userId = user.id;
   return prisma.$transaction(
     async (tx) => {
       // The same ws-owners lock the leave and demote paths take, on the union
@@ -240,6 +252,8 @@ async function deleteInTransaction(
       for (const workspaceId of lockIds) {
         await lockWorkspaceOwners(tx, workspaceId);
       }
+      const gone = await sessionGone(tx, user);
+      if (gone) throw new AuthorityGoneError(gone);
 
       // Under the locks, plan again from fresh rows; anything different (a
       // workspace now blocked or newly joined, another heir, another delete

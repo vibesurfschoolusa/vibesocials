@@ -32,6 +32,9 @@ const SEND_FAILED = "We couldn't send the verification email just now. Please tr
 /** R85-A fix round 3: the address's 3 a day are used; a retry fails until 00:00 UTC. */
 const ADDRESS_DAY_USED =
   "We've sent the most confirmation emails we can to this address today. Use the newest one in your inbox, or try again after midnight UTC. If the address is wrong, change it in Settings.";
+/** Red team follow-up 2026-12-24: the network's share (lib/accountEmails.ts) also lasts until 00:00 UTC. */
+const NETWORK_DAY_USED =
+  "People on this network have asked for the most account emails we send in a day. If you already have one, use the newest in your inbox. Otherwise try again from another network, or try again after midnight UTC.";
 /** R85 lead: the service-wide daily cap also lasts until 00:00 UTC, so "a few minutes" would be untrue. */
 const SERVICE_DAY_USED =
   "We can't send more confirmation emails today. Use the newest one in your inbox, or try again after midnight UTC.";
@@ -80,11 +83,14 @@ export async function POST(request: Request) {
         user.email,
         buildVerifyEmail({ to: user.email, rawToken, baseUrl: process.env.NEXTAUTH_URL ?? "" }),
         "verify",
-        { onSkipped: (reason) => (skippedFor = reason) },
+        { ip, onSkipped: (reason) => (skippedFor = reason) },
       ),
     );
     if (!delivered && skippedFor === "recipient-day") {
       return NextResponse.json({ error: ADDRESS_DAY_USED }, { status: 429 });
+    }
+    if (!delivered && skippedFor === "network-day") {
+      return NextResponse.json({ error: NETWORK_DAY_USED }, { status: 429 });
     }
     if (!delivered && skippedFor === "service-day") {
       return NextResponse.json({ error: SERVICE_DAY_USED }, { status: 429 });

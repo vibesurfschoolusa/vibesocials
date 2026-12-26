@@ -21,6 +21,10 @@ import { dailyNoticeAllowed } from "@/server/notifications/dailyNoticeCap";
  * User.sessionVersion in the same transaction (as reset-password does), which
  * signs out every session, this one included.
  *
+ * Red team follow-up 2026-12-24: the write applies only while the session and
+ * password are still those checked here, so a request held open past a reset
+ * can't set its own password over the new one; it gets the signed-out answer.
+ *
  * The limiter fails closed: it guards a password check, and an unlimited
  * guess rate during a store outage is worse than a 429.
  */
@@ -78,18 +82,21 @@ export async function POST(request: Request) {
 
   try {
     const passwordHash = await bcrypt.hash(newPassword as string, 10);
-    await prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: user.id },
+    const changed = await prisma.$transaction(async (tx) => {
+      const { count } = await tx.user.updateMany({
+        where: { id: user.id, sessionVersion: user.sessionVersion, passwordHash: user.passwordHash },
         data: { passwordHash, sessionVersion: { increment: 1 } },
       });
+      if (count === 0) return false;
       // R6-security L2: an email-change link asked for before now may be the
       // work of whoever the new password locks out.
       await tx.emailChangeRequest.deleteMany({ where: { userId: user.id, usedAt: null } });
       // R109 tokens: so is a reset link sent before now, which would otherwise
       // set a new password over this one for up to an hour.
       await tx.accountToken.deleteMany({ where: { userId: user.id, type: "password_reset", usedAt: null } });
+      return true;
     });
+    if (!changed) return signedOutResponse();
   } catch (error) {
     logger.error("[POST /api/auth/change-password] Unexpected error", { error });
     return NextResponse.json({ error: "Could not change your password. Try again." }, { status: 500 });

@@ -9,11 +9,10 @@ import {
 } from "@/lib/publishFailureText";
 import { googleFailureKind, googlePublish403, isExpiredTokenRejection, withGoogleTokenRetry } from "@/server/googleFailure";
 import { prisma } from "@/lib/db";
-import { resolveGooglePostMetadata } from "@/lib/googlePostOptions";
+import { publishedGoogleOptions } from "@/lib/googlePostOptions";
 import { blobLogRef } from "@/lib/blobKey";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchWithinLimit, fetchWithTimeout } from "@/lib/fetchWithTimeout";
 import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
-import { trackedGoogleButtonUrl } from "@/lib/trackingTags";
 import { truncateGraphemesAtWord } from "@/lib/truncate";
 
 import { connectionTokenChangedError, flagRejectedToken } from "./connectionHealth";
@@ -623,10 +622,7 @@ async function resolvePostOptions(
     select: { googleButtonType: true, googleButtonUrl: true, companyWebsite: true, trackWebsiteLinks: true },
   });
   const workspace = own ? await read.catch(() => null) : await read;
-  const options = own ?? resolveGooglePostMetadata(undefined, workspace);
-  const url = options?.button?.url;
-  if (!options?.button || !url || !workspace?.trackWebsiteLinks) return options;
-  return { ...options, button: { ...options.button, url: trackedGoogleButtonUrl(url, workspace.companyWebsite) } };
+  return publishedGoogleOptions(own, workspace);
 }
 
 /**

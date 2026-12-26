@@ -5,7 +5,7 @@ const { upsertMock, deleteManyMock } = vi.hoisted(() => ({ upsertMock: vi.fn(), 
 vi.mock("./db", () => ({ prisma: { rateLimitEntry: { upsert: upsertMock, deleteMany: deleteManyMock } } }));
 
 import { emailLimitKey } from "./emailLimitKey";
-import { clearLoginLimitForNetwork, LOGIN_EMAIL_IP_LIMIT, loginEmailIpUserId } from "./loginLimit";
+import { clearLoginLimitsAfterReset, LOGIN_EMAIL_IP_LIMIT, LOGIN_EMAIL_LIMIT, loginEmailIpUserId, loginEmailUserId } from "./loginLimit";
 import { checkRateLimit } from "./rateLimit";
 
 beforeEach(() => {
@@ -21,18 +21,20 @@ afterEach(() => {
 });
 
 // R32 new-customer L1: after a password reset the person's own (address,
-// network) bucket is emptied, so the new password works at once. Only that
-// bucket: the per-network and per-address buckets stay, so a reset never buys
-// a guesser more tries at other addresses or from other networks.
-describe("clearLoginLimitForNetwork", () => {
-  it("deletes exactly the counter Log in's (address, network) limit counts in, in the current window", async () => {
+// network) bucket is emptied, so the new password works at once. Red team
+// follow-up 2026-12-24: and the address-wide one, which strangers on three
+// networks can use up every hour. The per-network bucket stays, so a reset
+// never buys a guesser more tries at other addresses.
+describe("clearLoginLimitsAfterReset", () => {
+  it("deletes exactly the two counters Log in keeps for this address, in the current windows", async () => {
     await checkRateLimit({ userId: loginEmailIpUserId("owner@example.test", "203.0.113.9"), ...LOGIN_EMAIL_IP_LIMIT, failClosed: true });
-    const counted = (upsertMock.mock.calls[0][0] as { where: { key: string } }).where.key;
+    await checkRateLimit({ userId: loginEmailUserId("owner@example.test"), ...LOGIN_EMAIL_LIMIT, failClosed: true });
+    const counted = upsertMock.mock.calls.map(([args]) => (args as { where: { key: string } }).where.key);
 
-    await clearLoginLimitForNetwork("  Owner@Example.TEST ", "203.0.113.9");
+    await clearLoginLimitsAfterReset("  Owner@Example.TEST ", "203.0.113.9");
 
     expect(deleteManyMock).toHaveBeenCalledTimes(1);
-    expect(deleteManyMock).toHaveBeenCalledWith({ where: { key: counted } });
+    expect(deleteManyMock).toHaveBeenCalledWith({ where: { key: { in: counted } } });
   });
 
   it("the address is normalised the way Log in normalises it", () => {

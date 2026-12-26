@@ -5,7 +5,7 @@ import { hashAccountToken } from "@/lib/accountToken";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
-import { clearLoginLimitForNetwork } from "@/lib/loginLimit";
+import { clearLoginLimitsAfterReset } from "@/lib/loginLimit";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
@@ -143,9 +143,10 @@ export async function POST(request: Request) {
     }
 
     // R32 new-customer L1: the new password works at once from this network,
-    // even after 10 wrong ones (lib/loginLimit.ts says why that is safe). The
-    // password did change, so a failed clear is only logged.
-    await clearLoginLimitForNetwork(record.user.email, ip).catch((error: unknown) => {
+    // even after 10 wrong ones here or 100 from anywhere (lib/loginLimit.ts
+    // says why that is safe). The password did change, so a failed clear is
+    // only logged.
+    await clearLoginLimitsAfterReset(record.user.email, ip).catch((error: unknown) => {
       logger.warn("[POST /api/auth/reset-password] Could not clear the sign-in limit", { error });
     });
 

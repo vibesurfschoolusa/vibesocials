@@ -6,6 +6,7 @@ import { platformLabel } from "@/lib/platforms";
 import { graphemeCount, truncateGraphemes } from "@/lib/truncate";
 import { openSecret } from "@/lib/tokenCrypto";
 import { uploadLinkUrl } from "@/lib/uploadLink";
+import { countUnusedGifs } from "@/server/autoFill/pool";
 import { sendEmailOutcome } from "@/server/notifications/email";
 import { emailDateTime, usableTimeZone } from "@/server/notifications/emailTime";
 import { workspaceLink } from "@/server/notifications/links";
@@ -51,6 +52,10 @@ export function buildAutoFillEmail(params: {
   /** The new files the run looked at (the run row's filesConsidered). */
   filesConsidered: number;
   leftOutForChildren: number;
+  /** Files this run marked as left out because the AI could not read them. */
+  leftOutUnreadable: number;
+  /** Unused GIFs in the library, which auto-fill never uses (nothing_came_in only). */
+  unusedGifs: number;
   reconnect: Platform[];
   /** No ticked platform has a working connection (nothing_booked only). */
   noUsablePlatform: boolean;
@@ -70,6 +75,10 @@ export function buildAutoFillEmail(params: {
   const childrenLine = () => {
     const k = params.leftOutForChildren;
     return `<p>${k} file${plural(k)} ${k === 1 ? "was" : "were"} left out because ${k === 1 ? "it" : "they"} may show a child. You can change this in Settings, Weekly auto-fill.</p>`;
+  };
+  const unreadableLine = () => {
+    const k = params.leftOutUnreadable;
+    return `<p>${k} file${plural(k)} could not be read, so ${k === 1 ? "it was" : "they were"} left out of auto-fill. To have ${k === 1 ? "it" : "them"} tried again, press Undo on ${k === 1 ? "it" : "them"} in Media.</p>`;
   };
   const reconnectLines = () =>
     params.reconnect.map(
@@ -112,6 +121,12 @@ export function buildAutoFillEmail(params: {
   } else if (kind === "nothing_came_in") {
     subject = `No new photos or videos for ${workspaceName}`;
     lines.push("<p>No new photos or videos came in, so nothing was booked.</p>");
+    if (params.unusedGifs > 0) {
+      const g = params.unusedGifs;
+      lines.push(
+        `<p>Auto-fill doesn't use GIFs, so your ${g} unused GIF${plural(g)} ${g === 1 ? "was" : "were"} left out.</p>`,
+      );
+    }
     lines.push(uploadLine());
     if (params.leftOutForChildren > 0) lines.push(childrenLine());
     lines.push(...reconnectLines());
@@ -139,12 +154,24 @@ export function buildAutoFillEmail(params: {
       reasons.push("<p>Check Settings, Weekly auto-fill, then press Fill the next 7 days now.</p>");
     }
     lines.push(...reasons);
+  } else if (params.runKind === "now") {
+    subject = `The next 7 days couldn't be filled for ${workspaceName}`;
+    lines.push(
+      "<p>Vibe Socials couldn't fill the next 7 days. Try Fill the next 7 days now again later in Settings, Weekly auto-fill.</p>",
+    );
+    if (n > 0) {
+      lines.push(
+        `<p>${n} post${plural(n)} ${n === 1 ? "was" : "were"} booked before it stopped. You can see ${n === 1 ? "it" : "them"} in the Queue.</p>`,
+      );
+    }
   } else {
     subject = `Next week couldn't be filled for ${workspaceName}`;
     lines.push(
       "<p>Vibe Socials couldn't fill next week automatically. Try Fill the next 7 days now in Settings, Weekly auto-fill.</p>",
     );
   }
+
+  if (params.leftOutUnreadable > 0) lines.push(unreadableLine());
 
   lines.push("<p>— Vibe Socials</p>");
   const html = lines.join("\n");
@@ -169,6 +196,13 @@ function emailKind(
   if (run.postsBooked > 0) return null;
   if (options.noFreeTimes) return run.kind === "now" ? "nothing_booked" : null;
   return run.filesConsidered === 0 ? "nothing_came_in" : "nothing_booked";
+}
+
+/** The files this run left out as unreadable: marked with its creation time (leaveOutUnreadable, autoFill/run.ts). */
+function countUnreadable(run: { workspaceId: string; createdAt: Date }): Promise<number> {
+  return prisma.mediaItem.count({
+    where: { workspaceId: run.workspaceId, deletedAt: null, autoFillSkippedAt: run.createdAt },
+  });
 }
 
 /**
@@ -224,6 +258,9 @@ export async function sendAutoFillEmails(
   const reconnect = connections.flatMap((c) => (c.needsReconnect ? [c.platform] : []));
   const noUsablePlatform = !connections.some((c) => !c.needsReconnect);
 
+  const leftOutUnreadable = await countUnreadable(run);
+  const unusedGifs = kind === "nothing_came_in" ? await countUnusedGifs(run.workspaceId, new Date()) : 0;
+
   let uploadLink: string | null = null;
   if (kind !== "could_not_fill") {
     const link = await prisma.workspaceUploadLink.findFirst({
@@ -254,6 +291,8 @@ export async function sendAutoFillEmails(
       emptyTimes: run.emptyTimes,
       filesConsidered: run.filesConsidered,
       leftOutForChildren: run.leftOutForChildren,
+      leftOutUnreadable,
+      unusedGifs,
       reconnect,
       noUsablePlatform,
       noFreeTimes: options.noFreeTimes === true,

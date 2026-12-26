@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { inviteLinkWorks } from "@/app/api/invites/[token]/inviteMaker";
+import { ownerTransaction } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { readJsonObject } from "@/lib/http";
 import { generateInviteToken, INVITE_TTL_MS } from "@/lib/inviteToken";
@@ -138,7 +139,7 @@ export async function POST(request: Request) {
 
   let invite;
   try {
-    invite = await prisma.$transaction(async (tx) => {
+    invite = await ownerTransaction(context, async (tx) => {
       // Serialize invite creation per workspace (see doc comment above).
       // hashtext() folds the string key into the advisory-lock integer
       // space; xact-scoped, so it releases when this transaction ends.
@@ -175,6 +176,7 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ error: "Couldn't create an invite link. Try again in a minute." }, { status: 500 });
   }
+  if (invite instanceof NextResponse) return invite;
   if (!invite) {
     return NextResponse.json({ error: INVITE_NEWER_MESSAGE, code: "LINK_REPLACED" }, { status: 409 });
   }
@@ -218,11 +220,14 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "Reload this page, then revoke the invite link again." }, { status: 400 });
   }
 
-  const { count } = await prisma.workspaceInvite.updateMany({
-    where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId: context.workspace.id, revokedAt: null },
-    data: { revokedAt: new Date() },
-  });
-  if (typeof body.id === "string" && count === 0) {
+  const revoked = await ownerTransaction(context, (tx) =>
+    tx.workspaceInvite.updateMany({
+      where: { ...(typeof body.id === "string" ? { id: body.id } : {}), workspaceId: context.workspace.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    }),
+  );
+  if (revoked instanceof NextResponse) return revoked;
+  if (typeof body.id === "string" && revoked.count === 0) {
     const live = await prisma.workspaceInvite.findFirst({
       where: { workspaceId: context.workspace.id, revokedAt: null },
       orderBy: { createdAt: "desc" },

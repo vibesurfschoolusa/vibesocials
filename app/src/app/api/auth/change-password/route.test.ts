@@ -23,7 +23,7 @@ vi.mock("@/lib/auth", () => ({ getCurrentUser: getCurrentUserMock }));
 vi.mock("@/lib/db", () => ({
   prisma: {
     $transaction: transactionMock,
-    user: { update: vi.fn(() => Promise.reject(new Error("must write inside the transaction"))) },
+    user: { updateMany: vi.fn(() => Promise.reject(new Error("must write inside the transaction"))) },
   },
 }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
@@ -71,10 +71,10 @@ beforeEach(() => {
   getCurrentUserMock.mockResolvedValue(user());
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   deliverAccountEmailMock.mockResolvedValue(false);
-  userUpdateMock.mockResolvedValue({});
+  userUpdateMock.mockResolvedValue({ count: 1 });
   transactionMock.mockImplementation((cb: (tx: unknown) => unknown) =>
     cb({
-      user: { update: userUpdateMock },
+      user: { updateMany: userUpdateMock },
       emailChangeRequest: { deleteMany: changeRequestDeleteManyMock },
       accountToken: { deleteMany: accountTokenDeleteManyMock },
     }),
@@ -189,7 +189,7 @@ describe("POST /api/auth/change-password", () => {
     expect(transactionMock).toHaveBeenCalledTimes(1);
     expect(userUpdateMock).toHaveBeenCalledTimes(1);
     const { where, data } = userUpdateMock.mock.calls[0][0];
-    expect(where).toEqual({ id: USER_ID });
+    expect(where).toEqual({ id: USER_ID, sessionVersion: 3, passwordHash: currentHash });
     expect(data.sessionVersion).toEqual({ increment: 1 });
     expect(data.passwordHash).not.toBe(currentHash);
     await expect(bcrypt.compare("new-password", data.passwordHash)).resolves.toBe(true);
@@ -251,5 +251,17 @@ it("changes the password without another notice once the day's notices went", as
   expect(response.status).toBe(200);
   expect(userUpdateMock).toHaveBeenCalledTimes(1);
   expect(capMock).toHaveBeenLastCalledWith("password-changed", "owner@example.com");
+  expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+});
+
+// Red team follow-up 2026-12-24: a request held open past a password reset or
+// sign-out-everywhere must not set its own password over the new one.
+it("changes nothing when the session or password changed while the request was open", async () => {
+  userUpdateMock.mockResolvedValue({ count: 0 });
+  const response = await POST(request({ currentPassword: "old-password", newPassword: "new-password" }));
+  expect(response.status).toBe(401);
+  expect(response.headers.get("x-signed-out")).toBe("1");
+  expect(changeRequestDeleteManyMock).not.toHaveBeenCalled();
+  expect(accountTokenDeleteManyMock).not.toHaveBeenCalled();
   expect(deliverAccountEmailMock).not.toHaveBeenCalled();
 });

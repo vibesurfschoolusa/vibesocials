@@ -15,8 +15,9 @@ import { withOperatorOwnership, workspaceBlock } from "@/lib/workspaceStatus";
 import { youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
 import { readRecentCaptions, writeCaption, type CaptionMedia } from "@/server/ai/captionWriter";
 
+import { aiCallsLeft } from "./aiCallsLeft";
 import { bookAutoFillPosts, type BookItem } from "./book";
-import { pickBestFiles, type PickCandidate } from "./pick";
+import { PICK_MAX_CALLS, pickBestFiles, type PickCandidate } from "./pick";
 import { loadAutoFillPool, loadFirstFrames, type PoolFile } from "./pool";
 
 /**
@@ -263,10 +264,29 @@ async function freeTimes(
 async function loadRun(runId: string) {
   const run = await prisma.autoFillRun.findUnique({
     where: { id: runId },
-    select: { id: true, workspaceId: true, periodStart: true, periodEnd: true },
+    select: { id: true, workspaceId: true, periodStart: true, periodEnd: true, createdAt: true },
   });
   if (!run) throw new NonRetriableError("The auto-fill run no longer exists.");
   return run;
+}
+
+/**
+ * Red team follow-up 2026-12-24: a file the AI can't read was tried on every
+ * run and nobody was told. Marked as the owner's own "leave out" is, so Media
+ * shows it with Undo. The mark is the run's own creation time, which is how
+ * the run's email counts its files (countUnreadable, autoFillEmail.ts). A mark
+ * that fails is only logged: the next run finds the file again.
+ */
+async function leaveOutUnreadable(ids: string[], workspaceId: string, runCreatedAt: Date): Promise<void> {
+  if (ids.length === 0) return;
+  try {
+    await prisma.mediaItem.updateMany({
+      where: { id: { in: ids }, workspaceId, autoFillSkippedAt: null },
+      data: { autoFillSkippedAt: runCreatedAt },
+    });
+  } catch (error) {
+    logger.warn("[auto-fill] Couldn't mark the files the AI can't read", { workspaceId, files: ids.length, error });
+  }
 }
 
 export async function pickForRun(runId: string): Promise<{
@@ -274,7 +294,7 @@ export async function pickForRun(runId: string): Promise<{
   leftOutForChildren: number;
   considered: number;
 }> {
-  const { workspaceId, periodStart, periodEnd } = await loadRun(runId);
+  const { workspaceId, periodStart, periodEnd, createdAt } = await loadRun(runId);
   const llm = resolveLlmConfig();
   if (!llm) throw new NonRetriableError("No AI provider is set up, so the files can't be ranked.");
   const quota = await checkWorkspaceAiQuota(workspaceId);
@@ -309,7 +329,21 @@ export async function pickForRun(runId: string): Promise<{
   const times = await freeTimes(workspaceId, workspace.postingSlots, { start: periodStart, end: periodEnd }, timeZone, now);
   if (times.length === 0) return none;
 
-  const picked = await pickBestFiles(llm, candidates);
+  // Each further call the pick makes counts in the budget the first was counted
+  // in above, and leaves one call for each caption this run needs: an owner on
+  // the small allowance has 20 a day, and a pick that used them all booked
+  // nothing. With too few left for both, the search gets half. A pick that ranks
+  // nothing books nothing either, so until then it may use all but one of them.
+  const left = await aiCallsLeft(workspaceId);
+  const forCaptions = Math.min(times.length, candidates.length, Math.floor(left / 2));
+  const picked = await pickBestFiles(
+    llm,
+    candidates,
+    async () => (await checkWorkspaceAiQuota(workspaceId)).allowed,
+    Math.min(PICK_MAX_CALLS, 1 + left - forCaptions),
+    Math.min(PICK_MAX_CALLS, left),
+  );
+  await leaveOutUnreadable(picked.unreadableIds, workspaceId, createdAt);
   const mayShowChild = new Set(picked.mayShowChildIds);
   let leftOutForChildren = 0;
   const chosen = picked.orderedIds.flatMap((id) => {
@@ -502,8 +536,10 @@ function isSundayIn(now: Date, timeZone: string | null | undefined): boolean {
 }
 
 /**
- * For the run's failure handler. The could-not-fill email goes only after a
- * week's Sunday try, the last one: before it, tomorrow's check tries again.
+ * For the run's failure handler. A week's could-not-fill email goes only after
+ * its Sunday try, the last one: before it, tomorrow's check tries again.
+ * Nothing tries a Fill now again and its owner was told an email would come,
+ * so its goes at once (red team follow-up 2026-12-24).
  */
 export async function markRunFailed(
   data: AutoFillRunEventData,
@@ -525,7 +561,8 @@ export async function markRunFailed(
     where: { id: run.id, workspaceId, status: { not: "done" } },
     data: { status: "failed" },
   });
-  if (marked.count === 0 || data.kind !== "week") return { sendCouldNotFill: false, runId: run.id };
+  if (marked.count === 0) return { sendCouldNotFill: false, runId: run.id };
+  if (data.kind === "now") return { sendCouldNotFill: true, runId: run.id };
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     select: { autoFillTimeZone: true },

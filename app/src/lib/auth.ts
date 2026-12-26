@@ -9,7 +9,7 @@ import { prisma } from "./db";
 import { normalizeEmail } from "./email";
 import { findOrCreateGoogleSsoUser, googleSsoConfig } from "./googleSso";
 import { logger } from "./logger";
-import { LOGIN_EMAIL_IP_LIMIT, loginEmailIpUserId, loginEmailUserId } from "./loginLimit";
+import { LOGIN_EMAIL_IP_LIMIT, LOGIN_EMAIL_LIMIT, loginEmailIpUserId, loginEmailUserId } from "./loginLimit";
 import { GOOGLE_ADDRESS_HELD_ERROR, GOOGLE_PASSWORD_ACCOUNT_ERROR } from "./loginOAuthError";
 import { checkRateLimit, peekRateLimit } from "./rateLimit";
 import { SIGN_IN_UNCHECKED, signInLimitedCode } from "./signInErrorCodes";
@@ -19,17 +19,12 @@ import { SIGN_IN_UNCHECKED, signInLimitedCode } from "./signInErrorCodes";
 // the victim, from their own IP, can still sign in. The per-IP limit caps
 // spraying many addresses from one host, and the per-email hourly backstop
 // caps a distributed attack on one account (one IP alone can reach at most
-// 40/hour against it: 10 per 15-minute bucket). The per-(email, IP) limit
-// lives in loginLimit.ts, because a password reset empties it.
+// 40/hour against it: 10 per 15-minute bucket). The per-(email, IP) and
+// per-email limits live in loginLimit.ts, because a password reset empties them.
 const LOGIN_IP_LIMIT = {
   route: "auth/login-ip",
   limit: 30,
   windowMs: 15 * 60 * 1000,
-} as const;
-const LOGIN_EMAIL_LIMIT = {
-  route: "auth/login-email",
-  limit: 100,
-  windowMs: 60 * 60 * 1000,
 } as const;
 
 // Evaluated once at module load (authOptions is a module-level const anyway);

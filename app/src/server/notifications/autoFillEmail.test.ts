@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   memberFindMany: vi.fn(),
   connectionFindMany: vi.fn(),
   linkFindFirst: vi.fn(),
+  mediaCount: vi.fn(),
   sendEmailOutcome: vi.fn(),
   openSecret: vi.fn(),
 }));
@@ -19,6 +20,7 @@ vi.mock("@/lib/db", () => ({
     workspace: { findUnique: m.workspaceFindUnique },
     workspaceMember: { findMany: m.memberFindMany },
     socialConnection: { findMany: m.connectionFindMany },
+    mediaItem: { count: m.mediaCount },
     workspaceUploadLink: { findFirst: m.linkFindFirst },
   },
 }));
@@ -39,6 +41,8 @@ const base = {
   emptyTimes: 0,
   filesConsidered: 3,
   leftOutForChildren: 0,
+  leftOutUnreadable: 0,
+  unusedGifs: 0,
   reconnect: [] as ("linkedin" | "x")[],
   noUsablePlatform: false,
   noFreeTimes: false,
@@ -186,6 +190,38 @@ describe("buildAutoFillEmail", () => {
     );
   });
 
+  // Red team follow-up 2026-12-24: Fill now promised an email, and a failed one sent none.
+  it("could not fill, Fill now: names the next 7 days, and says what was booked before it stopped", () => {
+    const e = buildAutoFillEmail({ ...base, kind: "could_not_fill", runKind: "now" });
+    expect(e.subject).toBe("The next 7 days couldn't be filled for Vibe Surf School");
+    expect(e.text).toContain(
+      "Vibe Socials couldn't fill the next 7 days. Try Fill the next 7 days now again later in Settings, Weekly auto-fill.",
+    );
+    expect(e.text).not.toContain("next week");
+    expect(e.text).not.toContain("before it stopped");
+    const some = buildAutoFillEmail({ ...base, kind: "could_not_fill", runKind: "now", posts: threePosts.slice(0, 1) });
+    expect(some.text).toContain("1 post was booked before it stopped. You can see it in the Queue.");
+  });
+
+  // Red team follow-up 2026-12-24: a file the AI refuses was left out unsaid.
+  it("says a file that could not be read was left out, in a booked and a nothing-booked email", () => {
+    const one = "1 file could not be read, so it was left out of auto-fill. To have it tried again, press Undo on it in Media.";
+    expect(buildAutoFillEmail({ ...base, posts: threePosts, leftOutUnreadable: 1 }).text).toContain(one);
+    const none = buildAutoFillEmail({ ...base, kind: "nothing_booked", leftOutUnreadable: 2 }).text;
+    expect(none).toContain("2 files could not be read, so they were left out of auto-fill. To have them tried again, press Undo on them in Media.");
+    // It explains one file, not the whole run, so where to look is still said.
+    expect(none).toContain("Check Settings, Weekly auto-fill");
+  });
+
+  // Red team follow-up 2026-12-24: "No new photos or videos came in" read as a fault to someone who sent GIFs.
+  it("nothing came in but GIFs: says auto-fill doesn't use them", () => {
+    const e = buildAutoFillEmail({ ...base, kind: "nothing_came_in", filesConsidered: 0, unusedGifs: 2 });
+    expect(e.text).toContain("Auto-fill doesn't use GIFs, so your 2 unused GIFs were left out.");
+    expect(e.text).toContain("No new photos or videos came in, so nothing was booked.");
+    expect(buildAutoFillEmail({ ...base, kind: "nothing_came_in", unusedGifs: 1 }).text).toContain("so your 1 unused GIF was left out.");
+    expect(buildAutoFillEmail({ ...base, kind: "nothing_came_in" }).text).not.toContain("GIF");
+  });
+
   it("escapes captions in the HTML", () => {
     const e = buildAutoFillEmail({
       ...base,
@@ -205,6 +241,7 @@ describe("sendAutoFillEmails", () => {
     postsBooked: 3,
     emptyTimes: 0,
     leftOutForChildren: 0,
+    createdAt: new Date("2026-12-17T14:00:00.000Z"),
   };
   const owners = [
     { userId: "u1", user: { email: "a@x.test", timeZone: "America/New_York" } },
@@ -225,6 +262,7 @@ describe("sendAutoFillEmails", () => {
     m.memberFindMany.mockResolvedValue(owners);
     m.connectionFindMany.mockResolvedValue([]);
     m.linkFindFirst.mockResolvedValue(null);
+    m.mediaCount.mockResolvedValue(0);
     m.sendEmailOutcome.mockResolvedValue({ sent: true });
     m.runUpdate.mockResolvedValue({});
     m.openSecret.mockReturnValue("tok");
@@ -338,6 +376,34 @@ describe("sendAutoFillEmails", () => {
     await sendAutoFillEmails("run1", { couldNotFill: true });
     expect(m.sendEmailOutcome.mock.calls[0][0].subject).toBe("Next week couldn't be filled for Vibe Surf School");
     expect(m.sendEmailOutcome.mock.calls[0][1].idempotencyKey).toBe("auto-fill/run1/could-not-fill/u1");
+  });
+
+  it("counts the files this run marked, by the run's own time", async () => {
+    m.mediaCount.mockResolvedValue(1);
+    await sendAutoFillEmails("run1");
+    expect(m.mediaCount).toHaveBeenCalledTimes(1);
+    expect(m.mediaCount).toHaveBeenCalledWith({
+      where: { workspaceId: "ws1", deletedAt: null, autoFillSkippedAt: run.createdAt },
+    });
+    expect(m.sendEmailOutcome.mock.calls[0][0].text).toContain("1 file could not be read");
+  });
+
+  it("with nothing else in, counts the workspace's unused GIFs", async () => {
+    m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 0, postsBooked: 0, emptyTimes: 2 });
+    m.postFindMany.mockResolvedValue([]);
+    m.mediaCount.mockImplementation(async ({ where }: { where: { mimeType?: string } }) => (where.mimeType === "image/gif" ? 3 : 0));
+    await sendAutoFillEmails("run1");
+    expect(m.mediaCount).toHaveBeenCalledWith({
+      where: {
+        workspaceId: "ws1",
+        mimeType: "image/gif",
+        deletedAt: null,
+        lastUsedAt: null,
+        autoFillSkippedAt: null,
+        createdAt: { gte: expect.any(Date) },
+      },
+    });
+    expect(m.sendEmailOutcome.mock.calls[0][0].text).toContain("your 3 unused GIFs were left out");
   });
 
   it("adds the upload link, empty times and reconnect platforms", async () => {

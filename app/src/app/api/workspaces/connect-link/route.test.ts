@@ -23,6 +23,8 @@ vi.mock("@/lib/db", () => ({
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
       fn({
         $executeRaw: h.executeRaw,
+        // The caller, read again in the transaction (lib/currentAuthority.ts; refusals in staleAuthority.test.ts).
+        $queryRaw: async () => [{ sessionVersion: 0, role: "owner" }],
         workspaceConnectLink: { findFirst: h.findFirst, updateMany: h.updateMany, create: h.create },
       }),
   },
@@ -51,7 +53,7 @@ const ORIGIN = "https://vibesocials.example";
 const RAW = "R".repeat(43);
 const NOW = new Date("2026-11-11T08:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
-const OWNER = { user: { id: "user-1", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
+const OWNER = { user: { id: "user-1", sessionVersion: 0, emailVerifiedAt: new Date("2026-01-01T00:00:00Z") }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
 const BASE = "http://localhost/api/workspaces/connect-link";
 
 /** The Settings group sends the workspace its page was rendered for (F3). */
@@ -174,7 +176,7 @@ describe("POST: create", () => {
     const res = await POST(body("POST", { platforms: ["instagram", "tiktok"], workspaceId: "ws-1" }));
 
     expect(res.status).toBe(200);
-    expect(h.executeRaw).toHaveBeenCalledTimes(1);
+    expect(h.executeRaw.mock.calls.map(([, key]) => key)).toEqual(["ws-owners:ws-1", "ws-connect-link:ws-1"]);
     expect(h.updateMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", revokedAt: null }, data: { revokedAt: NOW } });
     const data = h.create.mock.calls[0][0].data as Record<string, unknown>;
     expect(data).toMatchObject({

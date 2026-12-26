@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => {
   const prisma: Record<string, unknown> = {
     $executeRaw: vi.fn(),
+    $queryRaw: async () => [{ sessionVersion: 0, role: "owner" }],
     workspaceMember: {
       findFirst: mocks.memberFindFirst,
       findMany: mocks.memberFindMany,
@@ -40,7 +41,8 @@ vi.mock("@/lib/db", () => {
 });
 vi.mock("@/lib/workspace", () => ({ requireOwnerContext: mocks.requireOwnerContext }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: mocks.checkRateLimit }));
-vi.mock("../formerOwnerNotice", () => ({ noticeOwnersOfFormerOwner: mocks.notice }));
+vi.mock("../formerOwnerNotice", () => ({ noticeOwnersOfFormerOwner: mocks.notice, noticeDemotedOwner: vi.fn() }));
+vi.mock("@/server/auth/undoWindow", () => ({ accountUndoWindowUntil: async () => null }));
 vi.mock("@/server/billing/payerRefusal", () => ({ payerRefusal: vi.fn() }));
 vi.mock("@/server/notifications/approvalRequested", () => ({ notifyOwnersOfApprovalRequest: mocks.notify }));
 
@@ -51,7 +53,7 @@ import { PATCH } from "./route";
 const NOW = new Date("2026-12-05T10:00:00Z");
 
 const OWNER_CONTEXT = {
-  user: { id: "owner-1", email: "owner@example.com", name: "Owner" },
+  user: { id: "owner-1", email: "owner@example.com", name: "Owner", sessionVersion: 0 },
   workspace: { id: "ws-1", name: "Acme" },
   role: "owner" as const,
 };

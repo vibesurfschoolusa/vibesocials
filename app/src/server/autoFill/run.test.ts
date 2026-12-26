@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   jobCount: vi.fn(),
   mediaFindFirst: vi.fn(),
   mediaFindMany: vi.fn(),
+  mediaUpdateMany: vi.fn(),
   connFindMany: vi.fn(),
   connCount: vi.fn(),
   isOwner: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock("@/lib/db", () => ({
       updateMany: m.runUpdateMany,
     },
     postJob: { findMany: m.jobFindMany, count: m.jobCount },
-    mediaItem: { findFirst: m.mediaFindFirst, findMany: m.mediaFindMany },
+    mediaItem: { findFirst: m.mediaFindFirst, findMany: m.mediaFindMany, updateMany: m.mediaUpdateMany },
     socialConnection: { findMany: m.connFindMany, count: m.connCount },
   },
 }));
@@ -52,7 +53,8 @@ vi.mock("@/lib/workspace", () => ({ isWorkspaceOwner: m.isOwner }));
 vi.mock("@/lib/aiGuards", () => ({ checkWorkspaceAiQuota: m.quota }));
 vi.mock("@/lib/llm", () => ({ resolveLlmConfig: m.llm }));
 vi.mock("./pool", () => ({ loadAutoFillPool: m.loadPool, loadFirstFrames: m.loadFrames }));
-vi.mock("./pick", () => ({ pickBestFiles: m.pick }));
+vi.mock("./pick", () => ({ pickBestFiles: m.pick, PICK_MAX_CALLS: 24 }));
+vi.mock("./aiCallsLeft", () => ({ aiCallsLeft: async () => 100 }));
 vi.mock("./book", () => ({ bookAutoFillPosts: m.book }));
 vi.mock("@/server/ai/captionWriter", () => ({ writeCaption: m.write, readRecentCaptions: m.recent }));
 
@@ -124,7 +126,7 @@ function poolFile(id: string, over: Partial<PoolFile> = {}): PoolFile {
   };
 }
 
-const RUN_ROW = { id: "run1", workspaceId: "ws1", periodStart: WEEK_START, periodEnd: WEEK_END };
+const RUN_ROW = { id: "run1", workspaceId: "ws1", periodStart: WEEK_START, periodEnd: WEEK_END, createdAt: WED };
 
 /** The week run that already exists for (ws1, WEEK_KEY), or null. */
 let existingWeekRun: { id: string; status: string; updatedAt: Date } | null;
@@ -425,7 +427,7 @@ describe("pickForRun", () => {
   afterEach(() => vi.useRealTimers());
 
   it("with children left out, drops a file that may show a child and counts it", async () => {
-    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"] });
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"], unreadableIds: [] });
     expect(await pickForRun("run1")).toEqual({
       chosen: [{ id: "b", mayShowChild: false }],
       leftOutForChildren: 1,
@@ -435,7 +437,7 @@ describe("pickForRun", () => {
 
   it("with children included, keeps it", async () => {
     m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillIncludeChildren: true }));
-    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"] });
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"], unreadableIds: [] });
     expect(await pickForRun("run1")).toEqual({
       chosen: [
         { id: "a", mayShowChild: true },
@@ -448,7 +450,7 @@ describe("pickForRun", () => {
 
   it("keeps no more picks than the run has times", async () => {
     m.loadPool.mockResolvedValue([poolFile("a"), poolFile("b"), poolFile("c")]);
-    m.pick.mockResolvedValue({ orderedIds: ["c", "a", "b"], mayShowChildIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["c", "a", "b"], mayShowChildIds: [], unreadableIds: [] });
     expect(await pickForRun("run1")).toEqual({
       chosen: [
         { id: "c", mayShowChild: false },
@@ -481,13 +483,13 @@ describe("pickForRun", () => {
       poolFile("w", { kind: "video", mimeType: "video/mp4" }),
     ]);
     m.loadFrames.mockResolvedValue(new Map([["v", ["data:image/jpeg;base64,FIRST", "data:image/jpeg;base64,SECOND"]]]));
-    m.pick.mockResolvedValue({ orderedIds: ["v", "a"], mayShowChildIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["v", "a"], mayShowChildIds: [], unreadableIds: [] });
     expect(await pickForRun("run1")).toMatchObject({ considered: 2 });
     expect(m.loadFrames).toHaveBeenCalledWith(["v", "w"], "ws1");
     expect(m.pick).toHaveBeenCalledWith(LLM, [
       { id: "a", imageUrls: ["https://blob.example/a.jpg"] },
       { id: "v", imageUrls: ["data:image/jpeg;base64,FIRST", "data:image/jpeg;base64,SECOND"] },
-    ]);
+    ], expect.any(Function), 24, 24);
   });
 
   it("leaves out a video whose third frame is the one that may show a child", async () => {
@@ -500,12 +502,48 @@ describe("pickForRun", () => {
     m.pick.mockImplementation(async (_llm: unknown, candidates: { id: string; imageUrls: string[] }[]) => ({
       orderedIds: candidates.map((candidate) => candidate.id),
       mayShowChildIds: candidates.filter((candidate) => candidate.imageUrls.includes(CHILD)).map((candidate) => candidate.id),
+      unreadableIds: [],
     }));
     expect(await pickForRun("run1")).toEqual({
       chosen: [{ id: "a", mayShowChild: false }],
       leftOutForChildren: 1,
       considered: 2,
     });
+  });
+
+  // Red team follow-up 2026-12-24: marked with the run's own time, which the
+  // email reads to say how many this run left out.
+  it("leaves a file the AI can't read out of auto-fill, marked with the run's time", async () => {
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: ["b"] });
+    m.mediaUpdateMany.mockResolvedValue({ count: 1 });
+    expect(await pickForRun("run1")).toMatchObject({ chosen: [{ id: "a", mayShowChild: false }], considered: 2 });
+    expect(m.mediaUpdateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["b"] }, workspaceId: "ws1", autoFillSkippedAt: null },
+      data: { autoFillSkippedAt: WED },
+    });
+  });
+
+  it("marks nothing when every file was read, and a mark that fails does not lose the pick", async () => {
+    m.mediaUpdateMany.mockReset();
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: [] });
+    await pickForRun("run1");
+    expect(m.mediaUpdateMany).not.toHaveBeenCalled();
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: ["b"] });
+    m.mediaUpdateMany.mockRejectedValue(new Error("connection refused"));
+    expect(await pickForRun("run1")).toMatchObject({ chosen: [{ id: "a", mayShowChild: false }] });
+  });
+
+  it("counts each further AI call of the pick in the same budget, and says no once it is spent or unread", async () => {
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: [] });
+    await pickForRun("run1");
+    const mayCallAgain = m.pick.mock.lastCall?.[2] as () => Promise<boolean>;
+    m.quota.mockClear();
+    await expect(mayCallAgain()).resolves.toBe(true);
+    expect(m.quota).toHaveBeenCalledWith("ws1");
+    m.quota.mockResolvedValueOnce({ allowed: false, budget: "workspace", retryAfterSeconds: 60 });
+    await expect(mayCallAgain()).resolves.toBe(false);
+    m.quota.mockResolvedValueOnce({ allowed: false, unavailable: true });
+    await expect(mayCallAgain()).resolves.toBe(false);
   });
 
   it("fails without asking the AI when the workspace's AI budget is spent", async () => {
@@ -680,13 +718,23 @@ describe("markRunFailed", () => {
     expect(await markRunFailed(WEEK_EVENT, SUN)).toEqual({ sendCouldNotFill: false, runId: "run1" });
   });
 
-  it("marks a Fill now run failed and never asks for the email", async () => {
+  // Red team follow-up 2026-12-24: the owner was told "You'll get an email".
+  it("marks a Fill now run failed and asks for the email on any day", async () => {
     m.runFindFirst.mockResolvedValue({ id: "run-now", status: "started" });
-    expect(await markRunFailed({ workspaceId: "ws1", kind: "now", requestedAt: SUN.toISOString() }, SUN)).toEqual({
-      sendCouldNotFill: false,
+    expect(await markRunFailed({ workspaceId: "ws1", kind: "now", requestedAt: SAT.toISOString() }, SAT)).toEqual({
+      sendCouldNotFill: true,
       runId: "run-now",
     });
     expect(m.runUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: "run-now" }) }));
+  });
+
+  it("a Fill now that is done (only its email failed) sends no could-not-fill email", async () => {
+    m.runFindFirst.mockResolvedValue({ id: "run-now", status: "done" });
+    m.runUpdateMany.mockResolvedValue({ count: 0 });
+    expect(await markRunFailed({ workspaceId: "ws1", kind: "now", requestedAt: SAT.toISOString() }, SAT)).toEqual({
+      sendCouldNotFill: false,
+      runId: "run-now",
+    });
   });
 
   it("with no run row, marks nothing", async () => {

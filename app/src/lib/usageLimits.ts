@@ -62,11 +62,13 @@ function envLimit(env: Record<string, string | undefined>, name: string): number
  * email-change confirmations; never the holder's security notices) the whole
  * service sends in a UTC day. Resend's free plan allows 100 emails a day and
  * 3,000 a month for ALL email together (these, post results, approvals,
- * digests, operator notices), so this brake must engage before Resend's own limit does: 80 leaves
- * 20 for the rest. On a paid Resend plan, raise LIMIT_ACCOUNT_EMAILS_PER_DAY.
+ * digests, operator notices), so this brake must engage before Resend's own limit does.
+ * Red team follow-up 2026-12-24: 60, not 80, so account emails alone leave 20
+ * for failure and approval emails, which stop at 80 (essentialEmailCeiling).
+ * On a paid Resend plan, raise LIMIT_ACCOUNT_EMAILS_PER_DAY.
  * These also count in the service's whole day, emailDailyLimit (R92-E).
  */
-export const DEFAULT_ACCOUNT_EMAILS_PER_DAY = 80;
+export const DEFAULT_ACCOUNT_EMAILS_PER_DAY = 60;
 
 /** LIMIT_ACCOUNT_EMAILS_PER_DAY when it is a valid number (zero is a limit), else the default. */
 export function accountEmailsPerDay(env: Record<string, string | undefined> = process.env): number {
@@ -96,6 +98,16 @@ export function emailDailyLimit(env: Record<string, string | undefined> = proces
  */
 export function routineEmailCeiling(dailyLimit: number): number {
   return Math.floor(dailyLimit * 0.6);
+}
+
+/**
+ * Red team follow-up 2026-12-24: every other essential email (failures,
+ * approvals, reconnects, digests) stops at 80% of the day, so throwaway
+ * accounts that make the app email can't use the room kept for account,
+ * payment and operator emails (emailAllowance.ts RESERVED_KINDS).
+ */
+export function essentialEmailCeiling(dailyLimit: number): number {
+  return Math.floor(dailyLimit * 0.8);
 }
 
 function pick(

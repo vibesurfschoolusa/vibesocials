@@ -137,7 +137,9 @@ export async function GET(request: NextRequest, context: MediaItemRouteContext) 
 
 /**
  * PATCH /api/media/[id] — the "not for auto-fill" mark (weekly auto-fill).
- * Body `{ workspaceId, leaveOutOfAutoFill }`; any member may set or clear it.
+ * Body `{ workspaceId, leaveOutOfAutoFill }`; any member may set it, and clear
+ * it unless posts need approval: auto-fill posts a file without asking, so then
+ * only an owner may take one back in (red team follow-up 2026-12-24).
  * Setting only stamps a file that is not marked yet, so marking twice keeps the
  * first time. A deleted file and another workspace's file answer the same 404.
  */
@@ -166,6 +168,16 @@ export async function PATCH(request: NextRequest, context: MediaItemRouteContext
     return NextResponse.json({ error: "Send leaveOutOfAutoFill as true or false." }, { status: 400 });
   }
   const leaveOut = body.leaveOutOfAutoFill;
+  if (!leaveOut && workspaceContext.workspace.requireApproval && workspaceContext.role !== "owner") {
+    return NextResponse.json(
+      {
+        code: "OWNER_ONLY",
+        error:
+          "Posts here need an owner's approval, so only an owner can take a file back into auto-fill. Ask an owner to use Undo.",
+      },
+      { status: 403 },
+    );
+  }
 
   const { id } = await Promise.resolve(context.params);
   const workspaceId = workspaceContext.workspace.id;

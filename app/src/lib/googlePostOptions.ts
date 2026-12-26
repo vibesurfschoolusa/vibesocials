@@ -1,3 +1,4 @@
+import { trackedGoogleButtonUrl } from "@/lib/trackingTags";
 import type { GoogleBusinessPostMetadata } from "@/server/platforms/types";
 
 /**
@@ -77,6 +78,10 @@ function httpsLink(value: unknown, label: string, required: boolean): GoogleOpti
   }
   if (parsed.protocol !== "https:") {
     return fail(`The ${label} must start with https://.`);
+  }
+  // Red team follow-up 2026-12-24: https://yourshop.com@evil.example opens evil.example.
+  if (parsed.username || parsed.password) {
+    return fail(`The ${label} can't have an @ before the site name. Use the plain address, such as https://example.com.`);
   }
   return text;
 }
@@ -282,6 +287,44 @@ export function resolveGooglePostMetadata(
   return button ? { postType: "update", button } : undefined;
 }
 
+export interface WorkspaceGoogleDefaults extends WorkspaceGoogleButton {
+  companyWebsite: string | null;
+  trackWebsiteLinks: boolean;
+}
+
+/**
+ * The options a Google post goes out with: its own or the workspace's default
+ * button, its link tagged when tracking tags are on. The Google client publishes
+ * from this and the approver is shown it, so the two can't differ.
+ */
+export function publishedGoogleOptions(
+  own: GoogleBusinessPostMetadata | undefined,
+  workspace: WorkspaceGoogleDefaults | null | undefined,
+): GoogleBusinessPostMetadata | undefined {
+  const options = resolveGooglePostMetadata(own, workspace);
+  const url = options?.button?.url;
+  if (!options?.button || !url || !workspace?.trackWebsiteLinks) return options;
+  return { ...options, button: { ...options.button, url: trackedGoogleButtonUrl(url, workspace.companyWebsite) } };
+}
+
+/**
+ * Red team follow-up 2026-12-24: the Google options an approver is approving,
+ * the default button added at publish time included. That button goes only on a
+ * post that can reach Google (no list means every connected platform), and never
+ * on a video, which Google takes without options.
+ */
+export function googleOptionsToApprove(
+  snapshot: { targetPlatforms?: readonly string[]; googleBusinessProfile?: GoogleBusinessPostMetadata } | null,
+  mimeType: string | null | undefined,
+  workspace: WorkspaceGoogleDefaults | null | undefined,
+): GoogleBusinessPostMetadata | undefined {
+  const own = snapshot?.googleBusinessProfile;
+  const targets = snapshot?.targetPlatforms;
+  const reachesGoogle = !targets?.length || targets.includes("google_business_profile");
+  if (!own && (!reachesGoogle || mimeType?.startsWith("video/"))) return undefined;
+  return publishedGoogleOptions(own, workspace);
+}
+
 /** The Queue card's text: "Offer", "Book button", "Event, Sign up button"; null for a plain update. */
 export function googleQueueLabel(postType: string | null, buttonType: string | null): string | null {
   const parts: string[] = [];
@@ -290,6 +333,69 @@ export function googleQueueLabel(postType: string | null, buttonType: string | n
     parts.push(`${GOOGLE_BUTTON_LABELS[buttonType as GoogleButtonType]} button`);
   }
   return parts.length > 0 ? parts.join(", ") : null;
+}
+
+/** One line an approver reads about what publishes with a post. */
+export interface PublishDetail {
+  label: string;
+  text: string;
+}
+
+/**
+ * An address as the browser will read it: look-alike letters in the host come
+ * out as xn--, and characters that reorder text are percent-encoded, so what is
+ * shown is where it goes. A link stored with a sign-in name before those were
+ * refused leads with the site it opens.
+ */
+function shownAddress(url: string): string {
+  try {
+    const { href, host, username, password } = new URL(url);
+    return username || password ? `${host} (full link: ${href})` : href;
+  } catch {
+    return url;
+  }
+}
+
+/** "December 24, 2026, 09:00 to December 26, 2026"; "" without dates. */
+function dateRange(range: { startDate?: string; endDate?: string; startTime?: string; endTime?: string }): string {
+  const day = (date: string | undefined, time: string | undefined) => {
+    if (!date || !isRealDate(date)) return "";
+    const shown = new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", dateStyle: "long" });
+    return time ? `${shown}, ${time}` : shown;
+  };
+  const [start, end] = [day(range.startDate, range.startTime), day(range.endDate, range.endTime)];
+  return start === end ? start : [start, end].filter(Boolean).join(" to ");
+}
+
+/**
+ * Red team follow-up 2026-12-24: everything a Google post publishes besides its
+ * text, for the Queue and the approval email. An approver saw only "Book
+ * button", never where it goes. Takes the stored snapshot, so a missing field
+ * is left out, never thrown on.
+ */
+export function googlePostDetails(post: Partial<GoogleBusinessPostMetadata> | null | undefined): PublishDetail[] {
+  const { button, event, offer } = post ?? {};
+  const details: PublishDetail[] = [];
+  const add = (label: string, text: string | undefined) => {
+    if (text) details.push({ label, text });
+  };
+  if (button) {
+    const name = `${GOOGLE_BUTTON_LABELS[button.type] ?? button.type} button`;
+    if (button.type === "CALL") add(`${name} calls`, "the phone number on the Google listing");
+    else add(`${name} opens`, button.url && shownAddress(button.url));
+  }
+  if (event) {
+    add("Event", event.title);
+    add("Event dates", dateRange(event));
+  }
+  if (offer) {
+    add("Offer", offer.title);
+    add("Offer dates", dateRange(offer));
+    add("Coupon code", offer.couponCode);
+    add("Redeem link", offer.redeemUrl && shownAddress(offer.redeemUrl));
+    add("Terms", offer.terms);
+  }
+  return details;
 }
 
 /** The link a new default button starts with: the company website, as https. */

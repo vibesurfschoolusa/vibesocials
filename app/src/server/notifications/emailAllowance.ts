@@ -2,7 +2,7 @@ import { prisma } from "@/lib/db";
 import { limitKeyHash } from "@/lib/emailLimitKey";
 import { logger } from "@/lib/logger";
 import { countWord } from "@/lib/plural";
-import { emailDailyLimit, routineEmailCeiling, utcDayKey, utcDayRange } from "@/lib/usageLimits";
+import { emailDailyLimit, essentialEmailCeiling, routineEmailCeiling, utcDayKey, utcDayRange } from "@/lib/usageLimits";
 
 /**
  * R92-E: the service's whole day of email, one counter per UTC day in the
@@ -14,9 +14,10 @@ import { emailDailyLimit, routineEmailCeiling, utcDayKey, utcDayRange } from "@/
  * after Resend accepts one: only an accepted email counts, a keyed one once.
  *
  * A routine email is held (not sent; never retried, except a monthly report,
- * which the next run day tries again; the customer sees the post in Activity) once the day's count reaches 60% of emailDailyLimit(); every
- * other email goes while the count is under the limit. A store that fails lets
- * the email go, as the account-email caps do.
+ * which the next run day tries again; the customer sees the post in Activity)
+ * once the day's count reaches 60% of emailDailyLimit(); an essential one once
+ * it reaches 80%, and the last 20% is for RESERVED_KINDS. A store that fails
+ * lets the email go, as the account-email caps do.
  *
  * R100-I: a store that does not answer within EMAIL_STORE_BOUND_MS lets it go
  * too. In a Neon outage the connections hang rather than fail, and the
@@ -48,6 +49,24 @@ export function emailPriority(kind: string): EmailPriority {
 
 /** The label lib/accountEmails.ts gives a security notice: never held, still counted. */
 export const SECURITY_NOTICE_EMAIL_LABEL = "security-notice";
+
+/**
+ * Red team follow-up 2026-12-24: the essential kinds that may use the last 20%
+ * of the day: account emails, payment emails (server/billing) and notices to
+ * the operators. A security notice is never held at all.
+ */
+const RESERVED_KINDS: ReadonlySet<string> = new Set([
+  "account-email",
+  "billing",
+  "stripe-payment-failed",
+  "operator-notice",
+  "free-run-ceiling",
+]);
+
+function dayCeiling(kind: string, limit: number): number {
+  if (emailPriority(kind) === "routine") return routineEmailCeiling(limit);
+  return RESERVED_KINDS.has(kind) ? limit : essentialEmailCeiling(limit);
+}
 
 /**
  * Red team 2026-12-24: the share of the day one address may get, so no loop of
@@ -161,7 +180,7 @@ export async function emailAllowed(
   const day = utcDayKey(now);
   const limit = emailDailyLimit();
   const priority = emailPriority(kind);
-  const ceiling = priority === "routine" ? routineEmailCeiling(limit) : limit;
+  const ceiling = dayCeiling(kind, limit);
   const toKey = recipientRow(day, kind, identity.to);
   const countAt = async (key: string) =>
     (await prisma.rateLimitEntry.findUnique({ where: { key }, select: { count: true } }))?.count ?? 0;

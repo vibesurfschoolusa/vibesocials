@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
 import { getCurrentUser } from "@/lib/auth";
+import { sessionGone } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { hashInviteToken } from "@/lib/inviteToken";
 import { logger } from "@/lib/logger";
@@ -55,6 +56,11 @@ const makerNotOwnerResponse = () => NextResponse.json({ error: MAKER_NOT_OWNER_M
  * the advisory-locked provisioning core in src/lib/workspace.ts). Its count
  * says whether the row is new: R2-client-journey L3 emails the owners then,
  * and only then, so two racing accepts send one email.
+ *
+ * Red team follow-up 2026-12-24: the transaction starts by locking the User
+ * row and reading the session again. A password reset of an unconfirmed account
+ * removes its memberships (reset-password), so a join lands either before the
+ * reset, which then removes it, or not at all.
  */
 export async function POST(_request: Request, { params }: AcceptRouteContext) {
   const user = await getCurrentUser();
@@ -78,10 +84,12 @@ export async function POST(_request: Request, { params }: AcceptRouteContext) {
     return invalidInviteResponse();
   }
 
-  let joined: boolean | "maker_not_owner" = false;
+  let joined: boolean | "maker_not_owner" | "signed_out" = false;
   let added = false;
   try {
     joined = await prisma.$transaction(async (tx) => {
+      if (await sessionGone(tx, user)) return "signed_out";
+
       // R10: the one rule the preview and the Team card apply (inviteMaker.ts),
       // read in this transaction, before the link is used.
       const works = await inviteLinkWorks(tx, invite);
@@ -118,6 +126,9 @@ export async function POST(_request: Request, { params }: AcceptRouteContext) {
     return NextResponse.json({ error: JOIN_FAILED_MESSAGE }, { status: 500 });
   }
 
+  if (joined === "signed_out") {
+    return signedOutResponse();
+  }
   if (joined === "maker_not_owner") {
     return makerNotOwnerResponse();
   }

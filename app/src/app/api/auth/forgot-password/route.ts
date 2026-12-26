@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 
-import { buildPasswordResetEmail, deliverAccountEmail } from "@/lib/accountEmails";
+import { accountEmailNetworkAllowed, buildPasswordResetEmail, deliverAccountEmail } from "@/lib/accountEmails";
 import { hasLiveAccountToken, hashAccountToken, issueAccountToken } from "@/lib/accountToken";
 import { prisma } from "@/lib/db";
 import { isEmailShaped, normalizeEmail } from "@/lib/email";
 import { emailLimitKey } from "@/lib/emailLimitKey";
+import { RESET_NETWORK_DAY_USED_MESSAGE } from "@/lib/forgotPasswordOutcome";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
 import { checkRateLimit } from "@/lib/rateLimit";
@@ -18,7 +19,9 @@ import { limitUncheckedResponse } from "@/lib/limitUnchecked";
  *
  * SEC-1 — NO USER-EXISTENCE ORACLE. The response is byte-identical whether or
  * not an account exists for the address: the ONLY non-200 outcomes are a 400
- * for a malformed email (independent of existence) and a 429 when rate limited.
+ * for a malformed email (independent of existence) and a 429 when rate limited
+ * or when the network has used its day's account emails, which every request
+ * counts toward, with an account or without (Red team follow-up 2026-12-24).
  * A matched account additionally issues a token and sends an email, but that
  * extra work NEVER changes the status/body — even an issuance/delivery failure
  * is swallowed to a 200 (see the try/catch below). `deliverAccountEmail` is
@@ -77,6 +80,13 @@ export async function POST(request: Request) {
   if (ipLimit.unavailable) return limitUncheckedResponse();
   if (!ipLimit.allowed) {
     return tooManyTriesResponse(ipLimit);
+  }
+
+  // Red team follow-up 2026-12-24: asked before the lookup, for every address.
+  // Counted only for the ones with an account, another route's 429 would tell
+  // which those are. The send below is not given the IP, or it counts twice.
+  if (!(await accountEmailNetworkAllowed(ip))) {
+    return NextResponse.json({ error: RESET_NETWORK_DAY_USED_MESSAGE }, { status: 429 });
   }
 
   try {

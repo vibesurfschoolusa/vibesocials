@@ -422,7 +422,11 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
     })
   ) {
     return NextResponse.json(
-      { code: "AWAITING_APPROVAL", error: "An owner needs to approve this post first. Ask an owner to use Send again." },
+      {
+        code: "AWAITING_APPROVAL",
+        // True of an owner's own post too: approvedAt is set only by an approval.
+        error: "Post approval is on, so only an owner can send this post again. Ask an owner to use Send again.",
+      },
       { status: 409 },
     );
   }

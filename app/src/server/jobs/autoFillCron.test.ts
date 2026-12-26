@@ -30,7 +30,7 @@ vi.mock("@/lib/db", () => ({
     workspaceMember: { findMany: db.memberFindMany },
     workspaceUploadLink: { findFirst: db.linkFindFirst },
     socialConnection: { findMany: db.connFindMany },
-    mediaItem: { findMany: db.mediaFindMany, findFirst: db.mediaFindFirst },
+    mediaItem: { findMany: db.mediaFindMany, findFirst: db.mediaFindFirst, count: async () => 0 },
     mediaVideoFrames: { findMany: db.framesFindMany },
     postJob: { findFirst: db.jobFindFirst, findMany: db.jobFindMany, count: db.jobCount },
   },

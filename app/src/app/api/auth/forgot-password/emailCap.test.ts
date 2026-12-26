@@ -101,6 +101,21 @@ describe("POST /api/auth/forgot-password: the caps per address", () => {
     }
   });
 
+  // Red team follow-up 2026-12-24: addresses with and without an account use the
+  // network's share alike, and past it both get the 429, so nobody waits for an
+  // email that was never sent.
+  it("the network's 15 a day count every address, and the 16th is refused for either", async () => {
+    const ask = (i: number, exists: boolean) => {
+      findUniqueUserMock.mockResolvedValue(exists ? { id: `user-${i}`, email: `a${i}@example.com` } : null);
+      return POST(req(`a${i}@example.com`));
+    };
+    for (let i = 0; i < 15; i += 1) expect((await ask(i, i % 2 === 0)).status).toBe(200);
+    expect(sendMock).toHaveBeenCalledTimes(8);
+    expect((await ask(15, true)).status).toBe(429);
+    expect((await ask(16, false)).status).toBe(429);
+    expect(sendMock).toHaveBeenCalledTimes(8);
+  });
+
   // R85-A fix round 2: past the 5, the holder is never without a working link
   // for longer than one link's lifetime (60 minutes).
   it("past 5, a request while the last link is live is skipped; after it expires one is sent; a used link counts as none", async () => {

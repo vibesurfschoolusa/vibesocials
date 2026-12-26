@@ -4,8 +4,10 @@ import {
   GOOGLE_BUTTON_TYPES,
   defaultGoogleButtonUrl,
   googleButtonFromWorkspace,
+  googleOptionsToApprove,
   changeGooglePostType,
   rememberGooglePostFields,
+  googlePostDetails,
   googleQueueLabel,
   parseGoogleButton,
   parseGooglePostMetadata,
@@ -381,5 +383,132 @@ describe("rememberGooglePostFields", () => {
     expect(changeGooglePostType({ postType: "offer", offer: off, ...kept }, "update", undefined).metadata).toEqual({
       postType: "update",
     });
+  });
+});
+
+// Red team follow-up 2026-12-24: what an approver reads before a Google post goes out.
+describe("googlePostDetails", () => {
+  it("names the button and its whole address", () => {
+    const url = `https://example.com/book?ref=${"a".repeat(300)}`;
+    expect(googlePostDetails({ postType: "update", button: { type: "BOOK", url } })).toEqual([
+      { label: "Book button opens", text: url },
+    ]);
+  });
+
+  it("writes an address so it can't be made to read as another one", () => {
+    const [entry] = googlePostDetails({
+      postType: "update",
+      button: { type: "LEARN_MORE", url: "https://\u0430pple.com/\u202Emoc.elppa" },
+    });
+    expect(entry.text).toBe("https://xn--pple-43d.com/%E2%80%AEmoc.elppa");
+  });
+
+  it("says what a Call button does", () => {
+    expect(googlePostDetails({ postType: "update", button: { type: "CALL" } })).toEqual([
+      { label: "Call now button calls", text: "the phone number on the Google listing" },
+    ]);
+  });
+
+  it("lists an event's title and dates, with times when set", () => {
+    const event = { title: "Open day", startDate: "2026-12-24", endDate: "2026-12-26" };
+    expect(googlePostDetails({ postType: "event", event })).toEqual([
+      { label: "Event", text: "Open day" },
+      { label: "Event dates", text: "December 24, 2026 to December 26, 2026" },
+    ]);
+    expect(
+      googlePostDetails({ postType: "event", event: { ...event, endDate: "2026-12-24", startTime: "09:00", endTime: "17:30" } })[1].text,
+    ).toBe("December 24, 2026, 09:00 to December 24, 2026, 17:30");
+  });
+
+  it("lists everything an offer publishes", () => {
+    expect(
+      googlePostDetails({
+        postType: "offer",
+        offer: { title: "Half price", startDate: "2026-12-24", endDate: "2026-12-24", couponCode: "HALF", redeemUrl: "https://example.com/r", terms: "One each." },
+      }),
+    ).toEqual([
+      { label: "Offer", text: "Half price" },
+      { label: "Offer dates", text: "December 24, 2026" },
+      { label: "Coupon code", text: "HALF" },
+      { label: "Redeem link", text: "https://example.com/r" },
+      { label: "Terms", text: "One each." },
+    ]);
+  });
+
+  it("is empty for a plain update, for none, and never throws on an incomplete stored value", () => {
+    expect(googlePostDetails({ postType: "update" })).toEqual([]);
+    expect(googlePostDetails(null)).toEqual([]);
+    expect(googlePostDetails(undefined)).toEqual([]);
+    expect(googlePostDetails({ postType: "event", event: { title: "Only a title" } } as never)).toEqual([
+      { label: "Event", text: "Only a title" },
+    ]);
+  });
+});
+
+// Red team follow-up 2026-12-24: "https://yourshop.com@evil.example" opens
+// evil.example, so a link with a sign-in name is refused, and a stored one is
+// shown by the site it opens.
+describe("a link with a username or password", () => {
+  const sneaky = "https://yourshop.com@evil.example/x";
+
+  it.each([sneaky, "https://a:b@evil.example", "https://:b@evil.example"])("refuses %s as a button link", (url) => {
+    const refused = { ok: false, error: expect.stringContaining("The button link can't have an @ before the site name") };
+    expect(parseGoogleButton({ type: "BOOK", url })).toEqual(refused);
+    expect(parseGooglePostMetadata({ postType: "update", button: { type: "BOOK", url } })).toEqual(refused);
+  });
+
+  it("refuses it as a redeem link", () => {
+    const offer = { title: "Sale", startDate: "2027-01-01", endDate: "2027-01-02", redeemUrl: sneaky };
+    expect(parseGooglePostMetadata({ postType: "offer", offer })).toEqual({
+      ok: false,
+      error: expect.stringContaining("The redeem link can't have an @ before the site name"),
+    });
+  });
+
+  it("still takes an @ in the path", () => {
+    expect(parseGoogleButton({ type: "BOOK", url: "https://example.com/@shop" }).ok).toBe(true);
+  });
+
+  it("shows a stored one by the site it opens", () => {
+    expect(googlePostDetails({ postType: "update", button: { type: "BOOK", url: sneaky } })).toEqual([
+      { label: "Book button opens", text: `evil.example (full link: ${sneaky})` },
+    ]);
+  });
+
+  it("a stored workspace default like that adds no button, and does not throw", () => {
+    expect(googleButtonFromWorkspace({ googleButtonType: "BOOK", googleButtonUrl: sneaky })).toBeUndefined();
+  });
+});
+
+// Red team follow-up 2026-12-24: the workspace's default button is added at
+// publish time, so an approver never saw it.
+describe("googleOptionsToApprove", () => {
+  const workspace = {
+    googleButtonType: "BOOK",
+    googleButtonUrl: "https://e.com/book",
+    companyWebsite: "https://e.com",
+    trackWebsiteLinks: false,
+  };
+  const withDefault = { postType: "update", button: { type: "BOOK", url: "https://e.com/book" } };
+
+  it("adds the default to a post with no options that goes to Google, or that has no list", () => {
+    const targeted = { targetPlatforms: ["facebook_page", "google_business_profile"] };
+    expect(googleOptionsToApprove(targeted, "image/jpeg", workspace)).toEqual(withDefault);
+    expect(googleOptionsToApprove(null, null, workspace)).toEqual(withDefault);
+  });
+
+  it("adds none to a post that does not go to Google, or to a video", () => {
+    expect(googleOptionsToApprove({ targetPlatforms: ["facebook_page"] }, "image/jpeg", workspace)).toBeUndefined();
+    expect(googleOptionsToApprove(null, "video/mp4", workspace)).toBeUndefined();
+  });
+
+  it("keeps the post's own options, no button included", () => {
+    const own = { googleBusinessProfile: { postType: "update" as const } };
+    expect(googleOptionsToApprove(own, "image/jpeg", workspace)).toEqual({ postType: "update" });
+  });
+
+  it("shows the link with the tracking tags it publishes with", () => {
+    const tagged = googleOptionsToApprove(null, null, { ...workspace, trackWebsiteLinks: true });
+    expect(tagged?.button?.url).toBe("https://e.com/book?utm_source=google&utm_medium=social&utm_campaign=vibesocials");
   });
 });

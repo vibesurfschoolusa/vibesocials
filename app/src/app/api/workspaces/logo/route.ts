@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { put } from "@vercel/blob";
 import { NextResponse } from "next/server";
 
+import { ownerTransaction } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { readJsonObject } from "@/lib/http";
 import { logger } from "@/lib/logger";
@@ -150,7 +151,11 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   try {
-    await prisma.$transaction((tx) => swapLogo(tx, workspaceId, url));
+    const refused = await ownerTransaction(contextOrError, (tx) => swapLogo(tx, workspaceId, url));
+    if (refused instanceof NextResponse) {
+      await discardStoredFile(url, workspaceId);
+      return refused;
+    }
   } catch (error) {
     logger.error("[logo] Couldn't save the logo address", { workspaceId, error });
     await discardStoredFile(url, workspaceId);
@@ -174,13 +179,14 @@ export async function DELETE(request: Request): Promise<Response> {
   }
   const shown = typeof body.logoUrl === "string" ? body.logoUrl : undefined;
 
-  let changed: { changedTo: string } | null;
+  let changed: { changedTo: string } | NextResponse | null;
   try {
-    changed = await prisma.$transaction((tx) => swapLogo(tx, workspaceId, null, shown));
+    changed = await ownerTransaction(contextOrError, (tx) => swapLogo(tx, workspaceId, null, shown));
   } catch (error) {
     logger.error("[logo] Couldn't remove the logo", { workspaceId, error });
     return NextResponse.json({ error: LOGO_REMOVE_FAILED_MESSAGE }, { status: 500 });
   }
+  if (changed instanceof NextResponse) return changed;
   if (changed) {
     return NextResponse.json({ error: LOGO_CHANGED_MESSAGE, code: "LOGO_CHANGED", logoUrl: changed.changedTo }, { status: 409 });
   }

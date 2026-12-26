@@ -68,7 +68,7 @@ import {
   platformCaptionEntries,
   TIKTOK_PRIVACY_LABELS,
 } from "@/lib/platforms";
-import { googleQueueLabel } from "@/lib/googlePostOptions";
+import { googleQueueLabel, type PublishDetail } from "@/lib/googlePostOptions";
 import { YOUTUBE_PRIVACY_LABELS } from "@/components/youtube-post-settings";
 import type { PostJobDTO, PostsResponse } from "@/lib/postsDto";
 import { queueEditorPlatforms, storyChoiceSuffix, storyListing } from "@/lib/storyPlacement";
@@ -341,6 +341,29 @@ export function queueCardName(job: CardTimeFacts & Pick<QueueCardPost, "caption"
   });
 }
 
+/**
+ * Red team follow-up 2026-12-24: what publishes besides the caption, so nobody
+ * approves a button without seeing where it goes. Addresses are text, not links.
+ */
+export function PublishDetails({ google = [], altTexts = [] }: { google?: PublishDetail[]; altTexts?: PublishDetail[] }) {
+  const groups = [
+    { heading: "Google post", details: google },
+    { heading: "Photo descriptions (alt text)", details: altTexts },
+  ].filter((group) => group.details.length > 0);
+  return groups.map(({ heading, details }) => (
+    <div key={heading} className="mt-2 rounded-md border border-border bg-muted/40 p-2.5">
+      <p className="text-xs font-medium text-foreground">{heading}</p>
+      <ul className="mt-1 space-y-1">
+        {details.map((detail) => (
+          <li key={detail.label} className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">{detail.label}:</span> {detail.text}
+          </li>
+        ))}
+      </ul>
+    </div>
+  ));
+}
+
 function QueueCard({
   job,
   showAttribution,
@@ -429,6 +452,7 @@ function QueueCard({
               </ul>
             </div>
           ) : null}
+          <PublishDetails google={job.publish?.googleDetails} altTexts={job.altTexts} />
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
           <Badge variant={badge.tone}>{badge.label}</Badge>

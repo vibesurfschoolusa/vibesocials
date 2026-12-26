@@ -83,6 +83,23 @@ export async function loadAutoFillPool(workspaceId: string, now: Date): Promise<
 }
 
 /**
+ * Red team follow-up 2026-12-24: the unused GIFs the pool leaves out, for the
+ * email of a run that found nothing else.
+ */
+export async function countUnusedGifs(workspaceId: string, now: Date): Promise<number> {
+  return prisma.mediaItem.count({
+    where: {
+      workspaceId,
+      mimeType: "image/gif",
+      deletedAt: null,
+      lastUsedAt: null,
+      autoFillSkippedAt: null,
+      createdAt: { gte: new Date(now.getTime() - AUTO_FILL_POOL_DAYS * DAY_MS) },
+    },
+  });
+}
+
+/**
  * The stored frames of each given video, all of them: the pick (R18) and the
  * caption writer both show every one, so one loader serves both. A file
  * whose stored value does not parse, or has no frame, is left out.

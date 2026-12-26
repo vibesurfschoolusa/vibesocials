@@ -73,6 +73,7 @@ import {
   buildPasswordChangedEmail,
   buildPasswordResetEmail,
   buildVerifyEmail,
+  accountEmailNetworkAllowed,
   deliverAccountEmail,
 } from "./accountEmails";
 import { SUPPORT_EMAIL } from "./siteInfo";
@@ -544,13 +545,46 @@ describe("deliverAccountEmail: caps by kind", () => {
     expect(JSON.stringify(notifyOperatorMock.mock.calls)).not.toContain("@example.com");
     // R92-E fix round 1: the other emails go only while the day's email allowance lasts.
     expect(JSON.stringify(notifyOperatorMock.mock.calls)).toContain(
-      "Security notices to account holders, post results, approvals and digests still go while the day's email allowance (EMAIL_DAILY_LIMIT) lasts.",
+      "Security notices to account holders still go. Post results, approvals and digests go until the day's email reaches 80% of EMAIL_DAILY_LIMIT.",
     );
     expect(consumeFixedWindowMock).toHaveBeenCalledWith({
       key: SERVICE_KEY,
       limit: 3,
       resetAt: new Date("2026-12-05T00:00:00.000Z"),
     });
+  });
+
+  // Red team follow-up 2026-12-24: one network with several addresses could use
+  // every reset, and every account email, the service sends in a day.
+  it("one network gets 15 account emails a UTC day, whatever the address and kind; another network still gets its own", async () => {
+    const ip = "203.0.113.9";
+    const reasons: string[] = [];
+    const onSkipped = (reason: string) => reasons.push(reason);
+    for (let i = 0; i < 15; i += 1) {
+      const kind = i % 2 ? "verify" : "password-reset";
+      await expect(deliverAccountEmail(`a${i}@example.com`, email, kind, { ip, onSkipped })).resolves.toBe(true);
+    }
+    await expect(deliverAccountEmail("b@example.com", email, "password-reset", { ip, onSkipped })).resolves.toBe(false);
+    expect(reasons).toEqual(["network-day"]);
+    // The refused one spent none of the service's day, nor the address's own limits.
+    expect(counts.get(SERVICE_KEY)).toBe(15);
+    await expect(deliverAccountEmail("b@example.com", email, "password-reset", { ip: "198.51.100.7" })).resolves.toBe(true);
+    // The rows hold a keyed hash, never the network's address.
+    expect([...counts.keys()].filter((key) => key.startsWith("account-emails-ip:"))).toHaveLength(2);
+    expect([...counts.keys()].join()).not.toContain(ip);
+  });
+
+  // Red team follow-up 2026-12-24: change-email asks before it looks the address
+  // up, so its refusal is the same for a taken address and a free one.
+  it("accountEmailNetworkAllowed uses one of the network's 15; an email sent without ip does not count again", async () => {
+    const ip = "203.0.113.9";
+    for (let i = 0; i < 14; i += 1) await expect(accountEmailNetworkAllowed(ip)).resolves.toBe(true);
+    await expect(deliverAccountEmail("new@example.com", email, "email-change")).resolves.toBe(true);
+    await expect(deliverAccountEmail("a@example.com", email, "verify", { ip })).resolves.toBe(true);
+    await expect(accountEmailNetworkAllowed(ip)).resolves.toBe(false);
+    await expect(accountEmailNetworkAllowed("198.51.100.7")).resolves.toBe(true);
+    // Asking alone spends none of the service's day: only the two emails did.
+    expect(counts.get(SERVICE_KEY)).toBe(2);
   });
 
   // Red team 2026-12-24: anyone can ask for resets to their own addresses, so
@@ -576,9 +610,9 @@ describe("deliverAccountEmail: caps by kind", () => {
     expect(JSON.stringify(notifyOperatorMock.mock.calls)).not.toContain("@example.com");
   });
 
-  it("the service cap is 80 a day when LIMIT_ACCOUNT_EMAILS_PER_DAY is unset (below Resend's free 100)", async () => {
+  it("the service cap is 60 a day when LIMIT_ACCOUNT_EMAILS_PER_DAY is unset (so failure and approval emails keep 20 under their stop at 80)", async () => {
     await deliverAccountEmail("ana@example.com", email, "verify");
-    expect(consumeFixedWindowMock).toHaveBeenCalledWith(expect.objectContaining({ key: SERVICE_KEY, limit: 80 }));
+    expect(consumeFixedWindowMock).toHaveBeenCalledWith(expect.objectContaining({ key: SERVICE_KEY, limit: 60 }));
   });
 
   it("tells the caller why an email was skipped", async () => {

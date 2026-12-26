@@ -47,8 +47,15 @@ vi.mock("@/lib/db", () => {
     // R109-C: deleteWorkspaceRows deletes the workspace's admin action records first.
     adminAction: { deleteMany: async () => ({ count: 0 }) },
     // The workspace's report logo, read under a row lock and queued with its files (none here).
-    $queryRaw: async () => [],
-    workspaceMember: { count: m.memberCount, findMany: m.memberFindMany },
+    // And the caller, read again in the transaction (lib/currentAuthority.ts).
+    $queryRaw: async (sql: readonly string[]) =>
+      sql.join("").includes('"User"') ? [{ sessionVersion: 0, role: "owner" }] : [],
+    workspaceMember: {
+      count: m.memberCount,
+      // Everyone here, asked about the undo window (../ownerUndoWindow.ts), apart from the other members.
+      findMany: (args: { where: { userId?: unknown } }) =>
+        args.where.userId === undefined ? [{ userId: "user-1" }, { userId: "user-2" }] : m.memberFindMany(args),
+    },
     // V1 fix round 1: the posts' video covers, queued with the files (none here).
     postJob: { findFirst: m.postJobFindFirst, findMany: async () => [] },
     mediaItem: { findMany: m.mediaFindMany },
@@ -76,6 +83,9 @@ vi.mock("@/lib/workspace", () => ({
   provisionPersonalWorkspace: m.provisionPersonalWorkspace,
 }));
 
+// The window query itself is tested in server/auth/undoWindow.test.ts.
+const { undoWindowMock } = vi.hoisted(() => ({ undoWindowMock: vi.fn<(db: unknown, userId: string) => Promise<Date | null>>(async () => null) }));
+vi.mock("@/server/auth/undoWindow", () => ({ accountUndoWindowUntil: undoWindowMock }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: m.checkRateLimit }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ set: m.cookieSet }) }));
 vi.mock("@vercel/blob", () => ({ del: m.del }));
@@ -110,7 +120,7 @@ vi.mock("next/server", async (importOriginal) => ({
 import { DELETE, PATCH } from "./route";
 
 const OWNER_CONTEXT = {
-  user: { id: "user-1", email: "owner@example.com", name: "Owner" },
+  user: { id: "user-1", email: "owner@example.com", name: "Owner", sessionVersion: 0 },
   workspace: { id: "ws-1", name: "Old name", companyWebsite: null, defaultHashtags: null },
   role: "owner" as const,
   memberCount: 1,
@@ -431,6 +441,40 @@ describe("DELETE /api/workspaces/active", () => {
     expect(m.callLog).toContain("commit");
     for (const callback of rv.afterCallbacks) await callback();
     expect(rv.revokeAtPlatform).toHaveBeenCalledWith([]);
+  });
+
+  // Red team follow-up 2026-12-24: as deleting the account, so a hijacker who
+  // changed the email can't erase the work before the owner undoes it.
+  it("refuses while the caller's email change can still be undone, and changes nothing", async () => {
+    const until = new Date("2026-12-27T12:00:00.000Z");
+    undoWindowMock.mockResolvedValueOnce(until);
+
+    const response = await DELETE(deleteRequest({ confirmName: "Old name" }));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error:
+        "You changed your email recently. You can delete this workspace after December 27, 2026, or undo the change from the link sent to your previous address.",
+      until: until.toISOString(),
+    });
+    expect(m.callLog).toEqual([]);
+    nothingWritten();
+  });
+
+  // Red team follow-up 2026-12-24: a second account made an owner, which then
+  // makes the first a member, must not get round it.
+  it("refuses while any other member's email change can be undone, before anything else", async () => {
+    const until = new Date("2026-12-27T12:00:00.000Z");
+    undoWindowMock.mockImplementation(async (_db, userId) => (userId === "user-2" ? until : null));
+    const response = await DELETE(deleteRequest({ confirmName: "Old name" }));
+    undoWindowMock.mockImplementation(async () => null);
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toBe(
+      "Someone in this workspace changed their email address recently, so it can't be deleted until after December 27, 2026.",
+    );
+    expect(m.callLog).toEqual([]);
+    nothingWritten();
   });
 
   it("a refused deletion revokes nothing", async () => {

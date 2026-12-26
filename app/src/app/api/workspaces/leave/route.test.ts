@@ -30,7 +30,10 @@ const {
   payerRefusalMock,
   noticeMock,
   inviteUpdateManyMock,
+  session,
 } = vi.hoisted(() => ({
+  // The User row as read again inside the transaction (lib/currentAuthority.ts).
+  session: { version: 0, read: vi.fn() },
   inviteUpdateManyMock: vi.fn(),
   noticeMock: vi.fn(),
   payerRefusalMock: vi.fn(),
@@ -53,6 +56,10 @@ vi.mock("@/lib/db", () => {
   // uses, so a demote and an owner-leave on one workspace serialize.
   const prisma: Record<string, unknown> = {
     $executeRaw: executeRawMock,
+    $queryRaw: async () => {
+      session.read();
+      return [{ sessionVersion: session.version }];
+    },
     workspaceMember: {
       deleteMany: deleteManyMock,
       count: countMock,
@@ -77,6 +84,9 @@ vi.mock("@/lib/rateLimit", () => ({
 vi.mock("next/headers", () => ({
   cookies: cookiesMock,
 }));
+// The window query itself is tested in server/auth/undoWindow.test.ts.
+const { undoWindowMock } = vi.hoisted(() => ({ undoWindowMock: vi.fn<(db: unknown, userId: string) => Promise<Date | null>>(async () => null) }));
+vi.mock("@/server/auth/undoWindow", () => ({ accountUndoWindowUntil: undoWindowMock }));
 // R5-security L2: the Stripe side is tested in server/billing/payerRefusal.test.ts.
 vi.mock("@/server/billing/payerRefusal", () => ({ payerRefusal: payerRefusalMock }));
 // R5-security L1: the email itself is tested in ../members/formerOwnerNotice.test.ts.
@@ -96,20 +106,22 @@ function leaveReq(body: unknown = { workspaceId: "ws-1" }) {
 }
 
 const MEMBER_CONTEXT = {
-  user: { id: "user-2", email: "member@example.com", name: "Member" },
+  user: { id: "user-2", email: "member@example.com", name: "Member", sessionVersion: 0 },
   workspace: { id: "ws-1", name: "Acme", companyWebsite: null, defaultHashtags: null },
   role: "member" as const,
   memberCount: 2,
 };
 
 const OWNER_CONTEXT = {
-  user: { id: "user-1", email: "owner@example.com", name: "Owner" },
+  user: { id: "user-1", email: "owner@example.com", name: "Owner", sessionVersion: 0 },
   workspace: { id: "ws-1", name: "Acme", companyWebsite: null, defaultHashtags: null },
   role: "owner" as const,
   memberCount: 2,
 };
 
 beforeEach(() => {
+  session.version = 0;
+  session.read.mockReset();
   deleteManyMock.mockReset();
   countMock.mockReset();
   findFirstMock.mockReset();
@@ -502,5 +514,56 @@ describe("POST /api/workspaces/leave tells the owners left about the leaver's ow
     deleteManyMock.mockResolvedValue({ count: 0 });
     await POST(leaveReq());
     expect(leaverNoticeMock).not.toHaveBeenCalled();
+  });
+});
+
+// Red team follow-up 2026-12-24: a request held open past a password reset must not leave.
+describe("POST /api/workspaces/leave when a reset signed the caller out meanwhile", () => {
+  it.each([
+    ["an owner", OWNER_CONTEXT],
+    ["a member", MEMBER_CONTEXT],
+  ])("%s: the signed-out answer, nothing written", async (_label, context) => {
+    getWorkspaceContextMock.mockResolvedValue(context);
+    session.version = 1;
+    const response = await POST(leaveReq());
+    expect(response.status).toBe(401);
+    expect(response.headers.get("x-signed-out")).toBe("1");
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(deleteManyMock).not.toHaveBeenCalled();
+    expect(inviteUpdateManyMock).not.toHaveBeenCalled();
+    expect(cookieSetMock).not.toHaveBeenCalled();
+    expect(noticeMock).not.toHaveBeenCalled();
+  });
+
+  it("an owner's ws-owners lock comes before the User row's", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+    await POST(leaveReq());
+    expect(executeRawMock.mock.invocationCallOrder[0]).toBeLessThan(session.read.mock.invocationCallOrder[0]);
+  });
+});
+
+// Red team follow-up 2026-12-24: an owner whose email change can be undone stays, or a hijacker could leave the workspace to a second account.
+describe("POST /api/workspaces/leave while the caller's email change can still be undone", () => {
+  const until = new Date("2026-12-27T12:00:00.000Z");
+
+  it("an owner is refused, with when they can, and nothing is written", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+    undoWindowMock.mockResolvedValueOnce(until);
+    const response = await POST(leaveReq());
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error:
+        "You changed your email recently. You can leave this workspace after December 27, 2026, or undo the change from the link sent to your previous address.",
+      until: until.toISOString(),
+    });
+    expect(deleteMock).not.toHaveBeenCalled();
+    expect(inviteUpdateManyMock).not.toHaveBeenCalled();
+    expect(cookieSetMock).not.toHaveBeenCalled();
+  });
+
+  it("a member can still leave", async () => {
+    undoWindowMock.mockClear();
+    expect((await POST(leaveReq())).status).toBe(200);
+    expect(undoWindowMock).not.toHaveBeenCalled();
   });
 });

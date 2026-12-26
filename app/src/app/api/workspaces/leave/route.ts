@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
+import { sessionGone } from "@/lib/currentAuthority";
 import { prisma } from "@/lib/db";
 import { readJsonObject } from "@/lib/http";
 import {
@@ -18,6 +19,7 @@ import { payerRefusal } from "@/server/billing/payerRefusal";
 import { noticeOwnersOfLeaverConnections } from "@/server/notifications/leaverConnectionsEmail";
 
 import { noticeOwnersOfFormerOwner } from "../members/formerOwnerNotice";
+import { ownerStaysLock } from "../ownerUndoWindow";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 
 /**
@@ -48,6 +50,11 @@ import { signedOutResponse } from "@/lib/signedOutResponse";
  * invite links the leaver made, in the same transaction as the delete, so a
  * copy can't bring them back in as a member. Only theirs: the others' links
  * were never theirs to copy (the raw token is shown once, to its maker).
+ *
+ * Red team follow-up 2026-12-24: both transactions read the session again
+ * first (lib/currentAuthority.ts; the owner's after the ws-owners lock), so a
+ * request held open past a password reset leaves nothing. An owner whose email
+ * change can still be undone stays for now (../ownerUndoWindow.ts): 409.
  *
  * The body carries `{ workspaceId }`, the workspace the Team card was rendered
  * for (F3): the active workspace is one cookie every tab shares, so a Leave
@@ -102,6 +109,7 @@ export async function POST(request: Request) {
     // path's `role: "member"` guarded deleteMany would never match an owner row.
     const outcome = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`ws-owners:${context.workspace.id}`}))`;
+      if (await sessionGone(tx, context.user)) return "signed_out" as const;
 
       const otherOwnerCount = await tx.workspaceMember.count({
         where: {
@@ -130,11 +138,17 @@ export async function POST(request: Request) {
       if (!own) {
         return "not_found" as const;
       }
+      const undoLock = await ownerStaysLock(tx, { ownerId: context.user.id, action: "leave", now: new Date() });
+      if (undoLock) return { undoLock };
       await tx.workspaceMember.delete({ where: { id: own.id } });
       return { joinLinksRevoked: await revokeOwnInvites(tx, context.workspace.id, context.user.id) };
     });
+    if (outcome === "signed_out") return signedOutResponse();
     if (outcome === "not_found") {
       return NextResponse.json({ error: LEAVE_NOT_MEMBER_MESSAGE }, { status: 404 });
+    }
+    if (outcome.undoLock) {
+      return NextResponse.json(outcome.undoLock, { status: 409 });
     }
     if (outcome.soleOwner) {
       return NextResponse.json({ error: soleOwnerLeaveRefusal(outcome.soleOwner) }, { status: 400 });
@@ -171,6 +185,7 @@ export async function POST(request: Request) {
 
   // A member may have made invite links while an owner (since demoted).
   const count = await prisma.$transaction(async (tx) => {
+    if (await sessionGone(tx, context.user)) return "signed_out" as const;
     const deleted = await tx.workspaceMember.deleteMany({
       where: { workspaceId: context.workspace.id, userId: context.user.id, role: "member" },
     });
@@ -178,6 +193,7 @@ export async function POST(request: Request) {
     return deleted.count;
   });
 
+  if (count === "signed_out") return signedOutResponse();
   if (count === 0) {
     return NextResponse.json({ error: LEAVE_NOT_MEMBER_MESSAGE }, { status: 404 });
   }

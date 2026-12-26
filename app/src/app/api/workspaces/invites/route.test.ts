@@ -89,7 +89,7 @@ function req(workspaceId: string | null = "ws-1", query = ""): Request {
 }
 
 const OWNER_CONTEXT = {
-  user: { id: "user-1", email: "owner@example.com", name: "Owner", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") },
+  user: { id: "user-1", sessionVersion: 0, email: "owner@example.com", name: "Owner", emailVerifiedAt: new Date("2026-01-01T00:00:00Z") },
   workspace: { id: "ws-1", name: "Acme", companyWebsite: null, defaultHashtags: null },
   role: "owner" as const,
   memberCount: 2,
@@ -148,6 +148,8 @@ beforeEach(() => {
   transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) =>
     callback({
       $executeRaw: executeRawMock,
+      // The caller, read again in the transaction (lib/currentAuthority.ts; refusals in staleAuthority.test.ts).
+      $queryRaw: async () => [{ sessionVersion: 0, role: "owner" }],
       workspaceInvite: { findFirst: findFirstMock, updateMany: updateManyMock, create: createMock },
       workspaceMember: { count: memberCountMock },
     }),
@@ -329,15 +331,16 @@ describe("POST /api/workspaces/invites", () => {
 
     await POST(inviteRequest("POST"));
 
-    expect(executeRawMock).toHaveBeenCalledTimes(1);
+    // The ws-owners lock first (the caller is still an owner), then the invites' own.
+    expect(executeRawMock).toHaveBeenCalledTimes(2);
     // $executeRaw is a tagged-template call: (TemplateStringsArray, ...values).
     // The SQL must be the xact-scoped advisory lock, keyed per workspace —
     // same pattern as ensurePersonalWorkspace in src/lib/workspace.ts.
-    const [strings, lockKey] = executeRawMock.mock.calls[0] as [readonly string[], string];
+    const [strings, lockKey] = executeRawMock.mock.calls[1] as [readonly string[], string];
     expect(strings.join("?")).toContain("pg_advisory_xact_lock(hashtext(");
     expect(lockKey).toBe("ws-invite:ws-1");
     // Order: lock -> revoke -> create, all inside the one transaction.
-    const lockOrder = executeRawMock.mock.invocationCallOrder[0];
+    const lockOrder = executeRawMock.mock.invocationCallOrder[1];
     expect(lockOrder).toBeLessThan(updateManyMock.mock.invocationCallOrder[0]);
     expect(updateManyMock.mock.invocationCallOrder[0]).toBeLessThan(
       createMock.mock.invocationCallOrder[0],

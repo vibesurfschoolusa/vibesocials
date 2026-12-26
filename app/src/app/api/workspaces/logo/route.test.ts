@@ -25,7 +25,10 @@ const { mediaItem, tx } = vi.hoisted(() => {
     { get: (_target, method) => (...args: unknown[]) => m.mediaAny(method, ...args) },
   );
   const tx = {
-    $queryRaw: (...args: unknown[]) => m.queryRaw(...args),
+    $executeRaw: async () => 0,
+    // The caller, read again in the transaction (lib/currentAuthority.ts; refusals in staleAuthority.test.ts).
+    $queryRaw: async (sql: readonly string[], ...args: unknown[]) =>
+      sql.join("").includes('"User"') ? [{ sessionVersion: 0, role: "owner" }] : m.queryRaw(sql, ...args),
     workspace: { update: (...args: unknown[]) => m.workspaceUpdate(...args) },
     pendingBlobDeletion: { create: (...args: unknown[]) => m.txQueueCreate(...args) },
     mediaItem,
@@ -63,7 +66,7 @@ import { WORKSPACE_CHANGED_CODE, WORKSPACE_CHANGED_SAVE_MESSAGE } from "@/lib/wo
 
 import { DELETE, POST } from "./route";
 
-const OWNER = { user: { id: "user-1" }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
+const OWNER = { user: { id: "user-1", sessionVersion: 0 }, workspace: { id: "ws-1", name: "Surf Co" }, role: "owner" as const };
 const OLD = "https://abc.public.blob.vercel-storage.com/logos/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
 const blobUrl = (pathname: string) => `https://abc.public.blob.vercel-storage.com/${pathname}`;
 const forbidden = () => NextResponse.json({ error: "Your role or workspace changed. Reload the page." }, { status: 403 });

@@ -9,6 +9,7 @@ import type {
 } from "@prisma/client";
 
 import type { ApprovalState } from "./approval";
+import type { PublishDetail } from "./googlePostOptions";
 import { PUBLISH_UNCONFIRMED_CODE, TIKTOK_PUBLISH_PENDING_CODE } from "./publishOutcomes";
 import type { DeferralKind } from "./resultDeferral";
 
@@ -173,12 +174,22 @@ export interface PostJobDTO {
     tiktokPrivacy: string | null;
     /**
      * 2026-11-10 — the Google post's own options ("update" / "event" / "offer",
-     * and a button type such as "BOOK"). Null when the post has none: a post
-     * with none gets the workspace's default button at publish time.
+     * and a button type such as "BOOK"). A draft or scheduled post with none
+     * shows the workspace's default button, which it gets at publish time.
      */
     googlePostType: string | null;
     googleButton: string | null;
+    /**
+     * Where its button goes, and its event or offer details, for the approver
+     * (googlePostDetails). Absent when it has none.
+     */
+    googleDetails?: PublishDetail[];
   } | null;
+  /**
+   * The photo descriptions (alt text) that publish with a draft or scheduled
+   * post (approval.ts altTextDetails). Absent when it has none.
+   */
+  altTexts?: PublishDetail[];
   /**
    * Team Workspaces (Task 4) — display name of the job's creator, always
    * included by the API, by the one person label (personLabel): with no

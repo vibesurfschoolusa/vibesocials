@@ -34,6 +34,7 @@ import {
 } from "@/lib/postTargets";
 import { PostJobStatus, Platform, type Prisma } from "@prisma/client";
 import {
+  AltTextInUseError,
   buildPublishEvent,
   createPostJobForExistingMedia,
   createPostJobOnly,
@@ -53,7 +54,7 @@ import { inngest } from "@/lib/inngest";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { isValidPerPlatformOverrides, validateScheduledFor, type PostJobIntent } from "@/lib/scheduling";
-import { deriveApprovalState, shouldHoldForApproval } from "@/lib/approval";
+import { altTextDetails, deriveApprovalState, shouldHoldForApproval } from "@/lib/approval";
 import { REPEAT_STORY_MESSAGE, validateRepeatAt } from "@/lib/repeatSchedule";
 import { personLabel, utcDayKey } from "@/lib/usageLimits";
 import type {
@@ -63,7 +64,7 @@ import type {
   TikTokPostMetadata,
   YouTubePostMetadata,
 } from "@/server/platforms/types";
-import { parseGooglePostMetadata } from "@/lib/googlePostOptions";
+import { googleOptionsToApprove, googlePostDetails, parseGooglePostMetadata } from "@/lib/googlePostOptions";
 import {
   hasStoryPart,
   parsePlacementMetadata,
@@ -137,6 +138,7 @@ const POSTS_LIST_SELECT = {
       perPlatformOverrides: true,
       storageLocation: true,
       mimeType: true,
+      altText: true,
     },
   },
   // Task 8 — compose-time publish snapshot (Task 7's `publishMetadata`),
@@ -480,6 +482,25 @@ export async function GET(request: Request) {
       photoCountRows.map((row) => [row.postJobId, row._count._all]),
     );
 
+    // Red team follow-up 2026-12-24: the Queue shows an approver each photo's
+    // description. Only a waiting post with several photos needs this query;
+    // one photo's comes with the page.
+    const waiting = jobs.filter((job) => LIVE_HALF_STATUSES.includes(job.status));
+    const waitingWithPhotos = waiting.filter((job) => photoCountByJobId.has(job.id)).map((job) => job.id);
+    const photoRows = waitingWithPhotos.length
+      ? await prisma.postJobMedia.findMany({
+          where: { postJobId: { in: waitingWithPhotos } },
+          orderBy: { position: "asc" },
+          select: { postJobId: true, mediaItem: { select: { mimeType: true, altText: true } } },
+        })
+      : [];
+    const altTextsByJobId = new Map(
+      waiting.map((job) => {
+        const photos = photoRows.filter((row) => row.postJobId === job.id).map((row) => row.mediaItem);
+        return [job.id, altTextDetails(photos.length > 0 ? photos : job.mediaItem ? [job.mediaItem] : [])];
+      }),
+    );
+
     // Repeat (brief 11): every existing post of the page's series, not only the
     // ones on this page, so "3 of 8" counts the whole series. A series has at
     // most 12 posts, so this reads at most 12 rows per post on the page; the
@@ -554,9 +575,15 @@ export async function GET(request: Request) {
           tiktok?: { privacyLevel?: string };
           youtube?: { privacyStatus?: string; madeForKids?: unknown };
           targetPlatforms?: string[];
-          googleBusinessProfile?: { postType?: string; button?: { type?: string } };
+          googleBusinessProfile?: GoogleBusinessPostMetadata;
         } | null;
 
+        // A waiting post shows what it will publish with, the workspace's default
+        // button included; a post that ran shows what was saved on it.
+        const google = LIVE_HALF_STATUSES.includes(job.status)
+          ? googleOptionsToApprove(snapshot, job.mediaItem?.mimeType, context.workspace)
+          : snapshot?.googleBusinessProfile;
+        const googleDetails = googlePostDetails(google);
         return {
           id: job.id,
           status: job.status,
@@ -612,16 +639,18 @@ export async function GET(request: Request) {
           mediaCount: job.mediaItemId === null ? 0 : (photoCountByJobId.get(job.id) ?? 1),
           // Compose-time publish choices, null for legacy/immediate jobs with
           // no snapshot (see PublishMetadataSnapshot, src/server/jobs/posting.ts).
-          publish: snapshot
+          publish: snapshot || google
             ? {
-                targetPlatforms: (snapshot.targetPlatforms as Platform[] | undefined) ?? null,
-                youtubePrivacy: snapshot.youtube?.privacyStatus ?? null,
-                youtubeMadeForKids: snapshot.youtube ? snapshot.youtube.madeForKids === true : null,
-                tiktokPrivacy: snapshot.tiktok?.privacyLevel ?? null,
-                googlePostType: snapshot.googleBusinessProfile?.postType ?? null,
-                googleButton: snapshot.googleBusinessProfile?.button?.type ?? null,
+                targetPlatforms: (snapshot?.targetPlatforms as Platform[] | undefined) ?? null,
+                youtubePrivacy: snapshot?.youtube?.privacyStatus ?? null,
+                youtubeMadeForKids: snapshot?.youtube ? snapshot.youtube.madeForKids === true : null,
+                tiktokPrivacy: snapshot?.tiktok?.privacyLevel ?? null,
+                googlePostType: google?.postType ?? null,
+                googleButton: google?.button?.type ?? null,
+                ...(googleDetails.length > 0 ? { googleDetails } : {}),
               }
             : null,
+          ...(altTextsByJobId.get(job.id)?.length ? { altTexts: altTextsByJobId.get(job.id) } : {}),
           // Team Workspaces (Task 4) — creator attribution, by the one person
           // label (R15-new-customer L3): with no name, an owner reads the full
           // address (as on the Team card), a member only the part before the @,
@@ -1366,6 +1395,9 @@ export async function POST(request: Request) {
       ? { approvalHold: { submittedForApprovalAt: new Date(), scheduledFor: scheduledForDate } }
       : {};
   const storyArgs = storyJob ? { story: storyJob } : {};
+  // Red team follow-up 2026-12-24: a member's description may not rewrite a reviewed post's photo.
+  const altTextArgs =
+    context.workspace.requireApproval && context.role === "member" ? { altTextNeedsOwner: true } : {};
 
   // Publishing needs no verified email (2026-11-09): only the person's own
   // platform accounts, connected through each platform's sign-in, receive it.
@@ -1434,6 +1466,7 @@ export async function POST(request: Request) {
         // Task 7 — chosen platform subset; undefined = every connection.
         targetPlatforms,
         ...(series ? { series } : {}),
+        ...altTextArgs,
         ...coverArgs,
         ...storyArgs,
         ...holdArgs,
@@ -1481,6 +1514,7 @@ export async function POST(request: Request) {
         // Task 7 — chosen platform subset; undefined = every connection.
         targetPlatforms,
         ...(series ? { series } : {}),
+        ...altTextArgs,
         ...coverArgs,
         ...storyArgs,
         ...holdArgs,
@@ -1783,6 +1817,10 @@ export async function POST(request: Request) {
     // connected TikTok is implicitly targeted without a privacy level.
     if (error instanceof PostTargetingError) {
       return postTargetingErrorResponse(error);
+    }
+
+    if (error instanceof AltTextInUseError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
     }
 
     if (error instanceof MediaItemUnavailableError) {

@@ -180,14 +180,14 @@ describe("the day's email allowance, through sendEmail", () => {
     expect(count(`emails-held:${DAY}`)).toBe(1);
   });
 
-  it("an essential email is sent at 99 of 100 and not at 100", async () => {
-    sentToday(99);
+  it("an essential email is sent at 79 of 100 and not at 80", async () => {
+    sentToday(79);
     await expect(sendEmail(message, essential)).resolves.toBe(true);
-    expect(count(SENT_KEY)).toBe(100);
+    expect(count(SENT_KEY)).toBe(80);
 
     await expect(sendEmailOutcome(message, essential)).resolves.toEqual({ sent: false, reason: "try_later" });
     expect(sendMock).toHaveBeenCalledTimes(1);
-    expect(count(SENT_KEY)).toBe(100);
+    expect(count(SENT_KEY)).toBe(80);
     // Held routine and held essential emails are counted apart.
     expect(count(`emails-held:${DAY}`)).toBe(0);
     expect(count(`emails-held-essential:${DAY}`)).toBe(1);
@@ -232,6 +232,27 @@ describe("the day's email allowance, through sendEmail", () => {
     expect(sendMock).not.toHaveBeenCalled();
   });
 
+  // Red team follow-up 2026-12-24: throwaway accounts could use the whole day
+  // of email, so its last 20% is kept for the emails people can't do without.
+  it("at 80% of the day other essential emails stop; account, billing and operator emails go until the limit", async () => {
+    const kept = [
+      { label: "account-email" },
+      { label: "operator-notice" },
+      { idempotencyKey: "free-run-ceiling/d/0" },
+      { idempotencyKey: "billing/trial-ending/w1/u1/t" },
+      { idempotencyKey: "stripe-payment-failed/in_1/u1" },
+    ];
+    sentToday(79);
+    await expect(sendEmail(message, essential)).resolves.toBe(true);
+    await expect(sendEmail(message, essential)).resolves.toBe(false);
+    for (const options of kept) {
+      sentToday(99);
+      await expect(sendEmail(message, options)).resolves.toBe(true);
+      await expect(sendEmail(message, options)).resolves.toBe(false);
+    }
+    await expect(sendEmail(message, { label: "security-notice" })).resolves.toBe(true);
+  });
+
   it("the count is per UTC day: a full day does not hold the first email after 00:00 UTC", async () => {
     sentToday(100);
     vi.setSystemTime(new Date(`${DAY}T23:59:59.000Z`));
@@ -243,12 +264,12 @@ describe("the day's email allowance, through sendEmail", () => {
     expect(count(SENT_KEY)).toBe(100);
   });
 
-  it("EMAIL_DAILY_LIMIT sets the day: at 300, routine emails go until 180", async () => {
+  it("EMAIL_DAILY_LIMIT sets the day: at 300, routine emails go until 180 and essential ones until 240", async () => {
     vi.stubEnv("EMAIL_DAILY_LIMIT", "300");
     sentToday(179);
     await expect(sendEmail(message, routine)).resolves.toBe(true);
     await expect(sendEmail(message, routine)).resolves.toBe(false);
-    sentToday(299);
+    sentToday(239);
     await expect(sendEmail(message, essential)).resolves.toBe(true);
     await expect(sendEmail(message, essential)).resolves.toBe(false);
   });
@@ -373,14 +394,14 @@ describe("the day's email allowance, through sendEmail", () => {
     expect(count(SENT_KEY)).toBe(0);
   });
 
-  it("a Resend outage at 99 does not use the day: once Resend recovers, the essential email goes", async () => {
-    sentToday(99);
+  it("a Resend outage at 79 does not use the day: once Resend recovers, the essential email goes", async () => {
+    sentToday(79);
     sendMock.mockResolvedValue({ data: null, error: { name: "application_error", message: "down", statusCode: 500 } });
     for (let i = 0; i < 5; i += 1) await sendEmail(message, essential);
-    expect(count(SENT_KEY)).toBe(99);
+    expect(count(SENT_KEY)).toBe(79);
     sendMock.mockResolvedValue({ data: { id: "email_2" }, error: null });
     await expect(sendEmail(message, essential)).resolves.toBe(true);
-    expect(count(SENT_KEY)).toBe(100);
+    expect(count(SENT_KEY)).toBe(80);
     await expect(sendEmail(message, essential)).resolves.toBe(false);
   });
 

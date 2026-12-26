@@ -147,6 +147,7 @@ describe("POST /api/auth/resend-verification", () => {
     expect(buildVerifyEmailMock).toHaveBeenCalledWith(expect.objectContaining({ to: "user@example.com" }));
     expect(store.rows[0].tokenHash).toBe(hashAccountToken(buildVerifyEmailMock.mock.calls[0][0].rawToken));
     expect(deliverAccountEmailMock).toHaveBeenCalledWith("user@example.com", BUILT_EMAIL, "verify", {
+      ip: "unknown",
       onSkipped: expect.any(Function),
     });
   });
@@ -288,6 +289,23 @@ describe("POST /api/auth/resend-verification: the address's daily cap", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Too many tries. Wait a minute, then try again.",
       retryAfterSeconds: 42,
+    });
+  });
+
+  // Red team follow-up 2026-12-24: one network's daily share of account emails.
+  it("passes the network on, and says when it has had today's emails", async () => {
+    deliverAccountEmailMock.mockImplementation(
+      async (_to: string, _email: unknown, _kind: string, options?: { onSkipped?: (reason: string) => void }) => {
+        options?.onSkipped?.("network-day");
+        return false;
+      },
+    );
+    const response = await POST(req({ "x-forwarded-for": "203.0.113.9, 10.0.0.1" }));
+    expect(deliverAccountEmailMock.mock.calls[0][3]).toMatchObject({ ip: "203.0.113.9" });
+    expect(response.status).toBe(429);
+    await expect(response.json()).resolves.toEqual({
+      error:
+        "People on this network have asked for the most account emails we send in a day. If you already have one, use the newest in your inbox. Otherwise try again from another network, or try again after midnight UTC.",
     });
   });
 });

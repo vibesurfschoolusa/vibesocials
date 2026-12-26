@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { forgotPasswordOutcome } from "./forgotPasswordOutcome";
+import { forgotPasswordOutcome, RESET_NETWORK_DAY_USED_MESSAGE } from "./forgotPasswordOutcome";
 import { LIMIT_UNCHECKED_MESSAGE } from "./limitUncheckedMessage";
 
 const SENT = { kind: "sent" } as const;
@@ -87,5 +87,15 @@ describe("forgotPasswordOutcome on a 429", () => {
   it("falls back to the Retry-After header, then to the fixed sentence", () => {
     expect(forgotPasswordOutcome(429, null, 90)).toEqual({ kind: "error", message: "Too many tries. Wait 2 minutes, then try again." });
     expect(forgotPasswordOutcome(429, null)).toEqual(TOO_MANY);
+  });
+});
+
+// Red team follow-up 2026-12-24: the network's daily share lasts until midnight
+// UTC, so "wait a few minutes" would be untrue. The same for every address.
+it("a 429 for the network's day shows its own sentence", () => {
+  expect(forgotPasswordOutcome(429, { error: RESET_NETWORK_DAY_USED_MESSAGE })).toEqual({
+    kind: "error",
+    message:
+      "People on this network have asked for the most account emails we send in a day, so we didn't send a reset link. Try again from another network, or after midnight UTC.",
   });
 });

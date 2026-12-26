@@ -15,7 +15,9 @@ const {
   tokenTable,
   buildPasswordResetEmailMock,
   deliverAccountEmailMock,
+  networkAllowedMock,
 } = vi.hoisted(() => ({
+  networkAllowedMock: vi.fn(),
   checkRateLimitMock: vi.fn(),
   findUniqueUserMock: vi.fn(),
   tokenTable: { current: null as unknown },
@@ -37,10 +39,13 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/accountEmails", () => ({
   buildPasswordResetEmail: buildPasswordResetEmailMock,
   deliverAccountEmail: deliverAccountEmailMock,
+  accountEmailNetworkAllowed: networkAllowedMock,
 }));
 
 import { hashAccountToken } from "@/lib/accountToken";
 import { makeFakeAccountTokenStore } from "@/lib/accountToken.fakeStore";
+
+import { RESET_NETWORK_DAY_USED_MESSAGE } from "@/lib/forgotPasswordOutcome";
 
 import { POST } from "./route";
 
@@ -61,6 +66,7 @@ beforeEach(() => {
   findUniqueUserMock.mockReset();
   buildPasswordResetEmailMock.mockReset();
   deliverAccountEmailMock.mockReset();
+  networkAllowedMock.mockReset().mockResolvedValue(true);
 
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   findUniqueUserMock.mockResolvedValue(null);
@@ -281,5 +287,33 @@ describe("POST /api/auth/forgot-password", () => {
       expect(new Set(answers).size).toBe(1);
       expect(answers[0]).toBe('200 application/json {"ok":true}');
     });
+  });
+});
+
+// Red team follow-up 2026-12-24: the network's daily share is asked, and
+// counted, before the address is looked up. Counting only addresses with an
+// account would let the next 429 anywhere tell which have one.
+describe("the network's daily share of account emails", () => {
+  const FROM = { "x-forwarded-for": "203.0.113.9, 10.0.0.1" };
+
+  it("used up: the same 429 for an address with an account and one without, looking neither up", async () => {
+    networkAllowedMock.mockResolvedValue(false);
+    for (const account of [{ id: "user-1", email: "a@x.com" }, null]) {
+      findUniqueUserMock.mockResolvedValue(account);
+      const response = await POST(req({ email: "a@x.com" }, FROM));
+      expect(response.status).toBe(429);
+      await expect(response.json()).resolves.toEqual({ error: RESET_NETWORK_DAY_USED_MESSAGE });
+    }
+    expect(findUniqueUserMock).not.toHaveBeenCalled();
+    expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+  });
+
+  it("each request counts once, account or not", async () => {
+    for (const account of [{ id: "user-1", email: "a@x.com" }, null]) {
+      findUniqueUserMock.mockResolvedValue(account);
+      expect((await POST(req({ email: "a@x.com" }, FROM))).status).toBe(200);
+    }
+    expect(networkAllowedMock.mock.calls).toEqual([["203.0.113.9"], ["203.0.113.9"]]);
+    expect(deliverAccountEmailMock.mock.calls[0][3]).not.toHaveProperty("ip");
   });
 });

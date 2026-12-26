@@ -13,13 +13,21 @@ import { answerLostText } from "./answerLost";
 import { LIMIT_UNCHECKED_MESSAGE } from "./limitUncheckedMessage";
 import { tooManyTriesSentence, waitSecondsOf } from "./tooManyTriesText";
 
+/**
+ * Red team follow-up 2026-12-24: the route's sentence when the network's daily
+ * share of account emails (lib/accountEmails.ts) is used. Asked before the
+ * address is looked up, so it is the same for every address.
+ */
+export const RESET_NETWORK_DAY_USED_MESSAGE =
+  "People on this network have asked for the most account emails we send in a day, so we didn't send a reset link. Try again from another network, or after midnight UTC.";
+
 export type ForgotPasswordOutcome = { kind: "sent" } | { kind: "error"; message: string };
 
 /**
  * `data`: the answer's body. R28 NN2 (new-customer L3): a 400's sentence
  * ("Enter a valid email address.") depends only on what was typed, never on
  * whether an account exists, so it is shown; so is the shared couldn't-check
- * sentence. Other bodies are not read.
+ * sentence, and the network's daily one. Other bodies are not read.
  */
 export function forgotPasswordOutcome(
   status: number | null,
@@ -28,6 +36,9 @@ export function forgotPasswordOutcome(
 ): ForgotPasswordOutcome {
   if (status !== null && status >= 200 && status < 300) {
     return { kind: "sent" };
+  }
+  if (status === 429 && data?.error === RESET_NETWORK_DAY_USED_MESSAGE) {
+    return { kind: "error", message: RESET_NETWORK_DAY_USED_MESSAGE };
   }
   if (status === 429) {
     // R42 review: the limit is up to 15 minutes, so the route's wait, in its words. The wait

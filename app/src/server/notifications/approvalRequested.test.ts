@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // vitest hoists vi.mock above imports. The DB and the transport are mocked;
 // the email BUILDER stays real so the assertions see the actual subject/body.
-const { memberFindManyMock, sendEmailMock, rateLimitUpsertMock, rateLimitDeleteManyMock, postJobFindFirstMock } = vi.hoisted(() => ({
+const { memberFindManyMock, sendEmailMock, rateLimitUpsertMock, rateLimitDeleteManyMock, postJobFindFirstMock, postJobFindUniqueMock } = vi.hoisted(() => ({
   postJobFindFirstMock: vi.fn(),
+  postJobFindUniqueMock: vi.fn(),
   rateLimitDeleteManyMock: vi.fn(),
   memberFindManyMock: vi.fn(),
   sendEmailMock: vi.fn(),
@@ -14,7 +15,7 @@ const { memberFindManyMock, sendEmailMock, rateLimitUpsertMock, rateLimitDeleteM
 vi.mock("@/lib/db", () => ({
   prisma: {
     workspaceMember: { findMany: memberFindManyMock },
-    postJob: { findFirst: postJobFindFirstMock },
+    postJob: { findFirst: postJobFindFirstMock, findUnique: postJobFindUniqueMock },
     rateLimitEntry: { upsert: rateLimitUpsertMock, deleteMany: rateLimitDeleteManyMock },
   },
 }));
@@ -97,6 +98,8 @@ beforeEach(() => {
   memberFindManyMock.mockReset();
   sendEmailMock.mockReset();
   postRows.length = 0;
+  postJobFindUniqueMock.mockReset();
+  postJobFindUniqueMock.mockResolvedValue({ publishMetadata: null, mediaItem: null, media: [] });
   postJobFindFirstMock.mockReset();
   postJobFindFirstMock.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
     const row = postRows.find((candidate) => matches(candidate, where));
@@ -554,5 +557,75 @@ describe("notifyOwnersOfApprovalRequest - a taken slot skips only while another 
     at("2026-12-03T10:06:00Z");
     await notifyOwnersOfApprovalRequest(postB);
     expect(sendEmailMock.mock.calls.map((call) => call[0].to)).toEqual(["owner2@example.com"]);
+  });
+});
+
+// Red team follow-up 2026-12-24: the email shows what else publishes with the post.
+describe("the Google post's details and photo descriptions", () => {
+  const html = () => sendEmailMock.mock.calls[0][0].html as string;
+
+  it("lists them, escaped, with the address as text, before the promise to wait", async () => {
+    postJobFindUniqueMock.mockResolvedValue({
+      publishMetadata: {
+        googleBusinessProfile: {
+          postType: "event",
+          button: { type: "BOOK", url: "https://example.com/book?a=1&b=2" },
+          event: { title: "Open <b>day</b>", startDate: "2026-12-24", endDate: "2026-12-24" },
+        },
+      },
+      mediaItem: { mimeType: "image/jpeg", altText: "A <dog>." },
+      media: [],
+    });
+
+    await notifyOwnersOfApprovalRequest(PARAMS);
+
+    expect(postJobFindUniqueMock).toHaveBeenCalledTimes(1);
+    expect(postJobFindUniqueMock.mock.calls[0][0].where).toEqual({ id: "post-1", workspaceId: "ws-1" });
+    expect(html()).toContain("<strong>Book button opens:</strong> https://example.com/book?a=1&amp;b=2</li>");
+    expect(html()).toContain("<strong>Event:</strong> Open &lt;b&gt;day&lt;/b&gt;</li>");
+    expect(html()).toContain("<strong>Photo description:</strong> A &lt;dog&gt;.</li>");
+    expect(html()).not.toContain('href="https://example.com');
+    expect(html().indexOf("Book button opens")).toBeLessThan(html().indexOf("It will not publish until you approve it."));
+  });
+
+  it("names each photo of several", async () => {
+    postJobFindUniqueMock.mockResolvedValue({
+      publishMetadata: null,
+      mediaItem: { mimeType: "image/jpeg", altText: "First." },
+      media: [
+        { mediaItem: { mimeType: "image/jpeg", altText: "First." } },
+        { mediaItem: { mimeType: "image/jpeg", altText: "Second." } },
+      ],
+    });
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(html()).toContain("<strong>Photo 2 description:</strong> Second.</li>");
+  });
+
+  it("adds nothing for a post with neither", async () => {
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(html()).not.toContain("Also in this post");
+  });
+
+  it("names the workspace's default Google button, which is added at publish time", async () => {
+    postJobFindUniqueMock.mockResolvedValue({
+      publishMetadata: { targetPlatforms: ["google_business_profile"] },
+      mediaItem: null,
+      media: [],
+      workspace: {
+        googleButtonType: "BOOK",
+        googleButtonUrl: "https://example.com/book",
+        companyWebsite: null,
+        trackWebsiteLinks: false,
+      },
+    });
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(html()).toContain("<strong>Book button opens:</strong> https://example.com/book");
+  });
+
+  it("still sends when they can't be read, and says to check the Queue", async () => {
+    postJobFindUniqueMock.mockRejectedValue(new Error("db down"));
+    await notifyOwnersOfApprovalRequest(PARAMS);
+    expect(sendEmailMock).toHaveBeenCalledTimes(2);
+    expect(html()).toContain("Check its links and photo descriptions in the Queue");
   });
 });

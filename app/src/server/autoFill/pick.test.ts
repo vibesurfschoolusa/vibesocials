@@ -111,7 +111,7 @@ describe("pickBestFiles", () => {
     const timeout = vi.spyOn(AbortSignal, "timeout");
     const fetchMock = reply('{ "picks": [{ "image": 3, "mayShowChild": true }, { "image": 1, "mayShowChild": false }] }');
     const result = await pickBestFiles(llm, candidates);
-    expect(result).toEqual({ orderedIds: ["c", "a"], mayShowChildIds: ["c"] });
+    expect(result).toEqual({ orderedIds: ["c", "a"], mayShowChildIds: ["c"], unreadableIds: [] });
     expect(PICK_TIMEOUT_MS).toBe(90_000);
     expect(timeout).toHaveBeenCalledWith(90_000);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -140,7 +140,7 @@ describe("pickBestFiles", () => {
       { id: "v", imageUrls: ["data:image/jpeg;base64,BEACH", "data:image/jpeg;base64,WAVE", CHILD] },
     ]);
 
-    expect(result).toEqual({ orderedIds: ["a", "v"], mayShowChildIds: ["v"] });
+    expect(result).toEqual({ orderedIds: ["a", "v"], mayShowChildIds: ["v"], unreadableIds: [] });
   });
 
   it("throws on a provider error", async () => {
@@ -214,7 +214,7 @@ describe("pickBestFiles: a picture the provider refuses", () => {
       if (calls === 2) return Response.json({ choices: [{ message: { content: '{"picks":[{"image":1,"mayShowChild":true}]}' } }] });
       throw new Error("timeout");
     }));
-    await expect(pickBestFiles(llm, files(4))).resolves.toEqual({ orderedIds: ["f0"], mayShowChildIds: ["f0"] });
+    await expect(pickBestFiles(llm, files(4))).resolves.toEqual({ orderedIds: ["f0"], mayShowChildIds: ["f0"], unreadableIds: [] });
   });
 
   it("throws when every file is refused, and calls once for any other status", async () => {
@@ -223,5 +223,108 @@ describe("pickBestFiles: a picture the provider refuses", () => {
     const down = provider(["f0"], 500);
     await expect(pickBestFiles(llm, files(8))).rejects.toThrow("status 500");
     expect(down).toHaveBeenCalledTimes(1);
+  });
+
+  // Red team follow-up 2026-12-24: the refused file came back on every run.
+  it("names a file refused twice on its own while others were ranked", async () => {
+    const fetchMock = provider(["f5"]);
+    expect((await pickBestFiles(llm, files(8))).unreadableIds).toEqual(["f5"]);
+    const alone = fetchMock.mock.calls.filter(([, init]) => {
+      const shown = [...init.body.matchAll(/https:\/\/b\/(\d+)\.jpg/g)].map((match) => match[1]);
+      return shown.length === 1 && shown[0] === "5";
+    });
+    expect(alone).toHaveLength(2);
+  });
+
+  // A 400 also comes when the provider couldn't download a good file just then.
+  it("ranks a file whose second try alone works, and does not name it", async () => {
+    let refusals = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: { body: string }) => {
+      const ids = [...init.body.matchAll(/https:\/\/b\/(\d+)\.jpg/g)].map((match) => `f${match[1]}`);
+      if (ids.includes("f1") && (refusals += 1) <= 2) return new Response("{}", { status: 400 });
+      const picks = ids.map((_, i) => ({ image: i + 1, mayShowChild: false }));
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ picks }) } }] });
+    }));
+    const picked = await pickBestFiles(llm, files(2));
+    expect([...picked.orderedIds].sort()).toEqual(["f0", "f1"]);
+    expect(picked.unreadableIds).toEqual([]);
+  });
+
+  it("asks before every call after the first, and keeps what is ranked once the answer is no", async () => {
+    const fetchMock = provider(["f3"]);
+    const all = vi.fn(async () => true);
+    await pickBestFiles(llm, files(4), all);
+    expect(all).toHaveBeenCalledTimes(fetchMock.mock.calls.length - 1);
+
+    const limited = provider(["f3"]);
+    let left = 1;
+    const picked = await pickBestFiles(llm, files(4), async () => (left -= 1) >= 0);
+    expect(limited).toHaveBeenCalledTimes(2);
+    expect(picked).toEqual({ orderedIds: ["f0", "f1"], mayShowChildIds: ["f1"], unreadableIds: [] });
+  });
+
+  // The search used every call before the second tries, so nothing was marked
+  // and each run searched again.
+  it.each([[[4, 14, 24]], [[9, 19, 29]], [[0, 15, 29]]])("30 files, bad ones %j: names those it found within the limit and ranks the rest it reached", async (bad) => {
+    const names = bad.map((n) => `f${n}`);
+    const fetchMock = provider(names);
+    const picked = await pickBestFiles(llm, files(30));
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(PICK_MAX_CALLS);
+    expect(picked.unreadableIds.length).toBeGreaterThanOrEqual(2);
+    expect(names).toEqual(expect.arrayContaining(picked.unreadableIds));
+    expect(picked.orderedIds.length).toBeGreaterThanOrEqual(20);
+    for (const name of names) expect(picked.orderedIds).not.toContain(name);
+  });
+
+  it("stops searching while there is time left for the second tries", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 0 });
+    try {
+      const fetchMock = provider(["f0", "f2"]);
+      const real = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation(async (url, init) => {
+        vi.setSystemTime(Date.now() + 12_000);
+        return real(url, init);
+      });
+      const picked = await pickBestFiles(llm, files(8));
+      expect(picked.unreadableIds).toEqual(["f0"]);
+      expect(Date.now()).toBeLessThanOrEqual(PICK_TIMEOUT_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Calls kept for second tries are no use while nothing is ranked.
+  it("with a low limit and the newest files bad, still searches on until something is ranked", async () => {
+    const fetchMock = provider(["f0", "f1", "f2"]);
+    const picked = await pickBestFiles(llm, files(30), undefined, 13);
+    expect(picked.orderedIds.length).toBeGreaterThan(0);
+    expect(picked.unreadableIds.length).toBeGreaterThan(0);
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(13);
+  });
+
+  // Unreadable files often come together, as one phone's newest uploads. Going
+  // into the newest half first then ranked none, and the run failed.
+  it.each([
+    [11, 24],
+    [5, 13],
+    [1, 5],
+  ])("the %i newest of 30 files bad, %i calls: ranks a week of posts and names one", async (count, limit) => {
+    const bad = files(count).map((file) => file.id);
+    const fetchMock = provider(bad);
+    const picked = await pickBestFiles(llm, files(30), undefined, limit);
+    expect(picked.orderedIds.length).toBeGreaterThanOrEqual(15);
+    expect(bad).toEqual(expect.arrayContaining(picked.unreadableIds));
+    if (limit > 5) expect(picked.unreadableIds.length).toBeGreaterThan(0);
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(limit);
+  });
+
+  // The calls past `maxCalls` are the captions', and with nothing ranked there is nothing to caption.
+  it("goes past maxCalls, up to maxCallsToRank, only while nothing is ranked", async () => {
+    const quarters = provider(["f0", "f8", "f15"]);
+    expect((await pickBestFiles(llm, files(30), undefined, 5, 8)).orderedIds.length).toBeGreaterThan(0);
+    expect(quarters.mock.calls.length).toBe(7);
+    const held = provider(["f0", "f8", "f15"]);
+    await expect(pickBestFiles(llm, files(30), undefined, 5, 5)).rejects.toThrow("status 400");
+    expect(held).toHaveBeenCalledTimes(5);
   });
 });

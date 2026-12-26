@@ -1,12 +1,14 @@
 import type { Platform } from "@prisma/client";
 
-import { AWAITING_APPROVAL } from "@/lib/approval";
+import { altTextDetails, AWAITING_APPROVAL } from "@/lib/approval";
 import { prisma } from "@/lib/db";
+import { googleOptionsToApprove, googlePostDetails } from "@/lib/googlePostOptions";
 import { logger } from "@/lib/logger";
 import { personLabel } from "@/lib/usageLimits";
 import { buildApprovalRequestedEmail } from "@/server/notifications/approvalEmail";
 import { sendEmail } from "@/server/notifications/email";
 import { OWNER_EMAIL_WINDOW_MS, sendWithinWindow } from "@/server/notifications/ownerEmailWindow";
+import type { GoogleBusinessPostMetadata } from "@/server/platforms/types";
 
 /**
  * R73: at most one approval email per owner, per submitter, per workspace, per
@@ -57,6 +59,64 @@ async function hasOtherPostWaiting(workspaceId: string, submitterId: string, hel
     logger.warn("[Notifications] Could not check for other posts waiting for approval; sending", { error, workspaceId });
     return false;
   }
+}
+
+/** Minimal HTML-entity escaper (same table as approvalEmail.ts). */
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Red team follow-up 2026-12-24: what publishes with the held post besides its
+ * text: where a Google button goes, the event or offer, and the photos'
+ * descriptions. Read from the post, so every caller's email has it. Addresses
+ * are text, to be read before anyone clicks. "" when the post has none; a failed
+ * read says to look in the Queue instead of holding back the email.
+ */
+async function publishDetailsHtml(workspaceId: string, postJobId: string): Promise<string> {
+  const photo = { select: { mimeType: true, altText: true } };
+  try {
+    const job = await prisma.postJob.findUnique({
+      where: { id: postJobId, workspaceId },
+      select: {
+        publishMetadata: true,
+        mediaItem: photo,
+        media: { orderBy: { position: "asc" }, select: { mediaItem: photo } },
+        workspace: {
+          select: { googleButtonType: true, googleButtonUrl: true, companyWebsite: true, trackWebsiteLinks: true },
+        },
+      },
+    });
+    if (!job) return "";
+    const snapshot = job.publishMetadata as {
+      targetPlatforms?: string[];
+      googleBusinessProfile?: GoogleBusinessPostMetadata;
+    } | null;
+    const google = googleOptionsToApprove(snapshot, job.mediaItem?.mimeType, job.workspace);
+    const photos = job.media.length > 0 ? job.media.map((row) => row.mediaItem) : job.mediaItem ? [job.mediaItem] : [];
+    const details = [...googlePostDetails(google), ...altTextDetails(photos)];
+    if (details.length === 0) return "";
+    const items = details.map(
+      ({ label, text }) =>
+        `<li style="margin:6px 0;white-space:pre-wrap"><strong>${escapeHtml(label)}:</strong> ${escapeHtml(text)}</li>`,
+    );
+    return `<p><strong>Also in this post</strong></p>\n<ul style="margin:12px 0;padding-left:20px">${items.join("")}</ul>`;
+  } catch (error) {
+    logger.warn("[Notifications] Could not read what else a post waiting for approval publishes", { error, workspaceId });
+    return "<p>Check its links and photo descriptions in the Queue before you approve it.</p>";
+  }
+}
+
+/** `block` before the email's promise to wait, or at the end if that line ever changes. */
+function withDetails(html: string, block: string): string {
+  if (!block) return html;
+  const at = html.indexOf("<p>It will not publish until you approve it.</p>");
+  return at === -1 ? `${html}\n${block}` : `${html.slice(0, at)}${block}\n${html.slice(at)}`;
 }
 
 /**
@@ -123,15 +183,20 @@ export async function notifyOwnersOfApprovalRequest(params: {
         ...(params.alsoAsStory ? { alsoAsStory: params.alsoAsStory } : {}),
       });
 
+    // One read for all owners, and only if some owner is emailed.
+    let details: Promise<string> | undefined;
+    const send = async (owner: (typeof owners)[number]) => {
+      const { subject, html } = emailFor(owner.user.timeZone ?? null);
+      const block = await (details ??= publishDetailsHtml(params.workspaceId, params.held.feedPostJobId));
+      return sendEmail({ to: owner.user.email, subject, html: withDetails(html, block) }, { label: "approval-requested" });
+    };
+
     // One read for all owners, and only if some owner's slot is taken.
     let waiting: Promise<boolean> | undefined;
     const othersWaiting = () => (waiting ??= hasOtherPostWaiting(params.workspaceId, params.submitter.id, params.held));
 
     await Promise.all(
-      owners.map((owner) => sendWithinWindow(owner.user.id, `approval-requested-email/${params.workspaceId}/${params.submitter.id}`, othersWaiting, () => sendEmail(
-          { to: owner.user.email, ...emailFor(owner.user.timeZone ?? null) },
-          { label: "approval-requested" },
-        ))),
+      owners.map((owner) => sendWithinWindow(owner.user.id, `approval-requested-email/${params.workspaceId}/${params.submitter.id}`, othersWaiting, () => send(owner))),
     );
   } catch (error) {
     logger.error("[Notifications] Failed to notify owners of an approval request", {

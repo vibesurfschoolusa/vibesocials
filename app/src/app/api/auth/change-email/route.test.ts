@@ -12,7 +12,12 @@ const {
   accountUndoWindowUntilMock,
   addressHeldUntilMock,
   clearPassedUndoWindowsMock,
+  session,
+  networkAllowedMock,
 } = vi.hoisted(() => ({
+  networkAllowedMock: vi.fn(),
+  // The User row as read again inside the transaction (lib/currentAuthority.ts).
+  session: { version: 0 },
   accountUndoWindowUntilMock: vi.fn(),
   addressHeldUntilMock: vi.fn(),
   clearPassedUndoWindowsMock: vi.fn(),
@@ -30,6 +35,7 @@ vi.mock("@/lib/db", () => {
   const prisma: Record<string, unknown> = {
     user: { findUnique: userFindUniqueMock },
     emailChangeRequest: { deleteMany: requestDeleteManyMock, create: requestCreateMock },
+    $queryRaw: async () => [{ sessionVersion: session.version }],
     $transaction: (cb: (tx: unknown) => unknown) => cb(prisma),
   };
   return { prisma };
@@ -42,6 +48,7 @@ vi.mock("@/server/auth/undoWindow", () => ({
 vi.mock("@/lib/accountEmails", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/accountEmails")>()),
   deliverAccountEmail: deliverAccountEmailMock,
+  accountEmailNetworkAllowed: networkAllowedMock,
 }));
 
 import { POST } from "./route";
@@ -49,7 +56,7 @@ import { POST } from "./route";
 let hash: string;
 
 function user(overrides: Record<string, unknown> = {}) {
-  return { id: "user-1", email: "old@example.com", passwordHash: hash, ...overrides };
+  return { id: "user-1", email: "old@example.com", passwordHash: hash, sessionVersion: 0, ...overrides };
 }
 
 function request(body: unknown): Request {
@@ -69,6 +76,8 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  session.version = 0;
+  networkAllowedMock.mockReset().mockResolvedValue(true);
   vi.unstubAllEnvs();
   for (const mock of [
     getCurrentUserMock,
@@ -449,5 +458,67 @@ describe("POST /api/auth/change-email: an operator moving off ADMIN_EMAILS", () 
     getCurrentUserMock.mockResolvedValue(user({ emailVerifiedAt: null }));
 
     await expect((await POST(request(GOOD))).json()).resolves.toEqual({ ok: true });
+  });
+});
+
+// Red team follow-up 2026-12-24: a reset deletes the pending changes, so a
+// request held open past it must not add a new one. The same answer whether or
+// not another account uses the address, so it tells nothing about it.
+it.each([
+  ["a free address", null],
+  ["an address another account uses", { id: "someone-else" }],
+])("signed out by a reset while the request was open, %s: changes and sends nothing", async (_label, taken) => {
+  userFindUniqueMock.mockResolvedValue(taken);
+  session.version = 1;
+  const response = await POST(request(GOOD));
+  expect(response.status).toBe(401);
+  expect(response.headers.get("x-signed-out")).toBe("1");
+  expect(requestCreateMock).not.toHaveBeenCalled();
+  expect(requestDeleteManyMock).not.toHaveBeenCalled();
+  expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+});
+
+// Red team follow-up 2026-12-24: the network's daily share of account emails
+// (lib/accountEmails.ts) is asked before the address is looked up, so the
+// refusal can't tell a taken address from a free one.
+describe("the network's daily share of account emails", () => {
+  const from = (body: unknown) => {
+    const made = request(body);
+    made.headers.set("x-forwarded-for", "203.0.113.9, 10.0.0.1");
+    return made;
+  };
+
+  it("used up: the same refusal for a taken and a free address, looking neither up", async () => {
+    networkAllowedMock.mockResolvedValue(false);
+    const answers = [];
+    for (const account of [{ id: "someone-else" }, null]) {
+      userFindUniqueMock.mockResolvedValue(account);
+      const response = await POST(from(GOOD));
+      answers.push([response.status, await response.json()]);
+    }
+    expect(answers[0]).toEqual([
+      429,
+      {
+        error:
+          "People on this network have asked for the most account emails we send in a day. Your email is unchanged. Try again from another network, or after midnight UTC.",
+      },
+    ]);
+    expect(answers[1]).toEqual(answers[0]);
+    expect(userFindUniqueMock).not.toHaveBeenCalled();
+    expect(addressHeldUntilMock).not.toHaveBeenCalled();
+    expect(requestCreateMock).not.toHaveBeenCalled();
+    expect(requestDeleteManyMock).not.toHaveBeenCalled();
+    expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+  });
+
+  it("counts the network once: asked with its IP, which the send is not given again", async () => {
+    expect((await POST(from(GOOD))).status).toBe(200);
+    expect(networkAllowedMock.mock.calls).toEqual([["203.0.113.9"]]);
+    expect(deliverAccountEmailMock.mock.calls[0][3]).not.toHaveProperty("ip");
+  });
+
+  it("a wrong password uses none of it", async () => {
+    await POST(from({ ...GOOD, currentPassword: "wrong" }));
+    expect(networkAllowedMock).not.toHaveBeenCalled();
   });
 });

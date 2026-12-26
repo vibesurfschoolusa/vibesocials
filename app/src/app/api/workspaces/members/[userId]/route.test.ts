@@ -20,7 +20,12 @@ const {
   checkRateLimitMock,
   noticeMock,
   payerRefusalMock,
+  demotedNoticeMock,
+  caller,
 } = vi.hoisted(() => ({
+  demotedNoticeMock: vi.fn(),
+  // The caller as read again inside the transaction (lib/currentAuthority.ts).
+  caller: { sessionVersion: 0, role: "owner" as string | null },
   noticeMock: vi.fn(),
   payerRefusalMock: vi.fn(),
   findFirstMock: vi.fn(),
@@ -41,6 +46,7 @@ vi.mock("@/lib/db", () => {
   // receives the `ws-owners:<workspaceId>` advisory lock the demote path takes.
   const prisma: Record<string, unknown> = {
     $executeRaw: executeRawMock,
+    $queryRaw: async () => [{ ...caller }],
     workspaceMember: {
       findFirst: findFirstMock,
       deleteMany: deleteManyMock,
@@ -69,10 +75,13 @@ vi.mock("@/lib/rateLimit", () => ({
   checkRateLimit: checkRateLimitMock,
 }));
 // R5-security L1: the email itself is tested in ../formerOwnerNotice.test.ts.
-vi.mock("../formerOwnerNotice", () => ({ noticeOwnersOfFormerOwner: noticeMock }));
+vi.mock("../formerOwnerNotice", () => ({ noticeOwnersOfFormerOwner: noticeMock, noticeDemotedOwner: demotedNoticeMock }));
 // R118-P item 5: the email itself is tested in server/notifications/leaverConnectionsEmail.test.ts.
 const { leaverNoticeMock } = vi.hoisted(() => ({ leaverNoticeMock: vi.fn() }));
 vi.mock("@/server/notifications/leaverConnectionsEmail", () => ({ noticeOwnersOfLeaverConnections: leaverNoticeMock }));
+// The window query itself is tested in server/auth/undoWindow.test.ts.
+const { undoWindowMock } = vi.hoisted(() => ({ undoWindowMock: vi.fn<(db: unknown, userId: string) => Promise<Date | null>>(async () => null) }));
+vi.mock("@/server/auth/undoWindow", () => ({ accountUndoWindowUntil: undoWindowMock }));
 // R6-security L1: the payer rule is tested in server/billing/payerRefusal.test.ts.
 vi.mock("@/server/billing/payerRefusal", () => ({ payerRefusal: payerRefusalMock }));
 
@@ -94,7 +103,7 @@ const ROLE_CHANGED_ANSWER = {
 };
 
 const OWNER_CONTEXT = {
-  user: { id: "user-1", email: "owner@example.com", name: "Owner" },
+  user: { id: "user-1", email: "owner@example.com", name: "Owner", sessionVersion: 0 },
   workspace: { id: "ws-1", name: "Acme", companyWebsite: null, defaultHashtags: null },
   role: "owner" as const,
   memberCount: 2,
@@ -121,6 +130,8 @@ function deleteReq(body: unknown = { workspaceId: "ws-1" }) {
 }
 
 beforeEach(() => {
+  Object.assign(caller, { sessionVersion: 0, role: "owner" });
+  demotedNoticeMock.mockReset();
   findFirstMock.mockReset();
   deleteManyMock.mockReset();
   updateManyMock.mockReset();
@@ -441,7 +452,7 @@ describe("PATCH /api/workspaces/members/[userId]", () => {
     expect(executeRawMock).not.toHaveBeenCalled();
   });
 
-  it("promotes a member to owner via a role-guarded updateMany, with NO advisory lock (adding an owner can't zero owners)", async () => {
+  it("promotes a member to owner via a role-guarded updateMany, under the ws-owners lock (so the caller can't stop being an owner meanwhile)", async () => {
     findFirstMock.mockResolvedValue({ role: "member" });
     updateManyMock.mockResolvedValue({ count: 1 });
 
@@ -453,8 +464,9 @@ describe("PATCH /api/workspaces/members/[userId]", () => {
       where: { workspaceId: "ws-1", userId: "user-2", role: "member" },
       data: { role: "owner" },
     });
-    // Promotion takes no lock and opens no transaction.
-    expect(executeRawMock).not.toHaveBeenCalled();
+    expect(transactionSpy).toHaveBeenCalledTimes(1);
+    expect(executeRawMock.mock.calls.map(([, key]) => key)).toEqual(["ws-owners:ws-1"]);
+    expect(executeRawMock.mock.invocationCallOrder[0]).toBeLessThan(updateManyMock.mock.invocationCallOrder[0]);
     expect(countMock).not.toHaveBeenCalled();
   });
 
@@ -838,6 +850,75 @@ describe("members/[userId]: the owners hear about the person's own connections",
   });
 });
 
+// Red team follow-up 2026-12-24: the body is awaited after the session and role
+// were read, so a request held open could finish after the caller was demoted,
+// removed or signed out by a reset. Each write asks again in its transaction.
+describe("members/[userId]: the caller's authority is read again inside the transaction", () => {
+  const WRITES: Array<[string, "owner" | "member", () => Promise<Response>]> = [
+    ["promote", "member", () => PATCH(patchReq("owner"), ctx("user-2"))],
+    ["demote", "owner", () => PATCH(patchReq("member"), ctx("user-2"))],
+    ["remove", "member", () => DELETE(deleteReq(), ctx("user-2"))],
+  ];
+
+  function nothingWritten() {
+    expect(updateManyMock).not.toHaveBeenCalled();
+    expect(deleteManyMock).not.toHaveBeenCalled();
+    expect(inviteUpdateManyMock).not.toHaveBeenCalled();
+    expect(noticeMock).not.toHaveBeenCalled();
+    expect(demotedNoticeMock).not.toHaveBeenCalled();
+  }
+
+  it.each(WRITES)("%s: signed out meanwhile, the signed-out answer and nothing written", async (_name, targetRole, call) => {
+    findFirstMock.mockResolvedValue({ role: targetRole });
+    caller.sessionVersion = 1;
+    const response = await call();
+    expect(response.status).toBe(401);
+    expect(response.headers.get("x-signed-out")).toBe("1");
+    nothingWritten();
+  });
+
+  it.each([WRITES[0], WRITES[2]])("%s: no longer an owner, 409 your role changed and nothing written", async (_name, targetRole, call) => {
+    findFirstMock.mockResolvedValue({ role: targetRole });
+    for (const role of ["member", null]) {
+      caller.role = role;
+      const response = await call();
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({ error: YOUR_ROLE_CHANGED_MESSAGE, roleChanged: true });
+    }
+    nothingWritten();
+  });
+
+  it("remove takes the ws-owners lock before it deletes", async () => {
+    await DELETE(deleteReq(), ctx("user-2"));
+    expect(executeRawMock.mock.calls.map(([, key]) => key)).toEqual(["ws-owners:ws-1"]);
+    expect(executeRawMock.mock.invocationCallOrder[0]).toBeLessThan(deleteManyMock.mock.invocationCallOrder[0]);
+  });
+});
+
+// Red team follow-up 2026-12-24: a demoted owner was never told.
+describe("PATCH demote: the demoted person is told", () => {
+  it("names who did it, after the change", async () => {
+    findFirstMock.mockResolvedValue({ role: "owner" });
+    expect((await PATCH(patchReq("member"), ctx("user-2"))).status).toBe(200);
+    expect(demotedNoticeMock).toHaveBeenCalledTimes(1);
+    expect(demotedNoticeMock).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      workspaceName: "Acme",
+      demotedUserId: "user-2",
+      demotedBy: OWNER_CONTEXT.user,
+      at: expect.any(Date),
+    });
+    expect(updateManyMock.mock.invocationCallOrder[0]).toBeLessThan(demotedNoticeMock.mock.invocationCallOrder[0]);
+  });
+
+  it("not when they made themselves a member, and not for a promotion", async () => {
+    await PATCH(patchReq("owner"), ctx("user-2"));
+    findFirstMock.mockResolvedValue({ role: "owner" });
+    expect((await PATCH(patchReq("member"), ctx("user-1"))).status).toBe(200);
+    expect(demotedNoticeMock).not.toHaveBeenCalled();
+  });
+});
+
 // Red team 2026-12-24: a stranger can register someone's address, join their
 // own workspace with it and make it an owner. The real person then takes over
 // that account with a reset, and shares the workspace with the stranger.
@@ -873,6 +954,42 @@ describe("PATCH /api/workspaces/members/[userId]: making an owner needs their co
     findFirstMock.mockResolvedValue(membership);
 
     expect((await PATCH(patchReq("owner"), ctx("user-2"))).status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Red team follow-up 2026-12-24: an owner whose email change can still be undone
+// can't step down, but another owner can demote them: a hijacker must not keep
+// owner access for the 72 hours.
+describe("PATCH demote while the owner's email change can still be undone", () => {
+  const until = new Date("2026-12-27T12:00:00.000Z");
+
+  beforeEach(() => {
+    findFirstMock.mockResolvedValue({ role: "owner" });
+    countMock.mockResolvedValue(2);
+    undoWindowMock.mockImplementation(async () => until);
+  });
+  afterEach(() => {
+    undoWindowMock.mockImplementation(async () => null);
+  });
+
+  it("themselves: refused under the lock, nothing written or sent", async () => {
+    const response = await PATCH(patchReq("member"), ctx("user-1"));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      error:
+        "You changed your email recently. You can become a member after December 27, 2026, or undo the change from the link sent to your previous address.",
+      until: until.toISOString(),
+    });
+    expect(executeRawMock.mock.invocationCallOrder[0]).toBeLessThan(undoWindowMock.mock.invocationCallOrder.at(-1) ?? 0);
+    expect(updateManyMock).not.toHaveBeenCalled();
+    expect(inviteUpdateManyMock).not.toHaveBeenCalled();
+    expect(noticeMock).not.toHaveBeenCalled();
+  });
+
+  it("another owner demotes them: it goes through", async () => {
+    expect((await PATCH(patchReq("member"), ctx("user-2"))).status).toBe(200);
     expect(updateManyMock).toHaveBeenCalledTimes(1);
   });
 });

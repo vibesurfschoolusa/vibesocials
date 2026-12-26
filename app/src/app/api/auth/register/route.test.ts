@@ -28,7 +28,9 @@ const {
   deliverAccountEmailMock,
   checkRateLimitMock,
   addressHeldUntilMock,
+  networkAllowedMock,
 } = vi.hoisted(() => ({
+  networkAllowedMock: vi.fn(),
   addressHeldUntilMock: vi.fn(),
   findUniqueMock: vi.fn(),
   createMock: vi.fn(),
@@ -62,6 +64,7 @@ vi.mock("@/lib/accountToken", () => ({ issueAccountToken: issueAccountTokenMock 
 vi.mock("@/lib/accountEmails", () => ({
   buildVerifyEmail: buildVerifyEmailMock,
   deliverAccountEmail: deliverAccountEmailMock,
+  accountEmailNetworkAllowed: networkAllowedMock,
 }));
 
 vi.mock("@/server/auth/undoWindow", () => ({ addressHeldUntil: addressHeldUntilMock }));
@@ -99,6 +102,7 @@ beforeEach(() => {
   deliverAccountEmailMock.mockReset();
   checkRateLimitMock.mockReset();
   addressHeldUntilMock.mockReset();
+  networkAllowedMock.mockReset().mockResolvedValue(true);
 
   checkRateLimitMock.mockResolvedValue({ allowed: true });
   addressHeldUntilMock.mockResolvedValue(null);
@@ -447,6 +451,9 @@ describe("POST /api/auth/register", () => {
 
     expect(response.status).toBe(201);
     expect(deliverAccountEmailMock).toHaveBeenCalledTimes(1);
+    // Red team follow-up 2026-12-24: counted in the network's daily share once, before the lookup.
+    expect(networkAllowedMock).toHaveBeenCalledTimes(1);
+    expect(deliverAccountEmailMock.mock.calls[0][3]).toBeUndefined();
     expect(JSON.stringify(warnSpy.mock.calls)).not.toContain("verification email failed");
     warnSpy.mockRestore();
   });
@@ -479,5 +486,57 @@ describe("POST /api/auth/register", () => {
     expect(response.status).toBe(201);
     expect(issueAccountTokenMock).not.toHaveBeenCalled();
     expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+  });
+});
+
+// Red team follow-up 2026-12-24: the network's daily share of account emails is
+// asked and counted before the address is looked up, so neither the answer nor
+// what is left of the share tells a taken address from a free one.
+describe("the network's daily share of account emails", () => {
+  const body = { email: "user@example.com", password: "password123" };
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("used up: a free address still gets its account, with no email or link made, and a taken one the same answer", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    networkAllowedMock.mockResolvedValue(false);
+    happyPathUser();
+    const free = await POST(jsonRequest({ ...body, name: "New User" }));
+    expect(free.status).toBe(201);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(issueAccountTokenMock).not.toHaveBeenCalled();
+    expect(deliverAccountEmailMock).not.toHaveBeenCalled();
+    const logged = JSON.stringify(warnSpy.mock.calls);
+    expect(logged).toContain("network-day");
+    expect(logged).not.toContain("user@example.com");
+    warnSpy.mockRestore();
+
+    findUniqueMock.mockResolvedValue({ id: "user-1" });
+    const taken = await POST(jsonRequest({ ...body, name: "New User" }));
+    expect(taken.status).toBe(201);
+    expect(await taken.json()).toEqual(await free.json());
+    expect(networkAllowedMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("is asked before the address is looked up", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    happyPathUser();
+    await POST(jsonRequest(body));
+    expect(networkAllowedMock.mock.invocationCallOrder[0]).toBeLessThan(findUniqueMock.mock.invocationCallOrder[0]);
+  });
+
+  it("a taken address counts as a free one does", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test_key");
+    findUniqueMock.mockResolvedValue({ id: "user-1" });
+    expect((await POST(jsonRequest(body))).status).toBe(201);
+    expect(networkAllowedMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("with email off nothing is counted and sign-up works", async () => {
+    vi.stubEnv("RESEND_API_KEY", "");
+    networkAllowedMock.mockResolvedValue(false);
+    happyPathUser();
+    expect((await POST(jsonRequest(body))).status).toBe(201);
+    expect(networkAllowedMock).not.toHaveBeenCalled();
   });
 });

@@ -90,3 +90,34 @@ describe("PATCH /api/media/[id] (not for auto-fill)", () => {
     });
   });
 });
+
+// Red team follow-up 2026-12-24: a file taken back in is posted by auto-fill with
+// no approval, so with approval on only an owner may take one back.
+describe("PATCH /api/media/[id] - clearing the mark with approval on", () => {
+  const as = (role: "owner" | "member", requireApproval: boolean) => {
+    const base = makeWorkspaceContext({ role });
+    getWorkspaceContextMock.mockResolvedValue({ ...base, workspace: { ...base.workspace, requireApproval } });
+  };
+
+  it("refuses a member, writing nothing", async () => {
+    as("member", true);
+    const response = await call({ workspaceId: "ws-1", leaveOutOfAutoFill: false });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      code: "OWNER_ONLY",
+      error: "Posts here need an owner's approval, so only an owner can take a file back into auto-fill. Ask an owner to use Undo.",
+    });
+    expect(updateManyMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a member still sets the mark", "member", true, true],
+    ["an owner clears it", "owner", true, false],
+    ["a member clears it with approval off", "member", false, false],
+  ] as const)("%s", async (_what, role, requireApproval, leaveOut) => {
+    as(role, requireApproval);
+    const response = await call({ workspaceId: "ws-1", leaveOutOfAutoFill: leaveOut });
+    expect(response.status).toBe(200);
+    expect(updateManyMock).toHaveBeenCalledTimes(1);
+  });
+});
