@@ -12,6 +12,7 @@ import { cn } from "@/lib/cn";
 import { focusAfterPress } from "@/lib/focusAfter";
 import { answerLostText } from "@/lib/answerLost";
 import { browserLanguage } from "@/lib/aiLanguage";
+import { instagramMixedShapesNote, instagramShapeOf } from "@/lib/instagramShape";
 import { fetchOrNoAnswer } from "@/lib/requestNoAnswer";
 import type { UploadedBlob } from "@/lib/createPostRequest";
 import { prepareUploadFile, type PrepareUploadDeps } from "@/lib/prepareUploadFile";
@@ -414,6 +415,8 @@ export interface AttachedPhotosProps {
    * wrapping fieldset, so the set's own mt-2 keeps its gap.
    */
   disabled?: boolean;
+  /** The set goes to Instagram, which crops every photo to the first one's shape. */
+  toInstagram?: boolean;
 }
 
 export function AttachedPhotos({
@@ -426,8 +429,12 @@ export function AttachedPhotos({
   onDescribe,
   writeDescription,
   disabled = false,
+  toInstagram = false,
 }: AttachedPhotosProps) {
   const progress = photoSetProgress(photos);
+  // Each photo's shape by key, read as its tile loads.
+  const [shapes, setShapes] = useState<Record<string, number | null>>({});
+  const shapesNote = toInstagram ? instagramMixedShapesNote(photos.map((photo) => shapes[photo.key] ?? null)) : null;
   const [confirmOpen, setConfirmOpen] = useState(false);
   return (
     <div className="mt-2 space-y-2">
@@ -442,10 +449,12 @@ export function AttachedPhotos({
             onRemove={() => onRemove(photo.key)}
             onMove={(direction) => onMove(photo.key, direction)}
             onRetry={() => onRetry(photo.key)}
+            onShape={(shape) => setShapes((known) => ({ ...known, [photo.key]: shape }))}
             disabled={disabled}
           />
         ))}
       </ol>
+      {shapesNote ? <p className="text-xs text-muted-foreground">{shapesNote}</p> : null}
       {/* 07d: one description per photo, in the same order and numbering as the tiles. */}
       <ol className="space-y-2" aria-label="Photo descriptions">
         {photos.map((photo, index) => (
@@ -512,6 +521,7 @@ function PhotoTile({
   onRemove,
   onMove,
   onRetry,
+  onShape,
   disabled,
 }: {
   photo: AttachedPhoto;
@@ -521,6 +531,7 @@ function PhotoTile({
   onRemove(): void;
   onMove(direction: -1 | 1): void;
   onRetry(): void;
+  onShape(shape: number | null): void;
   disabled: boolean;
 }) {
   const [url, setUrl] = useState<string | null>(null);
@@ -538,7 +549,12 @@ function PhotoTile({
       <div className="relative h-24 w-24 overflow-hidden rounded-[var(--radius)] border border-border bg-muted">
         {url && (
           // eslint-disable-next-line @next/next/no-img-element -- local object-URL preview; next/image would need remote host config
-          <img src={url} alt={`Photo ${position}: ${photo.file.name}`} className="h-full w-full object-cover" />
+          <img
+            src={url}
+            alt={`Photo ${position}: ${photo.file.name}`}
+            onLoad={({ currentTarget }) => onShape(instagramShapeOf(currentTarget.naturalWidth, currentTarget.naturalHeight))}
+            className="h-full w-full object-cover"
+          />
         )}
         {isFirst && (
           <span className="absolute left-1 top-1 rounded bg-black/70 px-1.5 text-[10px] font-semibold leading-4 text-white">

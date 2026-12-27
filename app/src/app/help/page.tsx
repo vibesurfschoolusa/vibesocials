@@ -102,6 +102,10 @@ export default function HelpPage() {
               posting time is filled first.
             </li>
             <li>
+              The Queue shows every photo of such a post. To take one out, press Edit on the post, then Remove under
+              the photo, and save. That photo stays out of later weeks too.
+            </li>
+            <li>
               Nothing needs approving. The posts are ordinary scheduled posts and go out at their time. They show
               Auto-filled in the Queue.
             </li>

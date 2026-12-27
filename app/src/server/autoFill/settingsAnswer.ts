@@ -3,6 +3,7 @@ import type { Platform } from "@prisma/client";
 import { AUTO_FILL_DEFAULT_PLATFORMS, AUTO_FILL_OFFERED_PLATFORMS } from "@/lib/autoFill";
 import type { BillingFields } from "@/lib/billing";
 import { prisma } from "@/lib/db";
+import { googleLocationMissing } from "@/lib/googleLocation";
 import { pausedByPlan } from "@/lib/planFeatures";
 import { readPostingSlots } from "@/lib/postingSlots";
 import { isWorkspaceOwner } from "@/lib/workspace";
@@ -14,6 +15,8 @@ export interface AutoFillSettingsAnswer {
   timeZone: string | null;
   postingTimes: number;
   usablePlatforms: Platform[];
+  /** Google is connected with no business location chosen, so auto-fill leaves it out. Absent otherwise. */
+  googleNeedsLocation?: true;
   stoppedBecauseOwnerLeft: boolean;
   lastRun: { kind: "week" | "now"; status: "started" | "done" | "failed"; postsBooked: number; at: string } | null;
   pausedByPlan?: true;
@@ -39,7 +42,7 @@ export async function autoFillSettingsAnswer(workspace: BillingFields & { id: st
     }),
     prisma.socialConnection.findMany({
       where: { workspaceId, needsReconnect: false, platform: { in: [...AUTO_FILL_OFFERED_PLATFORMS] } },
-      select: { platform: true },
+      select: { platform: true, metadata: true },
     }),
     // Newest by creation, either kind; `at` is its last state change.
     prisma.autoFillRun.findFirst({
@@ -53,7 +56,9 @@ export async function autoFillSettingsAnswer(workspace: BillingFields & { id: st
   // The run acts as the person who turned it on, so it stops once they are no longer an owner.
   const stoppedBecauseOwnerLeft =
     enabled && (!row?.autoFillUserId || !(await isWorkspaceOwner(row.autoFillUserId, workspaceId)));
-  const usable = new Set(connections.map((connection) => connection.platform));
+  // The run's own rule (book.ts usableOf): without a location every Google post fails.
+  const googleNeedsLocation = connections.some(googleLocationMissing);
+  const usable = new Set(connections.flatMap((c) => (googleLocationMissing(c) ? [] : [c.platform])));
   const saved = row?.autoFillPlatforms ?? [];
 
   return {
@@ -63,6 +68,7 @@ export async function autoFillSettingsAnswer(workspace: BillingFields & { id: st
     timeZone: row?.autoFillTimeZone ?? null,
     postingTimes: readPostingSlots(row?.postingSlots).length,
     usablePlatforms: AUTO_FILL_OFFERED_PLATFORMS.filter((platform) => usable.has(platform)),
+    ...(googleNeedsLocation ? { googleNeedsLocation } : {}),
     stoppedBecauseOwnerLeft,
     lastRun: run
       ? {

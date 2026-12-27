@@ -1714,9 +1714,9 @@ describe("GET /api/posts - what else an approver is approving", () => {
       { postJobId: "job-sent", _count: { _all: 2 } },
     ]);
     postJobMediaFindManyMock.mockResolvedValue([
-      { postJobId: "job-many", mediaItem: { mimeType: "image/jpeg", altText: "A dog." } },
-      { postJobId: "job-many", mediaItem: { mimeType: "image/jpeg", altText: null } },
-      { postJobId: "job-many", mediaItem: { mimeType: "image/jpeg", altText: "A cat." } },
+      { postJobId: "job-many", mediaItem: { id: "m1", storageLocation: "https://b/1.jpg", mimeType: "image/jpeg", altText: "A dog." } },
+      { postJobId: "job-many", mediaItem: { id: "m2", storageLocation: "https://b/2.jpg", mimeType: "image/jpeg", altText: null } },
+      { postJobId: "job-many", mediaItem: { id: "m3", storageLocation: "https://b/3.jpg", mimeType: "image/jpeg", altText: "A cat." } },
     ]);
 
     const body = (await (await GET(getRequest())).json()) as PostsResponse;
@@ -1725,8 +1725,18 @@ describe("GET /api/posts - what else an approver is approving", () => {
     expect(postJobMediaFindManyMock).toHaveBeenCalledWith({
       where: { postJobId: { in: ["job-many"] } },
       orderBy: { position: "asc" },
-      select: { postJobId: true, mediaItem: { select: { mimeType: true, altText: true } } },
+      select: {
+        postJobId: true,
+        mediaItem: { select: { id: true, storageLocation: true, mimeType: true, altText: true } },
+      },
     });
+    // Review 27 Dec 2026: every photo in order, so the Queue can show them all; a post already out has none.
+    expect(body.jobs[0].photos).toEqual([
+      { id: "m1", url: "https://b/1.jpg" },
+      { id: "m2", url: "https://b/2.jpg" },
+      { id: "m3", url: "https://b/3.jpg" },
+    ]);
+    expect(body.jobs[1]).not.toHaveProperty("photos");
     expect(body.jobs[0].altTexts).toEqual([
       { label: "Photo 1 description", text: "A dog." },
       { label: "Photo 3 description", text: "A cat." },

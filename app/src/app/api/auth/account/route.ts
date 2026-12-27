@@ -26,6 +26,7 @@ import {
   type QueuedFile,
 } from "@/server/account/deleteWorkspace";
 import { samePlan, type AccountDeletionPlan } from "@/server/account/deletionPlan";
+import { leaveOutUnapprovedFiles } from "@/server/autoFill/pool";
 import {
   CANCELLED_ACCOUNT_KEPT_MESSAGE,
   CANCELLED_ACCOUNT_KEPT_PREFIX,
@@ -298,6 +299,8 @@ async function deleteInTransaction(
       for (const { workspaceId, toUserId } of plan.reassign) {
         const args = { where: { workspaceId, userId }, data: { userId: toUserId } };
         await tx.socialConnection.updateMany(args);
+        // While the rows still say whose files they are.
+        await leaveOutUnapprovedFiles(tx, { workspaceId, userId, now: new Date() });
         await tx.mediaItem.updateMany(args);
         // R88-N: a raw UPDATE of the owner column alone. updateMany would stamp
         // @updatedAt = now on every post, and the counts that read updatedAt as

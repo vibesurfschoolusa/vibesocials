@@ -70,3 +70,24 @@ export async function loadPostMediaItems(
 
   return job.media.map((row) => row.mediaItem);
 }
+
+/**
+ * Leaves a waiting post with only `left` of its photos, in that order, and
+ * stamps the ones taken out as used now, so the retention sweep counts its 30
+ * days from today (as a cancel does, finishPostJob). One photo is stored as any
+ * single-photo post is: no rows. Run it in the transaction, after the write
+ * that claimed the post and set `mediaItemId` to `left[0]`.
+ */
+export async function keepPostPhotos(
+  tx: Pick<Prisma.TransactionClient, "postJobMedia" | "mediaItem">,
+  args: { postJobId: string; workspaceId: string; left: readonly string[]; removed: readonly string[]; now: Date },
+): Promise<void> {
+  const { postJobId, workspaceId, left, removed, now } = args;
+  await tx.postJobMedia.deleteMany({ where: { postJobId } });
+  if (left.length > 1) {
+    await tx.postJobMedia.createMany({
+      data: left.map((mediaItemId, position) => ({ postJobId, mediaItemId, position })),
+    });
+  }
+  await tx.mediaItem.updateMany({ where: { id: { in: [...removed] }, workspaceId }, data: { lastUsedAt: now } });
+}

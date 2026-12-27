@@ -13,10 +13,14 @@ import {
 } from "@/lib/approval";
 import { findOverlongCaption, pickPlatformOverrides } from "@/lib/captionLimits";
 import { captionTooLongResponse, invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
+import { MAX_POST_MEDIA } from "@/lib/postMedia";
+import { photosLeftRefusal } from "@/lib/postTargets";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { toPostJobDetailDto, toPostJobResultSummaryDto } from "@/lib/postsDto";
+import { leaveOutOfAutoFill } from "@/server/autoFill/leaveOut";
 import { queueCoverBlobIfUnused } from "@/server/jobs/coverBlobs";
+import { keepPostPhotos } from "@/server/jobs/postMedia";
 import {
   DELETABLE_POST_JOB_STATUSES,
   isValidPerPlatformOverrides,
@@ -106,6 +110,8 @@ interface PatchBody {
   baseCaption?: unknown;
   perPlatformOverrides?: unknown;
   scheduledFor?: unknown;
+  /** The photos (media ids) to take out of a post with several. */
+  removePhotoIds?: unknown;
   /**
    * R78-E: the `updatedAt` of the version the Queue's Edit dialog showed. The
    * write is pinned to it, so a page opened before a teammate's change never
@@ -127,6 +133,20 @@ function readShownVersion(value: unknown): Date | null | NextResponse {
     return NextResponse.json({ error: "shownUpdatedAt must be an ISO-8601 timestamp." }, { status: 400 });
   }
   return parsed;
+}
+
+/** The photo ids to take out, each once; none when not sent; a 400 for anything else. */
+function readRemovedPhotos(value: unknown): string[] | NextResponse {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_POST_MEDIA ||
+    !value.every((id) => typeof id === "string" && id !== "")
+  ) {
+    return NextResponse.json({ error: "removePhotoIds must be a list of the post's photo ids." }, { status: 400 });
+  }
+  return [...new Set(value as string[])];
 }
 
 export async function GET(request: NextRequest, context: PostJobRouteContext) {
@@ -196,6 +216,11 @@ export async function GET(request: NextRequest, context: PostJobRouteContext) {
  * it pending with a fresh submission time. Both answer `{ ok: true, status:
  * "draft", approvalState: "pending" }`. For such a member the write is pinned
  * to the exact status the rule was decided on. Owners are unaffected.
+ *
+ * Review 27 Dec 2026: `removePhotoIds` takes photos out of a post with several;
+ * the others keep their order and at least one stays. It changes what will
+ * publish, so it does to an approval what a new caption does. A photo taken out
+ * of an auto-filled post stays out of later weeks, as a cancelled post's do.
  */
 export async function PATCH(request: NextRequest, context: PostJobRouteContext) {
   // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
@@ -223,6 +248,8 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   const shown = readShownVersion(body.shownUpdatedAt);
   if (shown instanceof NextResponse) return shown;
   const shownVersion = shown;
+  const removedPhotos = readRemovedPhotos(body.removePhotoIds);
+  if (removedPhotos instanceof NextResponse) return removedPhotos;
 
   const data: Prisma.PostJobUpdateInput = {};
   // The overrides as stored: `null` = explicit clear, `undefined` = not edited.
@@ -293,6 +320,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
       // R56 client-journey-2 L1: whether this edit withdraws a client approval, for the answer.
       clientApprovedAt: true,
       updatedAt: true,
+      autoFillRunId: true,
     },
   });
 
@@ -364,7 +392,36 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     }
   }
 
-  if (Object.keys(data).length === 0) {
+  // The photos that stay, in order; null when none is taken out.
+  let photosLeft: string[] | null = null;
+  if (removedPhotos.length > 0) {
+    const rows = await prisma.postJobMedia.findMany({
+      where: { postJobId, postJob: { workspaceId } },
+      orderBy: { position: "asc" },
+      select: { mediaItemId: true, mediaItem: { select: { mimeType: true } } },
+    });
+    const ids = rows.map((row) => row.mediaItemId);
+    if (!removedPhotos.every((id) => ids.includes(id))) {
+      return NextResponse.json({ error: POST_CHANGED_TEXT, code: POST_CHANGED_CODE }, { status: 409 });
+    }
+    photosLeft = ids.filter((id) => !removedPhotos.includes(id));
+    if (photosLeft.length === 0) {
+      return NextResponse.json(
+        { error: "Keep at least one photo. To stop the whole post, press Cancel on it in the Queue." },
+        { status: 400 },
+      );
+    }
+    const typesOf = (photos: typeof rows) => photos.map((row) => row.mediaItem.mimeType);
+    const refusal = photosLeftRefusal(
+      (existing.publishMetadata as { targetPlatforms?: Platform[] } | null)?.targetPlatforms ?? [],
+      typesOf(rows),
+      typesOf(rows.filter((row) => !removedPhotos.includes(row.mediaItemId))),
+    );
+    if (refusal) return NextResponse.json({ error: refusal }, { status: 400 });
+  }
+  const takesPhotosOut = photosLeft !== null;
+
+  if (Object.keys(data).length === 0 && !takesPhotosOut) {
     return NextResponse.json(
       { error: "Nothing to update." },
       { status: 400 },
@@ -382,7 +439,8 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
       job: row,
       changesPublished,
     });
-  const approvalEffect = effectOf(existing, changesWhatClientApproved(existing, data, perPlatformOverrides));
+  const changesThisPost = takesPhotosOut || changesWhatClientApproved(existing, data, perPlatformOverrides);
+  const approvalEffect = effectOf(existing, changesThisPost);
 
   // R4 lows, item 2: the other half of a Feed and Story post takes the main
   // caption and the time (R3-client-journey M1: the Story's caption, which is
@@ -407,7 +465,7 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
     // so the page asks again. Compared as the publisher reads it (own caption or
     // the media item's, overrides narrowed to the targets), so re-saving the same
     // text and time, as the Queue's edit dialog does, leaves it alone.
-    const changesPublished = changesWhatClientApproved(row, edits, overrides);
+    const changesPublished = otherHalf ? changesWhatClientApproved(row, edits, overrides) : changesThisPost;
     if (changesPublished) {
       Object.assign(rowData, CLIENT_APPROVAL_WITHDRAWN);
     }
@@ -459,6 +517,9 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   // answers it (versionAnswer), so a card never holds a new version next to
   // content it did not see.
   const writtenAt = { updatedAt: new Date() };
+  // Which photos stay was worked out from the version just read, so taking one
+  // out is always pinned to a version, sent or not.
+  const pinnedTo = shownVersion ?? (takesPhotosOut ? existing.updatedAt : null);
 
   // Atomic write: still mutable at write time (guards the cron-claim race).
   // A member under approval is pinned to the status the effect was decided
@@ -468,21 +529,29 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   const result = await applyToPair({
     main: { id: postJobId, ...existing },
     half,
-    write: async (db, row) =>
-      (
-        await db.postJob.updateMany({
-          where: {
-            id: row.id,
-            workspaceId,
-            status: memberUnderApproval ? row.status : { in: [...MUTABLE_POST_JOB_STATUSES] },
-            ...(shownVersion && row !== half ? { updatedAt: shownVersion } : {}),
-          },
-          data: {
-            ...(row === half ? dataFor(row, pairEdits, undefined, true) : dataFor(row, data, perPlatformOverrides)),
-            ...writtenAt,
-          },
-        })
-      ).count === 1,
+    write: async (db, row) => {
+      const { count } = await db.postJob.updateMany({
+        where: {
+          id: row.id,
+          workspaceId,
+          status: memberUnderApproval ? row.status : { in: [...MUTABLE_POST_JOB_STATUSES] },
+          ...(pinnedTo && row !== half ? { updatedAt: pinnedTo } : {}),
+        },
+        data: {
+          ...(row === half ? dataFor(row, pairEdits, undefined, true) : dataFor(row, data, perPlatformOverrides)),
+          // The first photo is also the post's own file.
+          ...(photosLeft && row !== half ? { mediaItemId: photosLeft[0] } : {}),
+          ...writtenAt,
+        },
+      });
+      if (count !== 1) return false;
+      // A Story takes one photo, so only the addressed post can have several.
+      if (photosLeft && row !== half) {
+        await keepPostPhotos(db, { postJobId, workspaceId, left: photosLeft, removed: removedPhotos, now: writtenAt.updatedAt });
+      }
+      return true;
+    },
+    severalWrites: takesPhotosOut,
     blocker,
     wording: { done: "was changed too", verb: "changed" },
   });
@@ -499,8 +568,10 @@ export async function PATCH(request: NextRequest, context: PostJobRouteContext) 
   // R56 client-journey-2 L1: the write withdrew the client's approval (dataFor)
   // from a post that had one, so the Queue card drops its "Client approved"
   // badge without a reload.
-  const approvalAnswer =
-    existing.clientApprovedAt && changesWhatClientApproved(existing, data, perPlatformOverrides) ? { ...CLIENT_APPROVAL_WITHDRAWN } : {};
+  const approvalAnswer = existing.clientApprovedAt && changesThisPost ? { ...CLIENT_APPROVAL_WITHDRAWN } : {};
+  if (takesPhotosOut && existing.autoFillRunId) {
+    await leaveOutOfAutoFill(workspaceId, removedPhotos, postJobId);
+  }
 
   if (approvalEffect === "rehold") {
     // 2026-11-01 audit (M1): the post as it is NOW - this request's edits laid

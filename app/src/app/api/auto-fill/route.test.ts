@@ -119,6 +119,17 @@ describe("GET /api/auto-fill", () => {
     });
   });
 
+  // Review 27 Dec 2026: ticked and connected, Google looked fine here while every run left it out.
+  it("says Google needs its business location, and does not call it usable", async () => {
+    const google = (locationName: string | null) => [{ platform: "google_business_profile", metadata: { locationName } }];
+    m.connectionFindMany.mockResolvedValue(google(null));
+    expect(await (await GET(get())).json()).toMatchObject({ usablePlatforms: [], googleNeedsLocation: true });
+    m.connectionFindMany.mockResolvedValue(google("accounts/1/locations/2"));
+    const body = await (await GET(get())).json();
+    expect(body.usablePlatforms).toEqual(["google_business_profile"]);
+    expect(body).not.toHaveProperty("googleNeedsLocation");
+  });
+
   it("reads only this workspace's connections that work, and its newest run", async () => {
     await GET(get());
     expect(m.connectionFindMany).toHaveBeenCalledWith(

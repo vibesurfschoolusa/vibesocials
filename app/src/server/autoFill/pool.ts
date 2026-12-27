@@ -67,8 +67,11 @@ const unusedRecent = (workspaceId: string, now: Date) => ({
 });
 
 /** With approval required, the files auto-fill may use: an owner's, or sent through an upload link. */
-async function approvalFilter(workspaceId: string): Promise<Prisma.MediaItemWhereInput | null> {
-  const workspace = await prisma.workspace.findUnique({
+async function approvalFilter(
+  workspaceId: string,
+  db: Pick<Prisma.TransactionClient, "workspace"> = prisma,
+): Promise<Prisma.MediaItemWhereInput | null> {
+  const workspace = await db.workspace.findUnique({
     where: { id: workspaceId },
     select: { requireApproval: true, members: { where: { role: "owner" }, select: { userId: true } } },
   });
@@ -79,6 +82,28 @@ async function approvalFilter(workspaceId: string): Promise<Prisma.MediaItemWher
       { metadata: { path: ["source"], equals: "upload_link" } },
     ],
   };
+}
+
+/**
+ * Review 27 Dec 2026: deleting an account hands its files to an owner, and with
+ * approval required a member's unreviewed file then looked like an owner's own,
+ * so auto-fill could post it. Marked here, before the handover, as the owner's
+ * "leave out" is, so Media shows it with Undo. An owner's own files, and ones
+ * sent through an upload link, stay in.
+ */
+export async function leaveOutUnapprovedFiles(
+  tx: Pick<Prisma.TransactionClient, "workspace" | "mediaItem">,
+  args: { workspaceId: string; userId: string; now: Date },
+): Promise<void> {
+  const allowed = await approvalFilter(args.workspaceId, tx);
+  if (!allowed) return;
+  const theirs = { ...unusedRecent(args.workspaceId, args.now), userId: args.userId };
+  // By id: a NOT on the metadata would drop the rows that have none.
+  const keep = await tx.mediaItem.findMany({ where: { AND: [allowed], ...theirs }, select: { id: true } });
+  await tx.mediaItem.updateMany({
+    where: { ...theirs, id: { notIn: keep.map((file) => file.id) } },
+    data: { autoFillSkippedAt: args.now },
+  });
 }
 
 /**

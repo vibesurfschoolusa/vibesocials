@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { INSTAGRAM_SHAPE_READ_BYTES, instagramPhotoWouldCrop } from "./instagramPhoto";
+import { INSTAGRAM_SHAPE_READ_BYTES, instagramPhotoWouldCrop, storedPhotoSize } from "./instagramPhoto";
 
 /**
  * R88 lead (second review of R88-P): a phone or camera JPEG can carry a full
@@ -64,5 +64,26 @@ describe("instagramPhotoWouldCrop with a file that is not a photo", () => {
     expect(await instagramPhotoWouldCrop("https://blob.example/photo.jpg", 3_000)).toBe(false);
     serveWhole(Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"));
     expect(await instagramPhotoWouldCrop("https://blob.example/photo.jpg", 3_000)).toBe(false);
+  });
+});
+
+// Review 27 Dec 2026: auto-fill puts photos of one shape together, so it needs the size itself.
+describe("storedPhotoSize", () => {
+  it("is the size a person sees: a phone photo stored on its side is turned upright", async () => {
+    const onItsSide = await sharp({ create: { width: 400, height: 300, channels: 3, background: "#3366aa" } })
+      .jpeg()
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+    serveWhole(onItsSide);
+    expect(await storedPhotoSize("https://blob.example/photo.jpg", 3_000)).toEqual({ width: 300, height: 400 });
+  });
+
+  it("is null, never an error, for a missing file, a file that is no photo, or no answer", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("gone", { status: 404 })));
+    expect(await storedPhotoSize("https://blob.example/photo.jpg", 3_000)).toBeNull();
+    serveWhole(Buffer.from("not a photo"));
+    expect(await storedPhotoSize("https://blob.example/photo.jpg", 3_000)).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
+    expect(await storedPhotoSize("https://blob.example/photo.jpg", 3_000)).toBeNull();
   });
 });

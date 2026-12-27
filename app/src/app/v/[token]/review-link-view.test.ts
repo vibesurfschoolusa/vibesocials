@@ -68,6 +68,16 @@ describe("ReviewPostCard", () => {
     expect(html).toMatch(/<button[^>]*w-full[^>]*>Ask for a change<\/button>/);
   });
 
+  // Review 27 Dec 2026: the client approved a set having seen its first photo and a number.
+  it("shows every photo of a post with several, whole, each opening on its own", () => {
+    const photos = ["a", "b", "c"].map((name) => `https://x.example/${name}.jpg`);
+    const html = render(post({ mediaCount: 3, photos }));
+    for (const url of photos) expect(html.split(`src="${url}"`)).toHaveLength(2);
+    expect(html).toContain('aria-label="Open photo 2 of 3 in a new tab"');
+    expect(html).toContain('aria-label="Open photo 3 of 3 in a new tab"');
+    expect(render(post())).not.toContain("The other photos in this post");
+  });
+
   // R56 pages-b L2: up to 100 cards repeat these buttons, so each names its post.
   it("names the post on Looks good and Ask for a change, and keeps their text", () => {
     const html = render(post());

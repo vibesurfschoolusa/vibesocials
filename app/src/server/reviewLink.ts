@@ -222,13 +222,16 @@ export async function listReviewPosts(
   const more = scheduledCards.length > REVIEW_LIST_MAX;
   const rows = [...scheduledCards.slice(0, REVIEW_LIST_MAX), ...cards.filter((row) => row.status !== "scheduled")];
 
-  // As GET /api/posts: one grouped count for the posts with several photos.
-  const photoCounts = await prisma.postJobMedia.groupBy({
-    by: ["postJobId"],
+  // Only a post with several photos has rows. The client sees every photo they approve.
+  const photoRows = await prisma.postJobMedia.findMany({
     where: { postJobId: { in: rows.map((row) => row.id) } },
-    _count: { _all: true },
+    orderBy: { position: "asc" },
+    select: { postJobId: true, mediaItem: { select: { storageLocation: true } } },
   });
-  const photoCountById = new Map(photoCounts.map((row) => [row.postJobId, row._count._all]));
+  const photosById = new Map<string, string[]>();
+  for (const { postJobId, mediaItem } of photoRows) {
+    photosById.set(postJobId, [...(photosById.get(postJobId) ?? []), mediaItem.storageLocation]);
+  }
 
   // A post with no chosen platforms goes to whatever is connected when it publishes.
   let connected: Platform[] = [];
@@ -272,6 +275,7 @@ export async function listReviewPosts(
       shortenedPlatforms({ platforms: targets, caption, overrides, user: footer, storyOnly: stories }),
     );
     const story = storyOf.get(row.id);
+    const photos = photosById.get(row.id);
     // A pair reads as approved only when the client's approval is on both halves.
     const approved = row.clientApprovedAt !== null && (!story || story.clientApprovedAt !== null);
     return {
@@ -292,7 +296,8 @@ export async function listReviewPosts(
       media: row.mediaItem
         ? { url: row.mediaItem.storageLocation, mimeType: row.mediaItem.mimeType }
         : null,
-      mediaCount: textPost ? 0 : (photoCountById.get(row.id) ?? 1),
+      mediaCount: textPost ? 0 : (photos?.length ?? 1),
+      ...(photos ? { photos } : {}),
       state: changeRequested ? "change_requested" : approved ? "approved" : "none",
       note: changeRequested ? row.clientNote : null,
       version: row.updatedAt.toISOString(),

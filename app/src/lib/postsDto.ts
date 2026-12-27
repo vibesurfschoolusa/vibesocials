@@ -163,6 +163,11 @@ export interface PostJobDTO {
    */
   mediaCount: number;
   /**
+   * Every photo of a draft or scheduled post with several, in the order they
+   * publish, so they can all be seen before it goes out. Absent otherwise.
+   */
+  photos?: { id: string; url: string }[];
+  /**
    * Compose-time publish choices snapshotted on the job (Roadmap Phase 5 +
    * targeting). Null for legacy/immediate jobs with no snapshot.
    */

@@ -29,8 +29,9 @@ stronger post that people can swipe through.
 1. **Same upload, same subject.** Photos can share a post only if they came from the same
    sender, each within 30 minutes of the one before, and the AI says they show the same
    session. The app knows when a photo was uploaded, not when it was taken.
-2. **2 to 5 photos a post, best first.** Five keeps some for later weeks. X shows the first
-   4; Google and Pinterest show only the first.
+2. **2 to 5 photos a post, best first.** Five keeps some for later weeks. A set holds no more
+   photos than the platform that shows the most: 4 when that is X, one for only Google and
+   Pinterest. Before 27 Dec 2026 the photos no platform showed were used up unseen.
 3. **An empty time is worse than a smaller set.** Free posting times are filled first. If
    grouping would leave one empty, the largest set is split. 10 good photos from one
    lesson and 3 free times give 3 posts, not 1 post and 2 gaps.
@@ -40,6 +41,12 @@ stronger post that people can swipe through.
 6. **No platform is lost.** A photo that would stop the post going to one of its platforms
    stays out of the set.
 7. **Blurry, dark and near-duplicate photos** are left out by the ranking, as today.
+8. **One shape per set on Instagram** (added 27 Dec 2026). Instagram crops every photo to the
+   first one's shape, so upright and wide photos of one session go out in separate posts. A
+   photo whose size can't be read goes out alone.
+9. **Every photo can be seen and taken out before it goes out** (added 27 Dec 2026). The Queue
+   and the client review link show all of them. Edit in the Queue removes one, keeps at least
+   one, withdraws an approval as a caption change does, and keeps the photo out of later weeks.
 
 ## Approaches
 
@@ -82,8 +89,10 @@ grouping photos uploaded on different days.
 
 ## Main risks
 
-- **The AI groups badly.** Limited by rule 1; the owner can cancel the post in the Queue.
-- **Instagram crops photos outside its shape limits.** Already true for sets made in Create.
+- **The AI groups badly.** Limited by rule 1; the owner can take a photo out or cancel the
+  post in the Queue.
+- **Instagram crops photos outside its shape limits.** Limited by rule 8; Create warns about a
+  hand-made set of mixed shapes.
 - **Photos run out sooner.** Limited by the 5-photo cap and rule 3.
 
 ## How we know it works

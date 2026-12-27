@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { postFindManyMock, groupByMock, connectionFindManyMock, workspaceFindUniqueMock } = vi.hoisted(() => ({
+const { postFindManyMock, photoRowsMock, connectionFindManyMock, workspaceFindUniqueMock } = vi.hoisted(() => ({
   postFindManyMock: vi.fn(),
-  groupByMock: vi.fn(),
+  photoRowsMock: vi.fn(),
   connectionFindManyMock: vi.fn(),
   workspaceFindUniqueMock: vi.fn(),
 }));
@@ -10,7 +10,7 @@ const { postFindManyMock, groupByMock, connectionFindManyMock, workspaceFindUniq
 vi.mock("@/lib/db", () => ({
   prisma: {
     postJob: { findMany: postFindManyMock },
-    postJobMedia: { groupBy: groupByMock },
+    postJobMedia: { findMany: photoRowsMock },
     socialConnection: { findMany: connectionFindManyMock },
     workspace: { findUnique: workspaceFindUniqueMock },
   },
@@ -52,7 +52,7 @@ async function cardFor(baseCaption: string, targets: string[]) {
 
 beforeEach(() => {
   postFindManyMock.mockReset();
-  groupByMock.mockReset().mockResolvedValue([]);
+  photoRowsMock.mockReset().mockResolvedValue([]);
   connectionFindManyMock.mockReset().mockResolvedValue([]);
   workspaceFindUniqueMock.mockReset().mockResolvedValue({ companyWebsite: null, defaultHashtags: null });
 });

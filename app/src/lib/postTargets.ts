@@ -100,6 +100,23 @@ export function incompatibleMediaMessage(
 }
 
 /**
+ * Why taking photos out would lose a platform, or null. A platform gets only
+ * the first photos (Google one, X four), so Create takes a JPG then a WebP for
+ * Google, and without the JPG Google would refuse the post at its time. A
+ * platform that couldn't publish the photos `before` either is no reason.
+ */
+export function photosLeftRefusal(
+  targets: readonly Platform[],
+  before: readonly string[],
+  left: readonly string[],
+): string | null {
+  const lost = targets.find((platform) => platformAcceptsFiles(platform, before) && !platformAcceptsFiles(platform, left));
+  if (!lost) return null;
+  const name = platformLabel(lost);
+  return `${name} can't publish the photos that would be left: ${platformFilesReason(lost, left)}. Press Put back and choose again, or make a new post without ${name}.`;
+}
+
+/**
  * Is TikTok a target without an explicit privacy level? "Explicit" means a
  * non-blank string — the empty string the composer starts with is exactly the
  * "not chosen yet" state the client would otherwise silently default to

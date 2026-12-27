@@ -4,7 +4,7 @@ const {
   linkFindUniqueMock,
   postFindManyMock,
   postFindFirstMock,
-  groupByMock,
+  photoRowsMock,
   connectionFindManyMock,
   memberFindManyMock,
   sendEmailMock,
@@ -21,7 +21,7 @@ const {
   linkFindUniqueMock: vi.fn(),
   postFindManyMock: vi.fn(),
   postFindFirstMock: vi.fn(),
-  groupByMock: vi.fn(),
+  photoRowsMock: vi.fn(),
   connectionFindManyMock: vi.fn(),
   memberFindManyMock: vi.fn(),
   sendEmailMock: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     workspaceReviewLink: { findUnique: linkFindUniqueMock },
     postJob: { findMany: postFindManyMock, findFirst: postFindFirstMock },
-    postJobMedia: { groupBy: groupByMock },
+    postJobMedia: { findMany: photoRowsMock },
     socialConnection: { findMany: connectionFindManyMock },
     workspaceMember: { findMany: memberFindManyMock },
     workspace: { findUnique: workspaceFindUniqueMock },
@@ -135,7 +135,7 @@ beforeEach(() => {
     linkFindUniqueMock,
     postFindManyMock,
     postFindFirstMock,
-    groupByMock,
+    photoRowsMock,
     connectionFindManyMock,
     memberFindManyMock,
     sendEmailMock,
@@ -148,7 +148,7 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
 
   postFindManyMock.mockResolvedValue([]);
-  groupByMock.mockResolvedValue([]);
+  photoRowsMock.mockResolvedValue([]);
   connectionFindManyMock.mockResolvedValue([]);
   workspaceFindUniqueMock.mockResolvedValue({ companyWebsite: null, defaultHashtags: null });
   memberFindManyMock.mockResolvedValue([
@@ -311,18 +311,20 @@ describe("listReviewPosts", () => {
     expect(post.platforms).toEqual(["TikTok", "YouTube"]);
   });
 
-  it("shows the photo count and the client's approval", async () => {
+  it("shows every photo in order and the client's approval", async () => {
     postFindManyMock
       .mockResolvedValueOnce([postRow({ clientApprovedAt: new Date("2026-11-10T08:00:00Z") })])
       .mockResolvedValueOnce([]);
-    groupByMock.mockResolvedValue([{ postJobId: "post-1", _count: { _all: 3 } }]);
+    const photos = [1, 2, 3].map((n) => `https://b/${n}.jpg`);
+    photoRowsMock.mockResolvedValue(photos.map((storageLocation) => ({ postJobId: "post-1", mediaItem: { storageLocation } })));
 
     const [post] = await cards();
 
-    expect(groupByMock).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { postJobId: { in: ["post-1"] } } }),
+    expect(photoRowsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { postJobId: { in: ["post-1"] } }, orderBy: { position: "asc" } }),
     );
     expect(post.mediaCount).toBe(3);
+    expect(post.photos).toEqual(photos);
     expect(post.state).toBe("approved");
   });
 
@@ -375,7 +377,7 @@ describe("listReviewPosts", () => {
 
   it("does not ask for counts or connections when there is nothing to show", async () => {
     expect(await cards()).toEqual([]);
-    expect(groupByMock).not.toHaveBeenCalled();
+    expect(photoRowsMock).not.toHaveBeenCalled();
     expect(connectionFindManyMock).not.toHaveBeenCalled();
   });
 });
@@ -1077,7 +1079,7 @@ describe("listReviewPosts - the 100 cards", () => {
     expect(posts[99].id).toBe("feed-099");
     expect(more).toBe(true);
     // Only the shown cards' photos are counted.
-    expect(groupByMock.mock.calls[0][0].where.postJobId.in).toHaveLength(100);
+    expect(photoRowsMock.mock.calls[0][0].where.postJobId.in).toHaveLength(100);
   });
 
   it("a pair at the cut stays whole: its feed card is the 100th with its Story line, and the Story is no card of its own", async () => {

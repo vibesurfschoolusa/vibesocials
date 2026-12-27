@@ -63,6 +63,17 @@ export function lastFillLine(run: AutoFillSettingsAnswer["lastRun"]): string | n
   return `Last fill: ${run.postsBooked} post${s} booked, ${formatDisplayDate(run.at)}.`;
 }
 
+/** Beside a platform auto-fill can't post to yet; nothing beside one it can. */
+export function platformHint(
+  answer: Pick<AutoFillSettingsAnswer, "usablePlatforms" | "googleNeedsLocation">,
+  platform: Platform,
+): string {
+  if (answer.usablePlatforms.includes(platform)) return "";
+  return platform === "google_business_profile" && answer.googleNeedsLocation
+    ? " (left out until an owner chooses its business location under Connections)"
+    : " (not connected)";
+}
+
 interface FormState {
   enabled: boolean;
   platforms: Platform[];
@@ -270,7 +281,7 @@ export function AutoFillForm({
                 />
                 <span>
                   {platformLabel(platform)}
-                  {answer.usablePlatforms.includes(platform) ? "" : " (not connected)"}
+                  {platformHint(answer, platform)}
                 </span>
               </label>
             ))}

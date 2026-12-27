@@ -28,6 +28,7 @@ const m = vi.hoisted(() => ({
   write: vi.fn(),
   recent: vi.fn(),
   book: vi.fn(),
+  photoSize: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
@@ -60,6 +61,7 @@ vi.mock("./book", async (importOriginal) => ({
 }));
 vi.mock("@/server/jobs/posting", () => ({ createPostJobForExistingMedia: vi.fn(), MediaItemUnavailableError: class extends Error {} }));
 vi.mock("@/server/ai/captionWriter", () => ({ writeCaption: m.write, readRecentCaptions: m.recent }));
+vi.mock("@/server/platforms/instagramPhoto", () => ({ storedPhotoSize: m.photoSize }));
 
 import {
   bookForRun,
@@ -159,6 +161,7 @@ beforeEach(() => {
   m.loadFrames.mockResolvedValue(new Map());
   m.recent.mockResolvedValue(["An older caption"]);
   m.book.mockResolvedValue({ booked: 0, skipped: 0 });
+  m.photoSize.mockResolvedValue({ width: 1080, height: 1350 });
 });
 
 describe("collectAutoFillDue", () => {
@@ -578,6 +581,28 @@ describe("photo sets", () => {
     ]);
   });
 
+  it("an upright and a wide photo of one shoot go in two posts on Instagram", async () => {
+    m.photoSize.mockImplementation(async (src: string) =>
+      src.endsWith("/b.jpg") ? { width: 1600, height: 1067 } : { width: 3024, height: 4032 },
+    );
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b", "c"], mayShowChildIds: [], shoots: shoot("a", "b", "c"), unreadableIds: [] });
+    expect((await pickForRun("run1")).chosen).toEqual([
+      { id: "a", morePhotoIds: ["c"], mayShowChild: false },
+      { id: "b", mayShowChild: false },
+    ]);
+  });
+
+  it("reads the size only of photos that could share an Instagram post", async () => {
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b", "c", "d"], mayShowChildIds: [], shoots: new Map([["a", "0-1"], ["b", "0-1"], ["c", "0-2"]]), unreadableIds: [] });
+    await pickForRun("run1");
+    expect(m.photoSize.mock.calls.map(([src]) => src)).toEqual(["https://blob.example/a.jpg", "https://blob.example/b.jpg"]);
+    m.photoSize.mockClear();
+    m.connFindMany.mockResolvedValue([{ platform: "facebook_page", needsReconnect: false, metadata: null }]);
+    m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillPlatforms: ["facebook_page"] }));
+    await pickForRun("run1");
+    expect(m.photoSize).not.toHaveBeenCalled();
+  });
+
   it("with children left out, a photo that may show one never comes in with its set", async () => {
     m.pick.mockResolvedValue({ orderedIds: ["a", "b", "c"], mayShowChildIds: ["b"], shoots: shoot("a", "b", "c"), unreadableIds: [] });
     const picked = await pickForRun("run1");
@@ -751,6 +776,34 @@ describe("bookForRun", () => {
       where: { id: "run1" },
       data: { status: "done", postsBooked: 0, emptyTimes: 3, filesConsidered: 5, leftOutForChildren: 1 },
     });
+  });
+
+  // Review 27 Dec 2026: the free times were read before the picking and the
+  // captions, so a post scheduled by hand meanwhile got a second one beside it.
+  it("a time someone took by hand meanwhile is passed over: the posts move to the next free ones", async () => {
+    m.jobFindMany.mockImplementation(async ({ where }: { where: { autoFillRunId?: string } }) =>
+      where.autoFillRunId ? [] : [{ scheduledFor: new Date(Date.parse(T1) + 3 * 60_000) }],
+    );
+    m.jobCount.mockResolvedValue(2);
+    await bookForRun("run1", CAPTIONS, [T1, T2, T3], COUNTS);
+    expect(m.book.mock.calls[0][0].items.map((item: { files: PoolFile[]; at: Date }) => [item.files[0].id, item.at.toISOString()])).toEqual([
+      ["a", T2],
+      ["c", T3],
+    ]);
+    // The time taken by hand is not one left empty.
+    expect(m.runUpdate.mock.lastCall?.[0].data).toMatchObject({ postsBooked: 2, emptyTimes: 0 });
+  });
+
+  it("a retried step leaves the post it booked at its time, and books the rest at the times after it", async () => {
+    m.jobFindMany.mockImplementation(async ({ where }: { where: { autoFillRunId?: string } }) =>
+      where.autoFillRunId
+        ? [{ status: "scheduled", mediaItemId: "a", media: [] }]
+        : [{ scheduledFor: new Date(T1) }],
+    );
+    m.jobCount.mockResolvedValue(2);
+    await bookForRun("run1", CAPTIONS, [T1, T2, T3], COUNTS);
+    expect(m.book.mock.calls[0][0].items.map((item: { files: PoolFile[]; at: Date }) => [item.files[0].id, item.at.toISOString()])).toEqual([["c", T2]]);
+    expect(m.runUpdate.mock.lastCall?.[0].data).toMatchObject({ postsBooked: 2, emptyTimes: 1 });
   });
 
   it("does not count a connection that needs reconnecting as usable", async () => {

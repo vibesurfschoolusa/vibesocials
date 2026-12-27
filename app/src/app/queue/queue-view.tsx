@@ -40,6 +40,7 @@ import { useConnections } from "@/hooks/useConnections";
 import { loadMoreFailureText } from "@/hooks/usePostJobs";
 import { ByName, isTextPost, TextPostTile } from "@/components/activity/post-job-card";
 import { MediaThumb } from "@/components/media-thumb";
+import { PostPhotos, type PostPhoto } from "@/components/post-photos";
 import { QueueCalendar } from "./queue-calendar";
 import {
   cardRequest,
@@ -99,7 +100,8 @@ import {
   type QueueViewer,
 } from "@/lib/queueActions";
 import { withUtcDaySpan } from "@/lib/utcDaySpan";
-import { scheduleDraft } from "@/lib/scheduleDraft";
+import { countWord } from "@/lib/plural";
+import { CAPTION_SAVED_NOTE, PHOTOS_SAVED_NOTE, scheduleDraft } from "@/lib/scheduleDraft";
 import { isRouteBody } from "@/lib/postSubmitFailure";
 import { POST_CHANGED_CODE } from "@/lib/postMovedOn";
 import { SIGNED_OUT_ERROR } from "@/lib/signedOutMessage";
@@ -142,7 +144,7 @@ export const REVIEW_LINK_MAYBE_OFF_MESSAGE = answerLostText(
 );
 
 /** A card patch from the edit dialog, which may also carry the saved per-platform captions. */
-type EditPatch = JobPatch & Partial<Pick<PostJobDTO, "platformCaptions">>;
+type EditPatch = JobPatch & Partial<Pick<PostJobDTO, "platformCaptions" | "photos" | "media" | "mediaCount">>;
 
 function formatTimestamp(iso: string): string {
   const date = new Date(iso);
@@ -437,6 +439,11 @@ function QueueCard({
           {repeats ? <p className="mt-1 text-xs text-muted-foreground">{repeats}</p> : null}
           {autoFilled ? <p className="mt-1 text-xs text-muted-foreground">{autoFilled}</p> : null}
           {cover ? <p className="mt-1 text-xs text-muted-foreground">{cover}</p> : null}
+          {job.photos && job.photos.length > 1 ? (
+            <div className="mt-2">
+              <PostPhotos photos={job.photos} />
+            </div>
+          ) : null}
           {platformCaptions.length > 0 ? (
             <div className="mt-2 rounded-md border border-border bg-muted/40 p-2.5">
               <p className="text-xs font-medium text-foreground">{PLATFORM_CAPTIONS_HEADING}</p>
@@ -568,10 +575,24 @@ export function editMovedOnText(refusal: string | undefined): string {
  * again, which reads the post as it is now. Once the caption is saved there is
  * nothing to copy.
  */
-export function editChangedText(captionSaved: boolean): string {
+export function editChangedText(captionSaved: boolean, photosTakenOut = false): string {
   return captionSaved
-    ? "This post changed in the meantime. Your caption changes were saved. Press Cancel, then open Edit again."
+    ? `This post changed in the meantime. ${photosTakenOut ? PHOTOS_SAVED_NOTE : CAPTION_SAVED_NOTE} Press Cancel, then open Edit again.`
     : "This post changed in the meantime. Copy your text, press Cancel, then open Edit again.";
+}
+
+/** Under the Edit dialog's photos: what Save will do to them. */
+export function photosTakenOutLine(count: number): string {
+  return `${count} ${countWord(count, "photo", "photos")} will be taken out when you save. The caption stays as it is, so check that it still fits.`;
+}
+
+/** The card's photos once `left` are all that stay. */
+function photosPatch(job: Pick<PostJobDTO, "media">, left: readonly PostPhoto[]): EditPatch {
+  return {
+    photos: [...left],
+    mediaCount: left.length,
+    ...(job.media ? { media: { ...job.media, url: left[0].url } } : {}),
+  };
 }
 
 /** The `code` of a route's answer, or null. */
@@ -745,6 +766,12 @@ function QueueEditDialog({
   // 2026-11-01 scale audit (jobs, event size): over the 10,000-character cap, which
   // PATCH /api/posts/[id] rejects - blocks Save (lib/captionLimits.ts).
   const captionOver = captionCounter(caption).over;
+  // A post with several photos: the ones that stay, and the ones the post has
+  // as stored. Save takes out the difference.
+  const [photos, setPhotos] = useState<readonly PostPhoto[]>(job.photos ?? []);
+  const [savedPhotos, setSavedPhotos] = useState(photos);
+  const takenOutCount = savedPhotos.length - photos.length;
+  const photosLineRef = useRef<HTMLParagraphElement>(null);
   // The caption as last persisted — a draft whose caption PATCH succeeded but
   // whose scheduling call failed must not re-PATCH an unchanged caption on retry.
   const [savedCaption, setSavedCaption] = useState(job.caption);
@@ -816,8 +843,14 @@ function QueueEditDialog({
     // undefined = leave them out; `null` removes the last one.
     const overridesToSend = edits.perPlatformOverrides;
     const overridesEdited = overridesToSend !== undefined;
-    const overridesPatch: EditPatch = overridesEdited ? { platformCaptions: overridesToSend } : {};
-    if (scheduledIso === null && Object.keys(edits).length === 0) {
+    const removedPhotoIds = savedPhotos.filter((photo) => !photos.includes(photo)).map((photo) => photo.id);
+    const takesPhotosOut = removedPhotoIds.length > 0;
+    // What the card shows of the parts only this dialog changes.
+    const contentPatch: EditPatch = {
+      ...(overridesEdited ? { platformCaptions: overridesToSend } : {}),
+      ...(takesPhotosOut ? photosPatch(job, photos) : {}),
+    };
+    if (scheduledIso === null && Object.keys(edits).length === 0 && !takesPhotosOut) {
       toast.info("Nothing to save.");
       return;
     }
@@ -831,6 +864,7 @@ function QueueEditDialog({
           cardRequest(job, "PATCH", workspaceId, {
             ...edits,
             ...(scheduledIso ? { scheduledFor: scheduledIso } : {}),
+            ...(takesPhotosOut ? { removePhotoIds: removedPhotoIds } : {}),
             shownUpdatedAt,
           }),
         );
@@ -874,11 +908,13 @@ function QueueEditDialog({
           {
             caption: trimmed,
             ...(scheduledIso ? { scheduledFor: scheduledIso } : {}),
-            ...overridesPatch,
+            ...contentPatch,
             ...outcome.patch,
           },
           data,
         );
+        // The card's numbered photo descriptions come from the list.
+        if (takesPhotosOut) onStale();
         return;
       }
 
@@ -901,6 +937,7 @@ function QueueEditDialog({
         scheduledForIso: scheduledIso,
         submitsForApproval: publishNeedsApproval(job, viewer),
         perPlatformOverrides: overridesToSend,
+        removePhotoIds: removedPhotoIds,
         workspaceId,
       });
       if (result.kind === "failed") {
@@ -915,9 +952,12 @@ function QueueEditDialog({
             setSavedOverrides(overridesToSend);
             setPlatformOverrides(overridesToSend);
           }
+          setSavedPhotos(photos);
           const written = result.updatedAt ? { updatedAt: result.updatedAt } : {};
           if (result.updatedAt) setShownUpdatedAt(result.updatedAt);
-          onPartialSave({ caption: trimmed, ...overridesPatch, ...written }, pairFetch.lastAnswer());
+          onPartialSave({ caption: trimmed, ...contentPatch, ...written }, pairFetch.lastAnswer());
+          // As after a full save: the card's numbered photo descriptions come from the list.
+          if (takesPhotosOut) onStale();
         }
         if (result.movedOn) {
           // R31 publishing L3: the same rule as a scheduled post's save, above. Once the
@@ -925,7 +965,7 @@ function QueueEditDialog({
           focusAfterPress(saveRef.current, () => movedOnRef.current);
           setMovedOn(
             answers.lastCode() === POST_CHANGED_CODE
-              ? editChangedText(result.captionSaved)
+              ? editChangedText(result.captionSaved, takesPhotosOut)
               : result.captionSaved
                 ? result.error
                 : editMovedOnText(result.error),
@@ -947,7 +987,8 @@ function QueueEditDialog({
         return;
       }
       toast.success(withPairNote(result.message, pairFetch.lastAnswer()));
-      onSaved({ ...result.patch, ...overridesPatch }, pairFetch.lastAnswer());
+      onSaved({ ...result.patch, ...contentPatch }, pairFetch.lastAnswer());
+      if (takesPhotosOut) onStale();
     } catch {
       // scheduleDraft words a lost answer itself; this is an unexpected failure, which may follow a save.
       toast.error(CONFIRM_FAILED_MESSAGE);
@@ -961,6 +1002,41 @@ function QueueEditDialog({
         <DialogTitle>{model.title}</DialogTitle>
       </DialogHeader>
       <DialogBody className="space-y-4">
+        {savedPhotos.length > 1 ? (
+          <div className="space-y-1.5">
+            <p className="text-sm font-medium text-foreground">Photos</p>
+            <PostPhotos
+              photos={photos}
+              onRemove={
+                photos.length > 1
+                  ? (photo, pressed) => {
+                      // The pressed button goes with its photo. Focus on the line below reads out what happened.
+                      focusAfterPress(pressed, () => photosLineRef.current);
+                      setPhotos((current) => current.filter((kept) => kept !== photo));
+                    }
+                  : undefined
+              }
+              disabled={saving}
+            />
+            <p ref={photosLineRef} tabIndex={-1} className="text-xs text-muted-foreground outline-none">
+              {takenOutCount > 0 ? photosTakenOutLine(takenOutCount) : ""}
+            </p>
+            {takenOutCount > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={(event) => {
+                  focusAfterPress(event.currentTarget);
+                  setPhotos(savedPhotos);
+                }}
+                disabled={saving}
+              >
+                Put back
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         <div className="space-y-1.5">
           <Label htmlFor="queue-edit-caption">Caption</Label>
           <Textarea

@@ -194,28 +194,39 @@ export const INSTAGRAM_SHAPE_READ_BYTES = 256 * 1024;
 
 /**
  * R88-P item 3 (fix round 1): does the feed copy of this stored photo get
- * cropped? Only the head of the photo is asked for (a ranged read of
- * {@link INSTAGRAM_SHAPE_READ_BYTES}; a storage that sends the whole file is
- * read no further) and its size read from the header. Any failure, or no
- * answer within `timeoutMs`, is false: it only means no note.
+ * cropped? An unknown size is false: it only means no note.
  */
 export async function instagramPhotoWouldCrop(src: string, timeoutMs: number): Promise<boolean> {
+  const size = await storedPhotoSize(src, timeoutMs);
+  return size !== null && instagramCropSize(size.width, size.height) !== null;
+}
+
+/**
+ * A stored photo's upright size. Only the head of the photo is asked for (a
+ * ranged read of {@link INSTAGRAM_SHAPE_READ_BYTES}; a storage that sends the
+ * whole file is read no further) and its size read from the header. Null on any
+ * failure, or with no answer within `timeoutMs`; it never throws.
+ */
+export async function storedPhotoSize(
+  src: string,
+  timeoutMs: number,
+): Promise<{ width: number; height: number } | null> {
   try {
     const response = await fetchWithinLimit(
       src,
       { headers: { Range: `bytes=0-${INSTAGRAM_SHAPE_READ_BYTES - 1}` } },
       timeoutMs,
     );
-    if (!response.ok || !response.body) return false;
+    if (!response.ok || !response.body) return null;
     const head = await readHead(response.body, INSTAGRAM_SHAPE_READ_BYTES);
     // Red team 2026-12-24: never draw an SVG or a PDF here either (toInstagramJpeg).
-    if (looksLikeMarkupOrPdf(head)) return false;
+    if (looksLikeMarkupOrPdf(head)) return null;
     const metadata = await sharp(head, { failOn: "none" }).metadata();
-    if (metadata.format === "svg" || metadata.format === "pdf") return false;
-    const { width, height } = orientedSize(metadata);
-    return width > 0 && height > 0 && instagramCropSize(width, height) !== null;
+    if (metadata.format === "svg" || metadata.format === "pdf") return null;
+    const size = orientedSize(metadata);
+    return size.width > 0 && size.height > 0 ? size : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

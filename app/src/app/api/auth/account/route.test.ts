@@ -35,6 +35,7 @@ const m = vi.hoisted(() => {
     queueCreate: fn(),
     queueDeleteMany: fn(),
     copyUsage: fn(),
+    leaveOut: fn(),
     payerRefusal: fn(),
     notice: fn(),
     undoWindowUntil: fn(),
@@ -112,6 +113,8 @@ vi.mock("@/lib/db", () => {
 
 // R5-security M1: the copy itself is tested in server/usage/usageLog.test.ts.
 vi.mock("@/server/usage/usageLog", () => ({ copyUsageBeforeDeletion: m.copyUsage }));
+// Its rule has its own suite (server/autoFill/pool.test.ts).
+vi.mock("@/server/autoFill/pool", () => ({ leaveOutUnapprovedFiles: m.leaveOut }));
 // R5-security L2: the Stripe side is tested in server/billing/payerRefusal.test.ts.
 vi.mock("@/server/billing/payerRefusal", () => ({ payerRefusal: m.payerRefusal }));
 // R5-security L1 (review): the email itself is tested in formerOwnerNotice.test.ts.
@@ -196,6 +199,9 @@ beforeEach(() => {
   m.payerRefusal.mockResolvedValue(null);
   m.undoWindowUntil.mockResolvedValue(null);
   m.notice.mockResolvedValue({ clientLinksToReplace: true });
+  m.leaveOut.mockImplementation(async (_tx: unknown, input: { workspaceId: string; userId: string }) => {
+    m.callLog.push(`leave out files ${input.workspaceId} ${input.userId}`);
+  });
   m.copyUsage.mockImplementation(async (_tx: unknown, input: { workspaceIds: string[]; userId: string }) => {
     m.callLog.push(`copy usage ${JSON.stringify({ workspaceIds: input.workspaceIds, userId: input.userId })}`);
   });
@@ -654,10 +660,13 @@ describe("DELETE /api/auth/account", () => {
       `lock ${FILE("shared")}`,
       `queue ${FILE("mine")}`,
       reassign("socialConnection", "ws-co", "u-early"),
+      // Review 27 Dec 2026: while the files still say whose they are.
+      `leave out files ws-co ${USER_ID}`,
       reassign("mediaItem", "ws-co", "u-early"),
       reassignPosts("ws-co", "u-early"),
       reassign("postMetric", "ws-co", "u-early"),
       reassign("socialConnection", "ws-joined", "u-boss"),
+      `leave out files ws-joined ${USER_ID}`,
       reassign("mediaItem", "ws-joined", "u-boss"),
       reassignPosts("ws-joined", "u-boss"),
       reassign("postMetric", "ws-joined", "u-boss"),

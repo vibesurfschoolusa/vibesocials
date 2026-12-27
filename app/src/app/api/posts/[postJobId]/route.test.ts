@@ -424,6 +424,8 @@ describe("PATCH /api/posts/[postJobId]", () => {
         clientApprovedAt: true,
         // R78-E: the version an Edit dialog's save is pinned to.
         updatedAt: true,
+        // Whether photos taken out were auto-fill's choice (route.photos.test.ts).
+        autoFillRunId: true,
       },
     });
   });

@@ -454,3 +454,28 @@ describe("scheduleDraft - the version the dialog showed", () => {
     expect(result).toMatchObject({ kind: "failed", reason: "caption_save_failed", captionSaved: false, movedOn: { reload: true } });
   });
 });
+
+// Review 27 Dec 2026: photos taken out in the Edit dialog go with the caption's PATCH.
+describe("scheduleDraft - photos taken out", () => {
+  const scheduled = () => json(200, { ok: true, status: "scheduled", scheduledFor: SCHEDULED_AT });
+
+  it("sends them even when the caption is unchanged", async () => {
+    const { calls } = await run([json(200, { ok: true }), scheduled()], { caption: "Old caption", removePhotoIds: ["m2"] });
+    expect(calls).toEqual([{ ...PATCH_CALL, body: { removePhotoIds: ["m2"], workspaceId: "ws-1" } }, PUBLISH_CALL]);
+  });
+
+  it("sends no such field when none is taken out", async () => {
+    const { calls } = await run([json(200, { ok: true }), scheduled()], { removePhotoIds: [] });
+    expect(calls).toEqual([PATCH_CALL, PUBLISH_CALL]);
+  });
+
+  it("says the photos were saved when the post moved on before it was scheduled", async () => {
+    const refusal = json(409, { error: "Only a draft can be scheduled here." });
+    const { result } = await run([json(200, { ok: true }), refusal], { removePhotoIds: ["m2"] });
+    expect(result).toMatchObject({
+      kind: "failed",
+      captionSaved: true,
+      error: "Only a draft can be scheduled here. Your caption and photo changes were saved.",
+    });
+  });
+});

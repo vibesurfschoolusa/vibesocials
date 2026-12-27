@@ -10,10 +10,12 @@ import { resolveLlmConfig } from "@/lib/llm";
 import { logger } from "@/lib/logger";
 import { planIncludes } from "@/lib/planFeatures";
 import { SLOT_TAKEN_WITHIN_MS, readPostingSlots } from "@/lib/postingSlots";
+import { instagramShapeOf } from "@/lib/instagramShape";
 import { isWorkspaceOwner } from "@/lib/workspace";
 import { withOperatorOwnership, workspaceBlock } from "@/lib/workspaceStatus";
 import { youtubePrivacyFromWorkspace } from "@/lib/youtubePrivacy";
 import { readRecentCaptions, writeCaption, type CaptionMedia } from "@/server/ai/captionWriter";
+import { storedPhotoSize } from "@/server/platforms/instagramPhoto";
 
 import { aiCallsLeft } from "./aiCallsLeft";
 import { bookAutoFillPosts, platformsForFile, usableAutoFillPlatforms, type BookItem } from "./book";
@@ -40,6 +42,8 @@ const MAX_WEEK_ATTEMPTS = 4;
 const STALE_RUN_MS = 6 * 60 * 60 * 1000;
 const CAPTION_TIMEOUT_MS = 60_000;
 const CAPTION_TRIES = 2;
+/** A photo whose size isn't read by then goes out alone; the pick must not wait on it. */
+const PHOTO_SIZE_TIMEOUT_MS = 5_000;
 /** Far more posts than one period's posting times can hold; only bounds the read. */
 const MAX_TAKEN_TIMES = 500;
 
@@ -253,6 +257,11 @@ async function freeTimes(
 ): Promise<Date[]> {
   const slots = readPostingSlots(postingSlots);
   if (slots.length === 0) return [];
+  return freeAutoFillTimes(slots, await takenTimes(workspaceId, period), period, timeZone, now);
+}
+
+/** The times the workspace's waiting posts hold in the period. */
+async function takenTimes(workspaceId: string, period: Period): Promise<Date[]> {
   const taken = await prisma.postJob.findMany({
     where: {
       workspaceId,
@@ -267,8 +276,7 @@ async function freeTimes(
     take: MAX_TAKEN_TIMES,
     select: { scheduledFor: true },
   });
-  const takenTimes = taken.flatMap((row) => (row.scheduledFor ? [row.scheduledFor] : []));
-  return freeAutoFillTimes(slots, takenTimes, period, timeZone, now);
+  return taken.flatMap((row) => (row.scheduledFor ? [row.scheduledFor] : []));
 }
 
 /** Gone only with its workspace, so no retry brings it back. */
@@ -298,6 +306,33 @@ async function leaveOutUnreadable(ids: string[], workspaceId: string, runCreated
   } catch (error) {
     logger.warn("[auto-fill] Couldn't mark the files the AI can't read", { workspaceId, files: ids.length, error });
   }
+}
+
+/**
+ * The Instagram shape of each photo that could share a post there, by file id.
+ * Reads nothing for a photo alone in its shoot or not going to Instagram.
+ */
+async function instagramShapes(
+  ranked: readonly PoolFile[],
+  shoots: ReadonlyMap<string, string>,
+  goesToInstagram: (file: PoolFile) => boolean,
+): Promise<Map<string, number | null>> {
+  const inShoot = new Map<string, number>();
+  for (const { id } of ranked) {
+    const shoot = shoots.get(id);
+    if (shoot !== undefined) inShoot.set(shoot, (inShoot.get(shoot) ?? 0) + 1);
+  }
+  const sharing = ranked.filter(
+    (file) => file.kind === "photo" && (inShoot.get(shoots.get(file.id) ?? "") ?? 0) > 1 && goesToInstagram(file),
+  );
+  return new Map(
+    await Promise.all(
+      sharing.map(async (file) => {
+        const size = await storedPhotoSize(file.storageLocation, PHOTO_SIZE_TIMEOUT_MS);
+        return [file.id, size && instagramShapeOf(size.width, size.height)] as const;
+      }),
+    ),
+  );
 }
 
 export async function pickForRun(runId: string): Promise<{
@@ -380,11 +415,14 @@ export async function pickForRun(runId: string): Promise<{
     const file = poolById.get(id);
     return file ? [file] : [];
   });
+  const platformsOf = (file: PoolFile) => platformsForFile(ticked, usable, file);
+  const shapes = await instagramShapes(ranked, picked.shoots, (file) => platformsOf(file).includes("instagram"));
   const posts = buildPosts({
     ranked,
     shoots: picked.shoots,
     uploads: uploadsOf(pool),
-    platformsOf: (file) => platformsForFile(ticked, usable, file),
+    platformsOf,
+    shapeOf: (file) => shapes.get(file.id) ?? null,
     times: times.length,
   });
   const chosen = posts.map(([first, ...more]) => ({
@@ -489,7 +527,7 @@ export async function bookForRun(
   times: string[],
   counts: { filesConsidered: number; leftOutForChildren: number },
 ): Promise<{ booked: number; skipped: number; turnedOff?: true }> {
-  const { workspaceId } = await loadRun(runId);
+  const { workspaceId, periodStart, periodEnd } = await loadRun(runId);
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     select: { autoFillEnabledAt: true, autoFillPlatforms: true, autoFillUserId: true, youtubePrivacyDefault: true },
@@ -502,12 +540,28 @@ export async function bookForRun(
   }
   if (!workspace?.autoFillUserId) throw new NonRetriableError("Auto-fill has no owner to post as.");
 
+  // Minutes passed since prepare read the times: one a person has scheduled a
+  // post at since is theirs. The posts an earlier try of this step booked hold
+  // theirs too, so what is left goes at the times after them.
+  const [taken, bookedBefore] = await Promise.all([
+    takenTimes(workspaceId, { start: periodStart, end: periodEnd }),
+    prisma.postJob.findMany({
+      where: { workspaceId, autoFillRunId: runId },
+      select: { status: true, mediaItemId: true, media: { select: { mediaItemId: true } } },
+    }),
+  ]);
+  const free = times.filter(
+    (time) => !taken.some((held) => Math.abs(held.getTime() - Date.parse(time)) <= SLOT_TAKEN_WITHIN_MS),
+  );
+  const bookedFiles = new Set(bookedBefore.flatMap((job) => [job.mediaItemId, ...job.media.map((row) => row.mediaItemId)]));
+
   // A post without a caption is left out, and the posts after it move up to the earlier times.
   const captioned = captions
     .flatMap((entry) =>
       entry.caption ? [{ ids: [entry.mediaItemId, ...(entry.morePhotoIds ?? [])], caption: entry.caption }] : [],
     )
-    .slice(0, times.length);
+    .filter((entry) => !entry.ids.some((id) => bookedFiles.has(id)))
+    .slice(0, free.length);
   const [usable, files] = await Promise.all([
     usableAutoFillPlatforms(workspaceId, workspace.autoFillPlatforms),
     loadFilesById(
@@ -517,7 +571,7 @@ export async function bookForRun(
   ]);
   const items: BookItem[] = captioned.flatMap((entry, index) => {
     const found = entry.ids.flatMap((id) => files.get(id) ?? []);
-    return found.length > 0 ? [{ files: found, caption: entry.caption, at: new Date(times[index]) }] : [];
+    return found.length > 0 ? [{ files: found, caption: entry.caption, at: new Date(free[index]) }] : [];
   });
 
   const { skipped } = await bookAutoFillPosts({
@@ -529,7 +583,9 @@ export async function bookForRun(
     usable,
     youtubePrivacy: youtubePrivacyFromWorkspace(workspace.youtubePrivacyDefault),
   });
-  const booked = await finishRun(runId, { ...counts, times: times.length });
+  // A time someone else took is not one this run left empty.
+  const held = bookedBefore.filter((job) => job.status !== "cancelled").length;
+  const booked = await finishRun(runId, { ...counts, times: held + free.length });
   return { booked, skipped };
 }
 

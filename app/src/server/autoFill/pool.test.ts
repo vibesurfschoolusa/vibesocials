@@ -16,7 +16,9 @@ vi.mock("@/lib/db", () => ({
   },
 }));
 
-import { countLeftOutFiles, loadAutoFillPool, loadFirstFrames } from "./pool";
+import type { Prisma as PrismaTypes } from "@prisma/client";
+
+import { countLeftOutFiles, leaveOutUnapprovedFiles, loadAutoFillPool, loadFirstFrames } from "./pool";
 
 const now = new Date("2026-12-17T12:00:00.000Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -160,5 +162,36 @@ describe("loadFirstFrames", () => {
   it("does not query for an empty list", async () => {
     expect((await loadFirstFrames([], "ws1")).size).toBe(0);
     expect(framesFindMany).not.toHaveBeenCalled();
+  });
+});
+
+// Review 27 Dec 2026: an account deletion hands the person's files to an owner,
+// and a member's unreviewed upload then passed as the owner's own.
+describe("leaveOutUnapprovedFiles", () => {
+  const updateMany = vi.fn();
+  const tx = { workspace: { findUnique: workspaceFindUnique }, mediaItem: { findMany: mediaFindMany, updateMany } } as unknown as PrismaTypes.TransactionClient;
+  const theirs = {
+    workspaceId: "ws1",
+    userId: "leaver",
+    deletedAt: null,
+    lastUsedAt: null,
+    autoFillSkippedAt: null,
+    createdAt: { gte: new Date(now.getTime() - 60 * DAY) },
+  };
+
+  it("with approval required, marks the leaver's unused files but not the ones sent through an upload link", async () => {
+    workspaceFindUnique.mockResolvedValue({ requireApproval: true, members: [{ userId: "owner-1" }] });
+    mediaFindMany.mockResolvedValue([{ id: "by-link" }]);
+    await leaveOutUnapprovedFiles(tx, { workspaceId: "ws1", userId: "leaver", now });
+    expect(mediaFindMany).toHaveBeenCalledWith({
+      where: { ...theirs, AND: [{ OR: [{ userId: { in: ["owner-1"] } }, { metadata: { path: ["source"], equals: "upload_link" } }] }] },
+      select: { id: true },
+    });
+    expect(updateMany.mock.calls).toEqual([[{ where: { ...theirs, id: { notIn: ["by-link"] } }, data: { autoFillSkippedAt: now } }]]);
+  });
+
+  it("without approval it marks nothing: auto-fill used those files already", async () => {
+    await leaveOutUnapprovedFiles(tx, { workspaceId: "ws1", userId: "leaver", now });
+    expect(updateMany).not.toHaveBeenCalled();
   });
 });

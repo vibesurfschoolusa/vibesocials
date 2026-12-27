@@ -265,6 +265,7 @@ export function reviewCardName(post: Pick<ReviewPostDTO, "platforms" | "caption"
 
 function PostMedia({ post }: { post: ReviewPostDTO }) {
   if (!post.media) return null;
+  const others = (post.photos ?? []).slice(1);
   return (
     <div className="relative overflow-hidden bg-muted">
       {post.media.mimeType.startsWith("video/") ? (
@@ -283,6 +284,24 @@ function PostMedia({ post }: { post: ReviewPostDTO }) {
         <span className="absolute right-2 top-2 rounded-full bg-slate-950/75 px-2 py-0.5 text-xs font-medium text-white">
           {post.mediaCount} photos
         </span>
+      ) : null}
+      {others.length > 0 ? (
+        <ol className="grid grid-cols-2 gap-1 pt-1 sm:grid-cols-3" aria-label="The other photos in this post">
+          {others.map((url, index) => (
+            <li key={url}>
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Open photo ${index + 2} of ${others.length + 1} in a new tab`}
+                className="block outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element -- as the first photo above */}
+                <img src={url} alt="" loading="lazy" decoding="async" className="h-40 w-full object-contain" />
+              </a>
+            </li>
+          ))}
+        </ol>
       ) : null}
     </div>
   );

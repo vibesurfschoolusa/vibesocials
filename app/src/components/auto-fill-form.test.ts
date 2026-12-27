@@ -74,6 +74,12 @@ describe("the weekly auto-fill card", () => {
     expect(page).not.toContain("Instagram (not connected)");
   });
 
+  it("says Google is left out until its business location is chosen", () => {
+    const page = text(html({ googleNeedsLocation: true }));
+    expect(page).toContain("Google Business Profile (left out until an owner chooses its business location under Connections)");
+    expect(page).toContain("Pinterest (not connected)");
+  });
+
   it("with no posting times says to add them first", () => {
     expect(text(html({ postingTimes: 0 }))).toContain("Add posting times first.");
   });

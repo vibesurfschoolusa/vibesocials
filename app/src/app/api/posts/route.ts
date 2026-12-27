@@ -482,8 +482,8 @@ export async function GET(request: Request) {
       photoCountRows.map((row) => [row.postJobId, row._count._all]),
     );
 
-    // Red team follow-up 2026-12-24: the Queue shows an approver each photo's
-    // description. Only a waiting post with several photos needs this query;
+    // Red team follow-up 2026-12-24: the Queue shows an approver each photo and
+    // its description. Only a waiting post with several photos needs this query;
     // one photo's comes with the page.
     const waiting = jobs.filter((job) => LIVE_HALF_STATUSES.includes(job.status));
     const waitingWithPhotos = waiting.filter((job) => photoCountByJobId.has(job.id)).map((job) => job.id);
@@ -491,9 +491,20 @@ export async function GET(request: Request) {
       ? await prisma.postJobMedia.findMany({
           where: { postJobId: { in: waitingWithPhotos } },
           orderBy: { position: "asc" },
-          select: { postJobId: true, mediaItem: { select: { mimeType: true, altText: true } } },
+          select: {
+            postJobId: true,
+            mediaItem: { select: { id: true, storageLocation: true, mimeType: true, altText: true } },
+          },
         })
       : [];
+    const photosByJobId = new Map(
+      waitingWithPhotos.map((id) => [
+        id,
+        photoRows
+          .filter((row) => row.postJobId === id)
+          .map(({ mediaItem }) => ({ id: mediaItem.id, url: mediaItem.storageLocation })),
+      ]),
+    );
     const altTextsByJobId = new Map(
       waiting.map((job) => {
         const photos = photoRows.filter((row) => row.postJobId === job.id).map((row) => row.mediaItem);
@@ -637,6 +648,7 @@ export async function GET(request: Request) {
           // 07a: how many files the post has. A single-media post has no rows.
           // A post without a file has none.
           mediaCount: job.mediaItemId === null ? 0 : (photoCountByJobId.get(job.id) ?? 1),
+          ...(photosByJobId.has(job.id) ? { photos: photosByJobId.get(job.id) } : {}),
           // Compose-time publish choices, null for legacy/immediate jobs with
           // no snapshot (see PublishMetadataSnapshot, src/server/jobs/posting.ts).
           publish: snapshot || google

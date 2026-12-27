@@ -1,5 +1,6 @@
 import type { Platform } from "@prisma/client";
 
+import { filesSentTo } from "@/lib/platformLimits";
 import { MULTI_PHOTO_MIME_TYPES } from "@/lib/postMedia";
 
 import type { PoolFile } from "./pool";
@@ -30,10 +31,21 @@ export function uploadsOf(files: readonly PoolFile[]): Map<string, number> {
 }
 
 /**
+ * The most photos a post to these platforms holds: as many as the platform that
+ * shows the most. Any further photo would count as used with nobody seeing it.
+ */
+function photosPerPost(platforms: readonly Platform[]): number {
+  return Math.max(1, ...platforms.map((platform) => filesSentTo(platform, SET_MAX_PHOTOS)));
+}
+
+/**
  * The posts to book from the ranked files, best first, each with its best photo
  * first. Photos share a post only when the AI put them in one shoot, they came
  * in one upload, and the same platforms take them (so none is lost). A video is
  * always a post of its own.
+ *
+ * On Instagram they must have one shape too: it crops every photo of a post to
+ * the first one's (lib/instagramShape.ts). A photo of unknown shape stays alone.
  *
  * Every posting time is filled before any set grows: each shoot gets one post,
  * then further posts go to the shoot with the most photos per post. A shoot's
@@ -45,20 +57,26 @@ export function buildPosts(args: {
   shoots: ReadonlyMap<string, string>;
   uploads: ReadonlyMap<string, number>;
   platformsOf: (file: PoolFile) => readonly Platform[];
+  /** The photo's shape on Instagram; null when it couldn't be read. */
+  shapeOf: (file: PoolFile) => number | null;
   times: number;
 }): PoolFile[][] {
-  const groups = new Map<string, PoolFile[]>();
+  const groups = new Map<string, { files: PoolFile[]; most: number }>();
   for (const file of args.ranked) {
+    const platforms = args.platformsOf(file);
     const shoot = MULTI_PHOTO_MIME_TYPES.includes(file.mimeType) ? args.shoots.get(file.id) : undefined;
+    const shape = platforms.includes("instagram") ? args.shapeOf(file) : "any";
     const key =
-      shoot === undefined
+      shoot === undefined || shape === null
         ? `alone:${file.id}`
-        : `shoot:${shoot}|${args.uploads.get(file.id)}|${args.platformsOf(file).join()}`;
-    groups.set(key, [...(groups.get(key) ?? []), file]);
+        : `shoot:${shoot}|${args.uploads.get(file.id)}|${platforms.join()}|${shape}`;
+    const group = groups.get(key) ?? { files: [], most: photosPerPost(platforms) };
+    group.files.push(file);
+    groups.set(key, group);
   }
 
   // A Map keeps the order of each group's best file.
-  const shares = [...groups.values()].slice(0, args.times).map((files) => ({ files, posts: 1 }));
+  const shares = [...groups.values()].slice(0, args.times).map((group) => ({ ...group, posts: 1 }));
   for (let free = args.times - shares.length; free > 0; free -= 1) {
     const splittable = shares.filter((share) => share.files.length > share.posts);
     if (splittable.length === 0) break;
@@ -69,9 +87,9 @@ export function buildPosts(args: {
 
   const place = new Map(args.ranked.map((file, index) => [file.id, index]));
   return shares
-    .flatMap(({ files, posts }) => {
+    .flatMap(({ files, most, posts }) => {
       const dealt: PoolFile[][] = Array.from({ length: posts }, () => []);
-      files.slice(0, posts * SET_MAX_PHOTOS).forEach((file, index) => dealt[index % posts].push(file));
+      files.slice(0, posts * most).forEach((file, index) => dealt[index % posts].push(file));
       return dealt;
     })
     .sort((a, b) => place.get(a[0].id)! - place.get(b[0].id)!);

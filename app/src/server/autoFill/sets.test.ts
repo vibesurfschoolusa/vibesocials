@@ -21,13 +21,20 @@ function file(id: string, over: Partial<PoolFile> & { minute?: number } = {}): P
   };
 }
 
-/** `shoots`: file ids per shoot, as the AI answered. */
-function build(ranked: PoolFile[], times: number, shoots: string[][], platformsOf: (f: PoolFile) => Platform[] = () => ["instagram"]) {
+/** `shoots`: file ids per shoot, as the AI answered. Every photo is upright (4:5) unless `shapeOf` says otherwise. */
+function build(
+  ranked: PoolFile[],
+  times: number,
+  shoots: string[][],
+  platformsOf: (f: PoolFile) => Platform[] = () => ["instagram"],
+  shapeOf: (f: PoolFile) => number | null = () => 0.8,
+) {
   return buildPosts({
     ranked,
     shoots: new Map(shoots.flatMap((ids, n) => ids.map((id) => [id, String(n)] as const))),
     uploads: uploadsOf(ranked),
     platformsOf,
+    shapeOf,
     times,
   }).map((post) => post.map((f) => f.id));
 }
@@ -117,5 +124,42 @@ describe("uploadsOf", () => {
     expect(uploads.get("b")).toBe(uploads.get("c"));
     expect(uploads.get("d")).not.toBe(uploads.get("c"));
     expect(uploads.get("x")).not.toBe(uploads.get("b"));
+  });
+});
+
+// Review 27 Dec 2026: five photos went into a post that Google and Pinterest
+// show one of, and the other four counted as used without anyone seeing them.
+describe("a set holds only what its platforms show", () => {
+  it.each<[string, Platform[], number]>([
+    ["Google and Pinterest show one photo", ["google_business_profile", "pinterest"], 1],
+    ["X shows four", ["x"], 4],
+    ["X beside Google still shows four", ["x", "google_business_profile"], 4],
+    ["Facebook shows them all, so the set's own limit holds", ["facebook_page", "x"], 5],
+  ])("%s", (_name, platforms, most) => {
+    expect(build(lesson, 1, [ids(10)], () => platforms)).toEqual([ids(most)]);
+  });
+
+  it("with one photo a post, the lesson's other photos fill the other free times", () => {
+    expect(build(lesson, 3, [ids(10)], () => ["google_business_profile"])).toEqual([["p1"], ["p2"], ["p3"]]);
+  });
+});
+
+// Meta: "Carousel images are all cropped based on the first image in the carousel".
+describe("photos of different shapes on Instagram", () => {
+  const shapes: Record<string, number | null> = { up1: 0.8, up2: 0.8, wide1: 1.5, wide2: 1.5, unread: null };
+  const shapeOf = (f: PoolFile) => shapes[f.id];
+  const ranked = ["up1", "wide1", "up2", "unread", "wide2"].map((id) => file(id));
+  const oneShoot = [ranked.map((f) => f.id)];
+
+  it("upright and wide photos of one shoot never share a post", () => {
+    expect(build(ranked, 2, oneShoot, undefined, shapeOf)).toEqual([["up1", "up2"], ["wide1", "wide2"]]);
+  });
+
+  it("a photo whose size couldn't be read goes out alone", () => {
+    expect(build(ranked, 3, oneShoot, undefined, shapeOf)).toEqual([["up1", "up2"], ["wide1", "wide2"], ["unread"]]);
+  });
+
+  it("without Instagram the shape changes nothing: the others show each photo whole", () => {
+    expect(build(ranked, 1, oneShoot, () => ["facebook_page"], shapeOf)).toEqual([["up1", "wide1", "up2", "unread", "wide2"]]);
   });
 });

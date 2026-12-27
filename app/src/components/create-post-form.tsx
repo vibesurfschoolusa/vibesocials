@@ -3847,6 +3847,7 @@ function CreatePostFormInner({
                   onDescribe={(key, text) => changePhotoSet((prev) => patchPhoto(prev, key, { altText: text }))}
                   writeDescription={writePhotoDescription}
                   disabled={sendLocksFields}
+                  toInstagram={selectedPlatforms.includes("instagram")}
                 />
               )}
               <PreparingPhotosStatus photos={photoSet} />

@@ -144,6 +144,8 @@ export interface ReviewPostDTO {
   /** The first file (its public storage address), or null. */
   media: { url: string; mimeType: string } | null;
   mediaCount: number;
+  /** Every photo's address in order, for a post with several; absent otherwise. */
+  photos?: string[];
   state: ReviewPostState;
   /** The client's own note, only on a change request. */
   note: string | null;

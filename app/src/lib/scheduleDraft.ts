@@ -8,8 +8,9 @@ import { captionChanged, postActionRefusal, publishOutcome, queueMayHaveGoneThro
  * extracted from the component so the orchestration is table-testable with an
  * injected `fetch`:
  *
- *   1. PATCH the caption — only if it or the per-platform captions changed,
- *      sending only what changed, pinned to the version the dialog showed (R78-E);
+ *   1. PATCH the caption — only if it or the per-platform captions changed, or
+ *      photos were taken out, sending only what changed, pinned to the version
+ *      the dialog showed (R78-E);
  *   2. a failed PATCH stops here (publish is never called);
  *   3. POST `…/publish { scheduledFor }`, pinned to the version the PATCH
  *      wrote or, with no PATCH, the one the dialog showed (R79-P) — for a member in an approval
@@ -74,6 +75,8 @@ export type ScheduleDraftResult =
 export const SAVE_FALLBACK_ERROR = "Couldn't save your changes.";
 /** Added to a moved-on refusal that came after the caption was saved. */
 export const CAPTION_SAVED_NOTE = "Your caption changes were saved.";
+/** The same after a save that also took photos out. */
+export const PHOTOS_SAVED_NOTE = "Your caption and photo changes were saved.";
 export const UNREADABLE_PUBLISH_ERROR =
   "Couldn't confirm what happened to this post. Check the Queue before trying again.";
 
@@ -128,6 +131,8 @@ export async function scheduleDraft(input: {
    * or `null` to remove them all. Leave it undefined when they were not edited.
    */
   perPlatformOverrides?: Partial<Record<Platform, string>> | null;
+  /** The photos to take out of the post, by id; left out or empty, none. */
+  removePhotoIds?: readonly string[];
   /** R31 pages L2: the workspace the Queue was drawn for (null: none yet, left out). */
   workspaceId: string | null;
 }): Promise<ScheduleDraftResult> {
@@ -141,8 +146,10 @@ export async function scheduleDraft(input: {
     scheduledForIso,
     submitsForApproval,
     perPlatformOverrides,
+    removePhotoIds = [],
     workspaceId,
   } = input;
+  const takesPhotosOut = removePhotoIds.length > 0;
   const pageWorkspace = workspaceId ? { workspaceId } : {};
   let captionSaved = false;
   let updatedAt: string | undefined;
@@ -158,13 +165,14 @@ export async function scheduleDraft(input: {
   });
 
   try {
-    if (captionEdited || perPlatformOverrides !== undefined) {
+    if (captionEdited || perPlatformOverrides !== undefined || takesPhotosOut) {
       const patchResponse = await fetchFn(`/api/posts/${jobId}`, {
         method: "PATCH",
         headers: JSON_HEADERS,
         body: JSON.stringify({
           ...(captionEdited ? { baseCaption: caption } : {}),
           ...(perPlatformOverrides !== undefined ? { perPlatformOverrides } : {}),
+          ...(takesPhotosOut ? { removePhotoIds } : {}),
           ...(shownUpdatedAt ? { shownUpdatedAt } : {}),
           ...pageWorkspace,
         }),
@@ -207,7 +215,7 @@ export async function scheduleDraft(input: {
           kind: "failed",
           reason: "publish_failed",
           ...refusal,
-          error: `${refusal.error} ${CAPTION_SAVED_NOTE}`,
+          error: `${refusal.error} ${takesPhotosOut ? PHOTOS_SAVED_NOTE : CAPTION_SAVED_NOTE}`,
           captionSaved,
           ...written(),
         };

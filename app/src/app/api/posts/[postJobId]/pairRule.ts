@@ -62,7 +62,7 @@ export type PairReport = { id: string; kind: PairHalf["kind"]; changed: boolean;
 /** How the action reads in the note: "Its Story {done}." / "…, so it was not {verb}." */
 export type PairWording = { done: string; verb: string };
 
-type Db = Pick<Prisma.TransactionClient, "postJob" | "mediaItem">;
+type Db = Pick<Prisma.TransactionClient, "postJob" | "mediaItem" | "postJobMedia">;
 
 /** The request body asks for the action on both halves. */
 export function wantsPair(body: Record<string, unknown> | null): boolean {
@@ -144,6 +144,8 @@ function report(half: PairHalf, changed: boolean, phrase: string, wording: PairW
  * one transaction. A miss on this post writes nothing else (`ok: false`, the
  * route answers as before). The other half is written only while it is live
  * and the route's `blocker` (its own checks, as a phrase) has nothing against it.
+ * `severalWrites`: `write` makes more than one, so it gets a transaction even
+ * with no other half to change.
  */
 export async function applyToPair<R>(args: {
   main: R;
@@ -151,12 +153,14 @@ export async function applyToPair<R>(args: {
   write: (db: Db, row: R | PairHalf) => Promise<boolean>;
   blocker?: (half: PairHalf) => string | null;
   wording: PairWording;
+  severalWrites?: boolean;
 }): Promise<{ ok: false } | { ok: true; pair: PairReport | null }> {
   const { main, half, write, wording } = args;
   const leftAlone = half ? (movedOnPhrase(half.status) ?? args.blocker?.(half) ?? null) : null;
 
   if (!half || leftAlone !== null) {
-    if (!(await write(prisma, main))) return { ok: false };
+    const wrote = args.severalWrites ? await prisma.$transaction((tx) => write(tx, main)) : await write(prisma, main);
+    if (!wrote) return { ok: false };
     return { ok: true, pair: half && leftAlone !== null ? report(half, false, leftAlone, wording) : null };
   }
 

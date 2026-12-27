@@ -5,13 +5,12 @@ import { getWorkspaceContext } from "@/lib/workspace";
 import { prisma } from "@/lib/db";
 import { cancelData } from "@/lib/approval";
 import { readJsonObject } from "@/lib/http";
-import { logger } from "@/lib/logger";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { lostRaceAnswer, POST_GONE_TEXT, postMovedOnText } from "@/lib/postMovedOn";
 import { MUTABLE_POST_JOB_STATUSES } from "@/lib/scheduling";
+import { leaveOutOfAutoFill } from "@/server/autoFill/leaveOut";
 import { finishPostJob } from "@/server/jobs/failPendingResults";
-import { POSTED_JOB_FILTER } from "@/server/jobs/mediaRetention";
 
 import { applyToPair, readPairHalf, wantsPair } from "../pairRule";
 import { signedOutResponse } from "@/lib/signedOutResponse";
@@ -155,47 +154,12 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   }
 
   // Weekly auto-fill: cancelling a post auto-fill booked says "not this one", so
-  // its files stay out of later weeks. Only after the cancel really changed the
-  // row (a lost race returned above), and never for a post a person made.
-  // The post is already cancelled, so a failed mark must not turn that into an error.
-  // Every photo of a post with several, each on its own: a failure on one leaves
-  // the others marked, and no two photos' locks are held at once.
-  const autoFilledFiles =
-    job.autoFillRunId && job.mediaItemId
-      ? new Set([job.mediaItemId, ...job.media.map((photo) => photo.mediaItemId)])
-      : [];
-  for (const mediaItemId of autoFilledFiles) {
-    try {
-      await prisma.$transaction(async (tx) => {
-        // The lock a new post on this file takes (createPostJobForExistingMedia),
-        // so a post made meanwhile is either counted below or stamps after us.
-        await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${mediaItemId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
-        await tx.mediaItem.updateMany({
-          where: { id: mediaItemId, workspaceId, autoFillSkippedAt: null },
-          data: { autoFillSkippedAt: new Date() },
-        });
-        // R20: auto-fill books only files never used, so with no other post on
-        // the file, never used is its true state again (the booking and the
-        // cancel stamped it). Undo in Media then brings it back to the pool.
-        // "Other post" is the sweep's rule: a cancelled post a person made still
-        // counts, so the file keeps its clock instead of restarting from upload.
-        const otherPosts = await tx.postJob.count({
-          where: { mediaItemId, workspaceId, ...POSTED_JOB_FILTER },
-        });
-        const otherPhotoUses = await tx.postJobMedia.count({
-          where: { mediaItemId, postJob: { workspaceId, ...POSTED_JOB_FILTER } },
-        });
-        if (otherPosts === 0 && otherPhotoUses === 0) {
-          await tx.mediaItem.updateMany({ where: { id: mediaItemId, workspaceId }, data: { lastUsedAt: null } });
-        }
-      });
-    } catch (error) {
-      logger.error("[POST /api/posts/[postJobId]/cancel] Could not mark the file out of auto-fill", {
-        postJobId,
-        error,
-        workspaceId,
-      });
-    }
+  // its files, every photo of a post with several, stay out of later weeks. Only
+  // after the cancel really changed the row (a lost race returned above), and
+  // never for a post a person made.
+  if (job.autoFillRunId && job.mediaItemId) {
+    const files = new Set([job.mediaItemId, ...job.media.map((photo) => photo.mediaItemId)]);
+    await leaveOutOfAutoFill(workspaceId, files, postJobId);
   }
 
   return NextResponse.json(
