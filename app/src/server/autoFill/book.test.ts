@@ -2,15 +2,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Platform } from "@prisma/client";
 
-const { jobFindFirst, mediaFindFirst, createJob, checkLimit } = vi.hoisted(() => ({
+const { jobFindFirst, mediaFindMany, createJob, checkLimit } = vi.hoisted(() => ({
   jobFindFirst: vi.fn(),
-  mediaFindFirst: vi.fn(),
+  mediaFindMany: vi.fn(),
   createJob: vi.fn(),
   checkLimit: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({
-  prisma: { postJob: { findFirst: jobFindFirst }, mediaItem: { findFirst: mediaFindFirst } },
+  prisma: { postJob: { findFirst: jobFindFirst }, mediaItem: { findMany: mediaFindMany } },
 }));
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("@/server/usage/workspaceUsage", () => ({ checkDailyPostLimit: checkLimit }));
@@ -37,6 +37,7 @@ function file(id: string, over: Partial<PoolFile> = {}): PoolFile {
     kind: "photo",
     durationSec: null,
     createdAt: new Date("2026-12-01T00:00:00Z"),
+    sender: "anna",
     ...over,
   };
 }
@@ -80,7 +81,9 @@ describe("bookAutoFillPosts", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     jobFindFirst.mockResolvedValue(null);
-    mediaFindFirst.mockResolvedValue({ lastUsedAt: null });
+    mediaFindMany.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
+      where.id.in.map((id) => ({ id, lastUsedAt: null })),
+    );
     checkLimit.mockResolvedValue(null);
     createJob.mockResolvedValue({ postJobId: "j" });
   });
@@ -89,8 +92,8 @@ describe("bookAutoFillPosts", () => {
     const out = await bookAutoFillPosts({
       ...base,
       items: [
-        { file: file("a"), caption: "one", at: at1 },
-        { file: file("b"), caption: "two", at: at2 },
+        { files: [file("a")], caption: "one", at: at1 },
+        { files: [file("b")], caption: "two", at: at2 },
       ],
     });
     expect(out).toEqual({ booked: 2, skipped: 0 });
@@ -109,10 +112,10 @@ describe("bookAutoFillPosts", () => {
 
   it("adds YouTube metadata only when YouTube is a target", async () => {
     const video = file("v", { mimeType: "video/mp4", kind: "video", durationSec: 30 });
-    await bookAutoFillPosts({ ...base, items: [{ file: video, caption: "c", at: at1 }] });
+    await bookAutoFillPosts({ ...base, items: [{ files: [video], caption: "c", at: at1 }] });
     expect(createJob.mock.calls[0][0].targetPlatforms).toEqual(["youtube", "instagram"]);
     expect(createJob.mock.calls[0][0].youtubeMetadata).toEqual({ privacyStatus: "unlisted" });
-    await bookAutoFillPosts({ ...base, items: [{ file: file("p"), caption: "c", at: at1 }] });
+    await bookAutoFillPosts({ ...base, items: [{ files: [file("p")], caption: "c", at: at1 }] });
     expect("youtubeMetadata" in createJob.mock.calls[1][0]).toBe(false);
   });
 
@@ -121,8 +124,8 @@ describe("bookAutoFillPosts", () => {
     const out = await bookAutoFillPosts({
       ...base,
       items: [
-        { file: file("a"), caption: "one", at: at1 },
-        { file: file("b"), caption: "two", at: at2 },
+        { files: [file("a")], caption: "one", at: at1 },
+        { files: [file("b")], caption: "two", at: at2 },
       ],
     });
     expect(out).toEqual({ booked: 1, skipped: 1 });
@@ -130,7 +133,7 @@ describe("bookAutoFillPosts", () => {
 
   it("rethrows an error that is not a missing file", async () => {
     createJob.mockRejectedValueOnce(new Error("db down"));
-    await expect(bookAutoFillPosts({ ...base, items: [{ file: file("a"), caption: "x", at: at1 }] })).rejects.toThrow("db down");
+    await expect(bookAutoFillPosts({ ...base, items: [{ files: [file("a")], caption: "x", at: at1 }] })).rejects.toThrow("db down");
   });
 
   it("skips a day the limit refuses", async () => {
@@ -138,8 +141,8 @@ describe("bookAutoFillPosts", () => {
     const out = await bookAutoFillPosts({
       ...base,
       items: [
-        { file: file("a"), caption: "one", at: at1 },
-        { file: file("b"), caption: "two", at: at2 },
+        { files: [file("a")], caption: "one", at: at1 },
+        { files: [file("b")], caption: "two", at: at2 },
       ],
     });
     expect(out).toEqual({ booked: 1, skipped: 1 });
@@ -152,26 +155,30 @@ describe("bookAutoFillPosts", () => {
     const out = await bookAutoFillPosts({
       ...base,
       items: [
-        { file: file("a"), caption: "one", at: at1 },
-        { file: file("b"), caption: "two", at: at2 },
+        { files: [file("a")], caption: "one", at: at1 },
+        { files: [file("b")], caption: "two", at: at2 },
       ],
     });
     expect(out).toEqual({ booked: 1, skipped: 0 });
-    expect(jobFindFirst.mock.calls[0][0].where).toMatchObject({ workspaceId: "ws1", mediaItemId: "a", autoFillRunId: "run1" });
+    expect(jobFindFirst.mock.calls[0][0].where).toEqual({
+      workspaceId: "ws1",
+      autoFillRunId: "run1",
+      OR: [{ mediaItemId: { in: ["a"] } }, { media: { some: { mediaItemId: { in: ["a"] } } } }],
+    });
     expect(createJob).toHaveBeenCalledTimes(1);
   });
 
   it("skips a file used since the pick (R5) and still books the next", async () => {
-    mediaFindFirst.mockResolvedValueOnce({ lastUsedAt: new Date() });
+    mediaFindMany.mockResolvedValueOnce([{ id: "a", lastUsedAt: new Date() }]);
     const out = await bookAutoFillPosts({
       ...base,
       items: [
-        { file: file("a"), caption: "one", at: at1 },
-        { file: file("b"), caption: "two", at: at2 },
+        { files: [file("a")], caption: "one", at: at1 },
+        { files: [file("b")], caption: "two", at: at2 },
       ],
     });
     expect(out).toEqual({ booked: 1, skipped: 1 });
-    expect(mediaFindFirst.mock.calls[0][0].where).toMatchObject({ id: "a", workspaceId: "ws1" });
+    expect(mediaFindMany.mock.calls[0][0].where).toEqual({ id: { in: ["a"] }, workspaceId: "ws1", deletedAt: null });
     expect(createJob.mock.calls[0][0].mediaItemId).toBe("b");
   });
 
@@ -179,9 +186,63 @@ describe("bookAutoFillPosts", () => {
     const out = await bookAutoFillPosts({
       ...base,
       usable: new Set<Platform>(),
-      items: [{ file: file("a"), caption: "x", at: at1 }],
+      items: [{ files: [file("a")], caption: "x", at: at1 }],
     });
     expect(out).toEqual({ booked: 0, skipped: 1 });
     expect(createJob).not.toHaveBeenCalled();
+  });
+
+  describe("a post with several photos", () => {
+    const set = () => [{ files: [file("a"), file("b"), file("c")], caption: "one", at: at1 }];
+
+    it("books one post with the photos in order", async () => {
+      expect(await bookAutoFillPosts({ ...base, items: set() })).toEqual({ booked: 1, skipped: 0 });
+      expect(createJob).toHaveBeenCalledTimes(1);
+      expect(createJob.mock.calls[0][0]).toMatchObject({ mediaItemId: "a", morePhotoIds: ["b", "c"], targetPlatforms: ["instagram"] });
+    });
+
+    it("leaves out a photo deleted or used since the pick, and the others go", async () => {
+      mediaFindMany.mockResolvedValueOnce([{ id: "b", lastUsedAt: new Date() }, { id: "c", lastUsedAt: null }]);
+      expect(await bookAutoFillPosts({ ...base, items: set() })).toEqual({ booked: 1, skipped: 0 });
+      expect(createJob.mock.calls[0][0].mediaItemId).toBe("c");
+      expect("morePhotoIds" in createJob.mock.calls[0][0]).toBe(false);
+    });
+
+    it("a photo deleted while the post is made: tries once more without it", async () => {
+      createJob.mockRejectedValueOnce(new MediaItemUnavailableError("MEDIA_DELETED", "gone"));
+      mediaFindMany.mockResolvedValueOnce(["a", "b", "c"].map((id) => ({ id, lastUsedAt: null })));
+      mediaFindMany.mockResolvedValueOnce(["a", "c"].map((id) => ({ id, lastUsedAt: null })));
+      expect(await bookAutoFillPosts({ ...base, items: set() })).toEqual({ booked: 1, skipped: 0 });
+      expect(createJob.mock.lastCall?.[0]).toMatchObject({ mediaItemId: "a", morePhotoIds: ["c"], scheduledFor: at1 });
+    });
+
+    it("gives up after that second try, and still books the next post", async () => {
+      createJob.mockRejectedValueOnce(new MediaItemUnavailableError("MEDIA_DELETED", "gone"));
+      createJob.mockRejectedValueOnce(new MediaItemUnavailableError("MEDIA_DELETED", "gone"));
+      const items = [...set(), { files: [file("d")], caption: "two", at: at2 }];
+      expect(await bookAutoFillPosts({ ...base, items })).toEqual({ booked: 1, skipped: 1 });
+      expect(createJob.mock.lastCall?.[0].mediaItemId).toBe("d");
+    });
+
+    it("a retried step books it once, even when its first photo was deleted since", async () => {
+      jobFindFirst.mockResolvedValueOnce({ id: "old" });
+      expect(await bookAutoFillPosts({ ...base, items: set() })).toEqual({ booked: 0, skipped: 0 });
+      expect(jobFindFirst.mock.calls[0][0].where.OR).toEqual([
+        { mediaItemId: { in: ["a", "b", "c"] } },
+        { media: { some: { mediaItemId: { in: ["a", "b", "c"] } } } },
+      ]);
+      expect(createJob).not.toHaveBeenCalled();
+    });
+
+    it("goes to no platform that refuses one of its photos", async () => {
+      const platforms: Platform[] = ["instagram", "facebook_page"];
+      await bookAutoFillPosts({
+        ...base,
+        ticked: platforms,
+        usable: new Set(platforms),
+        items: [{ files: [file("a"), file("w", { mimeType: "image/webp" })], caption: "one", at: at1 }],
+      });
+      expect(createJob.mock.calls[0][0].targetPlatforms).toEqual(["instagram"]);
+    });
   });
 });

@@ -325,8 +325,8 @@ describe("autoFillRun (auto-fill-run)", () => {
     expect(prepareAutoFillRun).toHaveBeenCalledWith(WEEK_DATA, expect.any(Date));
     expect(pickForRun).toHaveBeenCalledWith("run1");
     // Each caption is written avoiding the ones before it.
-    expect(captionForRun).toHaveBeenNthCalledWith(1, "run1", "a", []);
-    expect(captionForRun).toHaveBeenNthCalledWith(2, "run1", "b", ["Caption for a"]);
+    expect(captionForRun).toHaveBeenNthCalledWith(1, "run1", "a", [], undefined);
+    expect(captionForRun).toHaveBeenNthCalledWith(2, "run1", "b", ["Caption for a"], undefined);
     expect(bookForRun).toHaveBeenCalledWith(
       "run1",
       [
@@ -338,6 +338,28 @@ describe("autoFillRun (auto-fill-run)", () => {
       { filesConsidered: 2, leftOutForChildren: 1 },
     );
     expect(sendAutoFillEmails).toHaveBeenCalledWith("run1");
+  });
+
+  it("a post with several photos has one caption step, and its photos go on to the caption and the booking", async () => {
+    vi.mocked(prepareAutoFillRun).mockResolvedValue(READY);
+    vi.mocked(pickForRun).mockResolvedValue({
+      chosen: [
+        { id: "a", morePhotoIds: ["b", "c"], mayShowChild: false },
+        { id: "d", mayShowChild: false },
+      ],
+      leftOutForChildren: 0,
+      considered: 4,
+    });
+    vi.mocked(captionForRun).mockImplementation(async (_runId, id) => `Caption for ${id}`);
+
+    const { step } = await runWeek();
+
+    expect(step.order).toEqual(["prepare", "pick", "caption-a", "caption-d", "book", "email"]);
+    expect(captionForRun).toHaveBeenNthCalledWith(1, "run1", "a", [], ["b", "c"]);
+    expect(vi.mocked(bookForRun).mock.lastCall?.[1]).toEqual([
+      { mediaItemId: "a", morePhotoIds: ["b", "c"], caption: "Caption for a" },
+      { mediaItemId: "d", caption: "Caption for d" },
+    ]);
   });
 
   it("a caption that could not be written is passed on as nothing and not avoided", async () => {
@@ -354,7 +376,7 @@ describe("autoFillRun (auto-fill-run)", () => {
 
     await runWeek();
 
-    expect(captionForRun).toHaveBeenNthCalledWith(2, "run1", "b", []);
+    expect(captionForRun).toHaveBeenNthCalledWith(2, "run1", "b", [], undefined);
     expect(vi.mocked(bookForRun).mock.calls[0][1]).toEqual([
       { mediaItemId: "a", caption: null },
       { mediaItemId: "b", caption: "Caption for b" },
@@ -420,7 +442,7 @@ describe("autoFillRun (auto-fill-run)", () => {
     });
     connectionsAre([{ platform: "instagram", needsReconnect: false }]);
     db.jobFindMany.mockResolvedValue(
-      TIMES.map((time, index) => ({ scheduledFor: new Date(time), baseCaption: `Caption ${index + 1}` })),
+      TIMES.map((time, index) => ({ scheduledFor: new Date(time), baseCaption: `Caption ${index + 1}`, _count: { media: 0 } })),
     );
 
     const { step } = await runWeek();

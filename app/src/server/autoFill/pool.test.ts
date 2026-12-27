@@ -94,18 +94,18 @@ describe("loadAutoFillPool", () => {
   it("maps rows to pool files with kind and duration", async () => {
     const createdAt = new Date("2026-12-10T00:00:00Z");
     mediaFindMany.mockResolvedValue([
-      { id: "a", mimeType: "image/jpeg", storageLocation: "https://b/a.jpg", sizeBytes: 5, createdAt, videoFrames: null },
-      { id: "b", mimeType: "video/mp4", storageLocation: "https://b/b.mp4", sizeBytes: 9, createdAt, videoFrames: { durationSec: 12.5 } },
+      { id: "a", mimeType: "image/jpeg", storageLocation: "https://b/a.jpg", sizeBytes: 5, createdAt, userId: "u1", metadata: null, videoFrames: null },
+      { id: "b", mimeType: "video/mp4", storageLocation: "https://b/b.mp4", sizeBytes: 9, createdAt, userId: "u1", metadata: { source: "upload_link", linkId: "l1", senderName: "Anna" }, videoFrames: { durationSec: 12.5 } },
     ]);
     expect(await loadAutoFillPool("ws1", now)).toEqual([
-      { id: "a", mimeType: "image/jpeg", storageLocation: "https://b/a.jpg", sizeBytes: 5, kind: "photo", durationSec: null, createdAt },
-      { id: "b", mimeType: "video/mp4", storageLocation: "https://b/b.mp4", sizeBytes: 9, kind: "video", durationSec: 12.5, createdAt },
+      { id: "a", mimeType: "image/jpeg", storageLocation: "https://b/a.jpg", sizeBytes: 5, kind: "photo", durationSec: null, createdAt, sender: '["member","u1"]' },
+      { id: "b", mimeType: "video/mp4", storageLocation: "https://b/b.mp4", sizeBytes: 9, kind: "video", durationSec: 12.5, createdAt, sender: '["link","l1","Anna"]' },
     ]);
   });
 });
 
 const photoRow = (id: string) => ({
-  id, mimeType: "image/jpeg", storageLocation: "https://b/x.jpg", sizeBytes: 1, createdAt: now, videoFrames: null,
+  id, mimeType: "image/jpeg", storageLocation: "https://b/x.jpg", sizeBytes: 1, createdAt: now, userId: "u1", metadata: null, videoFrames: null,
 });
 const videoRow = (id: string) => ({ ...photoRow(id), mimeType: "video/mp4", videoFrames: { durationSec: 5 } });
 const videosOnly = (file: { kind: string }) => file.kind === "video";

@@ -210,7 +210,7 @@ export function AutoFillForm({
       <div className="flex flex-col gap-4">
         <p className="text-sm text-muted-foreground">
           Every Thursday, Vibe Socials picks the best new photos and videos, writes their captions and schedules them into
-          next week&apos;s posting times.
+          next week&apos;s posting times. Photos of the same session can go out together in one post.
         </p>
 
         <div className="flex flex-wrap items-center gap-3">

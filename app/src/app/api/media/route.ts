@@ -149,7 +149,7 @@ export async function GET(request: Request) {
     page.length > 0
       ? await Promise.all([
           prisma.postJob.groupBy({ by: ["mediaItemId"], where: { ...pageIds, ...POSTED_JOB_FILTER } }),
-          prisma.postJobMedia.groupBy({ by: ["mediaItemId"], where: pageIds }),
+          prisma.postJobMedia.groupBy({ by: ["mediaItemId"], where: { ...pageIds, postJob: POSTED_JOB_FILTER } }),
         ])
       : [[], []];
   const usedByAPost = new Set<string | null>([...jobUses, ...photoUses].map((use) => use.mediaItemId));

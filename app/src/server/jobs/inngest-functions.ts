@@ -3308,7 +3308,7 @@ export async function failAutoFillRun({ event, error, step }: AutoFillRunFailure
  * for the week the daily check sent or for "Fill the next 7 days now".
  * `prepare` opens the run and finds the free times and the files, and finishes
  * it when there is nothing to pick for (R17: then only the email is left);
- * `pick` is one AI ranking; each chosen file's caption is its own step, so a slow one is
+ * `pick` is one AI ranking, which also groups photos into posts; each chosen post's caption is its own step, so a slow one is
  * retried alone and each is written avoiding the ones before it; `book` makes
  * ordinary scheduled posts; `email` sends on its own, so a send that fails is
  * retried without booking again. One run per workspace at a time, so two runs
@@ -3336,11 +3336,13 @@ export const autoFillRun = inngest.createFunction(
     let booked = 0;
     if (prepared.outcome === "ready") {
       const picked = await step.run("pick", () => pickForRun(runId));
-      const captions: { mediaItemId: string; caption: string | null }[] = [];
-      for (const file of picked.chosen) {
+      const captions: { mediaItemId: string; morePhotoIds?: string[]; caption: string | null }[] = [];
+      for (const post of picked.chosen) {
         const written = captions.flatMap((entry) => (entry.caption ? [entry.caption] : []));
-        const caption = await step.run(`caption-${file.id}`, () => captionForRun(runId, file.id, written));
-        captions.push({ mediaItemId: file.id, caption });
+        const caption = await step.run(`caption-${post.id}`, () =>
+          captionForRun(runId, post.id, written, post.morePhotoIds),
+        );
+        captions.push({ mediaItemId: post.id, morePhotoIds: post.morePhotoIds, caption });
       }
       // R17: no caption at all means the AI is down or its budget is spent.
       // Booking blank posts would be worse than trying again; the failure

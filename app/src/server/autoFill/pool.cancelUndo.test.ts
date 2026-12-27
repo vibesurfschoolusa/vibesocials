@@ -103,6 +103,7 @@ function post(id: string, over: Row = {}): Row {
     approvedAt: null,
     storyOfPostJobId: null,
     autoFillRunId: "run-1",
+    media: [],
     ...over,
   };
 }
@@ -115,6 +116,8 @@ beforeEach(() => {
     {
       id: "media-1",
       workspaceId: "ws-1",
+      userId: "user-1",
+      metadata: null,
       mimeType: "image/jpeg",
       storageLocation: "https://blob.example/media-1.jpg",
       sizeBytes: 1000,

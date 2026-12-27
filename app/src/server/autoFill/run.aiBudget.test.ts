@@ -54,7 +54,11 @@ vi.mock("@/lib/llm", () => ({
   chatCompletionSettings: () => ({}),
 }));
 vi.mock("@/server/notifications/operatorNotice", () => ({ notifyOperatorAfterResponse: vi.fn(async () => {}) }));
-vi.mock("./pool", () => ({ loadAutoFillPool: m.pool, loadFirstFrames: async () => new Map() }));
+vi.mock("./pool", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./pool")>()),
+  loadAutoFillPool: m.pool,
+  loadFirstFrames: async () => new Map(),
+}));
 vi.mock("./book", () => ({
   bookAutoFillPosts: m.book,
   platformsForFile: () => ["instagram"],
@@ -68,7 +72,7 @@ import { bookForRun, captionForRun, pickForRun } from "./run";
 /** 30 files, those in `bad` refused; returns the fetch mock, whose calls are the pick's. */
 function thirtyFiles(bad: number[]) {
   m.pool.mockResolvedValue(
-    Array.from({ length: 30 }, (_, i) => ({ id: `f${i}`, kind: "photo", mimeType: "image/jpeg", storageLocation: `https://b/${i}.jpg` })),
+    Array.from({ length: 30 }, (_, i) => ({ id: `f${i}`, kind: "photo", mimeType: "image/jpeg", storageLocation: `https://b/${i}.jpg`, createdAt: new Date("2026-12-10T00:00:00Z"), sender: "s" })),
   );
   const fetchMock = vi.fn(async (_url: string, init: { body: string }) => {
     const shown = [...init.body.matchAll(/https:\/\/b\/(\d+)\.jpg/g)].map((match) => Number(match[1]));

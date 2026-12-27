@@ -478,10 +478,14 @@ describe("sweepExpiredMediaBatch - a photo of a post with several photos (07a)",
 // state, so the sweep keeps it like any upload never posted. A cancelled post
 // a person made still counts as a use, as before.
 describe("sweepExpiredMediaBatch - a file whose only post was cancelled", () => {
-  type CountSelect = { select: { _count: { select: { postJobs: { where: Record<string, unknown> } } } } };
+  type CountSelect = {
+    select: {
+      _count: { select: { postJobs: { where: Record<string, unknown> }; postJobMedia: { where: { postJob: Record<string, unknown> } } } };
+    };
+  };
 
   /** The item's row, with its posts counted the way the database counts them for the select it is given. */
-  function itemWithPosts(posts: Record<string, unknown>[]) {
+  function itemWithPosts(posts: Record<string, unknown>[], photoOf: Record<string, unknown>[] = []) {
     db.findUnique.mockImplementation(async (args: CountSelect) => ({
       storageLocation: BLOB_URL,
       deletedAt: null,
@@ -489,7 +493,7 @@ describe("sweepExpiredMediaBatch - a file whose only post was cancelled", () => 
       createdAt: STALE,
       _count: {
         postJobs: posts.filter((post) => postMatches(post, args.select._count.select.postJobs.where)).length,
-        postJobMedia: 0,
+        postJobMedia: photoOf.filter((post) => postMatches(post, args.select._count.select.postJobMedia.where.postJob)).length,
       },
     }));
   }
@@ -502,6 +506,23 @@ describe("sweepExpiredMediaBatch - a file whose only post was cancelled", () => 
     expect(summary).toMatchObject({ swept: 0, skipped: 1 });
     expect(db.update).not.toHaveBeenCalled();
     expect(delMock).not.toHaveBeenCalled();
+  });
+
+  // Photo sets 2026-12-26: each photo of a set also has a PostJobMedia row, the first one too.
+  it.each([
+    ["first", [{ autoFillRunId: "run-1", status: "cancelled" }]],
+    ["later", []],
+  ])("keeps the %s photo of a cancelled auto-filled set", async (_place, asFile) => {
+    itemWithPosts(asFile, [{ autoFillRunId: "run-1", status: "cancelled" }]);
+
+    expect(await sweepExpiredMediaBatch({ after: null, now: NOW })).toMatchObject({ swept: 0, skipped: 1 });
+    expect(delMock).not.toHaveBeenCalled();
+  });
+
+  it("still removes a stale later photo of a cancelled post a person made", async () => {
+    itemWithPosts([], [{ autoFillRunId: null, status: "cancelled" }]);
+
+    expect(await sweepExpiredMediaBatch({ after: null, now: NOW })).toMatchObject({ swept: 1 });
   });
 
   it("still removes a stale file whose only post is a cancelled one a person made", async () => {
@@ -570,7 +591,7 @@ describe("sweepExpiredMediaBatch - the later-photo pass (07a)", () => {
       where: {
         deletedAt: null,
         createdAt: { lt: CUTOFF },
-        postJobMedia: { some: {}, none: { postJob: NON_TERMINAL } },
+        postJobMedia: { some: { postJob: POSTED }, none: { postJob: NON_TERMINAL } },
         // R20: no post that counts as posted refers to it as its file (the first pass takes those).
         postJobs: { none: POSTED },
         AND: [STALENESS],

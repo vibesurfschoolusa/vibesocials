@@ -267,6 +267,12 @@ describe("buildAutoFillEmail", () => {
     });
   });
 
+  it("says how many photos a post with several has, and nothing for one photo", () => {
+    const [first, second] = threePosts;
+    const { text } = buildAutoFillEmail({ ...base, posts: [{ ...first, photos: 4 }, second] });
+    expect(text.match(/\d+ photos/g)).toEqual(["4 photos"]);
+  });
+
   it("escapes captions in the HTML", () => {
     const e = buildAutoFillEmail({
       ...base,
@@ -297,7 +303,7 @@ describe("sendAutoFillEmails", () => {
     vi.clearAllMocks();
     m.runFindUnique.mockResolvedValue(run);
     m.postFindMany.mockResolvedValue(
-      threePosts.map((p) => ({ scheduledFor: p.at, baseCaption: p.caption })),
+      threePosts.map((p) => ({ scheduledFor: p.at, baseCaption: p.caption, _count: { media: 0 } })),
     );
     m.workspaceFindUnique.mockResolvedValue({
       name: "Vibe Surf School",
@@ -333,7 +339,7 @@ describe("sendAutoFillEmails", () => {
   });
 
   it("R8: the count is the surviving rows, not postsBooked", async () => {
-    m.postFindMany.mockResolvedValue([{ scheduledFor: threePosts[0].at, baseCaption: "one" }]);
+    m.postFindMany.mockResolvedValue([{ scheduledFor: threePosts[0].at, baseCaption: "one", _count: { media: 0 } }]);
     await sendAutoFillEmails("run1");
     expect(m.sendEmailOutcome.mock.calls[0][0].subject).toBe("Next week is booked: 1 post for Vibe Surf School");
   });
@@ -475,7 +481,7 @@ describe("sendAutoFillEmails", () => {
 
   it("M1: the 'Only N came in' count is the run's files considered, not the posts booked", async () => {
     m.runFindUnique.mockResolvedValue({ ...run, filesConsidered: 2, postsBooked: 1, emptyTimes: 2 });
-    m.postFindMany.mockResolvedValue([{ scheduledFor: threePosts[0].at, baseCaption: "one" }]);
+    m.postFindMany.mockResolvedValue([{ scheduledFor: threePosts[0].at, baseCaption: "one", _count: { media: 0 } }]);
     await sendAutoFillEmails("run1");
     expect(m.sendEmailOutcome.mock.calls[0][0].text).toContain("Only 2 new files came in, so 2 posting times are empty.");
   });

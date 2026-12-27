@@ -51,7 +51,8 @@ export function buildAutoFillEmail(params: {
   runKind: "week" | "now";
   workspaceName: string;
   workspaceId: string;
-  posts: { at: Date; caption: string }[];
+  /** `photos`: how many the post has, for one with several. */
+  posts: { at: Date; caption: string; photos?: number }[];
   emptyTimes: number;
   /** The new files the run looked at (the run row's filesConsidered). */
   filesConsidered: number;
@@ -142,7 +143,7 @@ export function buildAutoFillEmail(params: {
       `<ul>${posts
         .map(
           (p) =>
-            `<li>${escapeHtml(emailDateTime(p.at, params.timeZone))}  &quot;${escapeHtml(firstLine(p.caption))}&quot;</li>`,
+            `<li>${escapeHtml(emailDateTime(p.at, params.timeZone))}  ${p.photos ? `${p.photos} photos  ` : ""}&quot;${escapeHtml(firstLine(p.caption))}&quot;</li>`,
         )
         .join("")}</ul>`,
     );
@@ -299,10 +300,10 @@ export async function sendAutoFillEmails(
   const rows = await prisma.postJob.findMany({
     where: { workspaceId: run.workspaceId, autoFillRunId: run.id, status: { not: "cancelled" } },
     orderBy: { scheduledFor: "asc" },
-    select: { scheduledFor: true, baseCaption: true },
+    select: { scheduledFor: true, baseCaption: true, _count: { select: { media: true } } },
   });
   const posts = rows.flatMap((row) =>
-    row.scheduledFor ? [{ at: row.scheduledFor, caption: row.baseCaption ?? "" }] : [],
+    row.scheduledFor ? [{ at: row.scheduledFor, caption: row.baseCaption ?? "", photos: row._count.media || undefined }] : [],
   );
 
   const kind = emailKind(run, posts.length, options);

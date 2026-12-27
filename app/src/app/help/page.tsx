@@ -98,12 +98,16 @@ export default function HelpPage() {
               and schedules them into next week&apos;s posting times. Owners get an email when it is done.
             </li>
             <li>
+              Photos of the same session that were uploaded together can go out in one post, up to 5 at a time. Every
+              posting time is filled first.
+            </li>
+            <li>
               Nothing needs approving. The posts are ordinary scheduled posts and go out at their time. They show
               Auto-filled in the Queue.
             </li>
             <li>
               To stop one, open the Queue and press Cancel on it. The post does not go out, and Cancel keeps that
-              file out of later weeks.
+              file, or every photo in that post, out of later weeks.
             </li>
             <li>
               Photos and videos that may show a child are left out unless an owner chooses Include them in

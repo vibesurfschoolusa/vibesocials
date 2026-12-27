@@ -19,22 +19,22 @@ afterEach(() => {
 describe("parsePickAnswer", () => {
   it("reads plain JSON", () => {
     const text = JSON.stringify({ picks: [{ image: 2, mayShowChild: false }, { image: 1, mayShowChild: true }] });
-    expect(parsePickAnswer(text, 3)).toEqual({ order: [2, 1], mayShowChild: [1] });
+    expect(parsePickAnswer(text, 3)).toEqual({ order: [2, 1], mayShowChild: [1], groups: new Map() });
   });
 
   it("reads JSON in a code fence after a sentence", () => {
     const text = 'Here is my ranking:\n```json\n{ "picks": [{ "image": 3, "mayShowChild": false }] }\n```';
-    expect(parsePickAnswer(text, 3)).toEqual({ order: [3], mayShowChild: [] });
+    expect(parsePickAnswer(text, 3)).toEqual({ order: [3], mayShowChild: [], groups: new Map() });
   });
 
   it("drops a number outside the range", () => {
     const text = '{ "picks": [{ "image": 7, "mayShowChild": false }, { "image": 4, "mayShowChild": false }] }';
-    expect(parsePickAnswer(text, 5)).toEqual({ order: [4], mayShowChild: [] });
+    expect(parsePickAnswer(text, 5)).toEqual({ order: [4], mayShowChild: [], groups: new Map() });
   });
 
   it("keeps a repeated image once", () => {
     const text = '{ "picks": [{ "image": 2, "mayShowChild": false }, { "image": 2, "mayShowChild": true }] }';
-    expect(parsePickAnswer(text, 5)).toEqual({ order: [2], mayShowChild: [] });
+    expect(parsePickAnswer(text, 5)).toEqual({ order: [2], mayShowChild: [], groups: new Map() });
   });
 
   it("returns null without an object", () => {
@@ -42,8 +42,15 @@ describe("parsePickAnswer", () => {
   });
 
   it("reads an empty list as none kept, and returns null for only invalid picks", () => {
-    expect(parsePickAnswer('{ "picks": [] }', 5)).toEqual({ order: [], mayShowChild: [] });
+    expect(parsePickAnswer('{ "picks": [] }', 5)).toEqual({ order: [], mayShowChild: [], groups: new Map() });
     expect(parsePickAnswer('{ "picks": [{ "image": 9, "mayShowChild": false }] }', 5)).toBeNull();
+  });
+});
+
+describe("parsePickAnswer: photos that belong together", () => {
+  it("reads the group numbers, and a missing or bad one leaves the image alone", () => {
+    const picks = [{ image: 1, group: 2 }, { image: 2, group: 2 }, { image: 3 }, { image: 4, group: "2" }, { image: 5, group: 1.5 }];
+    expect(parsePickAnswer(JSON.stringify({ picks }), 5)?.groups).toEqual(new Map([[1, 2], [2, 2]]));
   });
 });
 
@@ -111,7 +118,7 @@ describe("pickBestFiles", () => {
     const timeout = vi.spyOn(AbortSignal, "timeout");
     const fetchMock = reply('{ "picks": [{ "image": 3, "mayShowChild": true }, { "image": 1, "mayShowChild": false }] }');
     const result = await pickBestFiles(llm, candidates);
-    expect(result).toEqual({ orderedIds: ["c", "a"], mayShowChildIds: ["c"], unreadableIds: [] });
+    expect(result).toEqual({ orderedIds: ["c", "a"], mayShowChildIds: ["c"], shoots: new Map(), unreadableIds: [] });
     expect(PICK_TIMEOUT_MS).toBe(90_000);
     expect(timeout).toHaveBeenCalledWith(90_000);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -140,7 +147,29 @@ describe("pickBestFiles", () => {
       { id: "v", imageUrls: ["data:image/jpeg;base64,BEACH", "data:image/jpeg;base64,WAVE", CHILD] },
     ]);
 
-    expect(result).toEqual({ orderedIds: ["a", "v"], mayShowChildIds: ["v"], unreadableIds: [] });
+    expect(result).toEqual({ orderedIds: ["a", "v"], mayShowChildIds: ["v"], shoots: new Map(), unreadableIds: [] });
+  });
+
+  it("says which files are one shoot, and leaves room for 30 picks in the answer", async () => {
+    const fetchMock = reply('{ "picks": [{ "image": 3, "group": 1 }, { "image": 1, "group": 1 }, { "image": 2, "group": 7 }] }');
+    const { shoots } = await pickBestFiles(llm, candidates);
+    expect(shoots.get("a")).toBe(shoots.get("c"));
+    expect(shoots.get("b")).not.toBe(shoots.get("a"));
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.messages[0].content).toContain('"group"');
+    expect(body.max_tokens ?? body.max_completion_tokens).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it("files ranked in two calls are never one shoot: each call numbers its own", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return { ok: false, status: 400, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '{ "picks": [{ "image": 1, "group": 1 }] }' } }] }) };
+    }));
+    const { shoots } = await pickBestFiles(llm, candidates.slice(0, 2));
+    expect([...shoots.keys()].sort()).toEqual(["a", "b"]);
+    expect(shoots.get("a")).not.toBe(shoots.get("b"));
   });
 
   it("throws on a provider error", async () => {
@@ -214,7 +243,7 @@ describe("pickBestFiles: a picture the provider refuses", () => {
       if (calls === 2) return Response.json({ choices: [{ message: { content: '{"picks":[{"image":1,"mayShowChild":true}]}' } }] });
       throw new Error("timeout");
     }));
-    await expect(pickBestFiles(llm, files(4))).resolves.toEqual({ orderedIds: ["f0"], mayShowChildIds: ["f0"], unreadableIds: [] });
+    await expect(pickBestFiles(llm, files(4))).resolves.toEqual({ orderedIds: ["f0"], mayShowChildIds: ["f0"], shoots: new Map(), unreadableIds: [] });
   });
 
   it("throws when every file is refused, and calls once for any other status", async () => {
@@ -266,7 +295,7 @@ describe("pickBestFiles: a picture the provider refuses", () => {
     let left = 1;
     const picked = await pickBestFiles(llm, files(4), async () => (left -= 1) >= 0);
     expect(limited).toHaveBeenCalledTimes(2);
-    expect(picked).toEqual({ orderedIds: ["f0", "f1"], mayShowChildIds: ["f1"], unreadableIds: [] });
+    expect(picked).toEqual({ orderedIds: ["f0", "f1"], mayShowChildIds: ["f1"], shoots: new Map(), unreadableIds: [] });
   });
 
   // The search used every call before the second tries, so nothing was marked

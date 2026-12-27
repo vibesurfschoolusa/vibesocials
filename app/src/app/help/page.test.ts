@@ -169,7 +169,7 @@ describe("Help: weekly auto-fill", () => {
     expect(html).toContain("Weekly auto-fill");
     expect(html).toContain("Nothing needs approving.");
     expect(html).toContain("press Cancel on it");
-    expect(html).toContain("keeps that file out of later weeks");
+    expect(html).toContain("or every photo in that post, out of later weeks");
   });
 
   it("explains the children setting and that TikTok is not included", () => {

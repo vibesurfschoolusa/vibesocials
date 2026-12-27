@@ -51,7 +51,7 @@ vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: 
 vi.mock("@/lib/workspace", () => ({ isWorkspaceOwner: m.isOwner }));
 vi.mock("@/lib/aiGuards", () => ({ checkWorkspaceAiQuota: m.quota }));
 vi.mock("@/lib/llm", () => ({ resolveLlmConfig: m.llm }));
-vi.mock("./pool", () => ({ loadAutoFillPool: m.loadPool, loadFirstFrames: m.loadFrames }));
+vi.mock("./pool", async (importOriginal) => ({ ...(await importOriginal<typeof import("./pool")>()), loadAutoFillPool: m.loadPool, loadFirstFrames: m.loadFrames }));
 vi.mock("./pick", () => ({ pickBestFiles: m.pick, PICK_MAX_CALLS: 24 }));
 vi.mock("./aiCallsLeft", () => ({ aiCallsLeft: async () => 100 }));
 vi.mock("./book", async (importOriginal) => ({
@@ -125,6 +125,7 @@ function poolFile(id: string, over: Partial<PoolFile> = {}): PoolFile {
     kind: "photo",
     durationSec: null,
     createdAt: new Date("2026-12-10T00:00:00Z"),
+    sender: '["member","owner-1"]',
     ...over,
   };
 }
@@ -433,7 +434,7 @@ describe("pickForRun", () => {
   afterEach(() => vi.useRealTimers());
 
   it("with children left out, drops a file that may show a child and counts it", async () => {
-    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"], unreadableIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"], shoots: new Map(), unreadableIds: [] });
     expect(await pickForRun("run1")).toEqual({
       chosen: [{ id: "b", mayShowChild: false }],
       leftOutForChildren: 1,
@@ -443,7 +444,7 @@ describe("pickForRun", () => {
 
   it("with children included, keeps it", async () => {
     m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillIncludeChildren: true }));
-    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"], unreadableIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b"], mayShowChildIds: ["a"], shoots: new Map(), unreadableIds: [] });
     expect(await pickForRun("run1")).toEqual({
       chosen: [
         { id: "a", mayShowChild: true },
@@ -456,7 +457,7 @@ describe("pickForRun", () => {
 
   it("keeps no more picks than the run has times", async () => {
     m.loadPool.mockResolvedValue([poolFile("a"), poolFile("b"), poolFile("c")]);
-    m.pick.mockResolvedValue({ orderedIds: ["c", "a", "b"], mayShowChildIds: [], unreadableIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["c", "a", "b"], mayShowChildIds: [], shoots: new Map(), unreadableIds: [] });
     expect(await pickForRun("run1")).toEqual({
       chosen: [
         { id: "c", mayShowChild: false },
@@ -489,7 +490,7 @@ describe("pickForRun", () => {
       poolFile("w", { kind: "video", mimeType: "video/mp4" }),
     ]);
     m.loadFrames.mockResolvedValue(new Map([["v", ["data:image/jpeg;base64,FIRST", "data:image/jpeg;base64,SECOND"]]]));
-    m.pick.mockResolvedValue({ orderedIds: ["v", "a"], mayShowChildIds: [], unreadableIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["v", "a"], mayShowChildIds: [], shoots: new Map(), unreadableIds: [] });
     expect(await pickForRun("run1")).toMatchObject({ considered: 2 });
     expect(m.loadFrames).toHaveBeenCalledWith(["v", "w"], "ws1");
     expect(m.pick).toHaveBeenCalledWith(LLM, [
@@ -508,6 +509,7 @@ describe("pickForRun", () => {
     m.pick.mockImplementation(async (_llm: unknown, candidates: { id: string; imageUrls: string[] }[]) => ({
       orderedIds: candidates.map((candidate) => candidate.id),
       mayShowChildIds: candidates.filter((candidate) => candidate.imageUrls.includes(CHILD)).map((candidate) => candidate.id),
+      shoots: new Map(),
       unreadableIds: [],
     }));
     expect(await pickForRun("run1")).toEqual({
@@ -520,7 +522,7 @@ describe("pickForRun", () => {
   // Red team follow-up 2026-12-24: marked with the run's own time, which the
   // email reads to say how many this run left out.
   it("leaves a file the AI can't read out of auto-fill, marked with the run's time", async () => {
-    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: ["b"] });
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], shoots: new Map(), unreadableIds: ["b"] });
     m.mediaUpdateMany.mockResolvedValue({ count: 1 });
     expect(await pickForRun("run1")).toMatchObject({ chosen: [{ id: "a", mayShowChild: false }], considered: 2 });
     expect(m.mediaUpdateMany).toHaveBeenCalledWith({
@@ -531,16 +533,16 @@ describe("pickForRun", () => {
 
   it("marks nothing when every file was read, and a mark that fails does not lose the pick", async () => {
     m.mediaUpdateMany.mockReset();
-    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], shoots: new Map(), unreadableIds: [] });
     await pickForRun("run1");
     expect(m.mediaUpdateMany).not.toHaveBeenCalled();
-    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: ["b"] });
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], shoots: new Map(), unreadableIds: ["b"] });
     m.mediaUpdateMany.mockRejectedValue(new Error("connection refused"));
     expect(await pickForRun("run1")).toMatchObject({ chosen: [{ id: "a", mayShowChild: false }] });
   });
 
   it("counts each further AI call of the pick in the same budget, and says no once it is spent or unread", async () => {
-    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], shoots: new Map(), unreadableIds: [] });
     await pickForRun("run1");
     const mayCallAgain = m.pick.mock.lastCall?.[2] as () => Promise<boolean>;
     m.quota.mockClear();
@@ -559,6 +561,57 @@ describe("pickForRun", () => {
   });
 });
 
+describe("photo sets", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(THU);
+    m.loadPool.mockResolvedValue(["a", "b", "c", "d", "e"].map((id) => poolFile(id)));
+  });
+  afterEach(() => vi.useRealTimers());
+  const shoot = (...ids: string[]) => new Map(ids.map((id) => [id, "0-1"] as const));
+
+  it("photos of one shoot share a post, and both free times are filled", async () => {
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b", "c", "d", "e"], mayShowChildIds: [], shoots: shoot("a", "b", "c", "d"), unreadableIds: [] });
+    expect((await pickForRun("run1")).chosen).toEqual([
+      { id: "a", morePhotoIds: ["b", "c", "d"], mayShowChild: false },
+      { id: "e", mayShowChild: false },
+    ]);
+  });
+
+  it("with children left out, a photo that may show one never comes in with its set", async () => {
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b", "c"], mayShowChildIds: ["b"], shoots: shoot("a", "b", "c"), unreadableIds: [] });
+    const picked = await pickForRun("run1");
+    expect(picked.chosen.flatMap((post) => [post.id, ...(post.morePhotoIds ?? [])])).toEqual(["a", "c"]);
+    expect(picked.leftOutForChildren).toBe(1);
+  });
+
+  it("with children included, the post says it may show one when any of its photos may", async () => {
+    m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillIncludeChildren: true }));
+    m.pick.mockResolvedValue({ orderedIds: ["a", "b", "c", "e"], mayShowChildIds: ["c"], shoots: shoot("a", "b", "c"), unreadableIds: [] });
+    expect((await pickForRun("run1")).chosen[0]).toEqual({ id: "a", morePhotoIds: ["b", "c"], mayShowChild: true });
+  });
+
+  it("the caption is written from all the set's photos still there, in the set's order", async () => {
+    m.mediaFindFirst.mockResolvedValue({ mimeType: "image/jpeg", storageLocation: "https://b/a.jpg" });
+    m.mediaFindMany.mockResolvedValue(["c", "b"].map((id) => ({ id, mimeType: "image/jpeg", storageLocation: `https://b/${id}.jpg` })));
+    m.write.mockResolvedValue({ ok: true, caption: "All of it", model: "v", modelKind: "vision" });
+    expect(await captionForRun("run1", "a", [], ["b", "gone", "c"])).toBe("All of it");
+    expect(m.write.mock.lastCall?.[0].media).toEqual({ kind: "photos", imageUrls: ["https://b/a.jpg", "https://b/b.jpg", "https://b/c.jpg"] });
+    expect(m.mediaFindMany.mock.lastCall?.[0].where).toEqual({ id: { in: ["b", "gone", "c"] }, workspaceId: "ws1", deletedAt: null });
+    // The first one deleted: the others still get their caption.
+    m.mediaFindFirst.mockResolvedValue(null);
+    await captionForRun("run1", "a", [], ["b"]);
+    expect(m.write.mock.lastCall?.[0].media).toEqual({ kind: "photo", imageUrl: "https://b/b.jpg" });
+  });
+
+  it("books a set as one item, beside a pick made before sets existed", async () => {
+    m.mediaFindMany.mockResolvedValue(["a", "b", "c"].map((id) => ({ ...poolFile(id), userId: "owner-1", metadata: null, videoFrames: null })));
+    const captions = [{ mediaItemId: "a", morePhotoIds: ["b"], caption: "Set" }, { mediaItemId: "c", caption: "Old" }];
+    await bookForRun("run1", captions, [TUE_9, THU_9], { filesConsidered: 3, leftOutForChildren: 0 });
+    expect(m.book.mock.lastCall?.[0].items.map((item: { files: PoolFile[] }) => item.files.map((file) => file.id))).toEqual([["a", "b"], ["c"]]);
+  });
+});
+
 // Review 2026-12-25: photos took the posting times of a workspace that only
 // fills YouTube, and the booking then left them all empty.
 describe("the files no usable platform takes", () => {
@@ -570,7 +623,7 @@ describe("the files no usable platform takes", () => {
     ["prepare", () => prepareAutoFillRun(WEEK_EVENT, THU)],
     ["pick", () => pickForRun("run1")],
   ])("%s asks the pool only for files a usable ticked platform takes", async (_step, run) => {
-    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], unreadableIds: [] });
+    m.pick.mockResolvedValue({ orderedIds: ["a"], mayShowChildIds: [], shoots: new Map(), unreadableIds: [] });
     m.connFindMany.mockResolvedValue([conn("youtube")]);
     await run();
     expect(takes()(poolFile("a"))).toBe(false);
@@ -650,7 +703,7 @@ describe("bookForRun", () => {
     id,
     mimeType: "image/jpeg",
     storageLocation: `https://blob.example/${id}.jpg`,
-    sizeBytes: 1000,
+    userId: "owner-1", metadata: null, sizeBytes: 1000,
     createdAt: new Date("2026-12-10T00:00:00Z"),
     videoFrames: null,
   });
@@ -681,11 +734,11 @@ describe("bookForRun", () => {
     expect(await bookForRun("run1", CAPTIONS, [T1, T2, T3], COUNTS)).toEqual({ booked: 2, skipped: 0 });
     const args = m.book.mock.calls[0][0];
     expect(args).toMatchObject({ runId: "run1", workspaceId: "ws1", userId: "owner-1", ticked: ["instagram", "youtube"], youtubePrivacy: "unlisted" });
-    expect(args.items.map((item: { file: PoolFile; caption: string; at: Date }) => [item.file.id, item.caption, item.at.toISOString()])).toEqual([
+    expect(args.items.map((item: { files: PoolFile[]; caption: string; at: Date }) => [item.files[0].id, item.caption, item.at.toISOString()])).toEqual([
       ["a", "First", T1],
       ["c", "Third", T2],
     ]);
-    expect(args.items[0].file).toEqual(poolFile("a"));
+    expect(args.items[0].files[0]).toEqual(poolFile("a"));
     expect(m.mediaFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ["a", "c"] }, workspaceId: "ws1" } }));
   });
 

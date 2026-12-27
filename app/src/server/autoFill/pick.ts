@@ -26,8 +26,12 @@ Rank the images by how good a social media post each would make for a local busi
 Leave out images that are blurry, very dark, or near-duplicates of another image; of two near-duplicates keep the better one.
 Favour variety: do not put several very similar images at the top.
 For every image you keep, set "mayShowChild" to true when a person who may be under 18 is visible in it, in any of a video's stills, otherwise false.
-Answer only with JSON of this shape and nothing else: { "picks": [{ "image": 1, "mayShowChild": false }] }
+Give photos the same "group" number when they show the same outing or session and would work together as one post people swipe through. Photos of different subjects get different numbers, and a video always gets its own.
+Answer only with JSON of this shape and nothing else: { "picks": [{ "image": 1, "mayShowChild": false, "group": 1 }] }
 "image" is the number in the label before each image.`;
+
+/** Room for 30 picks at about 20 tokens each; an answer cut short can't be read, and then nothing is booked. */
+const PICK_MAX_TOKENS = 1_000;
 
 export function buildPickMessages(candidates: PickCandidate[]): unknown[] {
   const content: unknown[] = [
@@ -52,12 +56,14 @@ export function buildPickMessages(candidates: PickCandidate[]): unknown[] {
 
 /**
  * Reads the first JSON object in the answer; models often wrap it in a code
- * fence or a sentence. Out-of-range and repeated numbers are dropped.
+ * fence or a sentence. Out-of-range and repeated numbers are dropped. `groups`
+ * is the group number of each image that has a usable one; without it the image
+ * is simply posted alone.
  */
 export function parsePickAnswer(
   text: string,
   count: number,
-): { order: number[]; mayShowChild: number[] } | null {
+): { order: number[]; mayShowChild: number[]; groups: Map<number, number> } | null {
   const start = text.indexOf("{");
   if (start === -1) return null;
   let parsed: unknown = null;
@@ -77,19 +83,22 @@ export function parsePickAnswer(
 
   const order: number[] = [];
   const mayShowChild: number[] = [];
+  const groups = new Map<number, number>();
   for (const pick of picks) {
     if (!pick || typeof pick !== "object") continue;
-    const { image, mayShowChild: child } = pick as { image?: unknown; mayShowChild?: unknown };
+    const { image, mayShowChild: child, group } = pick as { image?: unknown; mayShowChild?: unknown; group?: unknown };
     if (typeof image !== "number" || !Number.isInteger(image) || image < 1 || image > count) continue;
     if (order.includes(image)) continue;
     order.push(image);
     if (child === true) mayShowChild.push(image);
+    if (typeof group === "number" && Number.isInteger(group)) groups.set(image, group);
   }
   // An empty list is an answer: the AI kept none. Only invalid picks are not.
-  return order.length > 0 || picks.length === 0 ? { order, mayShowChild } : null;
+  return order.length > 0 || picks.length === 0 ? { order, mayShowChild, groups } : null;
 }
 
-type Ranked = { orderedIds: string[]; mayShowChildIds: string[] };
+/** `shoots`: a key per file, the same for files the AI would put in one post. */
+type Ranked = { orderedIds: string[]; mayShowChildIds: string[]; shoots: Map<string, string> };
 /** `unreadableIds`: the files the provider refused twice, each alone, while it ranked others. */
 type Picked = Ranked & { unreadableIds: string[] };
 
@@ -212,7 +221,13 @@ export async function pickBestFiles(
   for (let place = 0; place < longest; place += 1) {
     for (const group of ranked) if (place < group.orderedIds.length) orderedIds.push(group.orderedIds[place]);
   }
-  return { orderedIds, mayShowChildIds: ranked.flatMap((group) => group.mayShowChildIds), unreadableIds };
+  return {
+    orderedIds,
+    mayShowChildIds: ranked.flatMap((group) => group.mayShowChildIds),
+    // Each call numbers its own groups from 1, so the call is part of the key.
+    shoots: new Map(ranked.flatMap((group, call) => [...group.shoots].map(([id, n]) => [id, `${call}-${n}`] as const))),
+    unreadableIds,
+  };
 }
 
 async function rankGroup(llm: LlmConfig, candidates: PickCandidate[], signal: AbortSignal): Promise<Ranked> {
@@ -226,7 +241,7 @@ async function rankGroup(llm: LlmConfig, candidates: PickCandidate[], signal: Ab
     body: JSON.stringify({
       model: llm.visionModel,
       messages: buildPickMessages(candidates),
-      ...chatCompletionSettings(llm.provider, llm.visionModel, { temperature: 0.2, maxTokens: 600 }),
+      ...chatCompletionSettings(llm.provider, llm.visionModel, { temperature: 0.2, maxTokens: PICK_MAX_TOKENS }),
     }),
     signal,
   });
@@ -241,5 +256,6 @@ async function rankGroup(llm: LlmConfig, candidates: PickCandidate[], signal: Ab
   return {
     orderedIds: parsed.order.map((n) => candidates[n - 1].id),
     mayShowChildIds: parsed.mayShowChild.map((n) => candidates[n - 1].id),
+    shoots: new Map([...parsed.groups].map(([n, group]) => [candidates[n - 1].id, String(group)])),
   };
 }

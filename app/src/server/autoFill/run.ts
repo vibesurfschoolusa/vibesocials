@@ -18,7 +18,8 @@ import { readRecentCaptions, writeCaption, type CaptionMedia } from "@/server/ai
 import { aiCallsLeft } from "./aiCallsLeft";
 import { bookAutoFillPosts, platformsForFile, usableAutoFillPlatforms, type BookItem } from "./book";
 import { PICK_MAX_CALLS, PickRefusedError, pickBestFiles, type PickCandidate } from "./pick";
-import { loadAutoFillPool, loadFirstFrames, type PoolFile } from "./pool";
+import { POOL_FILE_SELECT, loadAutoFillPool, loadFirstFrames, toPoolFile, type PoolFile } from "./pool";
+import { buildPosts, uploadsOf } from "./sets";
 
 /**
  * One workspace's auto-fill run, step by step (the Inngest functions in
@@ -43,6 +44,12 @@ const CAPTION_TRIES = 2;
 const MAX_TAKEN_TIMES = 500;
 
 type Period = { start: Date; end: Date };
+
+/**
+ * One post the pick chose. `morePhotoIds` is there only for a post with several
+ * photos: a run that picked before photo sets existed has none, and still books.
+ */
+export type ChosenPost = { id: string; morePhotoIds?: string[]; mayShowChild: boolean };
 
 export async function collectAutoFillDue(
   now: Date,
@@ -294,7 +301,7 @@ async function leaveOutUnreadable(ids: string[], workspaceId: string, runCreated
 }
 
 export async function pickForRun(runId: string): Promise<{
-  chosen: { id: string; mayShowChild: boolean }[];
+  chosen: ChosenPost[];
   leftOutForChildren: number;
   considered: number;
 }> {
@@ -363,14 +370,29 @@ export async function pickForRun(runId: string): Promise<{
   await leaveOutUnreadable(picked.unreadableIds, workspaceId, createdAt);
   const mayShowChild = new Set(picked.mayShowChildIds);
   let leftOutForChildren = 0;
-  const chosen = picked.orderedIds.flatMap((id) => {
+  const poolById = new Map(pool.map((file) => [file.id, file]));
+  // Before any grouping, so a photo that may show a child can't come in with a set.
+  const ranked = picked.orderedIds.flatMap((id) => {
     if (mayShowChild.has(id) && !workspace.autoFillIncludeChildren) {
       leftOutForChildren += 1;
       return [];
     }
-    return [{ id, mayShowChild: mayShowChild.has(id) }];
+    const file = poolById.get(id);
+    return file ? [file] : [];
   });
-  return { chosen: chosen.slice(0, times.length), leftOutForChildren, considered: candidates.length };
+  const posts = buildPosts({
+    ranked,
+    shoots: picked.shoots,
+    uploads: uploadsOf(pool),
+    platformsOf: (file) => platformsForFile(ticked, usable, file),
+    times: times.length,
+  });
+  const chosen = posts.map(([first, ...more]) => ({
+    id: first.id,
+    ...(more.length > 0 ? { morePhotoIds: more.map((file) => file.id) } : {}),
+    mayShowChild: [first, ...more].some((file) => mayShowChild.has(file.id)),
+  }));
+  return { chosen, leftOutForChildren, considered: candidates.length };
 }
 
 /** R96-L, as the auto-caption route: brand voice examples the prompt shows are the business's own captions. */
@@ -384,11 +406,12 @@ export async function captionForRun(
   runId: string,
   mediaItemId: string,
   alreadyWritten: string[],
+  morePhotoIds: string[] = [],
 ): Promise<string | null> {
   const { workspaceId } = await loadRun(runId);
   const llm = resolveLlmConfig();
   if (!llm) return null;
-  const [row, file] = await Promise.all([
+  const [row, first, moreRows] = await Promise.all([
     prisma.workspace.findUnique({
       where: { id: workspaceId },
       select: { companyWebsite: true, brandVoice: true, brandVoiceExamples: true, ...billingFieldsSelect() },
@@ -397,13 +420,24 @@ export async function captionForRun(
       where: { id: mediaItemId, workspaceId, deletedAt: null },
       select: { mimeType: true, storageLocation: true },
     }),
+    morePhotoIds.length === 0
+      ? []
+      : prisma.mediaItem.findMany({
+          where: { id: { in: morePhotoIds }, workspaceId, deletedAt: null },
+          select: { id: true, mimeType: true, storageLocation: true },
+        }),
   ]);
-  // Deleted since the pick: the booking would skip it anyway.
-  if (!row || !file) return null;
+  const more = morePhotoIds.flatMap((id) => moreRows.filter((photo) => photo.id === id));
+  const files = first ? [first, ...more] : more;
+  // Deleted since the pick: the booking would leave it out anyway.
+  if (!row || files.length === 0) return null;
+  const file = files[0];
   const workspace = await withOperatorOwnership(workspaceId, row);
   const media: CaptionMedia = file.mimeType.startsWith("video/")
     ? { kind: "video", frames: (await loadFirstFrames([mediaItemId], workspaceId)).get(mediaItemId) ?? [] }
-    : { kind: "photo", imageUrl: file.storageLocation };
+    : files.length > 1
+      ? { kind: "photos", imageUrls: files.map((photo) => photo.storageLocation) }
+      : { kind: "photo", imageUrl: file.storageLocation };
   const recentCaptions = await readRecentCaptions(workspaceId);
   const avoidCaptions = cleanAvoidCaptions(alreadyWritten);
   const hasOwnCaptions = recentCaptions.length > 0 || showsVoiceExamples(workspace);
@@ -444,34 +478,14 @@ async function loadFilesById(ids: string[], workspaceId: string): Promise<Map<st
   if (ids.length === 0) return new Map();
   const rows = await prisma.mediaItem.findMany({
     where: { id: { in: ids }, workspaceId },
-    select: {
-      id: true,
-      mimeType: true,
-      storageLocation: true,
-      sizeBytes: true,
-      createdAt: true,
-      videoFrames: { select: { durationSec: true } },
-    },
+    select: POOL_FILE_SELECT,
   });
-  return new Map(
-    rows.map((row): [string, PoolFile] => [
-      row.id,
-      {
-        id: row.id,
-        mimeType: row.mimeType,
-        storageLocation: row.storageLocation,
-        sizeBytes: row.sizeBytes,
-        kind: row.mimeType.startsWith("video/") ? "video" : "photo",
-        durationSec: row.videoFrames?.durationSec ?? null,
-        createdAt: row.createdAt,
-      },
-    ]),
-  );
+  return new Map(rows.map((row) => [row.id, toPoolFile(row)]));
 }
 
 export async function bookForRun(
   runId: string,
-  captions: { mediaItemId: string; caption: string | null }[],
+  captions: { mediaItemId: string; morePhotoIds?: string[]; caption: string | null }[],
   times: string[],
   counts: { filesConsidered: number; leftOutForChildren: number },
 ): Promise<{ booked: number; skipped: number; turnedOff?: true }> {
@@ -488,20 +502,22 @@ export async function bookForRun(
   }
   if (!workspace?.autoFillUserId) throw new NonRetriableError("Auto-fill has no owner to post as.");
 
-  // A file without a caption is left out, and the files after it move up to the earlier times.
+  // A post without a caption is left out, and the posts after it move up to the earlier times.
   const captioned = captions
-    .flatMap((entry) => (entry.caption ? [{ mediaItemId: entry.mediaItemId, caption: entry.caption }] : []))
+    .flatMap((entry) =>
+      entry.caption ? [{ ids: [entry.mediaItemId, ...(entry.morePhotoIds ?? [])], caption: entry.caption }] : [],
+    )
     .slice(0, times.length);
   const [usable, files] = await Promise.all([
     usableAutoFillPlatforms(workspaceId, workspace.autoFillPlatforms),
     loadFilesById(
-      captioned.map((entry) => entry.mediaItemId),
+      captioned.flatMap((entry) => entry.ids),
       workspaceId,
     ),
   ]);
   const items: BookItem[] = captioned.flatMap((entry, index) => {
-    const file = files.get(entry.mediaItemId);
-    return file ? [{ file, caption: entry.caption, at: new Date(times[index]) }] : [];
+    const found = entry.ids.flatMap((id) => files.get(id) ?? []);
+    return found.length > 0 ? [{ files: found, caption: entry.caption, at: new Date(times[index]) }] : [];
   });
 
   const { skipped } = await bookAutoFillPosts({

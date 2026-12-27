@@ -42,7 +42,7 @@ describe("the weekly auto-fill card", () => {
   it("says what it does and draws each row", () => {
     const page = text(html());
     expect(page).toContain(
-      "Every Thursday, Vibe Socials picks the best new photos and videos, writes their captions and schedules them into next week's posting times.",
+      "Every Thursday, Vibe Socials picks the best new photos and videos, writes their captions and schedules them into next week's posting times. Photos of the same session can go out together in one post.",
     );
     expect(page).toContain("Posting times");
     expect(page).toContain("3 a week");

@@ -12,6 +12,42 @@ export interface PoolFile {
   kind: "photo" | "video";
   durationSec: number | null;
   createdAt: Date;
+  /** Who sent it: the upload link and the name typed there, or the member. Only to tell uploads apart. */
+  sender: string;
+}
+
+/** The columns {@link toPoolFile} reads. */
+export const POOL_FILE_SELECT = {
+  id: true,
+  userId: true,
+  mimeType: true,
+  storageLocation: true,
+  sizeBytes: true,
+  createdAt: true,
+  metadata: true,
+  videoFrames: { select: { durationSec: true } },
+} satisfies Prisma.MediaItemSelect;
+
+export function toPoolFile(row: Prisma.MediaItemGetPayload<{ select: typeof POOL_FILE_SELECT }>): PoolFile {
+  return {
+    id: row.id,
+    mimeType: row.mimeType,
+    storageLocation: row.storageLocation,
+    sizeBytes: row.sizeBytes,
+    kind: row.mimeType.startsWith("video/") ? "video" : "photo",
+    durationSec: row.videoFrames?.durationSec ?? null,
+    createdAt: row.createdAt,
+    sender: senderOf(row),
+  };
+}
+
+/** Files sent through a link are all stored under its owner, so the link and the typed name tell senders apart. */
+function senderOf(row: { userId: string; metadata: Prisma.JsonValue }): string {
+  const { metadata } = row;
+  if (typeof metadata === "object" && metadata !== null && !Array.isArray(metadata) && metadata.source === "upload_link") {
+    return JSON.stringify(["link", metadata.linkId ?? null, metadata.senderName ?? null]);
+  }
+  return JSON.stringify(["member", row.userId]);
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -82,24 +118,9 @@ async function readPool(workspaceId: string, now: Date): Promise<PoolFile[]> {
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: POOL_READ_LIMIT,
-    select: {
-      id: true,
-      mimeType: true,
-      storageLocation: true,
-      sizeBytes: true,
-      createdAt: true,
-      videoFrames: { select: { durationSec: true } },
-    },
+    select: POOL_FILE_SELECT,
   });
-  return rows.map((row) => ({
-    id: row.id,
-    mimeType: row.mimeType,
-    storageLocation: row.storageLocation,
-    sizeBytes: row.sizeBytes,
-    kind: row.mimeType.startsWith("video/") ? "video" : "photo",
-    durationSec: row.videoFrames?.durationSec ?? null,
-    createdAt: row.createdAt,
-  }));
+  return rows.map(toPoolFile);
 }
 
 /** Unused recent files auto-fill passed over, by reason, for the run's email. */

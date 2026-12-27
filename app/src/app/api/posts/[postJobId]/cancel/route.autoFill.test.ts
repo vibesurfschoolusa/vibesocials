@@ -50,6 +50,7 @@ function job(overrides: Record<string, unknown> = {}) {
     approvedAt: null,
     mediaItemId: "media-1",
     autoFillRunId: null,
+    media: [],
     ...overrides,
   };
 }
@@ -104,6 +105,18 @@ describe("cancelling an auto-filled post", () => {
     expect(markCalls()).toEqual([
       [{ where: { id: "media-1", workspaceId: "ws-1", autoFillSkippedAt: null }, data: { autoFillSkippedAt: expect.any(Date) } }],
     ]);
+  });
+
+  it("marks every photo of a post with several, once each, and one failing leaves the others marked", async () => {
+    const media = ["media-1", "media-2", "media-3"].map((mediaItemId) => ({ mediaItemId }));
+    findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1", media }));
+    mediaUpdateManyMock.mockImplementation(async (args: { where: { id: string }; data: Record<string, unknown> }) => {
+      if ("autoFillSkippedAt" in args.data && args.where.id === "media-2") throw new Error("db blip");
+      return { count: 1 };
+    });
+    expect((await POST(req, ctx)).status).toBe(200);
+    expect(markCalls().map(([args]) => args.where.id)).toEqual(["media-1", "media-2", "media-3"]);
+    expect(unusedCalls().map(([args]) => args.where.id)).toEqual(["media-1", "media-3"]);
   });
 
   it("leaves a hand-made post's file alone", async () => {

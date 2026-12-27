@@ -11,6 +11,8 @@ const {
   findUniqueMock,
   mediaItemCreateMock,
   mediaItemUpdateMock,
+  mediaItemFindManyMock,
+  mediaItemUpdateManyMock,
   findManyConnectionsMock,
   postJobCreateMock,
   postJobResultCreateMock,
@@ -24,6 +26,8 @@ const {
   findUniqueMock: vi.fn(),
   mediaItemCreateMock: vi.fn(),
   mediaItemUpdateMock: vi.fn(),
+  mediaItemFindManyMock: vi.fn(),
+  mediaItemUpdateManyMock: vi.fn(),
   findManyConnectionsMock: vi.fn(),
   postJobCreateMock: vi.fn(),
   postJobResultCreateMock: vi.fn(),
@@ -54,6 +58,8 @@ vi.mock("@/lib/db", () => {
       create: mediaItemCreateMock,
       findUnique: findUniqueMock,
       update: mediaItemUpdateMock,
+      findMany: mediaItemFindManyMock,
+      updateMany: mediaItemUpdateManyMock,
       // R105-A: no file of these tests was registered before.
       findFirst: async () => null,
     },
@@ -588,6 +594,67 @@ describe("createPostJobForExistingMedia", () => {
 
     expect(result.postJobId).toBe("job-1");
     expect(postJobCreateMock).toHaveBeenCalled();
+  });
+
+  describe("with more photos from Media (auto-fill's photo sets)", () => {
+    const params = {
+      userId: "user-1",
+      workspaceId: "workspace-1",
+      mediaItemId: "p2",
+      morePhotoIds: ["p3", "p1"],
+      baseCaption: "hello",
+      intent: "scheduled" as const,
+      scheduledFor: new Date("2030-01-01T00:00:00Z"),
+    };
+    const rows = (over: Record<string, Partial<MediaItem>> = {}) => {
+      const all = ["p1", "p2", "p3"].map((id) => makeMediaItem({ id, workspaceId: "workspace-1", mimeType: "image/jpeg", ...over[id] }));
+      findUniqueMock.mockImplementation(async ({ where }: { where: { id: string } }) => all.find((row) => row.id === where.id) ?? null);
+      mediaItemFindManyMock.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) => all.filter((row) => where.id.in.includes(row.id)));
+    };
+    beforeEach(() => {
+      executeRawMock.mockReset();
+      postJobMediaCreateManyMock.mockReset();
+      mediaItemUpdateManyMock.mockReset();
+    });
+
+    it("writes the photos in the post's order and stamps them all as used", async () => {
+      rows();
+      await createPostJobForExistingMedia(params);
+      expect(postJobCreateMock.mock.calls[0][0].data.mediaItemId).toBe("p2");
+      expect(postJobMediaCreateManyMock).toHaveBeenCalledWith({
+        data: ["p2", "p3", "p1"].map((mediaItemId, position) => ({ postJobId: "job-1", mediaItemId, position })),
+      });
+      expect(mediaItemUpdateMock.mock.calls[0][0].where).toEqual({ id: "p2" });
+      expect(mediaItemUpdateManyMock).toHaveBeenCalledWith({
+        where: { id: { in: ["p3", "p1"] }, workspaceId: "workspace-1" },
+        data: { lastUsedAt: expect.any(Date) },
+      });
+    });
+
+    it("locks them all in one statement, in id order", async () => {
+      rows();
+      await createPostJobForExistingMedia(params);
+      expect(executeRawMock).toHaveBeenCalledTimes(1);
+      expect((executeRawMock.mock.calls[0][0] as TemplateStringsArray).join("?")).toContain("ORDER BY id FOR UPDATE");
+      expect(executeRawMock.mock.calls[0][1].values).toEqual(["p2", "p3", "p1"]);
+    });
+
+    it.each([
+      ["another workspace's", { workspaceId: "other" }, { code: "NOT_FOUND" }],
+      ["a deleted", { deletedAt: new Date() }, { code: "MEDIA_DELETED" }],
+      ["a video as a", { mimeType: "video/mp4" }, { message: expect.stringContaining("only JPG, PNG and WebP") }],
+    ])("refuses %s later photo and creates nothing", async (_name, over, error) => {
+      rows({ p1: over });
+      await expect(createPostJobForExistingMedia(params)).rejects.toMatchObject(error);
+      expect(postJobCreateMock).not.toHaveBeenCalled();
+    });
+
+    it("a post of one file still writes no photo rows", async () => {
+      rows();
+      await createPostJobForExistingMedia({ ...params, morePhotoIds: undefined });
+      expect(postJobMediaCreateManyMock).not.toHaveBeenCalled();
+      expect(mediaItemUpdateManyMock).not.toHaveBeenCalled();
+    });
   });
 
   it("snapshots the post's Google options on the reuse job (2026-11-10)", async () => {

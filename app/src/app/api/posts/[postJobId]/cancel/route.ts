@@ -111,6 +111,7 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
       storyOfPostJobId: true,
       mediaItemId: true,
       autoFillRunId: true,
+      media: { select: { mediaItemId: true } },
     },
   });
 
@@ -154,11 +155,16 @@ export async function POST(request: NextRequest, context: PostJobRouteContext) {
   }
 
   // Weekly auto-fill: cancelling a post auto-fill booked says "not this one", so
-  // its file stays out of later weeks. Only after the cancel really changed the
+  // its files stay out of later weeks. Only after the cancel really changed the
   // row (a lost race returned above), and never for a post a person made.
   // The post is already cancelled, so a failed mark must not turn that into an error.
-  if (job.autoFillRunId && job.mediaItemId) {
-    const mediaItemId = job.mediaItemId;
+  // Every photo of a post with several, each on its own: a failure on one leaves
+  // the others marked, and no two photos' locks are held at once.
+  const autoFilledFiles =
+    job.autoFillRunId && job.mediaItemId
+      ? new Set([job.mediaItemId, ...job.media.map((photo) => photo.mediaItemId)])
+      : [];
+  for (const mediaItemId of autoFilledFiles) {
     try {
       await prisma.$transaction(async (tx) => {
         // The lock a new post on this file takes (createPostJobForExistingMedia),

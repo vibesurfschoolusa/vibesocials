@@ -791,7 +791,7 @@ describe("GET /api/media", () => {
     // R20: a cancelled auto-filled post does not count as a post of the file.
     const posted = { OR: [{ autoFillRunId: null }, { status: { not: "cancelled" } }] };
     expect(usesMock.postJob).toHaveBeenCalledWith({ by: ["mediaItemId"], where: { ...page, ...posted } });
-    expect(usesMock.postJobMedia).toHaveBeenCalledWith({ by: ["mediaItemId"], where: page });
+    expect(usesMock.postJobMedia).toHaveBeenCalledWith({ by: ["mediaItemId"], where: { ...page, postJob: posted } });
     expect(Object.fromEntries(body.items.map((item) => [item.id, item.removalCountsFrom]))).toEqual({
       kept: null,
       "kept-photo": null,

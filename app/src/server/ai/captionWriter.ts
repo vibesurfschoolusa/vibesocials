@@ -32,7 +32,11 @@ export async function readRecentCaptions(workspaceId: string): Promise<string[]>
   return cleanRecentCaptions(recentRows.map((row) => row.baseCaption));
 }
 
-export type CaptionMedia = { kind: "photo"; imageUrl: string } | { kind: "video"; frames: string[] };
+export type CaptionMedia =
+  | { kind: "photo"; imageUrl: string }
+  /** The photos of one post, in its order. */
+  | { kind: "photos"; imageUrls: string[] }
+  | { kind: "video"; frames: string[] };
 
 export interface WriteCaptionInput {
   llm: NonNullable<ReturnType<typeof resolveLlmConfig>>;
@@ -76,8 +80,9 @@ export async function writeCaption(input: WriteCaptionInput): Promise<WriteCapti
   const { llm, workspace, media, platform, tone, maxLength, language } = input;
   const varietyBlock = captionVarietyBlock(input.recentCaptions, input.avoidCaptions);
 
-  const isImage = media.kind === "photo";
-  const mediaKind = isImage ? "photo" : "video";
+  const isImage = media.kind !== "video";
+  const mediaKind =
+    media.kind === "photos" ? `post with ${media.imageUrls.length} photos` : isImage ? "photo" : "video";
   // A video with frames is shown to the vision model; one without is captioned
   // by the text model from the prompt alone (the old behaviour).
   const videoFrames = media.kind === "video" ? media.frames : [];
@@ -153,6 +158,22 @@ ${lengthText}`.trim() + varietyBlock;
               url: media.imageUrl,
             },
           },
+        ],
+      },
+    ];
+  } else if (media.kind === "photos") {
+    messages = [
+      { role: "system", content: systemPrompt },
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: `${baseUserPrompt}
+
+The images are the post's ${media.imageUrls.length} photos, in order. Write one caption that fits them all together; do not describe them one by one.`,
+          },
+          ...media.imageUrls.map((url) => ({ type: "image_url", image_url: { url } })),
         ],
       },
     ];

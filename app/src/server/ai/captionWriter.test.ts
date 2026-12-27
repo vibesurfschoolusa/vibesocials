@@ -61,6 +61,18 @@ describe("writeCaption", () => {
     expect(result).toMatchObject({ ok: true, caption: "Hello", model: "vision-model", modelKind: "vision" });
   });
 
+  it("sends every photo of a set in order and asks for one caption that fits them all", async () => {
+    const f = reply("Hello");
+    const result = await writeCaption(input({ media: { kind: "photos", imageUrls: ["https://b/1.jpg", "https://b/2.jpg"] } }));
+    const body = sentBody(f);
+    expect(body.model).toBe("vision-model");
+    const [text, ...images] = body.messages[1].content;
+    expect(text.text).toContain("for a post with 2 photos");
+    expect(text.text).toContain("one caption that fits them all");
+    expect(images.map((part: { image_url: { url: string } }) => part.image_url.url)).toEqual(["https://b/1.jpg", "https://b/2.jpg"]);
+    expect(result).toMatchObject({ ok: true, modelKind: "vision" });
+  });
+
   it("sends a video's frames and says they are still frames", async () => {
     const f = reply("Hello");
     await writeCaption(input({ media: { kind: "video", frames: ["https://b/1.jpg", "https://b/2.jpg"] } }));

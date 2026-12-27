@@ -159,7 +159,7 @@ export async function sweepExpiredMediaBatch(opts: {
     ? {
         deletedAt: null,
         createdAt: { lt: cutoff },
-        postJobMedia: { some: {}, none: { postJob: nonTerminal } },
+        postJobMedia: { some: { postJob: POSTED_JOB_FILTER }, none: { postJob: nonTerminal } },
         postJobs: { none: POSTED_JOB_FILTER },
         AND: [
           {
@@ -238,8 +238,14 @@ export async function sweepExpiredMediaBatch(opts: {
               createdAt: true,
               metadata: true,
               originalFilename: true,
-              // R20: only the posts that make the file "posted".
-              _count: { select: { postJobs: { where: POSTED_JOB_FILTER }, postJobMedia: true } },
+              // R20: only the posts that make the file "posted", as its file or
+              // as one of several photos (auto-fill books photo sets too).
+              _count: {
+                select: {
+                  postJobs: { where: POSTED_JOB_FILTER },
+                  postJobMedia: { where: { postJob: POSTED_JOB_FILTER } },
+                },
+              },
             },
           });
           if (!media) return "skipped";

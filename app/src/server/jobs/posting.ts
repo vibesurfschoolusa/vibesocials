@@ -1,4 +1,4 @@
-import { Platform, type MediaItem, type PostJobStatus, type Prisma, type SocialConnection } from "@prisma/client";
+import { Platform, type MediaItem, type PostJobStatus, Prisma, type SocialConnection } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { logger } from "@/lib/logger";
 
@@ -40,6 +40,7 @@ import {
   type FreeRunReservation,
   type WrittenSends,
 } from "@/server/usage/usageLog";
+import { MULTI_PHOTO_MIME_TYPES } from "@/lib/postMedia";
 import {
   assertPostTargetsValid,
   assertTextPostTargetsValid,
@@ -929,6 +930,11 @@ export interface CreatePostJobForExistingMediaParams
   altText?: string;
   /** Weekly auto-fill: the run that books this post, stamped on the feed job. */
   autoFillRunId?: string;
+  /**
+   * Weekly auto-fill: the post's further photos from Media, in order after
+   * `mediaItemId`. JPG, PNG or WebP only, and never with a Story.
+   */
+  morePhotoIds?: string[];
 }
 
 /**
@@ -966,10 +972,23 @@ export async function createPostJobForExistingMedia(
   });
   assertMediaItemReusable(mediaItem, workspaceId);
 
+  const morePhotoIds = params.morePhotoIds ?? [];
+  const moreRows =
+    morePhotoIds.length > 0 ? await prisma.mediaItem.findMany({ where: { id: { in: morePhotoIds } } }) : [];
+  const morePhotos = morePhotoIds.map((id) => {
+    const row = moreRows.find((candidate) => candidate.id === id) ?? null;
+    assertMediaItemReusable(row, workspaceId);
+    return row;
+  });
+  const mimeTypes = [mediaItem, ...morePhotos].map((item) => item.mimeType);
+  if (mimeTypes.length > 1 && !mimeTypes.every((type) => MULTI_PHOTO_MIME_TYPES.includes(type))) {
+    throw new Error("A post with several files takes only JPG, PNG and WebP photos.");
+  }
+
   // 2026-11-01 audit (Task 9): the stored item's mimeType — not anything the
   // client sent — decides which platforms can publish it. See the blobUrl
   // sibling above.
-  assertPostTargetsValid(targetPlatforms, mediaItem.mimeType, params.tiktokMetadata);
+  assertPostTargetsValid(targetPlatforms, mimeTypes, params.tiktokMetadata);
 
   // Immediate reuse materializes the fan-out now (and requires a connection);
   // scheduled/draft reuse defers result creation to run time (§6.3). Team
@@ -1009,15 +1028,23 @@ export async function createPostJobForExistingMedia(
   // the job first, the sweep sees the new non-terminal job and skips. Closes the
   // check-then-act reuse race the Phase-1 review flagged.
   const { postJob, postJobs, resultRecords, storyJob, sendsWritten } = await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${mediaItemId} FOR UPDATE`;
+    if (morePhotoIds.length > 0) {
+      // All the photos at once and in id order, so two posts that share photos
+      // can't each hold one the other waits for.
+      await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id IN (${Prisma.join([mediaItemId, ...morePhotoIds])}) ORDER BY id FOR UPDATE`;
+    } else {
+      await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${mediaItemId} FOR UPDATE`;
+    }
 
     // Re-assert under the row lock — a concurrent sweep may have soft-deleted the
     // item between the initial check above and our acquiring the lock.
-    const locked = await tx.mediaItem.findUnique({
-      where: { id: mediaItemId },
-      select: { workspaceId: true, deletedAt: true },
-    });
-    assertMediaItemReusable(locked, workspaceId);
+    for (const id of [mediaItemId, ...morePhotoIds]) {
+      const locked = await tx.mediaItem.findUnique({
+        where: { id },
+        select: { workspaceId: true, deletedAt: true },
+      });
+      assertMediaItemReusable(locked, workspaceId);
+    }
 
     const altText = mediaItem.mimeType.startsWith("image/") ? params.altText : undefined;
     if (params.altTextNeedsOwner && altText) {
@@ -1033,6 +1060,9 @@ export async function createPostJobForExistingMedia(
         ...(altText ? { altText } : {}),
       },
     });
+    if (morePhotoIds.length > 0) {
+      await tx.mediaItem.updateMany({ where: { id: { in: morePhotoIds }, workspaceId }, data: { lastUsedAt: now } });
+    }
 
     // A series: one job per time, under the one lock taken above.
     const jobs = [];
@@ -1064,6 +1094,14 @@ export async function createPostJobForExistingMedia(
           },
         }),
       );
+    }
+    // As createPostJobOnly: only a post with two or more photos gets rows.
+    if (morePhotoIds.length > 0) {
+      await tx.postJobMedia.createMany({
+        data: jobs.flatMap(({ id: postJobId }) =>
+          [mediaItemId, ...morePhotoIds].map((photoId, position) => ({ postJobId, mediaItemId: photoId, position })),
+        ),
+      });
     }
     const job = jobs[0];
 
