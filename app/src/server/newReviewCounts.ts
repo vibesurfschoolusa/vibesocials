@@ -45,7 +45,8 @@ export type NewReviewCounts =
   /** One count for each window, in order; `title` is the location's saved name. */
   | { state: "read"; title: string | null; counts: NewReviewCount[] };
 
-function countIn(reviews: readonly GoogleReview[], hasMore: boolean, { start, end }: ReviewWindow): NewReviewCount {
+/** The one counting rule, for the Monday email too: the reviews of `reviews` (newest first) written in the window. */
+export function countIn(reviews: readonly GoogleReview[], hasMore: boolean, { start, end }: ReviewWindow): NewReviewCount {
   const count = reviews.filter((review) => {
     const written = Date.parse(review.createTime);
     return written >= start.getTime() && written < end.getTime();

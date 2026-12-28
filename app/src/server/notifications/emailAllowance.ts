@@ -39,9 +39,10 @@ export const POST_SUCCESS_EMAIL_LABEL = "post-success";
  * a new-member notice (memberJoinedEmail.ts; the Team list shows who joined),
  * a monthly report (server/jobs/monthlyReportEmail.ts; R105-B: on the 1st about
  * 40 workspaces' reports would use the whole day; a held one is sent on the
- * next run day). Every other kind is essential.
+ * next run day), the Monday email (server/jobs/mondayEmail.ts; a held one is
+ * not sent again). Every other kind is essential.
  */
-const ROUTINE_KINDS: ReadonlySet<string> = new Set([POST_SUCCESS_EMAIL_LABEL, "reviews", "client-upload", "member-joined", "monthly-report"]);
+const ROUTINE_KINDS: ReadonlySet<string> = new Set([POST_SUCCESS_EMAIL_LABEL, "reviews", "client-upload", "member-joined", "monthly-report", "monday-email"]);
 
 export function emailPriority(kind: string): EmailPriority {
   return ROUTINE_KINDS.has(kind) ? "routine" : "essential";

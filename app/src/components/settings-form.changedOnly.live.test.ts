@@ -30,6 +30,7 @@ const SETTINGS: UserSettings = {
   notifyDailyDigest: true,
   notifyNewReviews: true,
   notifyMonthlyReport: true,
+  notifyMondayEmail: true,
   requireApproval: true,
   googleButtonType: "BOOK",
   googleButtonUrl: "https://example.com/book",
@@ -166,6 +167,13 @@ describe("Settings: Save sends only what was changed", () => {
     await tick("Email me the monthly report", false);
     await save();
     expect(settingsBodies()).toEqual([{ brandVoice: "Calm and short.", notifyMonthlyReport: false }]);
+  });
+
+  it("the Monday email switched off: sent alone", async () => {
+    await mount();
+    await tick("Email me on Mondays what last week brought", false);
+    await save();
+    expect(settingsBodies()).toEqual([{ notifyMondayEmail: false }]);
   });
 
   // 2026-12-27: the box shows the cleaned text the server stored, and that text is the new baseline.

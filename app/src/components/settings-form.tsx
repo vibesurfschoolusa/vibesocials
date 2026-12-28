@@ -201,6 +201,7 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {}, read
   const [notifyDailyDigest, setNotifyDailyDigest] = useState(settings.notifyDailyDigest);
   const [notifyNewReviews, setNotifyNewReviews] = useState(settings.notifyNewReviews);
   const [notifyMonthlyReport, setNotifyMonthlyReport] = useState(settings.notifyMonthlyReport);
+  const [notifyMondayEmail, setNotifyMondayEmail] = useState(settings.notifyMondayEmail);
   const [requireApproval, setRequireApproval] = useState(settings.requireApproval);
   const [trackWebsiteLinks, setTrackWebsiteLinks] = useState(settings.trackWebsiteLinks);
   // 2026-11-10: the default Google button. "" = no button. The link starts as
@@ -254,8 +255,9 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {}, read
         notifyDailyDigest,
         notifyNewReviews,
         notifyMonthlyReport,
+        notifyMondayEmail,
       }
-    : { notifyOnPostComplete, notifyDailyDigest, notifyNewReviews, notifyMonthlyReport };
+    : { notifyOnPostComplete, notifyDailyDigest, notifyNewReviews, notifyMonthlyReport, notifyMondayEmail };
   // R77-G: what this page last loaded or saved. Save sends only what differs
   // from it, so it never puts back a value someone else has changed since.
   const [baseline, setBaseline] = useState<SettingsValues>(values);
@@ -780,6 +782,19 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {}, read
             month before.
           </p>
           {planNotes.monthlyReport ? <p className="text-sm text-muted-foreground">{planNotes.monthlyReport}</p> : null}
+          <label className="mt-3 flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={notifyMondayEmail}
+              onChange={(e) => setNotifyMondayEmail(e.target.checked)}
+              className={checkboxClass}
+            />
+            <span className="text-sm text-foreground">Email me on Mondays what last week brought</span>
+          </label>
+          <p className="text-sm text-muted-foreground">
+            Sent to workspace owners: posts published, new Google reviews, calls from Google, and reviews
+            to answer.
+          </p>
         </div>
 
         <div>

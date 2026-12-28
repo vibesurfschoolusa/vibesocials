@@ -86,8 +86,10 @@ export default function PrivacyPage() {
             a day we also check each location you watch (by default every location your Google login
             lists) for new reviews, to email you about them; that email quotes up to 10 new
             reviews, each with the reviewer&apos;s name, star rating and the first 300 characters of
-            the comment. We keep only when the newest review we saw was written, not the reviews;
-            our email provider keeps sent emails for 30 days.
+            the comment. On Mondays we also count the week&apos;s new reviews, and those you
+            haven&apos;t replied to, for the email about your week. We keep only when the newest
+            review we saw was written, not the reviews; our email provider keeps sent emails for 30
+            days.
           </li>
           <li>
             <strong className="text-foreground">What your clients send through your links:</strong> through

@@ -55,6 +55,7 @@ const SETTINGS: UserSettings = {
   notifyDailyDigest: true,
   notifyNewReviews: true,
   notifyMonthlyReport: true,
+  notifyMondayEmail: true,
   requireApproval: true,
   googleButtonType: "",
   googleButtonUrl: null,

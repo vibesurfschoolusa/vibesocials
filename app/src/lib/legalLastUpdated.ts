@@ -73,7 +73,8 @@ export function billingOnLastUpdated(
  * the Google listing's numbers are read when shown and not stored (the copies kept until then are
  * deleted). Section 2 also says what Read my website sends to the AI provider, what the pictures
  * weekly auto-fill makes send to it, and that the words on those pictures are kept. Section 1 says
- * which customers' first names Ask for a review keeps, and for how long.
+ * which customers' first names Ask for a review keeps, and for how long, and that the week's new
+ * reviews are counted for the Monday email.
  */
 export const PRIVACY_LAST_UPDATED = "December 28, 2026";
 

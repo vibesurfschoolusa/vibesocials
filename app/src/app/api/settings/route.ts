@@ -63,6 +63,8 @@ export interface ParsedSettingsInput {
   notifyNewReviews?: boolean;
   /** The monthly report email (18b). Per-user, like notifyOnPostComplete. */
   notifyMonthlyReport?: boolean;
+  /** The Monday email (2026-12-28). Per-user, like notifyOnPostComplete. */
+  notifyMondayEmail?: boolean;
   /**
    * Approval workflow (2026-07-26). Workspace-level and OWNER-ONLY, same class
    * as the footer fields — it governs whether members' posts publish directly.
@@ -271,6 +273,15 @@ export function parseSettingsInput(body: unknown): SettingsValidationResult {
       return { ok: false, error: result.error };
     }
     data.notifyMonthlyReport = result.value;
+  }
+
+  if (hasKey(record, "notifyMondayEmail")) {
+    // Null normalizes to on, the schema default, like notifyOnPostComplete.
+    const result = validateBoolean(record.notifyMondayEmail, "Email me on Mondays what last week brought");
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+    data.notifyMondayEmail = result.value;
   }
 
   if (hasKey(record, "requireApproval")) {
@@ -617,6 +628,7 @@ export async function POST(request: Request) {
       notifyDailyDigest?: boolean;
       notifyNewReviews?: boolean;
       notifyMonthlyReport?: boolean;
+      notifyMondayEmail?: boolean;
     } = {};
     if ("notifyOnPostComplete" in data) {
       userData.notifyOnPostComplete = data.notifyOnPostComplete;
@@ -629,6 +641,9 @@ export async function POST(request: Request) {
     }
     if ("notifyMonthlyReport" in data) {
       userData.notifyMonthlyReport = data.notifyMonthlyReport;
+    }
+    if ("notifyMondayEmail" in data) {
+      userData.notifyMondayEmail = data.notifyMondayEmail;
     }
     if (Object.keys(userData).length > 0) {
       await prisma.user.update({

@@ -52,7 +52,7 @@ import {
 } from "./gbpLocations";
 import { CONNECT_CALL_TIMEOUT_MS } from "@/lib/fetchWithTimeout";
 import { isExpiredTokenFailure } from "@/server/googleFailure";
-import { abortSignalTimeoutOnFakeClock, bodyNeverEnds } from "@/lib/stallingFetch.testkit";
+import { abortSignalTimeoutOnFakeClock, bodyNeverEnds, headersNeverCome } from "@/lib/stallingFetch.testkit";
 import { POST } from "./location/route";
 import { GET } from "./locations/route";
 
@@ -887,6 +887,25 @@ describe("listGbpLocationsWithToken with a deadline", () => {
       code: GBP_LISTING_DEADLINE_CODE,
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("timeoutMs is each request's own limit; without it, 15 seconds as before", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const [limit, ms] of [[{ timeoutMs: 10_000 }, 10_000], [undefined, 15_000]] as const) {
+        abortSignalTimeoutOnFakeClock();
+        vi.stubGlobal("fetch", vi.fn(headersNeverCome));
+        let settled = false;
+        const listing = listGbpLocationsWithToken(USED, "test", limit).finally(() => (settled = true));
+        await vi.advanceTimersByTimeAsync(ms - 1);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        expect(await listing).toMatchObject({ ok: false, kind: "tryLater" });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("without a deadline reads every page, as before", async () => {

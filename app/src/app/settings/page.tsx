@@ -121,6 +121,7 @@ export default async function SettingsPage({
     notifyDailyDigest: context.user.notifyDailyDigest,
     notifyNewReviews: context.user.notifyNewReviews,
     notifyMonthlyReport: context.user.notifyMonthlyReport,
+    notifyMondayEmail: context.user.notifyMondayEmail,
     requireApproval: context.workspace.requireApproval,
     googleButtonType: context.workspace.googleButtonType,
     googleButtonUrl: context.workspace.googleButtonUrl,

@@ -181,6 +181,7 @@ function context(role: "owner" | "member") {
       notifyDailyDigest: true,
       notifyNewReviews: true,
       notifyMonthlyReport: true,
+      notifyMondayEmail: true,
     },
     workspace: {
       id: "ws-1",

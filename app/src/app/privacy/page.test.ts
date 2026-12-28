@@ -420,7 +420,7 @@ describe("Privacy: copies and how long they last (R109-C)", () => {
   it("the review check says what its email quotes and that the email provider keeps it 30 days", () => {
     const page = text();
     expect(page).toContain(
-      "for new reviews, to email you about them; that email quotes up to 10 new reviews, each with the reviewer's name, star rating and the first 300 characters of the comment. We keep only when the newest review we saw was written, not the reviews; our email provider keeps sent emails for 30 days.",
+      "for new reviews, to email you about them; that email quotes up to 10 new reviews, each with the reviewer's name, star rating and the first 300 characters of the comment. On Mondays we also count the week's new reviews, and those you haven't replied to, for the email about your week. We keep only when the newest review we saw was written, not the reviews; our email provider keeps sent emails for 30 days.",
     );
     expect(page).not.toContain("we keep only when the newest review we saw was written, not the reviews.");
   });

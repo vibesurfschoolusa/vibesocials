@@ -21,6 +21,7 @@ const SETTINGS: UserSettings = {
   notifyDailyDigest: true,
   notifyNewReviews: true,
   notifyMonthlyReport: true,
+  notifyMondayEmail: true,
   requireApproval: false,
   googleButtonType: null,
   googleButtonUrl: null,
@@ -62,6 +63,26 @@ describe("SettingsForm — monthly report email", () => {
 
   it("shows it unchecked when the preference is off, to a member too", () => {
     const match = monthlyBox.exec(render({ ...SETTINGS, notifyMonthlyReport: false }, "member"));
+    expect(match).not.toBeNull();
+    expect(match?.[1]).not.toContain("checked");
+  });
+});
+
+// 2026-12-28: the Monday email preference, after the monthly report's.
+describe("SettingsForm — Monday email", () => {
+  const mondayBox = /<input type="checkbox"([^>]*)\/><span[^>]*>Email me on Mondays what last week brought<\/span>/;
+
+  it("shows the checkbox after the monthly report's, checked when on, with what the email holds", () => {
+    const html = render(SETTINGS);
+    expect(mondayBox.exec(html)?.[1]).toContain('checked=""');
+    expect(html.indexOf("Email me on Mondays")).toBeGreaterThan(html.indexOf("Email me the monthly report"));
+    expect(html).toContain(
+      "Sent to workspace owners: posts published, new Google reviews, calls from Google, and reviews to answer.",
+    );
+  });
+
+  it("shows it unchecked when the preference is off, to a member too", () => {
+    const match = mondayBox.exec(render({ ...SETTINGS, notifyMondayEmail: false }, "member"));
     expect(match).not.toBeNull();
     expect(match?.[1]).not.toContain("checked");
   });

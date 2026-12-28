@@ -134,6 +134,7 @@ describe("emailPriority", () => {
     expect(emailPriority("client-upload")).toBe("routine");
     // R105-B: the 1st's reports must not use the room password resets need.
     expect(emailPriority("monthly-report")).toBe("routine");
+    expect(emailPriority("monday-email")).toBe("routine");
     expect(emailPriority("member-joined")).toBe("routine");
     for (const kind of [
       "post-outcome",

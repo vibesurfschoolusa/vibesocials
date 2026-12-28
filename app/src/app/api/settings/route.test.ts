@@ -548,6 +548,27 @@ describe("notifyMonthlyReport (monthly report email)", () => {
   });
 });
 
+describe("notifyMondayEmail (Monday email)", () => {
+  it("parses a boolean, normalizes null to on, and leaves it out when it wasn't sent", () => {
+    expect(parseSettingsInput({ notifyMondayEmail: false })).toEqual({ ok: true, data: { notifyMondayEmail: false } });
+    expect(parseSettingsInput({ notifyMondayEmail: null })).toEqual({ ok: true, data: { notifyMondayEmail: true } });
+    // A page opened before the release: the stored value stays.
+    expect(parseSettingsInput({ notifyMonthlyReport: false })).toEqual({ ok: true, data: { notifyMonthlyReport: false } });
+  });
+
+  it("rejects a non-boolean with 400 and writes nothing", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+
+    const response = await POST(jsonRequest({ notifyMondayEmail: "no" }));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: "Couldn't read \"Email me on Mondays what last week brought\". Reload the page and save again.",
+    });
+    expect(userUpdateMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("touchesWorkspaceFooter", () => {
   it("is false when neither footer key is present", () => {
     expect(touchesWorkspaceFooter({})).toBe(false);
@@ -1368,7 +1389,7 @@ describe("POST /api/settings — a one-key body writes only that key", () => {
     expect(userUpdateMock).not.toHaveBeenCalled();
   });
 
-  it.each(["notifyOnPostComplete", "notifyDailyDigest", "notifyNewReviews", "notifyMonthlyReport"])(
+  it.each(["notifyOnPostComplete", "notifyDailyDigest", "notifyNewReviews", "notifyMonthlyReport", "notifyMondayEmail"])(
     "the email choices: %s alone writes only that choice to the caller's row and nothing to the workspace",
     async (key) => {
       for (const context of [OWNER_CONTEXT, MEMBER_CONTEXT]) {

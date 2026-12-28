@@ -150,6 +150,9 @@ model User {
   // 2026-11-10: the monthly report email to owners (server/jobs/monthlyReportEmail.ts).
   // Defaults to true, like the fields above.
   notifyMonthlyReport  Boolean   @default(true)
+  // 2026-12-28: the Monday email to owners, what last week brought
+  // (server/jobs/mondayEmail.ts). Defaults to true, like the fields above.
+  notifyMondayEmail    Boolean   @default(true)
   // F4 (2026-11-14): the person's IANA time zone ("America/New_York"), sent by
   // their browser when it differs (POST /api/me/time-zone). Emails show times
   // in it; null until the browser has sent it, and emails then show UTC.

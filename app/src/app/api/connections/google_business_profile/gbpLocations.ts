@@ -191,8 +191,8 @@ async function refreshAccessToken(
  * One Google GET with the bearer token. R36 review: the owner waits on it
  * (picker, save, Reviews), so headers and body are bounded together.
  */
-function googleGet(url: URL, accessToken: string): Promise<Response> {
-  return fetchWithinLimit(url.toString(), { headers: { Authorization: `Bearer ${accessToken}` } }, CONNECT_CALL_TIMEOUT_MS);
+function googleGet(url: URL, accessToken: string, timeoutMs = CONNECT_CALL_TIMEOUT_MS): Promise<Response> {
+  return fetchWithinLimit(url.toString(), { headers: { Authorization: `Bearer ${accessToken}` } }, timeoutMs);
 }
 
 /**
@@ -218,16 +218,17 @@ function isListingDeadline(error: unknown): boolean {
  * withGoogleTokenRetry refreshes once and lists again. With `deadline` (on the
  * `now` clock), no call starts after it: the listing throws
  * GBP_LISTING_DEADLINE_CODE instead. Without one, every page is read.
+ * `timeoutMs` is each call's own limit.
  */
 export async function listGbpLocationsWithToken(
   used: TokenSnapshot & { expiresAt?: Date | null },
   where: string,
-  limit: { deadline?: number; now?: () => number } = {},
+  limit: { deadline?: number; now?: () => number; timeoutMs?: number } = {},
 ): Promise<GbpListing> {
-  const { deadline, now = Date.now } = limit;
+  const { deadline, now = Date.now, timeoutMs } = limit;
   const get = (url: URL) => {
     if (deadline !== undefined && now() > deadline) return Promise.reject(listingDeadlineError());
-    return googleGet(url, used.accessToken);
+    return googleGet(url, used.accessToken, timeoutMs);
   };
   // R82-T: 3 accounts' location lists at once. Safe here: `get` holds one token
   // and never renews it; the route renews (withGoogleTokenRetry) only once

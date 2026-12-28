@@ -62,6 +62,7 @@ import {
 import { deliverPostOutcomeNotification } from "@/server/notifications/postOutcomeEmail";
 import { notifyOwnersToReconnect, sendConnectionNotices } from "@/server/jobs/connectionNotices";
 import { collectProblemDigests, sendProblemDigests } from "@/server/jobs/problemDigest";
+import { runMondayEmails } from "@/server/jobs/mondayEmail";
 import { runMonthlyReportEmails } from "@/server/jobs/monthlyReportEmail";
 import { runSelfCheck } from "@/server/jobs/selfCheck";
 import { NO_FILE_READABLE } from "@/server/autoFill/pick";
@@ -2619,7 +2620,8 @@ export const stalePostJobSweep = inngest.createFunction(
  * 10 minutes, youtube-metrics hourly :00, stale-post-sweep hourly :30; daily,
  * orphan-blob-sweep 00:01, operator-self-check 07:35, social post numbers
  * 10:45, problems email 12:00, review alerts 13:00, weekly auto-fill 14:00,
- * monthly report 15:00 (days 1-3), billing reminders 16:00.
+ * monthly report 15:00 (days 1-3), billing reminders 16:00; Mondays, the
+ * Monday email 13:30.
  *
  * SEC: step outputs are ids, expiries and counts only - never connection rows
  * (tokens) or addresses.
@@ -3140,6 +3142,26 @@ export const monthlyReportEmail = inngest.createFunction(
 );
 
 /**
+ * The Monday email: what last week brought, one email to each owner with the
+ * switch on (logic in mondayEmail.ts). Mondays at 13:30 UTC, one step: about
+ * nine executions a month. A run starts no workspace after 240 s.
+ * SEC: the step output is counts only; addresses are read inside the step.
+ */
+export const mondayEmail = inngest.createFunction(
+  {
+    id: "monday-email",
+    name: "Monday Email",
+    singleton: { mode: "skip" },
+  },
+  { cron: "30 13 * * 1" },
+  async ({ step }) => {
+    const summary = await step.run("send", () => runMondayEmails());
+    logger.info("[Inngest] Monday emails sent", summary);
+    return summary;
+  },
+);
+
+/**
  * The trial emails (21b): a reminder 3 days before a trial ends and a notice
  * once it has ended, each once per workspace (logic in billing/reminders.ts).
  * Unless payments are configured (billing on, Stripe set up, a price) it
@@ -3372,6 +3394,7 @@ export const inngestFunctions = [
   googleReviewAlerts,
   socialPostMetricsSync,
   monthlyReportEmail,
+  mondayEmail,
   billingReminders,
   orphanBlobSweep,
   operatorSelfCheck,

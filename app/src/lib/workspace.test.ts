@@ -88,6 +88,7 @@ function makeUser(overrides: Partial<User> = {}): User {
     notifyDailyDigest: true,
     notifyNewReviews: true,
     notifyMonthlyReport: true,
+    notifyMondayEmail: true,
     sessionVersion: 0,
     createdAt: new Date("2020-01-01T00:00:00Z"),
     updatedAt: new Date("2020-01-01T00:00:00Z"),

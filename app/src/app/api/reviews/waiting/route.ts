@@ -3,30 +3,20 @@ import type { SocialConnection } from "@prisma/client";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { prisma } from "@/lib/db";
-// The most locations one load counts (each is its own reviews fetch; the
-// dashboard asks on every visit), shared with the card's line that says so.
-import { WAITING_LOCATIONS_MAX, reviewsNeedingReply } from "@/lib/needsYou";
+import { reviewsNeedingReply } from "@/lib/needsYou";
 import { refreshGoogleTokenEarly } from "@/server/platforms/googleTokens";
-import {
-  classifyGoogleFailure,
-  flagIfTokenRejected,
-  googleFailureKind,
-  isExpiredTokenFailure,
-  withGoogleTokenRetry,
-} from "@/server/googleFailure";
+import { flagIfTokenRejected, withGoogleTokenRetry } from "@/server/googleFailure";
 import {
   fetchReviews,
   googleRefusedBody,
   refreshAccessToken,
   reviewsErrorBody,
   reviewsKindBody,
-  savedFirstWhenOver,
-  savedLocationIn,
   savedLocationName,
-  watchedLocationNames,
   type ReviewsReader,
 } from "@/server/googleReviews";
-import { googleRouteRateLimit, listGbpLocationsWithToken } from "@/app/api/connections/google_business_profile/gbpLocations";
+import { readWatchedReviews } from "@/server/watchedReviews";
+import { googleRouteRateLimit } from "@/app/api/connections/google_business_profile/gbpLocations";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { gbpDisconnectedBody } from "@/app/api/reviews/gbpDisconnected";
 
@@ -90,57 +80,24 @@ export async function GET(request: Request) {
 
     return await withGoogleTokenRetry(used, refreshAccessToken, async (row) => {
       used = row;
-      const accessToken = row.accessToken ?? "";
-
-      let targets: { locationName: string; title: string }[];
-      let omitted = 0;
-      if (role === "member") {
-        targets = [{ locationName: saved ?? "", title: savedTitle(connection.metadata) ?? saved ?? "" }];
-      } else {
-        const listing = await listGbpLocationsWithToken(
-          { id: row.id, accessToken, refreshToken: row.refreshToken ?? null, expiresAt: row.expiresAt },
-          WHERE,
-        );
-        if (!listing.ok) {
-          return NextResponse.json(reviewsKindBody(listing.kind, WAITING_FAILED_MESSAGE, role, { subject: "account" }), {
-            status: 500,
-          });
-        }
-        const titles = new Map(listing.locations.map((location) => [location.resourceName, location.title]));
-        const watched = savedFirstWhenOver(
-          watchedLocationNames(connection.metadata, listing.locations),
-          savedLocationIn(listing.locations, saved)?.resourceName ?? null,
-        );
-        omitted = Math.max(0, watched.length - WAITING_LOCATIONS_MAX);
-        targets = watched.slice(0, WAITING_LOCATIONS_MAX).map((locationName) => ({
-          locationName,
-          title: titles.get(locationName) || "Unnamed location",
-        }));
-      }
-
-      const results = await Promise.allSettled(
-        targets.map(async (target) => {
-          // Lead decision (30 Nov): one page of the newest 50 (Google's largest
-          // page), never the rest; an older unanswered review isn't this card's.
-          const reviews = await fetchReviews(accessToken, target.locationName, { newestFirst: true });
-          return reviewsNeedingReply({ reviews }) ?? 0;
-        }),
-      );
-
-      const locations: WaitingLocation[] = [];
-      let failed = 0;
-      results.forEach((result, index) => {
-        if (result.status === "fulfilled") {
-          locations.push({ ...targets[index], waiting: result.value });
-          return;
-        }
-        // A token Google refused fails every location alike: the whole answer
-        // goes to the flag-and-retry path below, never a quiet partial count.
-        if (isExpiredTokenFailure(result.reason) || googleFailureKind(result.reason) === "reconnect") throw result.reason;
-        classifyGoogleFailure(result.reason, WHERE);
-        failed += 1;
+      const read = await readWatchedReviews({
+        row,
+        role,
+        where: WHERE,
+        // Lead decision (30 Nov): one page of the newest 50 (Google's largest
+        // page), never the rest; an older unanswered review isn't this card's.
+        readPage: (accessToken, locationName) => fetchReviews(accessToken, locationName, { newestFirst: true }),
       });
-      return NextResponse.json(answer(locations, omitted, failed));
+      if (!read.ok) {
+        return NextResponse.json(reviewsKindBody(read.kind, WAITING_FAILED_MESSAGE, role, { subject: "account" }), {
+          status: 500,
+        });
+      }
+      const locations = read.locations.map(({ page, ...location }) => ({
+        ...location,
+        waiting: reviewsNeedingReply({ reviews: page }) ?? 0,
+      }));
+      return NextResponse.json(answer(locations, read.omitted, read.failures.length));
     });
   } catch (error: unknown) {
     const settled = await flagIfTokenRejected(error, used);
@@ -151,11 +108,4 @@ export async function GET(request: Request) {
 
 function answer(locations: WaitingLocation[], omitted: number, failed: number): WaitingAnswer {
   return { total: locations.reduce((sum, location) => sum + location.waiting, 0), locations, omitted, failed };
-}
-
-/** The business name Settings saved beside the location (the location route), or null. */
-function savedTitle(metadata: unknown): string | null {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
-  const { locationTitle } = metadata as Record<string, unknown>;
-  return typeof locationTitle === "string" && locationTitle.trim() !== "" ? locationTitle.trim() : null;
 }
