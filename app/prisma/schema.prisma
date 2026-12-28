@@ -337,6 +337,8 @@ model ReviewAsk {
   askedAt     DateTime  @default(now())
   remindedAt  DateTime?
   closedAt    DateTime? // "No need": no reminder wanted
+  /// Google's resource name, or the store code saved in Settings. Null: the location saved in Settings.
+  locationName String?
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 

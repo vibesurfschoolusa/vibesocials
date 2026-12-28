@@ -119,6 +119,45 @@ describe("GET /api/reviews/locations", () => {
     });
   });
 
+  // "Ask for a review" must not take a list cut short for all there are.
+  it("says when the list isn't whole: an account refused, or more pages than are read", async () => {
+    findFirstMock.mockResolvedValue(CONNECTION);
+    let endless = false;
+    let page = 0;
+    global.fetch = vi.fn().mockImplementation(async (url: string) => {
+      if (!String(url).includes("/locations")) {
+        return Response.json({ accounts: endless ? [{ name: "accounts/1" }] : [{ name: "accounts/1" }, { name: "accounts/2" }] });
+      }
+      if (!endless && String(url).includes("accounts/2")) return Response.json({ error: { status: "PERMISSION_DENIED" } }, { status: 403 });
+      return Response.json({ locations: [{ name: "locations/9", title: "Main Street" }], ...(endless ? { nextPageToken: `p${++page}` } : {}) });
+    }) as unknown as typeof fetch;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await (await list()).json()).toMatchObject({ complete: false, notice: expect.any(String) });
+    endless = true;
+    const cut = await (await list()).json();
+    expect(cut.complete).toBe(false);
+    expect(cut.notice).toBeUndefined();
+  });
+
+  // "Ask for a review" offers an owner only the locations this workspace watches.
+  it("marks the listed locations an owner doesn't watch", async () => {
+    findFirstMock.mockResolvedValue({ ...CONNECTION, metadata: { watchedLocations: ["accounts/1/locations/9"] } });
+    global.fetch = vi.fn().mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        String(url).includes("/locations")
+          ? { locations: [{ name: "locations/9", title: "Main Street" }, { name: "locations/8", title: "Another client" }] }
+          : { accounts: [{ name: "accounts/1" }] },
+    })) as unknown as typeof fetch;
+
+    const { locations } = await (await list()).json();
+    expect(locations).toEqual([
+      { name: "accounts/1/locations/9", locationName: "Main Street", title: "Main Street" },
+      { name: "accounts/1/locations/8", locationName: "Another client", title: "Another client", watched: false },
+    ]);
+  });
+
   it("reports connected:true alongside the locations it found", async () => {
     findFirstMock.mockResolvedValue(CONNECTION);
     global.fetch = vi.fn().mockImplementation((url: string) => {

@@ -21,6 +21,7 @@ import {
   googleAccessRefusedMessage,
   fetchAllReviews,
   fetchNewReviewUri,
+  fetchReviewLink,
   fetchReview,
   fetchReviews,
   reviewLinkReason,
@@ -212,6 +213,25 @@ describe("fetchNewReviewUri", () => {
 
     expect(error).toMatchObject({ status: 403, googleReasons: [], googleBodyUnreadable: true });
     expect(googleFailureKind(error)).toBe("tryLater");
+  });
+});
+
+describe("fetchReviewLink", () => {
+  it("reads the link and the title together", async () => {
+    fetchMock.mockResolvedValue(json({ title: " Branch B ", metadata: { newReviewUri: "https://g.page/r/b/review" } }));
+    await expect(fetchReviewLink("tok", "accounts/1/locations/33")).resolves.toEqual({
+      url: "https://g.page/r/b/review",
+      title: "Branch B",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      "https://mybusinessbusinessinformation.googleapis.com/v1/locations/33?readMask=title,metadata.newReviewUri",
+    );
+  });
+
+  it("is null for what Google doesn't give", async () => {
+    fetchMock.mockResolvedValue(json({}));
+    await expect(fetchReviewLink("tok", "accounts/1/locations/33")).resolves.toEqual({ url: null, title: null });
   });
 });
 

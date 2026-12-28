@@ -193,5 +193,6 @@ it("says how to ask a customer for a review", () => {
   expect(page).toContain('id="ask-for-a-review"');
   expect(page).toContain("How do I ask a customer for a review?");
   expect(page).toContain('href="/reviews/ask"');
-  expect(page).toContain("Vibe Socials keeps only the first name and the dates, for 90 days.");
+  expect(page).toContain("With several locations, choose the right one above the first name. A team member can ask for the location chosen in Settings.");
+  expect(page).toContain("Vibe Socials keeps only the first name, the dates and which location, for 90 days.");
 });

@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   getWorkspaceContext: vi.fn(),
   refreshAccessToken: vi.fn(),
   fetchNewReviewUri: vi.fn(),
+  fetchReviewLink: vi.fn(),
+  askFindFirst: vi.fn(),
   checkRateLimit: vi.fn(),
   flagRejectedToken: vi.fn(),
 }));
@@ -14,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({
   prisma: {
     socialConnection: { findFirst: mocks.findFirst, findUnique: mocks.findUnique, update: mocks.update },
+    reviewAsk: { findFirst: mocks.askFindFirst },
   },
 }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: mocks.getWorkspaceContext }));
@@ -22,6 +25,7 @@ vi.mock("@/server/googleReviews", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/googleReviews")>()),
   refreshAccessToken: mocks.refreshAccessToken,
   fetchNewReviewUri: mocks.fetchNewReviewUri,
+  fetchReviewLink: mocks.fetchReviewLink,
 }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: mocks.checkRateLimit }));
 vi.mock("@/server/platforms/connectionHealth", async (importOriginal) => ({
@@ -571,5 +575,86 @@ describe("GET /api/reviews/link and the page's workspace", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ url: LINK, locationId: LOCATION });
+  });
+});
+
+// 2026-12-28: "Ask for a review" at another of the business's locations.
+describe("GET /api/reviews/link?location=", () => {
+  const OTHER = "accounts/1/locations/33";
+  const OTHER_LINK = "https://g.page/r/other/review";
+  const at = (location: string) =>
+    GET(new Request(`http://localhost/api/reviews/link?workspaceId=ws-1&location=${encodeURIComponent(location)}`));
+
+  beforeEach(() => {
+    mocks.getWorkspaceContext.mockResolvedValue(context("ws-1", "owner"));
+    mocks.findFirst.mockResolvedValue(
+      connection({ metadata: { locationName: LOCATION, locationTitle: "Branch A", newReviewUri: LINK, newReviewUriFor: LOCATION } }),
+    );
+    mocks.fetchReviewLink.mockResolvedValue({ url: OTHER_LINK, title: "Branch B" });
+    mocks.askFindFirst.mockResolvedValue(null);
+  });
+
+  it("the saved one: the kept link, without Google", async () => {
+    await expect((await at(LOCATION)).json()).resolves.toEqual({ url: LINK, location: "Branch A", locationId: LOCATION });
+    expect(mocks.fetchReviewLink).not.toHaveBeenCalled();
+  });
+
+  it("the saved store code: the kept link, without Google", async () => {
+    mocks.findFirst.mockResolvedValue(connection({ metadata: { locationName: "S7", newReviewUri: LINK, newReviewUriFor: "S7" } }));
+    await expect((await at("S7")).json()).resolves.toEqual({ url: LINK, locationId: "S7" });
+    expect(mocks.fetchReviewLink).not.toHaveBeenCalled();
+  });
+
+  // The page can stay open while Settings changes: it still asks for the one it names.
+  it.each([["a resource name", OTHER], ["a store code", "S7"]])("another was saved since, for an owner: the link of the one named by %s", async (_label, named) => {
+    await expect((await at(named)).json()).resolves.toEqual({ url: OTHER_LINK, location: "Branch B", locationId: named });
+    expect(mocks.fetchReviewLink).toHaveBeenCalledExactlyOnceWith("gbp-access", named);
+  });
+
+  it("an owner's other one: one Google read of link and title, never stored", async () => {
+    await expect((await at(OTHER)).json()).resolves.toEqual({ url: OTHER_LINK, location: "Branch B", locationId: OTHER });
+    expect(mocks.fetchReviewLink).toHaveBeenCalledExactlyOnceWith("gbp-access", OTHER);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("a member's, where this workspace asked somebody: the link, for the reminder", async () => {
+    mocks.getWorkspaceContext.mockResolvedValue(context("ws-1", "member"));
+    mocks.askFindFirst.mockResolvedValue({ id: "ask-1" });
+    await expect((await at(OTHER)).json()).resolves.toMatchObject({ url: OTHER_LINK, locationId: OTHER });
+    expect(mocks.askFindFirst.mock.calls[0][0].where).toEqual({ workspaceId: "ws-1", locationName: OTHER });
+  });
+
+  it.each([
+    ["a member, where nobody was asked", "member", OTHER],
+    ["an owner, something that is no location", "owner", "../../secrets"],
+  ] as const)("%s: refused, with no title or link, and Google isn't asked", async (_label, role, location) => {
+    mocks.getWorkspaceContext.mockResolvedValue(context("ws-1", role));
+    const response = await at(location);
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ url: null, reason: "The location in Settings has changed. Reload this page." });
+    expect(mocks.fetchReviewLink).not.toHaveBeenCalled();
+  });
+
+  it("no link at Google: the reason, for whoever reads it", async () => {
+    mocks.fetchReviewLink.mockResolvedValue({ url: null, title: "Branch B" });
+    const body = await (await at(OTHER)).json();
+    expect(body.url).toBeNull();
+    expect(body.reason).toMatch(/^Google has no review link for this location yet\./);
+  });
+
+  it("gone from Google: says so without sending anyone to Settings", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.fetchReviewLink.mockRejectedValue(Object.assign(new Error("gone"), { status: 404, code: "GBP_REVIEW_LINK_FETCH_FAILED" }));
+    await expect((await at(OTHER)).json()).resolves.toEqual({
+      url: null,
+      reason: "This location is no longer in Google Business Profile.",
+    });
+  });
+
+  it("Google refuses the sign-in: the row is flagged and an owner can sign in again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.fetchReviewLink.mockRejectedValue(Object.assign(new Error("no"), { status: 401 }));
+    await expect((await at(OTHER)).json()).resolves.toMatchObject({ url: null, signIn: true });
+    expect(mocks.flagRejectedToken).toHaveBeenCalledTimes(1);
   });
 });

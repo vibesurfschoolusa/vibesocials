@@ -9,10 +9,17 @@ import { KEEP_DAYS, askWindowStart, remindWindow, type ReviewAskView } from "@/l
 /** The page's list, and the most reminders it and the dashboard's count go to. */
 const SHOWN_MAX = 100;
 
-const VIEW_SELECT = { id: true, firstName: true, askedAt: true, remindedAt: true, closedAt: true } as const;
+const VIEW_SELECT = { id: true, firstName: true, askedAt: true, remindedAt: true, closedAt: true, locationName: true } as const;
 const NEWEST_FIRST: Prisma.ReviewAskOrderByWithRelationInput[] = [{ askedAt: "desc" }, { id: "desc" }];
 
-type ViewRow = { id: string; firstName: string; askedAt: Date; remindedAt: Date | null; closedAt: Date | null };
+type ViewRow = {
+  id: string;
+  firstName: string;
+  askedAt: Date;
+  remindedAt: Date | null;
+  closedAt: Date | null;
+  locationName: string | null;
+};
 
 /** What leaves the server: named one by one, so who asked never does. */
 export function reviewAskView(row: ViewRow): ReviewAskView {
@@ -22,6 +29,7 @@ export function reviewAskView(row: ViewRow): ReviewAskView {
     askedAt: row.askedAt.toISOString(),
     remindedAt: row.remindedAt?.toISOString() ?? null,
     closedAt: row.closedAt?.toISOString() ?? null,
+    locationName: row.locationName,
   };
 }
 

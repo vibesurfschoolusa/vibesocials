@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ context: vi.fn(), load: vi.fn(), name: vi.fn() }));
+const m = vi.hoisted(() => ({ context: vi.fn(), load: vi.fn(), connection: vi.fn() }));
 vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`REDIRECT ${url}`);
@@ -8,7 +8,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: m.context }));
 vi.mock("@/server/reviewAsks", () => ({ loadReviewAsks: m.load }));
-vi.mock("@/server/businessName", () => ({ readBusinessName: m.name }));
+vi.mock("@/lib/db", () => ({ prisma: { socialConnection: { findFirst: m.connection } } }));
 vi.mock("./ask-view", () => ({ AskView: () => null }));
 
 import AskPage, { metadata } from "./page";
@@ -19,7 +19,7 @@ const context = (name: string, role = "owner") => ({ user: { id: "u1" }, workspa
 beforeEach(() => {
   m.context.mockReset().mockResolvedValue(context("Vibe Surf School"));
   m.load.mockReset().mockResolvedValue({ asks: [], askedLast30Days: 0 });
-  m.name.mockReset().mockResolvedValue("Vibe Surf School");
+  m.connection.mockReset().mockResolvedValue({ metadata: { locationName: " accounts/1/locations/2 ", locationTitle: " Surf Beach " } });
 });
 
 describe("AskPage", () => {
@@ -42,11 +42,22 @@ describe("AskPage", () => {
     expect(element.props.loadedAt).toBe(m.load.mock.calls[0][1].toISOString());
   });
 
-  it("a member may use it, and the message names the business as customers know it", async () => {
+  it("a member may use it, and a name sign-up gave is not the business's", async () => {
     m.context.mockResolvedValue(context("Sam's workspace", "member"));
-    expect(((await AskPage()) as unknown as Element).props).toMatchObject({ businessName: "Vibe Surf School", isMember: true });
-    expect(m.name).toHaveBeenCalledWith({ id: "ws-1", name: "Sam's workspace" });
-    m.name.mockResolvedValue(null);
-    expect(((await AskPage()) as unknown as Element).props).toMatchObject({ businessName: null });
+    expect(((await AskPage()) as unknown as Element).props).toMatchObject({ businessName: null, isMember: true });
+  });
+
+  it("passes the location saved in Settings, and only that of the connection", async () => {
+    expect(((await AskPage()) as unknown as Element).props.savedLocation).toEqual({ id: "accounts/1/locations/2", title: "Surf Beach" });
+    expect(m.connection).toHaveBeenCalledWith({
+      where: { workspaceId: "ws-1", platform: "google_business_profile" },
+      select: { metadata: true },
+    });
+    m.connection.mockResolvedValue({ metadata: { locationName: "STORE-7" } });
+    expect(((await AskPage()) as unknown as Element).props.savedLocation).toEqual({ id: "STORE-7", title: null });
+    for (const none of [null, { metadata: null }, { metadata: { locationTitle: "x" } }]) {
+      m.connection.mockResolvedValue(none);
+      expect(((await AskPage()) as unknown as Element).props.savedLocation).toBeNull();
+    }
   });
 });

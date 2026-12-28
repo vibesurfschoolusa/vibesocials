@@ -20,8 +20,8 @@ import {
 
 /**
  * The newest reviews at the locations a workspace watches: the one reader for
- * the dashboard's waiting count (GET /api/reviews/waiting) and the Monday
- * email, so the two never disagree. Nothing is stored, and nothing logged
+ * the dashboard's waiting count (GET /api/reviews/waiting), the Monday email
+ * and "Ask for a review" (newReviewCounts.ts), so they never disagree. Nothing is stored, and nothing logged
  * names a location, a reviewer or a review.
  */
 

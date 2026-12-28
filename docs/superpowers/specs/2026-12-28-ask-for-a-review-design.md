@@ -26,9 +26,15 @@ from Reviews.
 
 Anyone in the workspace can ask: the person who did the job is the one the customer remembers.
 
+With several Google locations an owner chooses one above the first name (the ones the workspace
+watches for reviews, and the one saved in Settings). The name, the link and the reminder belong to
+that location, and the browser remembers the choice. The page never moves to another location
+unseen, and never sends a link of another one than it names. A member asks for the saved one. The count
+covers every watched location for an owner, the saved one for a member.
+
 ## What is kept
 
-A first name, when it was asked, by whom, and whether a reminder went. No phone number, no email
+A first name, when it was asked, by whom, for which location, and whether a reminder went. No phone number, no email
 address, no message. Each entry is deleted 90 days after the ask, and can be removed at once.
 A name that looks like a phone number or an email address is refused.
 
@@ -50,4 +56,4 @@ in one line. The app has no "were you happy?" question first, no reward, no auto
 ## Limits
 
 The app doesn't know whether the message was sent or who wrote a review. More than 50 new reviews
-in 30 days shows as "50 or more".
+at a location in 30 days shows as "50 or more", and so does a count with a location that couldn't be read.

@@ -6,12 +6,14 @@ import { WORKSPACE_CHANGED_RELOAD_MESSAGE } from "@/components/reviews/workspace
 
 import { addAsk, askListFor, createAskList, markAsk, removeAsk } from "./ask-list";
 
+const LOCATION = "accounts/1/locations/2";
 const ask = (id: string, firstName: string, askedAt = "2026-12-20T00:00:00.000Z"): ReviewAskView => ({
   id,
   firstName,
   askedAt,
   remindedAt: null,
   closedAt: null,
+  locationName: null,
 });
 
 /** Each request waits until the test answers it. */
@@ -36,12 +38,13 @@ afterEach(() => vi.unstubAllGlobals());
 describe("addAsk", () => {
   it("sends at once in a way that outlives the page, shows the name, then takes the server's entry", async () => {
     const list = createAskList([ask("old", "Ben")]);
-    const saving = addAsk(list, "ws-1", "Maria");
+    const saving = addAsk(list, "ws-1", "Maria", LOCATION);
     // Before anything else: the phone may leave the page for Messages now.
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ url: "/api/reviews/ask", init: { method: "POST", keepalive: true } });
-    expect(JSON.parse(String(sent[0].init.body))).toEqual({ workspaceId: "ws-1", firstName: "Maria" });
+    expect(JSON.parse(String(sent[0].init.body))).toEqual({ workspaceId: "ws-1", firstName: "Maria", locationName: LOCATION });
     await settle();
+    expect(list.get().asks[0].locationName).toBe(LOCATION);
     expect(names(list)).toEqual(["Maria", "Ben"]);
     const saved = ask("ask-1", "Maria", "2026-12-28T00:00:00.000Z");
     sent[0].answer(Response.json({ ask: saved }, { status: 201 }));
@@ -52,7 +55,7 @@ describe("addAsk", () => {
 
   it("the same name twice is two entries, whichever answer comes first", async () => {
     const list = createAskList([]);
-    const both = [addAsk(list, "ws-1", "Maria"), addAsk(list, "ws-1", "Maria")];
+    const both = [addAsk(list, "ws-1", "Maria", LOCATION), addAsk(list, "ws-1", "Maria", LOCATION)];
     await settle();
     sent[1].answer(Response.json({ ask: ask("ask-2", "Maria") }, { status: 201 }));
     sent[0].answer(Response.json({ ask: ask("ask-1", "Maria") }, { status: 201 }));
@@ -65,7 +68,7 @@ describe("addAsk", () => {
     ["without one", {}, ""],
   ])("a refused save takes the name off again, and says why: %s", async (_label, body, reason) => {
     const list = createAskList([]);
-    const saving = addAsk(list, "ws-1", "Maria");
+    const saving = addAsk(list, "ws-1", "Maria", LOCATION);
     sent[0].answer(Response.json(body, { status: 429 }));
     await saving;
     expect(names(list)).toEqual([]);
@@ -74,7 +77,7 @@ describe("addAsk", () => {
 
   it("a lost answer says it may be on the list, never that it isn't", async () => {
     const list = createAskList([]);
-    const saving = addAsk(list, "ws-1", "Maria");
+    const saving = addAsk(list, "ws-1", "Maria", LOCATION);
     sent[0].lose();
     await saving;
     expect(names(list)).toEqual([]);
@@ -83,7 +86,7 @@ describe("addAsk", () => {
 
   it("two names that couldn't be added are both said, until the next name", async () => {
     const list = createAskList([]);
-    const both = [addAsk(list, "ws-1", "Maria"), addAsk(list, "ws-1", "Ben")];
+    const both = [addAsk(list, "ws-1", "Maria", LOCATION), addAsk(list, "ws-1", "Ben", LOCATION)];
     await settle();
     sent[0].answer(Response.json({}, { status: 500 }));
     sent[1].answer(Response.json({}, { status: 500 }));
@@ -92,14 +95,14 @@ describe("addAsk", () => {
       "The message isn't affected, but Maria couldn't be added to your list.",
       "The message isn't affected, but Ben couldn't be added to your list.",
     ]);
-    void addAsk(list, "ws-1", "Maria");
+    void addAsk(list, "ws-1", "Maria", LOCATION);
     await settle();
     expect(said(list)).toEqual([]);
   });
 
   it("Remove before the save answers: the late entry is deleted, and never comes back", async () => {
     const list = createAskList([]);
-    const saving = addAsk(list, "ws-1", "Maria");
+    const saving = addAsk(list, "ws-1", "Maria", LOCATION);
     await settle();
     await removeAsk(list, "ws-1", list.get().asks[0]);
     expect(names(list)).toEqual([]);
@@ -115,7 +118,7 @@ describe("addAsk", () => {
 
   it("Remove, then a refused save: gone is what was asked for, so nothing is said", async () => {
     const list = createAskList([]);
-    const saving = addAsk(list, "ws-1", "Maria");
+    const saving = addAsk(list, "ws-1", "Maria", LOCATION);
     await settle();
     await removeAsk(list, "ws-1", list.get().asks[0]);
     sent[0].answer(Response.json({ error: "no" }, { status: 429 }));
@@ -125,7 +128,7 @@ describe("addAsk", () => {
 
   it("a workspace switched in another tab: the shared sentence, and the name isn't on the list", async () => {
     const list = createAskList([]);
-    const saving = addAsk(list, "ws-1", "Maria");
+    const saving = addAsk(list, "ws-1", "Maria", LOCATION);
     sent[0].answer(Response.json({ error: "x", code: WORKSPACE_CHANGED_CODE }, { status: 409 }));
     await saving;
     expect(list.get()).toMatchObject({ asks: [], workspaceChanged: WORKSPACE_CHANGED_RELOAD_MESSAGE });
@@ -188,7 +191,7 @@ describe("markAsk", () => {
     await settle();
     sent[1].answer(Response.json({ ask: { ...ask("b", "Ben"), remindedAt: "2026-12-28T00:00:00.000Z" } }));
     await ben;
-    void addAsk(list, "ws-1", "Cat");
+    void addAsk(list, "ws-1", "Cat", LOCATION);
     await settle();
     expect(said(list)).toEqual([warning]);
     void removeAsk(list, "ws-1", list.get().asks.find((row) => row.id === "a")!);

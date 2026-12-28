@@ -1,6 +1,7 @@
 /**
  * "Ask for a review" (2026-12-28): the person's own Messages or WhatsApp sends
- * the text, so the app keeps a first name and three dates, nothing else.
+ * the text, so the app keeps a first name, three dates, which location and who
+ * asked, nothing else.
  * Pure: the page, its routes and the dashboard's count all read these rules.
  */
 
@@ -25,6 +26,8 @@ export interface ReviewAskView {
   askedAt: string;
   remindedAt: string | null;
   closedAt: string | null;
+  /** Which Google location it was for; null means the one saved in Settings. */
+  locationName: string | null;
 }
 
 export type FirstNameResult = { ok: true; name: string } | { ok: false; error: string };

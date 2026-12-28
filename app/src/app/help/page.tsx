@@ -153,12 +153,16 @@ export default function HelpPage() {
               message and your Google review link ready. You choose the customer and press send.
             </li>
             <li>
+              With several locations, choose the right one above the first name. A team member can ask for the location
+              chosen in Settings.
+            </li>
+            <li>
               Three days later the same page and the Dashboard offer one reminder to send the same way. Press No need if
               they have already reviewed you.
             </li>
             <li>
-              {PRODUCT_NAME} keeps only the first name and the dates, for 90 days. It can&apos;t tell whether a customer
-              left a review.
+              {PRODUCT_NAME} keeps only the first name, the dates and which location, for 90 days. It can&apos;t tell
+              whether a customer left a review.
             </li>
             <li>
               Google&apos;s rules: ask everyone the same way, happy or not, and never offer anything for a review.

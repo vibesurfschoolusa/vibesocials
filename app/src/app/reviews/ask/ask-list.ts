@@ -114,11 +114,12 @@ function say(list: AskList, about: string, text: string) {
 const RELOAD_TO_SEE = "Reload this page to see.";
 let pendingCount = 0;
 
-export async function addAsk(list: AskList, workspaceId: string, firstName: string): Promise<void> {
-  const answered = send("POST", "/api/reviews/ask", { workspaceId, firstName });
+export async function addAsk(list: AskList, workspaceId: string, firstName: string, locationName: string | null): Promise<void> {
+  const answered = send("POST", "/api/reviews/ask", { workspaceId, firstName, locationName });
   await linkFollowed();
   const id = `pending-${++pendingCount}`;
-  const pending: ListedAsk = { id, firstName, askedAt: new Date().toISOString(), remindedAt: null, closedAt: null, pending: true };
+  const askedAt = new Date().toISOString();
+  const pending: ListedAsk = { id, firstName, askedAt, remindedAt: null, closedAt: null, locationName, pending: true };
   list.update(({ asks, problems }) => ({ asks: [pending, ...asks], problems: others(problems, NEW_NAME) }));
 
   const answer = await answered;

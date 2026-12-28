@@ -4,25 +4,29 @@ import { prisma } from "@/lib/db";
 import type { ListingProblem } from "@/lib/listingMetrics";
 import { logger } from "@/lib/logger";
 import { checkRateLimit } from "@/lib/rateLimit";
-import { classifyGoogleFailure, flagIfTokenRejected, withGoogleTokenRetry } from "@/server/googleFailure";
-import { fetchFirstReviewsPage, savedLocationName, type GoogleReview } from "@/server/googleReviews";
-import { ACCOUNTS_AT_ONCE, CONNECTION_KINDS } from "@/server/listingNumbers";
+import { classifyGoogleFailure, flagIfTokenRejected, withGoogleTokenRetry, type GoogleFailureKind } from "@/server/googleFailure";
+import { fetchFirstReviewsPage, savedLocationName, type GoogleReview, type ReviewsReader } from "@/server/googleReviews";
+import { CONNECTION_KINDS } from "@/server/listingNumbers";
 import { refreshConnectionToken } from "@/server/platforms/connectionRefresh";
-import { resolveGbpLocationName } from "@/server/platforms/gbpLocation";
 import { refreshGoogleToken, refreshGoogleTokenEarly } from "@/server/platforms/googleTokens";
 import { budgetedTimeout } from "@/server/platforms/publishBudget";
+import { readWatchedReviews, type WatchedLocation } from "@/server/watchedReviews";
 
 /**
- * How many Google reviews are new, at the workspace's saved location, read from
- * Google each time (as listingNumbers.ts reads the listing's numbers). Nothing
- * is stored: Google's policy limits what may be. Logs never name the location,
- * a reviewer or a review.
+ * The newest Google reviews at the locations a workspace watches, and how many
+ * are new: for the Monday email and "Ask for a review", so the two never
+ * disagree. Read from Google each time and never stored: Google's policy limits
+ * what may be. Logs never name the location, a reviewer or a review.
  */
 
-/** The longest a caller waits: the token refresh, a store code's lookup and the reviews together. */
-export const NEW_REVIEWS_BUDGET_MS = 10_000;
+/** The longest the reviews may take: the token refresh, the location list and the reviews together. */
+export const WATCHED_REVIEWS_BUDGET_MS = 20_000;
+/** The longest any one request may take: a slow location list still leaves time for the reviews. */
+const REQUEST_LIMIT_MS = 10_000;
+/** Requests end this much earlier, so one slow location is left out instead of losing the others. */
+const SETTLE_MS = 500;
 
-/** One limit per workspace for every caller together, as LISTING_READS_PER_WINDOW. */
+/** How often a workspace's "Ask for a review" pages may ask Google, all its people together. */
 const READS_PER_WINDOW = 60;
 const READS_WINDOW_MS = 10 * 60_000;
 
@@ -34,16 +38,33 @@ export interface ReviewWindow {
 
 export interface NewReviewCount {
   count: number;
-  /** Google may have more in this window than the one page read. */
+  /** Google may have more in this window than was read. */
   atLeast: boolean;
 }
 
-export type NewReviewCounts =
-  /** No Google Business Profile connected, or no location chosen. */
+export interface NewestReviews {
+  reviews: GoogleReview[];
+  hasMore: boolean;
+}
+
+type NotRead =
+  /** No Google Business Profile connected, or no location to read. */
   | { state: "none" }
-  | { state: "problem"; problem: ListingProblem }
-  /** One count for each window, in order; `title` is the location's saved name. */
-  | { state: "read"; title: string | null; counts: NewReviewCount[] };
+  | { state: "problem"; problem: ListingProblem };
+
+export type WatchedNewestReviews =
+  | NotRead
+  | {
+      state: "read";
+      /** At least one. */
+      locations: WatchedLocation<NewestReviews>[];
+      /** Locations that couldn't be read: not counted, never a zero. */
+      failed: number;
+      /** Locations past the limit of one read: not checked. */
+      omitted: number;
+    };
+
+export type NewReviewCountAnswer = NotRead | ({ state: "read" } & NewReviewCount);
 
 /** The one counting rule, for the Monday email too: the reviews of `reviews` (newest first) written in the window. */
 export function countIn(reviews: readonly GoogleReview[], hasMore: boolean, { start, end }: ReviewWindow): NewReviewCount {
@@ -57,23 +78,83 @@ export function countIn(reviews: readonly GoogleReview[], hasMore: boolean, { st
   return { count, atLeast: hasMore && !reachesBack };
 }
 
+/** One count over several locations: "or more" as soon as one of them is. */
+export function addUp(counts: readonly NewReviewCount[]): NewReviewCount {
+  return { count: counts.reduce((sum, each) => sum + each.count, 0), atLeast: counts.some((each) => each.atLeast) };
+}
+
+const problemOf = (kind: GoogleFailureKind): ListingProblem => (CONNECTION_KINDS.has(kind) ? "connection" : "try-later");
+
 /**
- * The counts of `windows`, from one page of the newest reviews. Whatever goes
- * wrong at Google comes back as a `problem`; only our own database can make
- * this throw.
+ * The newest reviews at each watched location for an owner, at the saved one
+ * for a member. Whatever goes wrong at Google comes back as a `problem`; only
+ * our own database can make this throw. `where` names the caller in the log.
  */
-export async function readNewReviewCounts(
-  workspaceId: string,
-  windows: readonly ReviewWindow[],
-): Promise<NewReviewCounts> {
+export async function readNewestReviews(workspaceId: string, role: ReviewsReader, where: string): Promise<WatchedNewestReviews> {
   const connection = await prisma.socialConnection.findUnique({
     where: { workspaceId_platform: { workspaceId, platform: "google_business_profile" } },
   });
-  const locationName = connection ? savedLocationName(connection.metadata) : null;
-  if (!connection || !locationName) return { state: "none" };
+  if (!connection) return { state: "none" };
+  if (role === "member" && !savedLocationName(connection.metadata)) return { state: "none" };
   // Flagged already: Google would refuse, and Settings asks for the reconnect.
   if (connection.needsReconnect || !connection.accessToken) return { state: "problem", problem: "connection" };
 
+  // The location list can be many requests one after another, so the whole read has a limit too.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<WatchedNewestReviews>((resolve) => {
+    timer = setTimeout(() => resolve({ state: "problem", problem: "try-later" }), WATCHED_REVIEWS_BUDGET_MS);
+  });
+  try {
+    return await Promise.race([askGoogle(connection, role, where), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function askGoogle(connection: SocialConnection, role: ReviewsReader, where: string): Promise<WatchedNewestReviews> {
+  const deadline = Date.now() + WATCHED_REVIEWS_BUDGET_MS - SETTLE_MS;
+  const renew = (row: SocialConnection) => {
+    const limit = { deadline: Math.min(deadline, Date.now() + REQUEST_LIMIT_MS) };
+    return refreshConnectionToken(row, (current) => refreshGoogleToken(current, limit), limit);
+  };
+  // The row whose token Google was sent: a refusal flags that one.
+  let used = connection;
+  try {
+    used = await refreshGoogleTokenEarly(connection, renew);
+    const answer = await withGoogleTokenRetry(used, renew, (row) => {
+      used = row;
+      return readWatchedReviews({
+        row,
+        role,
+        where,
+        readPage: (accessToken, locationName) =>
+          fetchFirstReviewsPage(accessToken, locationName, {
+            newestFirst: true,
+            timeoutMs: budgetedTimeout(REQUEST_LIMIT_MS, deadline),
+          }),
+        limit: { deadline, timeoutMs: REQUEST_LIMIT_MS },
+      });
+    });
+    if (!answer.ok) return { state: "problem", problem: problemOf(answer.kind) };
+    const { locations, failures, omitted } = answer;
+    if (locations.length === 0) {
+      if (failures.length === 0) return { state: "none" };
+      const lost = failures.every((kind) => problemOf(kind) === "connection");
+      return { state: "problem", problem: lost ? "connection" : "try-later" };
+    }
+    return { state: "read", locations, failed: failures.length, omitted };
+  } catch (error) {
+    const kind = classifyGoogleFailure(await flagIfTokenRejected(error, used), where);
+    return { state: "problem", problem: problemOf(kind) };
+  }
+}
+
+/** For "Ask for a review": the new reviews in `window`, "or more" when a location wasn't read. */
+export async function readNewReviewCount(
+  workspaceId: string,
+  role: ReviewsReader,
+  window: ReviewWindow,
+): Promise<NewReviewCountAnswer> {
   const limit = await checkRateLimit({
     userId: `workspace:${workspaceId}`,
     route: "google-new-reviews",
@@ -84,29 +165,8 @@ export async function readNewReviewCounts(
     logger.warn("[new-reviews] A workspace reached its limit of reads; Google wasn't asked", { workspaceId });
     return { state: "problem", problem: "try-later" };
   }
-
-  const deadline = Date.now() + NEW_REVIEWS_BUDGET_MS;
-  const renew = (row: SocialConnection) =>
-    refreshConnectionToken(row, (current) => refreshGoogleToken(current, { deadline }), { deadline });
-  // The row whose token Google was sent: a refusal flags that one.
-  let used = connection;
-  try {
-    used = await refreshGoogleTokenEarly(connection, renew);
-    const { reviews, hasMore } = await withGoogleTokenRetry(used, renew, async (row) => {
-      used = row;
-      const accessToken = row.accessToken ?? "";
-      // Here, not in fetchFirstReviewsPage: only this lookup keeps to the deadline.
-      const resolved = await resolveGbpLocationName(accessToken, locationName, deadline, undefined, ACCOUNTS_AT_ONCE);
-      return fetchFirstReviewsPage(accessToken, resolved, {
-        newestFirst: true,
-        timeoutMs: budgetedTimeout(NEW_REVIEWS_BUDGET_MS, deadline),
-      });
-    });
-    const { locationTitle } = connection.metadata as { locationTitle?: unknown };
-    const title = typeof locationTitle === "string" && locationTitle.trim() ? locationTitle.trim() : null;
-    return { state: "read", title, counts: windows.map((window) => countIn(reviews, hasMore, window)) };
-  } catch (error) {
-    const kind = classifyGoogleFailure(await flagIfTokenRejected(error, used), "new reviews");
-    return { state: "problem", problem: CONNECTION_KINDS.has(kind) ? "connection" : "try-later" };
-  }
+  const read = await readNewestReviews(workspaceId, role, "new reviews");
+  if (read.state !== "read") return read;
+  const { count, atLeast } = addUp(read.locations.map(({ page }) => countIn(page.reviews, page.hasMore, window)));
+  return { state: "read", count, atLeast: atLeast || read.failed > 0 || read.omitted > 0 };
 }

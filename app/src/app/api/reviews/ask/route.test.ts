@@ -11,18 +11,20 @@ type Row = {
   askedAt: Date;
   remindedAt: Date | null;
   closedAt: Date | null;
+  locationName: string | null;
 };
 
-const m = vi.hoisted(() => ({ rows: [] as unknown[], context: vi.fn(), limit: vi.fn() }));
+const m = vi.hoisted(() => ({ rows: [] as unknown[], context: vi.fn(), limit: vi.fn(), connection: vi.fn() }));
 const rows = () => m.rows as Row[];
 const fits = (row: Row, where: Record<string, unknown>) =>
   Object.entries(where).every(([key, value]) => row[key as keyof Row] === value);
 
 vi.mock("@/lib/db", () => ({
   prisma: {
+    socialConnection: { findFirst: m.connection },
     reviewAsk: {
       create: async ({ data }: { data: Partial<Row> }) => {
-        const row = { id: `ask-${m.rows.length + 1}`, askedAt: new Date(), remindedAt: null, closedAt: null, ...data } as Row;
+        const row = { id: `ask-${m.rows.length + 1}`, askedAt: new Date(), remindedAt: null, closedAt: null, locationName: null, ...data } as Row;
         m.rows.push(row);
         return row;
       },
@@ -64,10 +66,13 @@ function row(id: string, over: Partial<Row> = {}): Row {
     askedAt: new Date("2026-12-20T00:00:00Z"),
     remindedAt: null,
     closedAt: null,
+    locationName: null,
     ...over,
   };
 }
 
+const SAVED = "accounts/1/locations/1";
+const OTHER = "accounts/1/locations/2";
 const NOT_THERE = { error: "That name is no longer on the list." };
 const PAUSED = makeWorkspaceContext({ pausedAt: new Date("2026-12-01"), pausedReason: "Spam" });
 
@@ -75,6 +80,7 @@ beforeEach(() => {
   m.rows = [];
   m.context.mockReset().mockResolvedValue(makeWorkspaceContext());
   m.limit.mockReset().mockResolvedValue({ allowed: true });
+  m.connection.mockReset().mockResolvedValue({ metadata: { locationName: SAVED } });
 });
 
 describe("POST /api/reviews/ask", () => {
@@ -83,7 +89,7 @@ describe("POST /api/reviews/ask", () => {
     const response = await post({ workspaceId: "ws-1", firstName: "  Maria " });
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({
-      ask: { id: "ask-1", firstName: "Maria", askedAt: expect.any(String), remindedAt: null, closedAt: null },
+      ask: { id: "ask-1", firstName: "Maria", askedAt: expect.any(String), remindedAt: null, closedAt: null, locationName: null },
     });
     expect(rows()).toMatchObject([{ workspaceId: "ws-1", firstName: "Maria", askedById: "user-1" }]);
   });
@@ -92,6 +98,26 @@ describe("POST /api/reviews/ask", () => {
     await post({ workspaceId: "ws-1", firstName: "Maria" });
     await post({ workspaceId: "ws-1", firstName: "Maria" });
     expect(rows()).toHaveLength(2);
+  });
+
+  it.each([
+    ["an owner, another location", "owner", SAVED, OTHER, OTHER],
+    ["an owner, the saved store code", "owner", "STORE-7", "STORE-7", "STORE-7"],
+    ["an owner, the store code saved when the page was drawn", "owner", SAVED, "STORE-7", "STORE-7"],
+    ["an owner, something that is no location", "owner", SAVED, "../x", null],
+    ["a location with a path behind it", "owner", SAVED, `${OTHER}/reviews/1`, null],
+    ["not text", "owner", SAVED, { a: 1 }, null],
+    ["a member, the saved one", "member", SAVED, SAVED, SAVED],
+    ["a member, another", "member", SAVED, OTHER, null],
+    ["a member, nothing saved", "member", null, OTHER, null],
+  ] as const)("which location, never a refusal: %s", async (_label, role, saved, locationName, kept) => {
+    m.context.mockResolvedValue(makeWorkspaceContext({ role }));
+    m.connection.mockResolvedValue({ metadata: { locationName: saved } });
+    const response = await post({ workspaceId: "ws-1", firstName: "Maria", locationName });
+    expect(response.status).toBe(201);
+    expect((await response.json()).ask.locationName).toBe(kept);
+    expect(rows()[0].locationName).toBe(kept);
+    expect(m.connection.mock.calls[0]?.[0].where ?? { workspaceId: "ws-1" }).toMatchObject({ workspaceId: "ws-1" });
   });
 
   it("refuses a name the page would refuse, and keeps nothing", async () => {
@@ -119,7 +145,7 @@ describe("PATCH /api/reviews/ask/[askId]", () => {
     const first = await patch("a", { workspaceId: "ws-1", action: "reminded" });
     expect(first.status).toBe(200);
     const { ask } = await first.json();
-    expect(ask).toEqual({ id: "a", firstName: "Maria", askedAt: "2026-12-20T00:00:00.000Z", remindedAt: expect.any(String), closedAt: null });
+    expect(ask).toEqual({ id: "a", firstName: "Maria", askedAt: "2026-12-20T00:00:00.000Z", remindedAt: expect.any(String), closedAt: null, locationName: null });
     const kept = new Date("2026-12-24T00:00:00Z");
     rows()[0].remindedAt = kept;
     const again = await patch("a", { workspaceId: "ws-1", action: "reminded" });

@@ -334,7 +334,7 @@ describe("Privacy: cookies and browser storage", () => {
       "Cookies and browser storage: we set only the cookies the Service needs to work: a sign-in cookie that keeps you signed in (with short-lived cookies our sign-in library uses to protect signing in), a cookie that remembers which of your workspaces is open, and, while someone connects an account through a connect link, a cookie that ties the connection to that link.",
     );
     expect(one).toContain(
-      "In your browser's local storage we keep an unsent post from Create, the posts Add many has not sent yet (their captions, alt text, file names, chosen times and the addresses of their uploaded files), the time zone last sent to us, your light or dark choice, the Queue view you last used, whether Add many writes captions with AI, the Reviews location you last chose, and a note that tells your other tabs you signed out.",
+      "In your browser's local storage we keep an unsent post from Create, the posts Add many has not sent yet (their captions, alt text, file names, chosen times and the addresses of their uploaded files), the time zone last sent to us, your light or dark choice, the Queue view you last used, whether Add many writes captions with AI, the Reviews location you last chose, the location Ask for a review opens on, and a note that tells your other tabs you signed out.",
     );
     expect(one).toContain(
       "In the tab's session storage, which the browser empties when the tab closes, we keep a change note typed on a review link, a LinkedIn page address typed during setup, and which platform an account choice is for.",
@@ -523,7 +523,7 @@ describe("Privacy: the Google permissions, each with its use", () => {
 describe("Privacy: Ask for a review", () => {
   it("says what is kept of a customer asked, for how long, and what never is", () => {
     expect(text()).toContain(
-      "Customers you ask for a review: the first names you type on Ask for a review, when each was asked and reminded, and who asked. We don't keep their phone numbers or the messages. Each name is kept for 90 days after the ask and deleted within a day after that, or at once when you press Remove.",
+      "Customers you ask for a review: the first names you type on Ask for a review, for which location, when each was asked and reminded, and who asked. We don't keep their phone numbers or the messages. Each name is kept for 90 days after the ask and deleted within a day after that, or at once when you press Remove.",
     );
     expect(text()).toContain("Deleting a workspace deletes everything in it: its posts, media, connections, post numbers, the names on Ask for a review, and what clients sent through its links.");
   });

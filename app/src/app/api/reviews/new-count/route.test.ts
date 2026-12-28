@@ -5,7 +5,7 @@ import { makeWorkspaceContext } from "../../__test-helpers__/workspaceContextMoc
 const m = vi.hoisted(() => ({ context: vi.fn(), limit: vi.fn(), read: vi.fn() }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceContext: m.context }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: m.limit }));
-vi.mock("@/server/newReviewCounts", () => ({ readNewReviewCounts: m.read }));
+vi.mock("@/server/newReviewCounts", () => ({ readNewReviewCount: m.read }));
 
 import { GET } from "./route";
 
@@ -14,15 +14,16 @@ const get = (query = "?workspaceId=ws-1") => GET(new Request(`http://localhost/a
 beforeEach(() => {
   m.context.mockReset().mockResolvedValue(makeWorkspaceContext({ role: "member" }));
   m.limit.mockReset().mockResolvedValue({ allowed: true });
-  m.read.mockReset().mockResolvedValue({ state: "read", title: "Surf Co", counts: [{ count: 5, atLeast: false }] });
+  m.read.mockReset().mockResolvedValue({ state: "read", count: 5, atLeast: false });
 });
 
 describe("GET /api/reviews/new-count", () => {
-  it("answers the last 30 days' count of the page's workspace", async () => {
+  it.each(["owner", "member"] as const)("answers an %s the last 30 days' count of the page's workspace", async (role) => {
+    m.context.mockResolvedValue(makeWorkspaceContext({ role }));
     const response = await get();
     expect(await response.json()).toEqual({ state: "read", count: 5, atLeast: false });
-    const [workspaceId, [window]] = m.read.mock.calls[0];
-    expect(workspaceId).toBe("ws-1");
+    const [workspaceId, reader, window] = m.read.mock.calls[0];
+    expect([workspaceId, reader]).toEqual(["ws-1", role]);
     expect(window.end.getTime() - window.start.getTime()).toBe(30 * 86_400_000);
   });
 

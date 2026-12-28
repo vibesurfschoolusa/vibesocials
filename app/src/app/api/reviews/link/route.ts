@@ -10,7 +10,9 @@ import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import {
   GOOGLE_NOT_ANSWERING_MESSAGE,
   fetchNewReviewUri,
+  fetchReviewLink,
   googleAccessRefusedMessage,
+  namesLocation,
   refreshAccessToken,
   reviewLinkReason,
   savedLocationName,
@@ -23,6 +25,9 @@ import { signedOutResponse } from "@/lib/signedOutResponse";
 
 export const dynamic = "force-dynamic";
 
+/** A member's page names the saved location, so a refusal means Settings changed since it was drawn. */
+const NOT_YOUR_LOCATION = "The location in Settings has changed. Reload this page.";
+const OTHER_LOCATION_GONE = "This location is no longer in Google Business Profile.";
 const GOOGLE_FAILED = "Couldn't get your Google review link. Reload this page to try again.";
 
 function metadataOf(value: unknown): Record<string, unknown> {
@@ -62,6 +67,12 @@ async function saveLinkIfUnchanged(id: string, locationName: string, url: string
  * The link is read from Google (metadata.newReviewUri) only while none is saved
  * for the chosen location, then kept in the connection's metadata, so a page
  * load normally costs no Google request.
+ *
+ * `?location=` (2026-12-28, "Ask for a review") names the location the page
+ * shows, so a link never belongs to one saved since. The saved one is answered
+ * as above. Another is read from Google each time, with its title, and never stored. An
+ * owner may read any the login manages; a member, one somebody here was asked
+ * a review for, to send the reminder.
  */
 export async function GET(request?: Request) {
   const context = await getWorkspaceContext();
@@ -72,7 +83,8 @@ export async function GET(request?: Request) {
   // R27 lead review: the workspace the panel was drawn for, refused when it is
   // not the active one, so a stale tab never shows another client's link. No
   // id is a page drawn before the id was sent: it reads the active workspace.
-  const sent = request ? new URL(request.url).searchParams.get("workspaceId") : null;
+  const query = request ? new URL(request.url).searchParams : null;
+  const sent = query?.get("workspaceId") ?? null;
   const refusal = sent === null ? null : renderedWorkspaceRefusal(sent, context);
   if (refusal) return refusal;
 
@@ -101,11 +113,17 @@ export async function GET(request?: Request) {
   const linkBody = (url: string) =>
     savedId ? { url, ...(title ? { location: title } : {}), locationId: savedId } : { url };
 
+  const asked = query?.get("location") ?? null;
+  const other = asked !== null && asked !== savedId ? asked : null;
+  if (other !== null && !(await mayRead(other, context.workspace.id, context.role))) {
+    return NextResponse.json({ url: null, reason: NOT_YOUR_LOCATION }, { status: 403 });
+  }
+
   const saved = savedNewReviewUri(connection.metadata);
-  if (saved) return NextResponse.json(linkBody(saved));
+  if (saved && other === null) return NextResponse.json(linkBody(saved));
 
   const rawLocation = metadataOf(connection.metadata).locationName;
-  const locationName = typeof rawLocation === "string" ? rawLocation.trim() : "";
+  const locationName = other ?? (typeof rawLocation === "string" ? rawLocation.trim() : "");
   if (!locationName) return NextResponse.json({ url: null, reason: reason("no_location") });
   // R25: an owner's reconnect answer keeps the in-place sign-in (the Reconnect button's URL).
   const withSignIn = (body: { url: null; reason: string }) =>
@@ -122,6 +140,14 @@ export async function GET(request?: Request) {
 
     // R26 platform-clients L1: a 401 on a token that ran out on the way is
     // refreshed once and the link read once more (withGoogleTokenRetry).
+    if (other !== null) {
+      const link = await withGoogleTokenRetry(used, refreshAccessToken, (row) => {
+        used = row;
+        return fetchReviewLink(row.accessToken, other);
+      });
+      if (!link.url) return NextResponse.json({ url: null, reason: reason("google_has_none") });
+      return NextResponse.json({ url: link.url, ...(link.title ? { location: link.title } : {}), locationId: other });
+    }
     const url = await withGoogleTokenRetry(used, refreshAccessToken, (row) => {
       used = row;
       return fetchNewReviewUri(row.accessToken, locationName);
@@ -140,9 +166,17 @@ export async function GET(request?: Request) {
     // L2: a token Google refused flags the row first, so the card shows Reconnect.
     const settled = await flagIfTokenRejected(error, used);
     const kind = classifyGoogleFailure(settled, "GET /api/reviews/link");
-    const body = { url: null, reason: linkFailureReason(kind, context.role) };
+    const gone = other !== null && kind === "notFound";
+    const body = { url: null, reason: gone ? OTHER_LOCATION_GONE : linkFailureReason(kind, context.role) };
     return NextResponse.json(kind === "reconnect" || kind === "access" ? withSignIn(body) : body);
   }
+}
+
+/** Whether this reader may have the link of a location other than the saved one. */
+async function mayRead(locationName: string, workspaceId: string, role: ReviewsReader): Promise<boolean> {
+  if (role === "owner" && namesLocation(locationName)) return true;
+  const ask = await prisma.reviewAsk.findFirst({ where: { workspaceId, locationName }, select: { id: true } });
+  return ask !== null;
 }
 
 /** What the panel says for each kind of Google failure, for whoever reads it. */

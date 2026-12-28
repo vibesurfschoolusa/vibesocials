@@ -98,8 +98,8 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong className="text-foreground">Customers you ask for a review:</strong> the first names you
-            type on Ask for a review, when each was asked and reminded, and who asked. We don&apos;t keep
-            their phone numbers or the messages. Each name is kept for 90 days after the ask and
+            type on Ask for a review, for which location, when each was asked and reminded, and who asked. We
+            don&apos;t keep their phone numbers or the messages. Each name is kept for 90 days after the ask and
             deleted within a day after that, or at once when you press Remove.
           </li>
           <li>
@@ -124,7 +124,8 @@ export default function PrivacyPage() {
             captions, alt text, file names, chosen times and the addresses of their uploaded files),
             the time zone last sent to us, your light or
             dark choice, the Queue view you last used, whether Add many writes captions with AI, the
-            Reviews location you last chose, and a note that tells your other tabs you signed out. In
+            Reviews location you last chose, the location Ask for a review opens on, and a note that
+            tells your other tabs you signed out. In
             the tab&apos;s session storage, which the browser empties when the tab closes, we keep a
             change note typed on a review link, a LinkedIn page address typed during setup, and which
             platform an account choice is for. On Android, a photo or video you share to the installed

@@ -18,3 +18,6 @@ export function googleLocationMissing(connection: { platform: string; metadata?:
   const name = (connection.metadata as { locationName?: unknown } | null | undefined)?.locationName;
   return !(typeof name === "string" && name.trim());
 }
+
+/** The title a listed location without one gets (GET /api/reviews/locations): never a business's name. */
+export const UNNAMED_LISTING = "Unknown Location";

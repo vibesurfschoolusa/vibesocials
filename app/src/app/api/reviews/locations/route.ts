@@ -17,6 +17,7 @@ import {
   savedCodeSharedNotice,
   savedLocationIn,
   savedLocationName,
+  watchedLocationNames,
   type ReviewsReader,
 } from "@/server/googleReviews";
 import {
@@ -124,12 +125,19 @@ export async function GET(request: Request) {
       // R26 client-journey L2: a saved store code two listed locations share names neither.
       const shared = savedCodeShared(listing.locations, savedName) ? savedCodeSharedNotice(role) : null;
       if (role === "owner") {
-        const locations = listing.locations.map(reviewsListedLocation);
+        // For "Ask for a review": an agency's login lists other clients' locations too.
+        const watched = new Set(watchedLocationNames(connection.metadata, listing.locations));
+        const locations = listing.locations.map((location) => ({
+          ...reviewsListedLocation(location),
+          ...(watched.has(location.resourceName) ? {} : { watched: false }),
+        }));
+        // For "Ask for a review" too: a list cut at the page limit has no notice.
+        const whole = listing.complete ? {} : { complete: false };
         // R26 client-journey L3: the picker's notices, from the same helper (an
         // empty list says to sign in again, never to create a listing).
         const listed = listingNotice(listing, "reviews");
         const notice = [listed.notice, shared].filter(Boolean).join(" ");
-        return NextResponse.json({ locations, connected: true, ...listed, ...(notice ? { notice } : {}) });
+        return NextResponse.json({ locations, connected: true, ...listed, ...(notice ? { notice } : {}), ...whole });
       }
 
       if (shared) return NextResponse.json({ locations: [], connected: true, notice: shared });

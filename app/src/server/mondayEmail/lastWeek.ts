@@ -1,18 +1,19 @@
-import type { SocialConnection } from "@prisma/client";
-
 import { zonedWallTimeToUtc } from "@/lib/autoFill";
 import { countPostsOnce } from "@/lib/countOnce";
 import { prisma } from "@/lib/db";
 import { lastCountedListingDay, shiftDay, type ListingMetricRow, type ListingProblem } from "@/lib/listingMetrics";
 import { reviewsNeedingReply } from "@/lib/needsYou";
-import { classifyGoogleFailure, flagIfTokenRejected, withGoogleTokenRetry, type GoogleFailureKind } from "@/server/googleFailure";
-import { fetchFirstReviewsPage, type GoogleReview } from "@/server/googleReviews";
-import { CONNECTION_KINDS, listingMetricsRange, readListingNumbers } from "@/server/listingNumbers";
-import { countIn, type NewReviewCount, type ReviewWindow } from "@/server/newReviewCounts";
-import { refreshConnectionToken } from "@/server/platforms/connectionRefresh";
-import { refreshGoogleToken, refreshGoogleTokenEarly } from "@/server/platforms/googleTokens";
-import { budgetedTimeout } from "@/server/platforms/publishBudget";
-import { readWatchedReviews } from "@/server/watchedReviews";
+import { listingMetricsRange, readListingNumbers } from "@/server/listingNumbers";
+import {
+  addUp,
+  countIn,
+  readNewestReviews,
+  type NewestReviews,
+  type NewReviewCount,
+  type ReviewWindow,
+} from "@/server/newReviewCounts";
+
+export { WATCHED_REVIEWS_BUDGET_MS } from "@/server/newReviewCounts";
 
 /**
  * What a workspace's last week brought, for the Monday email: posts from our
@@ -20,13 +21,6 @@ import { readWatchedReviews } from "@/server/watchedReviews";
  * stored. Whatever goes wrong at Google comes back as a problem, never as a
  * zero; only our own database can make this throw.
  */
-
-/** The longest the reviews may take: the token refresh, the location list and the reviews together. */
-export const WATCHED_REVIEWS_BUDGET_MS = 20_000;
-/** The longest any one request may take: a slow location list still leaves time for the reviews. */
-const REQUEST_LIMIT_MS = 10_000;
-/** Requests end this much earlier, so one slow location is left out instead of losing the others. */
-const SETTLE_MS = 500;
 
 /** Google's numbers come a few days late: enough days to hold two counted weeks. */
 const CALL_DAYS_ASKED = 30;
@@ -130,86 +124,27 @@ export function callsOf(title: string | null, rows: readonly ListingMetricRow[],
   };
 }
 
-const problemOf = (kind: GoogleFailureKind): ListingProblem => (CONNECTION_KINDS.has(kind) ? "connection" : "try-later");
-
-/** One count over several locations: "or more" as soon as one of them is. */
-function addUp(counts: readonly NewReviewCount[]): NewReviewCount {
-  return { count: counts.reduce((sum, each) => sum + each.count, 0), atLeast: counts.some((each) => each.atLeast) };
-}
-
 /** The page's reviews without a reply: "or more" when all of them are and Google has older ones. */
-function unanswered(page: { reviews: GoogleReview[]; hasMore: boolean }): NewReviewCount {
+function unanswered(page: NewestReviews): NewReviewCount {
   const count = reviewsNeedingReply(page) ?? 0;
   return { count, atLeast: page.hasMore && count > 0 && count === page.reviews.length };
 }
 
 async function readReviews(workspaceId: string, week: ReviewWindow, before: ReviewWindow): Promise<ReviewsLastWeek> {
-  const connection = await prisma.socialConnection.findUnique({
-    where: { workspaceId_platform: { workspaceId, platform: "google_business_profile" } },
-  });
-  if (!connection) return { state: "none" };
-  // Flagged already: Google would refuse, and Settings asks for the reconnect.
-  if (connection.needsReconnect || !connection.accessToken) return { state: "problem", problem: "connection" };
-
-  // The location list can be many requests one after another, so the whole read has a limit too.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<ReviewsLastWeek>((resolve) => {
-    timer = setTimeout(() => resolve({ state: "problem", problem: "try-later" }), WATCHED_REVIEWS_BUDGET_MS);
-  });
-  try {
-    return await Promise.race([askGoogle(connection, week, before), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function askGoogle(connection: SocialConnection, week: ReviewWindow, before: ReviewWindow): Promise<ReviewsLastWeek> {
-  const deadline = Date.now() + WATCHED_REVIEWS_BUDGET_MS - SETTLE_MS;
-  const renew = (row: SocialConnection) => {
-    const limit = { deadline: Math.min(deadline, Date.now() + REQUEST_LIMIT_MS) };
-    return refreshConnectionToken(row, (current) => refreshGoogleToken(current, limit), limit);
+  const read = await readNewestReviews(workspaceId, "owner", "monday email");
+  if (read.state !== "read") return read;
+  const { locations, failed, omitted } = read;
+  const countedIn = (window: ReviewWindow) => addUp(locations.map(({ page }) => countIn(page.reviews, page.hasMore, window)));
+  const toAnswer = locations.map(({ page }) => unanswered(page));
+  return {
+    state: "read",
+    failed,
+    omitted,
+    week: countedIn(week),
+    before: countedIn(before),
+    toAnswer: addUp(toAnswer),
+    answerAt: locations.find((_, index) => toAnswer[index].count > 0)?.locationName ?? null,
   };
-  // The row whose token Google was sent: a refusal flags that one.
-  let used = connection;
-  try {
-    used = await refreshGoogleTokenEarly(connection, renew);
-    const answer = await withGoogleTokenRetry(used, renew, (row) => {
-      used = row;
-      return readWatchedReviews({
-        row,
-        role: "owner",
-        where: "monday email",
-        readPage: (accessToken, locationName) =>
-          fetchFirstReviewsPage(accessToken, locationName, {
-            newestFirst: true,
-            timeoutMs: budgetedTimeout(REQUEST_LIMIT_MS, deadline),
-          }),
-        limit: { deadline, timeoutMs: REQUEST_LIMIT_MS },
-      });
-    });
-    if (!answer.ok) return { state: "problem", problem: problemOf(answer.kind) };
-    const { locations, failures, omitted } = answer;
-    if (locations.length === 0) {
-      if (failures.length === 0) return { state: "none" };
-      const lost = failures.every((kind) => problemOf(kind) === "connection");
-      return { state: "problem", problem: lost ? "connection" : "try-later" };
-    }
-    const countedIn = (window: ReviewWindow) =>
-      addUp(locations.map(({ page }) => countIn(page.reviews, page.hasMore, window)));
-    const toAnswer = locations.map(({ page }) => unanswered(page));
-    return {
-      state: "read",
-      failed: failures.length,
-      omitted,
-      week: countedIn(week),
-      before: countedIn(before),
-      toAnswer: addUp(toAnswer),
-      answerAt: locations.find((_, index) => toAnswer[index].count > 0)?.locationName ?? null,
-    };
-  } catch (error) {
-    const kind = classifyGoogleFailure(await flagIfTokenRejected(error, used), "monday email");
-    return { state: "problem", problem: problemOf(kind) };
-  }
 }
 
 /** Published successes in the week, a Feed and Story pair once, as the monthly report counts them. */

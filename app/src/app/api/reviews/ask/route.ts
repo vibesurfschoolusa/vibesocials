@@ -9,9 +9,24 @@ import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
 import { accessBlockResponse } from "@/lib/workspaceStatus";
+import { namesLocation, savedLocationName, type ReviewsReader } from "@/server/googleReviews";
 import { reviewAskView } from "@/server/reviewAsks";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * The location as it is kept: the saved one, or for an owner any other too.
+ * Anything else is null (the saved one), never a refusal: the message has gone.
+ */
+async function askedLocation(value: unknown, workspaceId: string, role: ReviewsReader): Promise<string | null> {
+  if (typeof value !== "string" || value === "") return null;
+  if (role === "owner" && namesLocation(value)) return value;
+  const connection = await prisma.socialConnection.findFirst({
+    where: { workspaceId, platform: "google_business_profile" },
+    select: { metadata: true },
+  });
+  return savedLocationName(connection?.metadata) === value ? value : null;
+}
 
 /**
  * POST /api/reviews/ask: puts a first name on the workspace's list of people
@@ -41,7 +56,12 @@ export async function POST(request: Request) {
   if (!cleaned.ok) return NextResponse.json({ error: cleaned.error }, { status: 400 });
 
   const ask = await prisma.reviewAsk.create({
-    data: { workspaceId: context.workspace.id, firstName: cleaned.name, askedById: context.user.id },
+    data: {
+      workspaceId: context.workspace.id,
+      firstName: cleaned.name,
+      askedById: context.user.id,
+      locationName: await askedLocation(body.locationName, context.workspace.id, context.role),
+    },
   });
   return NextResponse.json({ ask: reviewAskView(ask) }, { status: 201 });
 }

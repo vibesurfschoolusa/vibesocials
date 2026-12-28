@@ -1,6 +1,7 @@
 import type { SocialConnection } from "@prisma/client";
 
 import { assertOk } from "@/lib/assertOk";
+import { UNNAMED_LISTING } from "@/lib/googleLocation";
 import { WAITING_LOCATIONS_MAX, watchedAmong } from "@/lib/needsYou";
 import {
   CONNECT_CALL_TIMEOUT_MS,
@@ -473,6 +474,20 @@ export function reviewLocationName(name: string): string | null {
   return match.slice(2).every((segment) => segment !== "." && segment !== "..") ? match[1] : null;
 }
 
+/** Whether `value` is an `accounts/{a}/locations/{l}` name, by reviewLocationName's rule for its parts. */
+function isLocationName(value: string): boolean {
+  return reviewLocationName(`${value}/reviews/x`) === value;
+}
+
+/**
+ * Whether an owner's page may name a location this way: a resource name, or a
+ * store code (saved in Settings when the page was drawn, perhaps no longer).
+ * Google answers only for what the login manages.
+ */
+export function namesLocation(value: string): boolean {
+  return value.trim() !== "" && value.length <= 200 && (isLocationName(value) || !value.includes("/"));
+}
+
 /** A location as GET /api/reviews/locations lists it (from the shared listing, gbpLocations.ts). */
 export interface GbpListedLocation {
   /** Full resource name: accounts/.../locations/... */
@@ -494,7 +509,7 @@ interface ListedLocationFields {
 
 /** A listed location in the shape the Reviews page reads (R26 client-journey L4: with its address). */
 export function reviewsListedLocation(location: ListedLocationFields): GbpListedLocation {
-  const title = location.title || "Unknown Location";
+  const title = location.title || UNNAMED_LISTING;
   return {
     name: location.resourceName,
     locationName: title,
@@ -601,23 +616,18 @@ export function savedNewReviewUri(metadata: unknown): string | null {
   return newReviewUriFor === locationName.trim() ? newReviewUri : null;
 }
 
-/**
- * The link where a customer leaves a review for the location (2026-11-10, the
- * "Get more reviews" panel): Business Information API `metadata.newReviewUri`,
- * read with `readMask=metadata.newReviewUri` (scope business.manage, which the
- * connection holds). Null when Google gives none, or anything but an https link,
- * since it is shown as a link and drawn as a QR code. Throws on a refusal.
- */
-export async function fetchNewReviewUri(
+/** One location's fields from the Business Information API, or null when `locationName` names none. Throws on a refusal. */
+async function readLocationFields(
   accessToken: string,
-  locationName: string
-): Promise<string | null> {
+  locationName: string,
+  readMask: string
+): Promise<{ title?: unknown; metadata?: { newReviewUri?: unknown } } | null> {
   const resourceName = await resolveGbpLocationName(accessToken, locationName);
   const locationId = locationIdOf(resourceName);
   if (!locationId) return null;
 
   const response = await fetchWithinLimit(
-    `https://mybusinessbusinessinformation.googleapis.com/v1/locations/${encodeURIComponent(locationId)}?readMask=metadata.newReviewUri`,
+    `https://mybusinessbusinessinformation.googleapis.com/v1/locations/${encodeURIComponent(locationId)}?readMask=${readMask}`,
     { headers: { Authorization: `Bearer ${accessToken}` } },
     CONNECT_CALL_TIMEOUT_MS
   );
@@ -625,17 +635,40 @@ export async function fetchNewReviewUri(
     code: "GBP_REVIEW_LINK_FETCH_FAILED",
     prefix: "Failed to read the Google review link",
   });
+  return (await response.json().catch(() => null)) as { title?: unknown; metadata?: { newReviewUri?: unknown } } | null;
+}
 
-  const body = (await response.json().catch(() => null)) as {
-    metadata?: { newReviewUri?: unknown };
-  } | null;
-  const uri = body?.metadata?.newReviewUri;
+/** Google's link when it is an https one (it is shown as a link and drawn as a QR code), else null. */
+function reviewUriOf(uri: unknown): string | null {
   if (typeof uri !== "string" || uri.length > 2048) return null;
   try {
     return new URL(uri).protocol === "https:" ? uri : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The link where a customer leaves a review for the location (2026-11-10, the
+ * "Get more reviews" panel): Business Information API `metadata.newReviewUri`
+ * (scope business.manage, which the connection holds). Null when Google gives
+ * none, or anything but an https link. Throws on a refusal.
+ */
+export async function fetchNewReviewUri(
+  accessToken: string,
+  locationName: string
+): Promise<string | null> {
+  return reviewUriOf((await readLocationFields(accessToken, locationName, "metadata.newReviewUri"))?.metadata?.newReviewUri);
+}
+
+/** The same link with the location's title, for a location whose title isn't saved ("Ask for a review"). */
+export async function fetchReviewLink(
+  accessToken: string,
+  locationName: string
+): Promise<{ url: string | null; title: string | null }> {
+  const fields = await readLocationFields(accessToken, locationName, "title,metadata.newReviewUri");
+  const title = typeof fields?.title === "string" ? fields.title.trim() : "";
+  return { url: reviewUriOf(fields?.metadata?.newReviewUri), title: title || null };
 }
 
 /**
