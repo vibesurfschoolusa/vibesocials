@@ -71,6 +71,7 @@ function report(workspaceId: string) {
     posts: [],
     totals: { resultsByPlatform: [], numbers: [] },
     listing: null,
+    listingProblem: null,
     failed: [],
   };
 }

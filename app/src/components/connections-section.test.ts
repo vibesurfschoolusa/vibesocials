@@ -252,6 +252,14 @@ describe("ConnectionsSection: the Business Profile card's Google sign-in", () =>
     expect(links[0]).toMatch(/>Sign in to Google again <span[^>]*>\(opens in a new tab\)<\/span><\/a>$/);
   });
 
+  // 2026-12-28: the dashboard and the reports send people here when Google
+  // refuses the listing's numbers (lib/listingMetrics.ts, "connection").
+  it("says it is for refused posts, reviews or numbers, and that the chosen location stays", () => {
+    expect(render({ connections: [gbp()] }).replace(/&#x27;/g, "'")).toContain(
+      "If Google refuses this listing's posts, reviews or numbers, sign in again with the Google account that manages it. Your chosen location is kept.",
+    );
+  });
+
   it("the publish sentence names this link's label and this card", async () => {
     const { GBP_ACCESS_REFUSED_TEXT } = await import("@/lib/publishFailureText");
     expect(GBP_ACCESS_REFUSED_TEXT).toContain("Sign in to Google again on the Google Business Profile card in Settings");

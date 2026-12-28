@@ -64,7 +64,7 @@ export default async function HomePage({
  * The active workspace's id, which the dashboard's reads send (R32: a tab left
  * on it after another tab switched gets the switch sentence, not the other
  * workspace's posts), and what the Get started steps need from it (S2):
- * whether the footer and brand voice are set and, for an owner, whether a
+ * whether the footer and business facts are set and, for an owner, whether a
  * client link is on. The setup is null when it cannot be read: the dashboard
  * then hides the steps, as it does when its own fetches fail, instead of the
  * page failing.

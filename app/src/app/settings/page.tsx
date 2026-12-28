@@ -124,6 +124,7 @@ export default async function SettingsPage({
     googleButtonType: context.workspace.googleButtonType,
     googleButtonUrl: context.workspace.googleButtonUrl,
     youtubePrivacyDefault: context.workspace.youtubePrivacyDefault,
+    businessFacts: context.workspace.businessFacts,
     brandVoice: context.workspace.brandVoice,
     brandVoiceExamples: context.workspace.brandVoiceExamples,
     trackWebsiteLinks: context.workspace.trackWebsiteLinks,

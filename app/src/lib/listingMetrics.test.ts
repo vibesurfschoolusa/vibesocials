@@ -4,7 +4,7 @@ import { describeListingChange, summarizeListingMetrics, type ListingMetricRow }
 
 function row(day: string, over: Partial<ListingMetricRow> = {}): ListingMetricRow {
   return {
-    day: new Date(`${day}T00:00:00.000Z`),
+    day,
     searchViews: 0,
     mapsViews: 0,
     calls: 0,
@@ -27,14 +27,14 @@ describe("summarizeListingMetrics", () => {
     expect(summarizeListingMetrics([], 28)).toEqual({ endDay: null, current: null, previous: null });
   });
 
-  it("anchors the current window on the newest stored day, not today", () => {
+  it("anchors the current window on the newest day Google counted, not today", () => {
     const rows = days("2026-11-07", 28, { searchViews: 2, mapsViews: 3, calls: 1, directionRequests: 1, websiteClicks: 1 });
     const summary = summarizeListingMetrics(rows, 28);
     expect(summary.endDay).toBe("2026-11-07");
     expect(summary.current).toEqual({ views: 140, calls: 28, directionRequests: 28, websiteClicks: 28 });
   });
 
-  it("gives no previous totals when nothing is stored before the current window", () => {
+  it("gives no previous totals when there is nothing before the current window", () => {
     expect(summarizeListingMetrics(days("2026-11-07", 10, { calls: 1 }), 28).previous).toBeNull();
   });
 
@@ -86,18 +86,10 @@ describe("summarizeListingMetrics", () => {
     expect(summary.previous?.calls).toBe(28);
   });
 
-  it("ends on the newest stored day when every stored day is zero", () => {
+  it("ends on the newest day when every day is zero", () => {
     const summary = summarizeListingMetrics([row("2026-11-09"), row("2026-11-01")], 28);
     expect(summary.endDay).toBe("2026-11-09");
     expect(summary.current).toEqual({ views: 0, calls: 0, directionRequests: 0, websiteClicks: 0 });
-  });
-
-  it("accepts days as YYYY-MM-DD strings, as JSON brings them", () => {
-    const summary = summarizeListingMetrics(
-      [{ ...row("2026-11-07", { mapsViews: 4 }), day: "2026-11-07" as unknown as Date }],
-      28,
-    );
-    expect(summary.current?.views).toBe(4);
   });
 });
 

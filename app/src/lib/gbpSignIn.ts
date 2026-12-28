@@ -4,12 +4,11 @@ import { withWorkspaceId } from "@/lib/workspaceChanged";
  * JJ3 lead review: when Google stops accepting a connection that is not
  * flagged, the fix is signing in again in place. This is the Reconnect
  * button's own OAuth start (connection-actions.tsx). Its callback updates the
- * existing row: new tokens, the flag cleared, the listing's daily numbers kept
- * (saveConnection.ts). The chosen location is kept too, unless the Google
- * account signed in to can't read it: then it is cleared for the chooser.
- * Switch account disconnects first, which deletes the listing's numbers and
- * the chosen location (api/connections/[platform]), so an error never sends
- * anyone there for a sign-in problem.
+ * existing row: new tokens, the flag cleared (saveConnection.ts). The chosen
+ * location is kept, unless the Google account signed in to can't read it: then
+ * it is cleared for the chooser. Switch account disconnects first, which
+ * deletes the chosen location (api/connections/[platform]), so an error never
+ * sends anyone there for a sign-in problem.
  *
  * The routes only say a sign-in is needed (`signIn: true`). The browser builds
  * the URL from the workspace its page was drawn for, as the Reconnect button

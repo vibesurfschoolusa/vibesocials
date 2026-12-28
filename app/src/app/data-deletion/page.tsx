@@ -56,8 +56,7 @@ export default function DataDeletionPage() {
               Google Account under <strong>Security</strong>,{" "}
               <strong>Your connections to third-party apps and services</strong>{" "}
               (myaccount.google.com/permissions); for the other platforms, see step 5. It also deletes the post numbers read from that
-              platform; disconnecting Google Business Profile also deletes the listing&apos;s numbers.
-              They cannot be brought back. Your past posts and their per-platform results
+              platform. They cannot be brought back. Your past posts and their per-platform results
               stay in your Activity history, no longer linked to the removed connection; they are
               deleted when you delete the workspace or your account (step 2). Disconnecting YouTube
               also removes the YouTube video links from your post history; those posts still show as
@@ -99,7 +98,6 @@ export default function DataDeletionPage() {
               <li>Their uploaded media, along with the underlying stored files.</li>
               <li>Their posts, scheduled posts, drafts, and their per-platform results.</li>
               <li>The post numbers read from the platforms for those posts.</li>
-              <li>The Google listing numbers read for their Google Business Profile location.</li>
               <li>
                 What clients sent through their links: the photos and videos, the names and notes
                 added, and the change requests.

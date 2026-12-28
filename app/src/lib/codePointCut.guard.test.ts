@@ -315,8 +315,6 @@ const LISTED: Record<string, string> = {
     "only measured for the alert line, never sent or shown (BC3 owns this file in R67)",
   "lib/bulkPosts.ts: toDateTimeLocalValue(tomorrow).slice(0, 10)": "a datetime-local value, ASCII digits",
   "lib/bulkPosts.ts: toDateTimeLocalValue(now).slice(0, 10)": "a datetime-local value, ASCII digits",
-  "lib/listingMetrics.ts: day.slice(0, 10)": "an ISO date string from the database",
-  "lib/monthlyReport.ts: row.day.slice(0, 10)": "an ISO date string from the database",
   "lib/postsDto.ts: decoded.slice(0, separatorIndex)": "a cursor cut at its own '|' separator",
   "lib/sentryRedaction.ts: target.slice(0, end)": "a URL path cut at its '?' or '#'",
   "lib/sentryRedaction.ts: text.slice(0, end)":

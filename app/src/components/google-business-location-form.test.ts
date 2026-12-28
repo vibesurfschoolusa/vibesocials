@@ -48,7 +48,7 @@ const signInLinkHtml = (href: string) => renderToStaticMarkup(createElement(Sign
 describe("Google location form messages", () => {
   // R25 client-journey L1, after KK1: the route words the empty list itself
   // (GBP_NO_LISTING_NOTICE); the form keeps only a short fallback, which names
-  // no control (Switch account deletes the listing's numbers).
+  // no control (Switch account deletes the chosen location).
   it("an empty list's fallback, for an answer with no notice, names no control", () => {
     expect(LOCATION_MESSAGES.noLocations).toBe(
       "Google sent no locations for this Google account. Check in Google Business Profile that this account manages your listing.",

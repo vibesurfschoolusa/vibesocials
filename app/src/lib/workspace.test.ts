@@ -114,6 +114,7 @@ function makeMembership(
       googleButtonType: "BOOK",
       googleButtonUrl: "https://example.com/book",
       youtubePrivacyDefault: "unlisted",
+      businessFacts: "We fix leaks in Boise.",
       brandVoice: "Friendly and short.",
       brandVoiceExamples: "Waves are up",
       trackWebsiteLinks: true,
@@ -553,6 +554,7 @@ describe("getWorkspaceContext", () => {
         // 2026-11-30: what Create and Add many start a YouTube post on.
         youtubePrivacyDefault: "unlisted",
         // Brand voice: the AI routes read it from the caller's own workspace.
+        businessFacts: "We fix leaks in Boise.",
         brandVoice: "Friendly and short.",
         brandVoiceExamples: "Waves are up",
         // Tracking tags: the Create and Queue footers read it with the website.

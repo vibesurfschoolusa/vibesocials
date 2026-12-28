@@ -30,21 +30,24 @@ export const OPENAI_RETIRING_MODELS: readonly string[] = [
 /**
  * Fix round 1: the retiring OpenAI models production would call today, each
  * with the setting that chose it, or null when none is in use (xAI is the
- * provider, no AI key is set, or both settings name a current model).
+ * provider, no AI key is set, or every setting names a current model).
  */
 function retiringOpenAiModelsInUse(): string | null {
   const llm = resolveLlmConfig();
   if (llm?.provider !== "openai") return null;
   const named: string[] = [];
   for (const [kind, model] of [
+    ["writing", llm.writingModel],
     ["text", llm.textModel],
     ["vision", llm.visionModel],
   ] as const) {
-    if (!OPENAI_RETIRING_MODELS.includes(model)) continue;
+    if (!model || !OPENAI_RETIRING_MODELS.includes(model)) continue;
     const setting = llmModelSetting("openai", kind);
     named.push(`${model} (${setting}${process.env[setting]?.trim() ? "" : ", unset: the default"})`);
   }
-  return named.length > 0 ? `OpenAI's ${named.join(" and ")}` : null;
+  const last = named.pop();
+  if (!last) return null;
+  return `OpenAI's ${named.length > 0 ? `${named.join(", ")} and ` : ""}${last}`;
 }
 
 export type PinnedVersion = {
@@ -69,22 +72,22 @@ export type PinnedVersion = {
 
 export const PINNED_VERSIONS: readonly PinnedVersion[] = [
   {
-    what: "OpenAI's default AI model",
+    what: "OpenAI's default AI models",
     pinned: [...new Set(Object.values(DEFAULT_OPENAI_MODELS))],
     file: "app/src/lib/llm.ts",
     ends: null,
     change:
-      "OpenAI has named no end date. When it does, put the date in app/src/lib/apiSunsets.ts and move DEFAULT_OPENAI_MODELS in app/src/lib/llm.ts to the model OpenAI names. Redeploy.",
+      "OpenAI has named no end date for either. When it does, put the date in app/src/lib/apiSunsets.ts and move DEFAULT_OPENAI_MODELS in app/src/lib/llm.ts to the model OpenAI names. Redeploy.",
     source: "https://developers.openai.com/api/docs/deprecations",
   },
   // The defaults moved off gpt-4o on 2026-12-14, but a Vercel setting can
   // still name a retiring model; this entry names it until the setting changes.
   {
     what: "OpenAI's gpt-4o and gpt-4o-mini, if a setting names one",
-    pinned: [llmModelSetting("openai", "text"), llmModelSetting("openai", "vision")],
+    pinned: [llmModelSetting("openai", "writing"), llmModelSetting("openai", "text"), llmModelSetting("openai", "vision")],
     file: "app/src/lib/llm.ts",
     ends: "2027-01-14",
-    change: `AI stops then. In Vercel, remove the setting (the default is ${OPENAI_DEFAULTS}) or set it to a current OpenAI model. Redeploy.`,
+    change: `It stops answering then. In Vercel, remove the setting or set a current model (${OPENAI_DEFAULTS}). Redeploy.`,
     source: "https://developers.openai.com/api/docs/deprecations",
     inUse: retiringOpenAiModelsInUse,
   },

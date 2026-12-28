@@ -190,6 +190,7 @@ function context(role: "owner" | "member") {
       requireApproval: false,
       googleButtonType: null,
       googleButtonUrl: null,
+      businessFacts: null,
       brandVoice: null,
       brandVoiceExamples: null,
       trackWebsiteLinks: false,

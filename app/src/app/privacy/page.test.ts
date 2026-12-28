@@ -69,6 +69,17 @@ describe("Privacy: the Google listing's numbers", () => {
       "its daily search and Maps views, calls, direction requests and website clicks",
     );
   });
+
+  // 2026-12-28: read when they are shown and stored nowhere (server/listingNumbers.ts).
+  // The copies the old daily job kept wait for their own deletion.
+  it("says they are read when shown and not stored, and what becomes of the old copies", () => {
+    const page = text();
+    expect(page).toContain(
+      "Google listing numbers are read from Google each time a page, a report or an email shows them, and we do not store them. An earlier version of the app did; those copies are deleted when Google Business Profile is disconnected, if not before.",
+    );
+    expect(page).not.toContain("Google listing numbers are read once a day");
+    expect(page).not.toContain("post and listing numbers, and what clients sent");
+  });
 });
 
 describe("Privacy: where the numbers show and how long they are kept", () => {
@@ -83,9 +94,7 @@ describe("Privacy: where the numbers show and how long they are kept", () => {
       "Post numbers are read once a day for a post's first 7 days, then about once a week until it is 60 days old, and kept while that platform stays connected.",
     );
     expect(page).not.toContain("once a day for posts published in the last 60 days");
-    expect(page).toContain(
-      "Disconnecting a platform in Settings deletes the post numbers read from it; disconnecting Google Business Profile also deletes the listing's numbers.",
-    );
+    expect(page).toContain("Disconnecting a platform in Settings deletes the post numbers read from it.");
     expect(page).toContain("Deleting a workspace deletes everything in it");
   });
 
@@ -121,6 +130,15 @@ describe("Privacy: what goes to the AI provider", () => {
   it("says recent captions from the workspace's posts go with auto-caption, Improve and weekly auto-fill", () => {
     expect(text()).toContain(
       "whenever it writes or improves a caption (on Create, in Add many and in weekly auto-fill), recent captions from this workspace's posts, and in Add many the batch's other captions and in weekly auto-fill the captions it already wrote in the same fill, so the AI does not repeat them;",
+    );
+  });
+
+  // 2026-12-28: the AI is told what the business is (lib/businessFacts.ts), and
+  // a photo's description and a reply to a review without text are shown the
+  // business's own words for their language (lib/aiLanguage.ts).
+  it("names what it is told about the business, and what shows it the language", () => {
+    expect(text()).toContain(
+      "so the AI does not repeat them; with every caption, improvement and reply suggestion, your business's name and website address, what an owner wrote in About your business in Settings, and your brand voice notes; a few of your own captions with a photo it describes, and a few of your other replies with a review that has no text, so it writes in your language; and, when you ask for a reply suggestion, the review's text, star rating and the reviewer's display name.",
     );
   });
 

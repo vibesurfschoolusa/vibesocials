@@ -7,6 +7,21 @@
 export const NO_INVENTED_FACTS_RULE =
   "Never invent prices, discounts, dates, times, certifications, awards, safety claims or guarantees. Use only facts given in this request.";
 
+/**
+ * R124-A: the publish footer (lib/captionFooter.ts) adds the website, so a
+ * caption that names it shows it twice (on YouTube, in the title). Only when
+ * the workspace has a website. 27 Dec 2026: it used to end with "You may say
+ * things like "book online"", and nearly every caption then did.
+ */
+export const WEBSITE_LEFT_OUT_RULE = "Do NOT add the website address. The post puts it on its own line at the end.";
+
+/** 27 Dec 2026: what makes a caption read like a person's, in the caption prompt and in Improve. */
+export const SOUNDS_LIKE_A_PERSON_RULE =
+  'Sound like a person who works there, not like an advertisement. No slogans, and no filler such as "Ready to", "Look no further", "Unlock" or "Elevate"';
+
+/** The length captions are written to. X (280) still has room for the website line after it. */
+export const CAPTION_LENGTH_RULE = "1 to 3 short sentences, at most about 200 characters";
+
 // A host in any script: labels, then an ending of two or more letters.
 const HOST = String.raw`(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+\p{L}{2,24}`;
 // What an address may run on with, up to a space, a bracket or a quote mark.

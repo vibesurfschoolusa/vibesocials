@@ -6,6 +6,7 @@ import { logger } from "@/lib/logger";
 import { renderedWorkspaceRefusal, ROLE_CHANGED_MESSAGE } from "@/lib/workspaceChanged";
 import { parseGoogleButton } from "@/lib/googlePostOptions";
 import { cleanBrandVoice, cleanBrandVoiceExamples } from "@/lib/brandVoice";
+import { cleanBusinessFacts } from "@/lib/businessFacts";
 import { normalizePostingSlots, readPostingSlots, type PostingSlot } from "@/lib/postingSlots";
 import { Prisma } from "@prisma/client";
 import { signedOutResponse } from "@/lib/signedOutResponse";
@@ -74,6 +75,11 @@ export interface ParsedSettingsInput {
    */
   googleButtonType?: string | null;
   googleButtonUrl?: string | null;
+  /**
+   * About your business (2026-12-27): facts for the AI prompts. Workspace-level
+   * and OWNER-ONLY. Cleaned by lib/businessFacts.ts; null clears.
+   */
+  businessFacts?: string | null;
   /**
    * Brand voice (brief 15): how the business sounds, appended to the AI prompts.
    * Workspace-level and OWNER-ONLY. Cleaned by lib/brandVoice.ts; null clears.
@@ -299,6 +305,14 @@ export function parseSettingsInput(body: unknown): SettingsValidationResult {
     }
   }
 
+  if (hasKey(record, "businessFacts")) {
+    const result = cleanBusinessFacts(record.businessFacts);
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+    data.businessFacts = result.value;
+  }
+
   if (hasKey(record, "brandVoice")) {
     const result = cleanBrandVoice(record.brandVoice);
     if (!result.ok) {
@@ -353,9 +367,9 @@ export function touchesWorkspaceFooter(data: ParsedSettingsInput): boolean {
 
 /**
  * True when the body touches ANY workspace-level, owner-only field: the caption
- * footer (above), the approval flag, the default Google button, the brand
- * voice, the tracking tags, the posting times or the YouTube visibility for
- * new posts. This is the gate for both the 403 and the
+ * footer (above), the approval flag, the default Google button, the business
+ * facts, the brand voice, the tracking tags, the posting times or the YouTube
+ * visibility for new posts. This is the gate for both the 403 and the
  * `workspace.update` branch in `POST`.
  */
 export function touchesOwnerOnlyWorkspaceFields(data: ParsedSettingsInput): boolean {
@@ -363,6 +377,7 @@ export function touchesOwnerOnlyWorkspaceFields(data: ParsedSettingsInput): bool
     touchesWorkspaceFooter(data) ||
     "requireApproval" in data ||
     "googleButtonType" in data ||
+    "businessFacts" in data ||
     "brandVoice" in data ||
     "brandVoiceExamples" in data ||
     "trackWebsiteLinks" in data ||
@@ -374,6 +389,10 @@ export function touchesOwnerOnlyWorkspaceFields(data: ParsedSettingsInput): bool
 /** R78-E: the posting times changed after the page loaded them. */
 export const POSTING_SLOTS_CHANGED_ERROR =
   "Posting times were changed somewhere else. Reload this page to see them, then make your change again.";
+
+/** About your business holds another text than the one the page loaded. */
+export const BUSINESS_FACTS_CHANGED_ERROR =
+  "Nothing was saved: About your business has changed since this page loaded it. Copy your text, reload this page to see the new one, then make your change again.";
 
 /**
  * R111-A: what the save did beyond the settings themselves, in the toast:
@@ -406,11 +425,6 @@ function footerOf(source: CaptionFooterUser): CaptionFooterUser {
     websiteLine: source.websiteLine,
     trackWebsiteLinks: source.trackWebsiteLinks,
   };
-}
-
-/** The posting times are not the list the page loaded: 409, nothing written. */
-function postingSlotsChangedResponse(): NextResponse {
-  return NextResponse.json({ error: POSTING_SLOTS_CHANGED_ERROR }, { status: 409 });
 }
 
 export async function POST(request: Request) {
@@ -456,6 +470,9 @@ export async function POST(request: Request) {
     }
     basePostingSlots = base.slots;
   }
+  // The same for About your business, which is replaced whole too.
+  const baseBusinessFacts =
+    "businessFacts" in data && typeof body.baseBusinessFacts === "string" ? body.baseBusinessFacts : null;
 
   // Team Workspaces (Task 6, design §4): the caption footer is workspace
   // (brand) level and owner-only to change. A member request that touches
@@ -480,6 +497,7 @@ export async function POST(request: Request) {
         requireApproval?: boolean;
         googleButtonType?: string | null;
         googleButtonUrl?: string | null;
+        businessFacts?: string | null;
         brandVoice?: string | null;
         brandVoiceExamples?: string | null;
         trackWebsiteLinks?: boolean;
@@ -501,6 +519,9 @@ export async function POST(request: Request) {
       if ("googleButtonType" in data) {
         workspaceData.googleButtonType = data.googleButtonType;
         workspaceData.googleButtonUrl = data.googleButtonUrl;
+      }
+      if ("businessFacts" in data) {
+        workspaceData.businessFacts = data.businessFacts;
       }
       if ("brandVoice" in data) {
         workspaceData.brandVoice = data.brandVoice;
@@ -536,25 +557,36 @@ export async function POST(request: Request) {
       const now = new Date();
 
       const written = await prisma.$transaction(async (tx) => {
-        if (basePostingSlots) {
-          // Compared as the page reads them (readPostingSlots), then written only
-          // while the column still holds exactly the value read: compare-and-set.
+        if (basePostingSlots || baseBusinessFacts !== null) {
+          // Compared as the page reads them, then written only while the columns
+          // still hold exactly the values read: compare-and-set.
           const row = await tx.workspace.findUnique({
             where: { id: workspaceId },
-            select: { postingSlots: true },
+            select: { postingSlots: true, businessFacts: true },
           });
-          const stored = row?.postingSlots ?? null;
-          if (JSON.stringify(readPostingSlots(stored)) !== JSON.stringify(basePostingSlots)) {
-            return null;
+          const unchanged: Prisma.WorkspaceWhereInput = {};
+          if (basePostingSlots) {
+            const stored = row?.postingSlots ?? null;
+            if (JSON.stringify(readPostingSlots(stored)) !== JSON.stringify(basePostingSlots)) {
+              return { conflict: POSTING_SLOTS_CHANGED_ERROR };
+            }
+            unchanged.postingSlots = { equals: stored === null ? Prisma.DbNull : (stored as Prisma.InputJsonValue) };
           }
-          const slotsWritten = await tx.workspace.updateMany({
-            where: {
-              id: workspaceId,
-              postingSlots: { equals: stored === null ? Prisma.DbNull : (stored as Prisma.InputJsonValue) },
-            },
+          if (baseBusinessFacts !== null) {
+            const stored = row?.businessFacts ?? null;
+            // The same text again (a save whose answer was lost) replaces nothing.
+            if ((stored ?? "") !== baseBusinessFacts && stored !== data.businessFacts) {
+              return { conflict: BUSINESS_FACTS_CHANGED_ERROR };
+            }
+            unchanged.businessFacts = stored;
+          }
+          const { count } = await tx.workspace.updateMany({
+            where: { id: workspaceId, ...unchanged },
             data: workspaceData,
           });
-          if (slotsWritten.count !== 1) return null;
+          if (count !== 1) {
+            return { conflict: basePostingSlots ? POSTING_SLOTS_CHANGED_ERROR : BUSINESS_FACTS_CHANGED_ERROR };
+          }
         } else {
           await tx.workspace.update({
             where: { id: workspaceId },
@@ -565,7 +597,7 @@ export async function POST(request: Request) {
         const withdrawn = changesFooter ? await withdrawClientApprovalsShowingFooter(tx, workspaceId) : 0;
         return { held, withdrawn };
       });
-      if (!written) return postingSlotsChangedResponse();
+      if ("conflict" in written) return NextResponse.json({ error: written.conflict }, { status: 409 });
       workspaceSaved = true;
       heldPosts = written.held;
       clientApprovalsWithdrawn = written.withdrawn;
@@ -605,13 +637,18 @@ export async function POST(request: Request) {
       });
     }
 
-    // The brand voice is cleaned (cut, hashtags removed), so the form puts back
-    // what was stored and the owner sees it without reloading.
+    // The business facts and the brand voice are cleaned (blank lines, over-long
+    // text, hashtags), so the form puts back what was stored and the owner sees
+    // it without reloading.
     const stored: {
+      businessFacts?: string | null;
       brandVoice?: string | null;
       brandVoiceExamples?: string | null;
       postingSlots?: PostingSlot[];
     } = {};
+    if ("businessFacts" in data) {
+      stored.businessFacts = data.businessFacts;
+    }
     if ("brandVoice" in data) {
       stored.brandVoice = data.brandVoice;
     }

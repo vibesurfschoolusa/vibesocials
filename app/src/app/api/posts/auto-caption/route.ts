@@ -40,6 +40,8 @@ import {
 import { readRecentCaptions, writeCaption } from "@/server/ai/captionWriter";
 
 export const dynamic = "force-dynamic";
+/** Two models of AI_PROVIDER_TIMEOUT_MS each, one after the other at worst (server/ai/writingModel.ts). */
+export const maxDuration = 60;
 
 /**
  * 07d: what "Write it for me" asks for. Alt text describes; it does not sell,
@@ -267,6 +269,7 @@ export async function POST(request: Request) {
     const frameList = isVideo ? frames : [];
     const result = await writeCaption({
       llm,
+      route: "/api/posts/auto-caption",
       workspace: context.workspace,
       media: isImage
         ? { kind: "photo", imageUrl: trimmedBlobUrl }

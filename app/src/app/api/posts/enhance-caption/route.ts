@@ -1,7 +1,6 @@
 import type { Platform } from "@prisma/client";
 import { NextResponse } from "next/server";
 import {
-  AI_PROVIDER_TIMEOUT_MS,
   aiInputTooLongResponse,
   aiTimeoutResponse,
   aiWorkspaceLimitResponse,
@@ -10,8 +9,15 @@ import {
 } from "@/lib/aiGuards";
 import { MAX_CAPTION_CHARS, captionCounter } from "@/lib/captionLimits";
 import { workspaceBrandVoicePrompt } from "@/lib/brandVoice";
+import { businessPrompt } from "@/lib/businessFacts";
 import { KEEP_CAPTION_LANGUAGE_RULE } from "@/lib/aiLanguage";
-import { NO_INVENTED_FACTS_RULE, unwrapWholeQuotes } from "@/lib/aiTextRules";
+import {
+  CAPTION_LENGTH_RULE,
+  NO_INVENTED_FACTS_RULE,
+  SOUNDS_LIKE_A_PERSON_RULE,
+  WEBSITE_LEFT_OUT_RULE,
+  unwrapWholeQuotes,
+} from "@/lib/aiTextRules";
 import { withoutHashtagSigns } from "@/lib/hashtags";
 import {
   RECENT_CAPTIONS_LIMIT,
@@ -21,7 +27,7 @@ import {
 } from "@/lib/captionVariety";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
-import { LLM_NOT_CONFIGURED_MESSAGE, chatCompletionSettings, llmModelSetting, resolveLlmConfig } from "@/lib/llm";
+import { LLM_NOT_CONFIGURED_MESSAGE, llmModelSetting, resolveLlmConfig } from "@/lib/llm";
 import { PLATFORM_CAPTION_LIMITS } from "@/lib/platformLimits";
 import { ADAPT_MAX_LENGTH_MAX, ADAPT_MAX_LENGTH_MIN } from "@/lib/platformOverrides";
 import { PLATFORM_ORDER, platformLabel } from "@/lib/platforms";
@@ -36,11 +42,13 @@ import {
   AI_UNAVAILABLE_MESSAGES,
   aiModelRefused,
   aiProviderNotice,
-  aiProviderRefusedUs,
   notifyOperatorAfterResponse,
 } from "@/server/notifications/operatorNotice";
+import { askWritingModel } from "@/server/ai/writingModel";
 
 export const dynamic = "force-dynamic";
+/** Two models of AI_PROVIDER_TIMEOUT_MS each, one after the other at worst (server/ai/writingModel.ts). */
+export const maxDuration = 60;
 
 const PROMPT_OUTPUT_RULES = `IMPORTANT: Write ONLY the enhanced caption as plain text without any hashtags. Do NOT include:
 - Any meta-commentary
@@ -62,12 +70,35 @@ const PLATFORM_GUIDANCE: Record<Platform, (maxLength: number | undefined) => str
   pinterest: () => "Descriptive, with the words someone would search for.",
 };
 
-function adaptSystemPrompt(platform: Platform, maxLength: number | undefined): string {
-  const lines = [
-    `- Written for ${platformLabel(platform)}: ${PLATFORM_GUIDANCE[platform](maxLength)}`,
+/** The rules Improve and Adapt share. `hasWebsite`: only then does the post add it. */
+function sharedRules(maxLength: number | undefined, hasWebsite: boolean): string[] {
+  return [
     ...(maxLength ? [`- At most ${maxLength} characters`] : []),
     "- Use plain text only with NO hashtags",
+    ...(hasWebsite ? [`- ${WEBSITE_LEFT_OUT_RULE}`] : []),
     `- ${NO_INVENTED_FACTS_RULE}`,
+  ];
+}
+
+function improveSystemPrompt(maxLength: number | undefined, hasWebsite: boolean): string {
+  const lines = [
+    "- Keep what the person wrote: its meaning, its facts and anything it asks people to do",
+    "- Start with its most specific or interesting part",
+    `- ${SOUNDS_LIKE_A_PERSON_RULE}`,
+    `- ${CAPTION_LENGTH_RULE}`,
+    "- One or two emojis at most, or none",
+    ...sharedRules(maxLength, hasWebsite),
+  ];
+  return `You improve a caption a local business wrote for a social media post. The improved caption should:
+${lines.join("\n")}
+
+${PROMPT_OUTPUT_RULES}`;
+}
+
+function adaptSystemPrompt(platform: Platform, maxLength: number | undefined, hasWebsite: boolean): string {
+  const lines = [
+    `- Written for ${platformLabel(platform)}: ${PLATFORM_GUIDANCE[platform](maxLength)}`,
+    ...sharedRules(maxLength, hasWebsite),
   ];
   return `You are a social media expert who rewrites a caption so it suits one platform. The caption should be:
 ${lines.join("\n")}
@@ -81,7 +112,7 @@ const ENHANCE_FAILED_MESSAGE = "The AI could not improve the caption. Try again.
 const adaptFailedMessage = (platform: Platform) => `Couldn't adapt the caption for ${platformLabel(platform)}. Try again.`;
 
 /**
- * POST /api/posts/enhance-caption - Generate AI-enhanced SEO-optimized caption
+ * POST /api/posts/enhance-caption - Improve a caption, or adapt it for one platform
  */
 export async function POST(request: Request) {
   // Before the caller is checked: a request held open must not act on an old answer (lib/bodyBeforeCaller.guard.test.ts).
@@ -175,23 +206,12 @@ export async function POST(request: Request) {
       return aiWorkspaceLimitResponse(quota.retryAfterSeconds, quota.budget, quota.spentOwner, context.user.id);
     }
 
+    const hasWebsite = Boolean(context.workspace.companyWebsite?.trim());
     const basePrompt = adaptPlatform
-      ? adaptSystemPrompt(adaptPlatform, adaptMaxLength)
-      : `You are a social media expert specializing in creating engaging, SEO-optimized captions for social media posts. Your captions should be:
-- Short and concise (1-2 sentences, max 150 characters)
-- Use plain text only with NO hashtags
-- Be engaging and call-to-action oriented
-- SEO-friendly with keywords naturally integrated
-- Suitable for platforms like Instagram, TikTok, YouTube, and X (Twitter)
-- Professional yet approachable tone
-- Include emojis where appropriate (but don't overdo it)${
-          adaptMaxLength ? `\n- At most ${adaptMaxLength} characters` : ""
-        }
-- ${NO_INVENTED_FACTS_RULE}
-
-${PROMPT_OUTPUT_RULES}`;
+      ? adaptSystemPrompt(adaptPlatform, adaptMaxLength, hasWebsite)
+      : improveSystemPrompt(adaptMaxLength, hasWebsite);
     // After the route's own rules, from the caller's own workspace only (brief 15).
-    const systemPrompt = `${basePrompt}${workspaceBrandVoicePrompt(context.workspace)}`;
+    const systemPrompt = `${basePrompt}${businessPrompt(context.workspace)}${workspaceBrandVoicePrompt(context.workspace)}`;
 
     // P3: a plain Improve also steers away from the openings of the
     // workspace's recent captions, as auto-caption does. Adapting keeps one
@@ -205,52 +225,40 @@ ${PROMPT_OUTPUT_RULES}`;
 "${caption.trim()}"
 
 ${KEEP_CAPTION_LANGUAGE_RULE}`
-      : `Enhance this basic caption into a short, engaging, SEO-optimized social media post:
+      : `Improve this caption:
 
 "${caption.trim()}"
 
-Create an enhanced version that's perfect for social media.
 ${KEEP_CAPTION_LANGUAGE_RULE}${varietyBlock}`;
 
-    // bare-fetch-ok: AI provider call, headers and body bounded by its own AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS).
-    const llmResponse = await fetch(`${llm.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${llm.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: llm.textModel,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        // Adapted captions may run to a few sentences (LinkedIn, YouTube).
-        ...chatCompletionSettings(llm.provider, llm.textModel, { temperature: 0.8, maxTokens: adaptPlatform ? 400 : 150 }),
-      }),
-      signal: AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS),
+    const answer = await askWritingModel({
+      llm,
+      logLabel: "[Enhance Caption]",
+      route: "/api/posts/enhance-caption",
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      hasImages: false,
+      temperature: 0.8,
+      // Adapted captions may run to a few sentences (LinkedIn, YouTube).
+      maxTokens: adaptPlatform ? 400 : 150,
     });
 
-    if (!llmResponse.ok) {
-      const errorData = await llmResponse.json().catch(() => ({}));
-      console.error(`[Enhance Caption] ${llm.providerLabel} API error:`, errorData);
+    if (!answer.ok) {
       // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears (after the response).
-      if (aiProviderRefusedUs(llmResponse.status, errorData)) {
-        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/posts/enhance-caption", llm.providerLabel, llmResponse.status, aiModelRefused(llmResponse.status, errorData) ? { setting: llmModelSetting(llm.provider, "text"), value: llm.textModel } : undefined));
+      if (answer.refused) {
+        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/posts/enhance-caption", llm.providerLabel, answer.status, aiModelRefused(answer.status, answer.errorData) ? { setting: llmModelSetting(llm.provider, answer.modelKind), value: answer.model } : undefined));
         return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGES.caption }, { status: 503 });
       }
       return NextResponse.json({ error: failedMessage }, { status: 500 });
     }
 
-    const llmData = await llmResponse.json();
-    let enhancedCaption = llmData.choices?.[0]?.message?.content?.trim() || "";
-
     // R124-A: the prompt shows the caption in quote marks, and the model may
     // hand its answer back wrapped in them.
-    enhancedCaption = withoutHashtagSigns(unwrapWholeQuotes(enhancedCaption)).trim();
+    const enhancedCaption = withoutHashtagSigns(unwrapWholeQuotes(answer.text)).trim();
 
     if (!enhancedCaption) {
-      console.error(`[Enhance Caption] ${llm.providerLabel} returned an empty caption`);
       return NextResponse.json({ error: failedMessage }, { status: 500 });
     }
 

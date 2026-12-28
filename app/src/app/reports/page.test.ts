@@ -40,6 +40,7 @@ const REPORT = {
   posts: [],
   totals: { resultsByPlatform: [], numbers: [] },
   listing: null,
+  listingProblem: null,
   failed: [{ platform: "Instagram", count: 1 }],
 };
 

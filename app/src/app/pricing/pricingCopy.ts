@@ -15,7 +15,7 @@ export const PRICING_INCLUDES = [
   // The Reviews page drafts a reply with AI.
   "AI drafts of replies to your Google reviews.",
   // P1: the client links line moved to the Growth card (lib/plans.ts PLAN_INCLUDES).
-  // The monthly report reads the listing's stored daily numbers; Reports is on every plan (P1).
+  // The monthly report reads the listing's daily numbers from Google; Reports is on every plan (P1).
   "A monthly report with the calls, direction requests and website clicks from your Google listing.",
 ] as const;
 

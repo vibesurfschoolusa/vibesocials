@@ -40,6 +40,7 @@ export type AutoFillRunEventData =
 const MAX_WEEK_ATTEMPTS = 4;
 /** A run still "started" this long after its last write died without its failure handler. */
 const STALE_RUN_MS = 6 * 60 * 60 * 1000;
+/** For each model asked. Two models and two tries are four minutes at worst, within the step's five. */
 const CAPTION_TIMEOUT_MS = 60_000;
 const CAPTION_TRIES = 2;
 /** A photo whose size isn't read by then goes out alone; the pick must not wait on it. */
@@ -452,7 +453,14 @@ export async function captionForRun(
   const [row, first, moreRows] = await Promise.all([
     prisma.workspace.findUnique({
       where: { id: workspaceId },
-      select: { companyWebsite: true, brandVoice: true, brandVoiceExamples: true, ...billingFieldsSelect() },
+      select: {
+        name: true,
+        companyWebsite: true,
+        businessFacts: true,
+        brandVoice: true,
+        brandVoiceExamples: true,
+        ...billingFieldsSelect(),
+      },
     }),
     prisma.mediaItem.findFirst({
       where: { id: mediaItemId, workspaceId, deletedAt: null },
@@ -495,6 +503,7 @@ export async function captionForRun(
     try {
       const result = await writeCaption({
         llm,
+        route: "weekly auto-fill (server/autoFill/run.ts)",
         workspace,
         media,
         recentCaptions,

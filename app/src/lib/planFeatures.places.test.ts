@@ -39,7 +39,7 @@ const AS_TODAY = [
 ] as const;
 
 const VOICE = { brandVoice: "Sunny.", brandVoiceExamples: "Waves today" };
-const SETUP_FIELDS = { companyWebsite: null, defaultHashtags: null, ...VOICE };
+const SETUP_FIELDS = { companyWebsite: null, defaultHashtags: null, businessFacts: null };
 
 /** Each place's own decision, true when it behaves as before plans differed. */
 const PLACES: Record<string, (workspace: Record<string, unknown>, env: Record<string, string>) => boolean> = {
@@ -53,16 +53,6 @@ const PLACES: Record<string, (workspace: Record<string, unknown>, env: Record<st
     process.env.BILLING_ENABLED = env.BILLING_ENABLED ?? "";
     try {
       return !("clientLinksPaused" in workspaceSetupFrom({ ...SETUP_FIELDS, ...w }, "owner", true));
-    } finally {
-      if (prior === undefined) delete process.env.BILLING_ENABLED;
-      else process.env.BILLING_ENABLED = prior;
-    }
-  },
-  "Get started's brand voice step": (w, env) => {
-    const prior = process.env.BILLING_ENABLED;
-    process.env.BILLING_ENABLED = env.BILLING_ENABLED ?? "";
-    try {
-      return !("brandVoicePaused" in workspaceSetupFrom({ ...SETUP_FIELDS, ...w }, "owner", true));
     } finally {
       if (prior === undefined) delete process.env.BILLING_ENABLED;
       else process.env.BILLING_ENABLED = prior;
@@ -104,7 +94,6 @@ const GATED_FILES: Array<[string, string]> = [
   ["app/api/workspaces/connect-link/route.ts", "clientLinks"],
   ["app/reports/page.tsx", "clientLinks"],
   ["lib/gettingStarted.ts", "clientLinks"],
-  ["lib/gettingStarted.ts", "brandVoice"],
   ["app/posts/bulk/page.tsx", "bulk"],
   ["lib/brandVoice.ts", "brandVoice"],
   ["app/settings/planNotes.ts", "brandVoice"],

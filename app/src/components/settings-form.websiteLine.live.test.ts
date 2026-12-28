@@ -37,6 +37,7 @@ const SETTINGS: UserSettings & { websiteLine?: string | null } = {
   requireApproval: false,
   googleButtonType: null,
   googleButtonUrl: null,
+  businessFacts: null,
   brandVoice: null,
   brandVoiceExamples: null,
   trackWebsiteLinks: false,

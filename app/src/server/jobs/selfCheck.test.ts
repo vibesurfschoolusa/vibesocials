@@ -164,15 +164,16 @@ describe("selfCheckLines - (h) pinned versions", () => {
   const OPENAI_ENDS = new Date("2027-01-14T00:00:00Z").getTime();
   const DAY = 24 * 60 * 60 * 1000;
 
-  // Production's AI setup: OpenAI, both models left to the defaults.
+  // Production's AI setup: OpenAI, every model left to the defaults.
   beforeEach(() => {
     vi.stubEnv("XAI_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "openai-key");
+    vi.stubEnv("OPENAI_WRITING_MODEL", "");
     vi.stubEnv("OPENAI_TEXT_MODEL", "");
     vi.stubEnv("OPENAI_VISION_MODEL", "");
   });
 
-  it("59 days before gpt-4o's end, with the defaults (gpt-6-luna): no line", async () => {
+  it("59 days before gpt-4o's end, with the defaults: no line", async () => {
     pinnedState.real = true;
     expect(await selfCheckLines(new Date(OPENAI_ENDS - 59 * DAY))).toEqual([]);
   });

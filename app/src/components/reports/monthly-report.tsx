@@ -4,7 +4,13 @@ import { ExternalLink, NEW_TAB_HINT } from "@/components/external-link";
 import { MediaThumb } from "@/components/media-thumb";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
-import { describeListingChange, type ListingMetricTotals } from "@/lib/listingMetrics";
+import {
+  LISTING_NOT_LOADED,
+  LISTING_TRY_LATER,
+  describeListingChange,
+  type ListingMetricTotals,
+  type ListingProblem,
+} from "@/lib/listingMetrics";
 import {
   REPORT_NUMBER_KEYS,
   REPORT_NUMBER_LABELS,
@@ -18,6 +24,7 @@ import {
   type ReportPost,
 } from "@/lib/monthlyReport";
 import { formatNumber } from "@/lib/formatNumber";
+import { SETTINGS_CONNECTIONS_HREF } from "@/lib/platforms";
 import { labelName } from "@/lib/queueLabelName";
 import { countWord } from "@/lib/plural";
 
@@ -178,6 +185,7 @@ function ListingSection({ listing }: { listing: ReportListing }) {
     <section data-report-block className="space-y-2">
       <h2 className="text-lg font-semibold">Google listing</h2>
       <p className="text-sm text-muted-foreground">
+        {listing.title ? `From Google, for ${listing.title}. ` : null}
         {`Numbers for ${formatNumber(listing.daysCovered)} of ${formatNumber(listing.daysCounted)} ${countWord(listing.daysCounted, "day", "days")}${listing.partial ? " so far" : ""}.`}
         {listing.partial ? " This month is not over yet, so these numbers are partial." : null}
         {!listing.partial && !listing.previous ? " No comparison with the month before: one of the two months has days without numbers." : null}
@@ -198,6 +206,38 @@ function ListingSection({ listing }: { listing: ReportListing }) {
   );
 }
 
+/**
+ * A chosen listing's numbers that aren't there. `advise` is the workspace's own
+ * page: what to do about it is never printed, nor told to a client.
+ */
+function ListingMissing({ problem, inProgress, advise }: { problem: ListingProblem; inProgress: boolean; advise: boolean }) {
+  const none = problem === "no-numbers";
+  return (
+    <section data-report-block className="space-y-2">
+      <h2 className="text-lg font-semibold">Google listing</h2>
+      <p className="text-sm text-muted-foreground">
+        {none ? `Google has no numbers for this month${inProgress ? " yet" : ""}.` : LISTING_NOT_LOADED}
+        {advise && !none ? (
+          <span data-report-noprint>
+            {" "}
+            {problem === "connection" ? (
+              <>
+                An owner can check Google Business Profile under{" "}
+                <Link href={SETTINGS_CONNECTIONS_HREF} className="underline">
+                  Connections in Settings
+                </Link>
+                .
+              </>
+            ) : (
+              LISTING_TRY_LATER
+            )}
+          </span>
+        ) : null}
+      </p>
+    </section>
+  );
+}
+
 export function MonthlyReportView({
   report,
   activityHref,
@@ -207,9 +247,10 @@ export function MonthlyReportView({
   /** The client's page gets the public report, which has no `failed`. */
   report: MonthlyReport | PublicMonthlyReport;
   /**
-   * The workspace's own page: its failures are listed, linked to Activity. The
-   * client's page passes none, and leaves the failures out (they are the
-   * workspace's to fix, not the client's to read).
+   * The workspace's own page: its failures are listed, linked to Activity, and
+   * it says what to do when the listing's numbers didn't load. The client's page
+   * passes none, and leaves both out (they are the workspace's to fix, not the
+   * client's to read).
    */
   activityHref?: string;
   /** The workspace page has its own Reports h1 above; the client page has no other, so it keeps h1. */
@@ -264,6 +305,13 @@ export function MonthlyReportView({
       </section>
 
       {report.listing ? <ListingSection listing={report.listing} /> : null}
+      {report.listingProblem ? (
+        <ListingMissing
+          problem={report.listingProblem}
+          inProgress={report.inProgress}
+          advise={activityHref !== undefined}
+        />
+      ) : null}
 
       {activityHref && "failed" in report && report.failed.length > 0 ? (
         <section data-report-block className="space-y-1 text-sm">

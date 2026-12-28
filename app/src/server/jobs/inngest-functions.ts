@@ -81,7 +81,6 @@ import {
   collectReviewAlertConnections,
   sendReviewAlerts,
 } from "@/server/jobs/reviewAlerts";
-import { syncListingMetrics } from "@/server/jobs/listingMetrics";
 import { syncSocialPostMetrics } from "@/server/jobs/socialMetricsSync";
 import {
   HEALTH_SWEEP_PAGE_SIZE,
@@ -2617,10 +2616,9 @@ export const stalePostJobSweep = inngest.createFunction(
  * renewed (LinkedIn) ends (R5-publishing M1, connectionNotices.ts). Cron slot
  * 04:45 UTC - cadence map: media-retention hourly :15, scheduled-scanner every
  * 10 minutes, youtube-metrics hourly :00, stale-post-sweep hourly :30; daily,
- * orphan-blob-sweep 00:01, operator-self-check 07:35, Google listing numbers
- * 09:30, social post numbers 10:45, problems email 12:00, review alerts 13:00,
- * weekly auto-fill 14:00, monthly report 15:00 (days 1-3), billing reminders
- * 16:00.
+ * orphan-blob-sweep 00:01, operator-self-check 07:35, social post numbers
+ * 10:45, problems email 12:00, review alerts 13:00, weekly auto-fill 14:00,
+ * monthly report 15:00 (days 1-3), billing reminders 16:00.
  *
  * SEC: step outputs are ids, expiries and counts only - never connection rows
  * (tokens) or addresses.
@@ -3097,28 +3095,6 @@ export const googleReviewAlerts = inngest.createFunction(
 );
 
 /**
- * Google listing numbers (2026-11-10): each listing's daily views, calls,
- * direction requests and website clicks, stored for the dashboard and the
- * monthly report (logic in listingMetrics.ts). One step: Google is read for at
- * most 120 s, oldest-checked first, and the rows are upserts, so a re-run of the
- * step writes the same rows again. Reading changes nothing at Google.
- * SEC: the step output is counts only.
- */
-export const googleListingMetricsSync = inngest.createFunction(
-  {
-    id: "google-listing-metrics-sync",
-    name: "Google Listing Metrics Sync",
-    singleton: { mode: "skip" },
-  },
-  { cron: "30 9 * * *" },
-  async ({ step }) => {
-    const summary = await step.run("sync", () => syncListingMetrics(new Date()));
-    logger.info("[Inngest] Google listing numbers synced", summary);
-    return summary;
-  },
-);
-
-/**
  * Post numbers for Instagram, Facebook Pages, LinkedIn and Pinterest
  * (2026-11-10), stored where the YouTube numbers are (logic in
  * socialMetricsSync.ts). Daily and one step, because the plan's monthly
@@ -3384,7 +3360,6 @@ export const inngestFunctions = [
   refreshConnection,
   dailyProblemDigest,
   googleReviewAlerts,
-  googleListingMetricsSync,
   socialPostMetricsSync,
   monthlyReportEmail,
   billingReminders,

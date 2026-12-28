@@ -9,28 +9,26 @@ import { SETTINGS_CONNECTIONS_HREF } from "@/lib/platforms";
 /**
  * First-run onboarding state for the dashboard's "Get started" checklist.
  * Derived, never stored: a step is "done" when the underlying data proves it
- * (a connected platform, a footer or brand voice saved, a post job), so the
+ * (a connected platform, a footer or business facts saved, a post job), so the
  * checklist disappears on its own once it is all done — no dismissed-flag
  * column, no localStorage.
  */
-export type GettingStartedStep = "connect" | "footer" | "voice" | "post";
+export type GettingStartedStep = "connect" | "footer" | "business" | "post";
 
 /**
  * What the dashboard's server load reads from the active workspace: booleans
- * only, so the footer and brand voice text never reach the client from here.
+ * only, so the footer and business facts never reach the client from here.
  */
 export interface WorkspaceSetup {
   role: WorkspaceRole;
   /** A company website or default hashtags, added to the end of every post. */
   footerSet: boolean;
-  /** Brand voice notes or at least one example caption, read by the AI caption prompts. */
-  brandVoiceSet: boolean;
+  /** "About your business" in Settings, which every AI caption draws on (lib/businessFacts.ts). */
+  businessFactsSet: boolean;
   /** An active upload, review or connect link (not revoked; a connect link also not expired). Always false for a member. */
   hasClientLink: boolean;
   /** P1: present (true) only when the plan does not include client links; the clients block then says so. */
   clientLinksPaused?: true;
-  /** P1 fix round 1: present (true) only when the plan does not include the brand voice; its step is left out. */
-  brandVoicePaused?: true;
 }
 
 export interface GettingStartedState {
@@ -49,7 +47,7 @@ export interface GettingStartedState {
   /** ≥1 platform connected in the active workspace. */
   connectDone: boolean;
   footerDone: boolean;
-  voiceDone: boolean;
+  businessDone: boolean;
   /** ≥1 post job of any status (draft/scheduled/published/failed all count). */
   postDone: boolean;
   /** Connected and posted: the block is gone for good, whatever the two settings say. */
@@ -64,17 +62,16 @@ export interface GettingStartedState {
 const isSet = (value: string | null) => Boolean(value?.trim());
 
 export function workspaceSetupFrom(
-  workspace: Pick<Workspace, "companyWebsite" | "defaultHashtags" | "brandVoice" | "brandVoiceExamples"> & BillingFields,
+  workspace: Pick<Workspace, "companyWebsite" | "defaultHashtags" | "businessFacts"> & BillingFields,
   role: WorkspaceRole,
   hasClientLink: boolean,
 ): WorkspaceSetup {
   return {
     role,
     footerSet: isSet(workspace.companyWebsite) || isSet(workspace.defaultHashtags),
-    brandVoiceSet: isSet(workspace.brandVoice) || isSet(workspace.brandVoiceExamples),
+    businessFactsSet: isSet(workspace.businessFacts),
     hasClientLink: role === "owner" && hasClientLink,
     ...(planIncludes(workspace, "clientLinks") ? {} : { clientLinksPaused: true as const }),
-    ...(planIncludes(workspace, "brandVoice") ? {} : { brandVoicePaused: true as const }),
   };
 }
 
@@ -146,13 +143,9 @@ export function deriveGettingStarted(
   const connectDone =
     connections?.some((connection) => connection.connected) ?? false;
   const footerDone = setup?.footerSet ?? false;
-  const voiceDone = setup?.brandVoiceSet ?? false;
+  const businessDone = setup?.businessFactsSet ?? false;
   const postDone = (jobs?.length ?? 0) > 0;
-  // P1 fix round 1: the brand voice step only where the AI uses the brand voice.
-  const ownerSteps: GettingStartedStep[] = setup?.brandVoicePaused
-    ? ["connect", "footer", "post"]
-    : ["connect", "footer", "voice", "post"];
-  const steps: GettingStartedStep[] = isOwner ? ownerSteps : ["post"];
+  const steps: GettingStartedStep[] = isOwner ? ["connect", "footer", "business", "post"] : ["post"];
   // Fix round 1: only connect and the first post open the block, as before S2.
   // The two settings ride along while it shows, so an owner who has connected
   // and posted never sees it come back because a setting is empty.
@@ -165,7 +158,7 @@ export function deriveGettingStarted(
     steps,
     connectDone,
     footerDone,
-    voiceDone,
+    businessDone,
     postDone,
     complete,
     show,

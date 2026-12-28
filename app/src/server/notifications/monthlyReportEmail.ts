@@ -1,4 +1,5 @@
 import { formatNumber } from "@/lib/formatNumber";
+import { LISTING_NOT_LOADED } from "@/lib/listingMetrics";
 import { REPORT_UTC_NOTE, monthLabel, numberLine, type MonthlyReport } from "@/lib/monthlyReport";
 import { countWord } from "@/lib/plural";
 import { emailSettingsLine, workspaceLink } from "@/server/notifications/links";
@@ -73,8 +74,9 @@ export function buildMonthlyReportEmail(params: {
   if (report.listing) {
     const { listing } = report;
     lines.push(`<p><strong>Google listing</strong></p>`);
+    const from = listing.title ? `From Google, for ${escapeHtml(listing.title)}. ` : "";
     lines.push(
-      `<p>Numbers for ${formatNumber(listing.daysCovered)} of ${formatNumber(listing.daysCounted)} ${countWord(
+      `<p>${from}Numbers for ${formatNumber(listing.daysCovered)} of ${formatNumber(listing.daysCounted)} ${countWord(
         listing.daysCounted,
         "day",
         "days",
@@ -82,6 +84,18 @@ export function buildMonthlyReportEmail(params: {
     );
     const items = LISTING_LINES.map(({ key, label }) => `<li>${label}: ${formatNumber(listing.totals[key])}</li>`);
     lines.push(`<ul>\n${items.join("\n")}\n</ul>`);
+  }
+  if (report.listingProblem === "no-numbers") {
+    lines.push(`<p><strong>Google listing</strong></p>`, "<p>Google has no numbers for this month.</p>");
+  } else if (report.listingProblem) {
+    lines.push(`<p><strong>Google listing</strong></p>`);
+    lines.push(
+      `<p>${LISTING_NOT_LOADED} ${
+        report.listingProblem === "connection"
+          ? "Check Google Business Profile under Connections in Settings."
+          : "Open the report to see them."
+      }</p>`,
+    );
   }
 
   // Trim a trailing slash so "https://host/" never yields "https://host//reports".

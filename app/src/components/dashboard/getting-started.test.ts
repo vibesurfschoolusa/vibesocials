@@ -15,7 +15,7 @@ import { GettingStarted, WorkingForClients } from "./getting-started";
 // R90-F: every platform but Pinterest is offered; the ones still reviewing are
 // read from STILL_REVIEWING, so the sentences below hold on approval day too.
 const OFFERED: readonly Platform[] = [...STILL_REVIEWING, "youtube", "instagram", "x", "facebook_page", "google_business_profile"];
-const OWNER: WorkspaceSetup = { role: "owner", footerSet: false, brandVoiceSet: false, hasClientLink: false };
+const OWNER: WorkspaceSetup = { role: "owner", footerSet: false, businessFactsSet: false, hasClientLink: false };
 const CONNECTED: ConnectionStatus[] = [{ platform: "youtube", connected: true, needsReconnect: false }];
 const POSTED = [{ id: "j" }] as unknown as PostJobDTO[];
 
@@ -92,22 +92,24 @@ describe("GettingStarted", () => {
     });
   });
 
-  it("an owner sees four steps in order, the two settings linking to Posts and emails", () => {
+  it("an owner sees four steps in order, each setting linking to its place in Settings", () => {
     const html = render([], [], OWNER);
-    const order = ["Connect a platform", "Set what every post ends with", "Tell the AI how you sound", "Create your first post"];
+    const order = ["Connect a platform", "Set what every post ends with", "Tell the AI about your business", "Create your first post"];
     const positions = order.map((title) => html.indexOf(title));
     expect(positions.every((p) => p >= 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     expect(html).toContain("Your website and hashtags are added to the end of every post.");
-    expect(html).toContain("Captions the AI writes follow your notes and examples.");
-    expect(html.match(/href="\/settings#post-defaults"/g)).toHaveLength(2);
+    expect(html).toContain("What you offer and where. Every caption the AI writes draws on it.");
+    expect(html.match(/href="\/settings#post-defaults"/g)).toHaveLength(1);
+    expect(html.match(/href="\/settings#about-your-business"/g)).toHaveLength(1);
     expect(html).not.toContain("!");
   });
 
   it("a done step is struck through and loses its button", () => {
     const html = render(CONNECTED, [], { ...OWNER, footerSet: true });
     expect(html).toContain('Set what every post ends with<span class="sr-only"> (done)</span>');
-    expect(html.match(/href="\/settings#post-defaults"/g)).toHaveLength(1);
+    expect(html).not.toContain('href="/settings#post-defaults"');
+    expect(html).toContain('href="/settings#about-your-business"');
   });
 
   it("a member with a connection sees only the post step", () => {
@@ -115,13 +117,13 @@ describe("GettingStarted", () => {
     expect(html).toContain("Create your first post");
     expect(html).not.toContain("Connect a platform");
     expect(html).not.toContain("Set what every post ends with");
-    expect(html).not.toContain("Tell the AI how you sound");
+    expect(html).not.toContain("Tell the AI about your business");
   });
 
   it("renders nothing while loading, after a failed read, or once every step is done", () => {
     expect(render(null, [], OWNER)).toBe("");
     expect(render([], [], null)).toBe("");
-    expect(render(CONNECTED, POSTED, { ...OWNER, footerSet: true, brandVoiceSet: true })).toBe("");
+    expect(render(CONNECTED, POSTED, { ...OWNER, footerSet: true, businessFactsSet: true })).toBe("");
     expect(render([], [], { ...OWNER, role: "member" })).toBe("");
   });
 
@@ -133,7 +135,7 @@ describe("GettingStarted", () => {
       [[], [], OWNER, ownerLine],
       [CONNECTED, [], OWNER, ownerLine],
       [[], POSTED, OWNER, ownerLine],
-      [[], POSTED, { ...OWNER, footerSet: true, brandVoiceSet: true }, ownerLine],
+      [[], POSTED, { ...OWNER, footerSet: true, businessFactsSet: true }, ownerLine],
       [CONNECTED, [], { ...OWNER, role: "member" }, "This workspace has a platform connected, so you can create posts."],
     ];
     for (const [connections, jobs, setup, line] of states) {
@@ -149,7 +151,7 @@ describe("GettingStarted", () => {
 });
 
 describe("WorkingForClients", () => {
-  const ALL_SET: WorkspaceSetup = { ...OWNER, footerSet: true, brandVoiceSet: true };
+  const ALL_SET: WorkspaceSetup = { ...OWNER, footerSet: true, businessFactsSet: true };
 
   it("shows an owner the three client links once the steps are done", () => {
     const html = renderClients(CONNECTED, POSTED, ALL_SET);
@@ -179,7 +181,7 @@ describe("WorkingForClients", () => {
 
 // P1: client links are a Growth and Pro feature.
 describe("WorkingForClients where the plan pauses client links", () => {
-  const PAUSED: WorkspaceSetup = { ...OWNER, footerSet: true, brandVoiceSet: true, clientLinksPaused: true };
+  const PAUSED: WorkspaceSetup = { ...OWNER, footerSet: true, businessFactsSet: true, clientLinksPaused: true };
 
   it("shows one line linking to Settings, Plan instead of the three links", () => {
     const html = renderClients(CONNECTED, POSTED, PAUSED);
@@ -192,24 +194,5 @@ describe("WorkingForClients where the plan pauses client links", () => {
     expect(html).not.toContain("Send a connect link");
     expect(html).not.toContain("Send an upload link");
     expect(html).not.toContain("Send a client review link");
-  });
-});
-
-// P1 fix round 1: without the brand voice feature the list has three steps and the heading says so.
-describe("GettingStarted without the brand voice step", () => {
-  it("lists connect, website and hashtags, first post, and names only step 2 as a setting", () => {
-    const html = render([], [], { ...OWNER, brandVoicePaused: true });
-    expect(html).not.toContain("Tell the AI how you sound");
-    expect(html).toContain("Connect a platform");
-    expect(html).toContain("Set what every post ends with");
-    expect(html).toContain("Create your first post");
-    expect(html).toContain("Get set up. Step 2 is a setting that changes every post.");
-    expect(html).not.toContain("Steps 2 and 3");
-  });
-
-  it("with the feature: four steps and today's heading", () => {
-    const html = render([], [], OWNER);
-    expect(html).toContain("Tell the AI how you sound");
-    expect(html).toContain("Get set up. Steps 2 and 3 are settings that change every post.");
   });
 });

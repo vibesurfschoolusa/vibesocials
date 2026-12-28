@@ -43,6 +43,7 @@ function report(overrides: Partial<MonthlyReport> = {}): MonthlyReport {
       numbers: [{ key: "likes", label: "Likes", sum: 4, posts: 1 }],
     },
     listing: null,
+    listingProblem: null,
     failed: [],
     ...overrides,
   };
@@ -143,8 +144,63 @@ describe("MonthlyReportView", () => {
     expect(render(report())).not.toContain("Google listing");
   });
 
+  // On paper and on the client's page only the fact stands: what to do about it
+  // is the workspace's, on its own screen.
+  it.each([
+    ["try-later", "Try again in a few minutes."],
+    ["connection", "An owner can check Google Business Profile under Connections in Settings."],
+  ] as const)("says when the listing's numbers didn't load (%s), with what to do only on the workspace's screen", (listingProblem, advice) => {
+    const fact = "Couldn&#x27;t load this listing&#x27;s numbers from Google.";
+    const own = render(report({ listingProblem }), "/activity");
+    expect(own).toContain("Google listing");
+    expect(own).toContain(fact);
+    const unprinted = own.match(/<span data-report-noprint="[^"]*">(.*?)<\/span>/)?.[1] ?? "";
+    expect(unprinted.replace(/<[^>]+>/g, "").trim()).toBe(advice);
+    expect(own.includes('href="/settings#connections"')).toBe(listingProblem === "connection");
+
+    const client = render(report({ listingProblem }));
+    expect(client).toContain("Google listing");
+    expect(client).toContain(fact);
+    expect(client).not.toContain(advice);
+    expect(client).not.toContain("/settings");
+  });
+
+  it.each([
+    ["the workspace's page", "/activity"],
+    ["the client's page", undefined],
+  ])("says when Google has none for the month, with nothing to do about it: %s", (_label, activityHref) => {
+    const html = render(report({ listingProblem: "no-numbers" }), activityHref);
+    expect(html).toContain("Google listing");
+    expect(html).toContain("Google has no numbers for this month.");
+    expect(html).not.toContain("Couldn&#x27;t load");
+    expect(html).not.toContain("Try again");
+    // The first days of a month: they are on their way.
+    expect(render(report({ listingProblem: "no-numbers", inProgress: true }), activityHref)).toContain(
+      "Google has no numbers for this month yet.",
+    );
+  });
+
+  // The numbers are read for the location chosen now, whatever was chosen in
+  // that month, so an older report has to say whose they are.
+  it("names the location the numbers are for", () => {
+    const listing = {
+      title: "Surf & Co, Main Street",
+      daysCovered: 31,
+      daysCounted: 31,
+      partial: false,
+      totals: { views: 120, calls: 5, directionRequests: 7, websiteClicks: 9 },
+      previous: null,
+    };
+    expect(render(report({ listing }))).toContain("From Google, for Surf &amp; Co, Main Street. Numbers for 31 of 31 days.");
+    // A location saved before its name was: nothing is made up.
+    const unnamed = render(report({ listing: { ...listing, title: null } }));
+    expect(unnamed).toContain(">Numbers for 31 of 31 days.");
+    expect(unnamed).not.toContain("From Google");
+  });
+
   it("states the listing's coverage and gives the change only with the month before", () => {
     const listing = {
+      title: "Surf & Co",
       daysCovered: 27,
       daysCounted: 31,
       partial: false,
@@ -171,6 +227,7 @@ describe("MonthlyReportView", () => {
       report({
         inProgress: true,
         listing: {
+          title: "Surf & Co",
           daysCovered: 5,
           daysCounted: 10,
           partial: true,
@@ -280,6 +337,7 @@ describe("MonthlyReportView - a post without a file", () => {
 describe("MonthlyReportView — counted words", () => {
   it("reads 1 day when one day is counted", () => {
     const listing = {
+      title: null,
       daysCovered: 1,
       daysCounted: 1,
       partial: true,
@@ -303,6 +361,7 @@ describe("MonthlyReportView — thousands separators", () => {
           numbers: [{ key: "views", label: "Views", sum: 1234567, posts: 1000 }],
         },
         listing: {
+          title: null,
           daysCovered: 30,
           daysCounted: 30,
           partial: false,

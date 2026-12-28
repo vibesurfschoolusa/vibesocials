@@ -10,7 +10,12 @@
 
 import type { Platform } from "@prisma/client";
 
-import { lastCountedListingDay, type ListingMetricRow, type ListingMetricTotals } from "./listingMetrics";
+import {
+  lastCountedListingDay,
+  type ListingMetricRow,
+  type ListingMetricTotals,
+  type ListingProblem,
+} from "./listingMetrics";
 import { formatNumber } from "./formatNumber";
 import { countWord } from "./plural";
 import { truncateGraphemes } from "./truncate";
@@ -114,7 +119,12 @@ export interface ReportNumberTotal {
 }
 
 export interface ReportListing {
-  /** Days of the month with stored numbers. */
+  /**
+   * The location the numbers are for: the one chosen now, whatever was chosen
+   * in that month. Null when no name was saved with it.
+   */
+  title: string | null;
+  /** Days of the month Google has counted. */
   daysCovered: number;
   /** Days of the month counted: all of them, or up to today for the month in progress. */
   daysCounted: number;
@@ -143,8 +153,10 @@ export interface MonthlyReport {
     /** Over the listed posts. */
     numbers: ReportNumberTotal[];
   };
-  /** Null when there is no listing or no stored day in the month. */
+  /** Null when no listing is chosen, or its numbers aren't there. */
   listing: ReportListing | null;
+  /** Why a chosen listing's numbers aren't there; null when they are, or when no listing is chosen. */
+  listingProblem: ListingProblem | null;
   /** Posts with a result that failed in the month, per platform; a Feed and Story pair counts once. */
   failed: { platform: string; count: number }[];
 }
@@ -190,6 +202,7 @@ export function publicMonthlyReport(report: MonthlyReport): PublicMonthlyReport 
     },
     listing: report.listing
       ? {
+          title: report.listing.title,
           daysCovered: report.listing.daysCovered,
           daysCounted: report.listing.daysCounted,
           partial: report.listing.partial,
@@ -197,6 +210,8 @@ export function publicMonthlyReport(report: MonthlyReport): PublicMonthlyReport 
           previous: report.listing.previous ? listingTotals(report.listing.previous) : null,
         }
       : null,
+    // A sign-in Google refused is the workspace's to fix, as the failures are.
+    listingProblem: report.listingProblem === "connection" ? "try-later" : report.listingProblem,
   };
 }
 
@@ -312,7 +327,7 @@ function sumDays(rows: ListingMetricRow[], start: Date, end: Date, through: stri
   const from = start.toISOString().slice(0, 10);
   const to = end.toISOString().slice(0, 10);
   for (const row of rows) {
-    const key = typeof row.day === "string" ? row.day.slice(0, 10) : row.day.toISOString().slice(0, 10);
+    const key = row.day;
     if (key < from || key >= to || key > through || days.has(key)) continue;
     days.add(key);
     totals.views += row.searchViews + row.mapsViews;
@@ -324,10 +339,10 @@ function sumDays(rows: ListingMetricRow[], start: Date, end: Date, through: stri
 }
 
 /**
- * The listing's month from the current listing's stored days (this month and
- * the one before). A day Google did not answer has no row: it is missing, and
- * the coverage says so; it is never read as zero. R88-N: neither is a stored day
- * Google has not counted yet (after lastCountedListingDay, the card's rule). The
+ * The listing's month from the current listing's days (this month and the one
+ * before). A day Google did not answer has no row: it is missing, and the
+ * coverage says so; it is never read as zero. R88-N: neither is a day Google
+ * has not counted yet (after lastCountedListingDay, the card's rule). The
  * comparison is like for like: only when this month is over and every day of
  * both months is counted.
  */
@@ -335,7 +350,7 @@ export function summarizeListingMonth(
   rows: ListingMetricRow[],
   month: string,
   now: Date,
-): ReportListing | null {
+): Omit<ReportListing, "title"> | null {
   const through = lastCountedListingDay(rows);
   if (!through) return null;
   const { start, end } = monthBounds(month);

@@ -319,8 +319,8 @@ export function ConnectionsSection({
                   {!connection.needsReconnect && !reconnectSoon.includes(key) ? (
                     <div className="mb-4 flex flex-col items-start gap-2">
                       <p className="text-sm text-muted-foreground">
-                        If Google refuses posts or reviews for this listing, sign in again with the Google
-                        account that manages it. The listing&apos;s numbers are kept.
+                        If Google refuses this listing&apos;s posts, reviews or numbers, sign in again
+                        with the Google account that manages it. Your chosen location is kept.
                       </p>
                       <SignInAgainLink href={gbpSignInUrl(workspaceId)} />
                     </div>

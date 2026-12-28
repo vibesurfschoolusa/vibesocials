@@ -24,7 +24,7 @@ import {
  *   does not manage what was asked for. Never flagged: signing in again with
  *   the account that does keeps the row, its numbers and the location.
  * - notFound: a 404 on the chosen location's own calls (its reviews, its review
- *   link): the location was removed from Google Business Profile.
+ *   link, its numbers): the location was removed from Google Business Profile.
  * - chooseAgain: a saved store code matches no location, or more than one
  *   (gbpLocation.ts); retrying never helps, choosing the location again does.
  * - reviewGone: a 404 on a reply: the review was deleted on Google.
@@ -52,8 +52,12 @@ export type GoogleFailureKind =
   | "tryLater"
   | "other";
 
-/** The calls on the chosen location itself, whose 404 means the location is gone (googleReviews.ts). */
-const LOCATION_CALL_CODES: ReadonlySet<string> = new Set(["GBP_REVIEWS_FETCH_FAILED", "GBP_REVIEW_LINK_FETCH_FAILED"]);
+/** The calls on the chosen location itself, whose 404 means the location is gone (googleReviews.ts, listingNumbers.ts). */
+const LOCATION_CALL_CODES: ReadonlySet<string> = new Set([
+  "GBP_REVIEWS_FETCH_FAILED",
+  "GBP_REVIEW_LINK_FETCH_FAILED",
+  "GBP_LISTING_METRICS_FETCH_FAILED",
+]);
 
 const STORE_CODE_CODES: ReadonlySet<string> = new Set(["GBP_STORE_CODE_NOT_FOUND", "GBP_STORE_CODE_NOT_UNIQUE"]);
 const REPLY_CODE = "GBP_REVIEWS_REPLY_FAILED";

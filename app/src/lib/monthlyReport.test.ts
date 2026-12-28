@@ -18,6 +18,7 @@ import {
   showingLine,
   summarizeListingMonth,
   summarizePostNumbers,
+  type MonthlyReport,
   type ReportPost,
 } from "./monthlyReport";
 
@@ -204,7 +205,7 @@ describe("failedLine", () => {
 
 function day(key: string, n = 1) {
   return {
-    day: new Date(`${key}T00:00:00.000Z`),
+    day: key,
     searchViews: n,
     mapsViews: n,
     calls: n,
@@ -218,7 +219,7 @@ function daysOf(month: string, count: number, n = 1) {
 }
 
 describe("summarizeListingMonth", () => {
-  it("is null with no stored day in the month", () => {
+  it("is null with no day in the month", () => {
     expect(summarizeListingMonth([], "2026-10", NOW)).toBeNull();
     // Days of the month before say nothing about this one.
     expect(summarizeListingMonth(daysOf("2026-09", 30), "2026-10", NOW)).toBeNull();
@@ -256,7 +257,7 @@ describe("summarizeListingMonth", () => {
   });
 
   // R88-N item 3: Google sends its newest days first as values it has not
-  // counted yet, which the job stores as zeros. The report reads them as the
+  // counted yet, which are read as zeros. The report reads them as the
   // card does (lastCountedListingDay): not counted, so not covered.
   it("does not count Google's trailing zero days, so the month is not covered and not compared", () => {
     const rows = [...daysOf("2026-09", 30), ...daysOf("2026-10", 27, 2), ...daysOf("2026-10", 31, 0).slice(27)];
@@ -272,7 +273,7 @@ describe("summarizeListingMonth", () => {
 
   it("counts a zero day inside the month, before a day with numbers", () => {
     const rows = [...daysOf("2026-09", 30), ...daysOf("2026-10", 30, 2), ...daysOf("2026-10", 31, 0).slice(30)];
-    const quiet = rows.map((row) => (row.day.toISOString().startsWith("2026-10-05") ? day("2026-10-05", 0) : row));
+    const quiet = rows.map((row) => (row.day === "2026-10-05" ? day("2026-10-05", 0) : row));
     // The 31st is zero and last: not counted. The 5th is zero between counted days: counted.
     expect(summarizeListingMonth(quiet, "2026-10", NOW)?.daysCovered).toBe(30);
   });
@@ -286,7 +287,7 @@ describe("summarizeListingMonth", () => {
     expect(summarizeListingMonth(rows, "2026-11", NOW)?.daysCovered).toBe(7);
   });
 
-  it("counts every stored day when every one is zero, as the card does", () => {
+  it("counts every day when every one is zero, as the card does", () => {
     const rows = [...daysOf("2026-09", 30, 0), ...daysOf("2026-10", 31, 0)];
     expect(lastCountedListingDay(rows)).toBe("2026-10-31");
     expect(summarizeListingMonth(rows, "2026-10", NOW)).toMatchObject({ daysCovered: 31, previous: expect.any(Object) });
@@ -334,12 +335,14 @@ describe("publicMonthlyReport", () => {
       },
       listing: {
         ...extra,
+        title: "Surf Co, Main Street",
         daysCovered: 1,
         daysCounted: 31,
         partial: false,
         totals: { ...extra, views: 1, calls: 1, directionRequests: 1, websiteClicks: 1 },
         previous: null,
       },
+      listingProblem: null,
       failed: [{ ...extra, platform: "X", count: 1 }],
     };
 
@@ -366,16 +369,42 @@ describe("publicMonthlyReport", () => {
         numbers: [{ key: "likes", label: "Likes", sum: 2, posts: 1 }],
       },
       listing: {
+        title: "Surf Co, Main Street",
         daysCovered: 1,
         daysCounted: 31,
         partial: false,
         totals: { views: 1, calls: 1, directionRequests: 1, websiteClicks: 1 },
         previous: null,
       },
+      listingProblem: null,
     });
     // The failures are the workspace's to fix: the client's report never carries them.
     expect(copy).not.toHaveProperty("failed");
     expect(text).not.toContain("failed");
+  });
+
+  // A sign-in Google refused is the workspace's to fix, like the failures: the
+  // client learns only that the numbers aren't there.
+  it("never tells the client that the workspace's Google connection needs a look", () => {
+    const report = {
+      month: "2026-10",
+      workspaceName: "Surf Co",
+      logoUrl: null,
+      inProgress: false,
+      postCount: 0,
+      posts: [],
+      totals: { resultsByPlatform: [], numbers: [] },
+      listing: null,
+      failed: [],
+    };
+    const seen = (listingProblem: MonthlyReport["listingProblem"]) =>
+      publicMonthlyReport({ ...report, listingProblem }).listingProblem;
+    expect([seen("connection"), seen("try-later"), seen("no-numbers"), seen(null)]).toEqual([
+      "try-later",
+      "try-later",
+      "no-numbers",
+      null,
+    ]);
   });
 
   it("carries a Feed and Story post's tag (F6), and gives no other post one", () => {
@@ -389,6 +418,7 @@ describe("publicMonthlyReport", () => {
       posts: [{ ...post, feedAndStory: true }, post],
       totals: { resultsByPlatform: [], numbers: [] },
       listing: null,
+      listingProblem: null,
       failed: [],
     };
     const copy = publicMonthlyReport(report);

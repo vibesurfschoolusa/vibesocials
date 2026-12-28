@@ -20,6 +20,7 @@ import {
   mergeExampleCaptions,
   type MergeExamplesResult,
 } from "@/lib/brandVoice";
+import { BUSINESS_FACTS_MAX_LENGTH, BUSINESS_FACTS_TOO_LONG_MESSAGE, businessFactsLength } from "@/lib/businessFacts";
 import {
   buildCaptionWithFooter,
   DEFAULT_WEBSITE_LINE,
@@ -52,6 +53,8 @@ export const SETTINGS_MAYBE_SAVED_MESSAGE = answerLostText(
 
 // Mirrors tiktok-post-settings.tsx's checkbox styling for a consistent look
 // across the app's few native checkbox controls.
+const BUSINESS_FACTS_PLACEHOLDER =
+  "Family plumbing company in Boise. Leaks, water heaters and drains. Open Monday to Saturday. People often ask if we come the same day.";
 const BRAND_VOICE_PLACEHOLDER =
   "Friendly and short. We call our regulars 'neighbors'. No exclamation marks in a row. Always mention our neighborhood.";
 
@@ -214,6 +217,8 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
   const [youtubePrivacyDefault, setYoutubePrivacyDefault] = useState<YouTubePrivacy>(() =>
     youtubePrivacyFromWorkspace(settings.youtubePrivacyDefault),
   );
+  const [businessFacts, setBusinessFacts] = useState(settings.businessFacts ?? "");
+  const businessFactsRef = useRef<HTMLTextAreaElement>(null);
   const [brandVoice, setBrandVoice] = useState(settings.brandVoice ?? "");
   const [brandVoiceExamples, setExamplesState] = useState(settings.brandVoiceExamples ?? "");
   // The box's current text, for "Use my recent posts": it merges after the posts
@@ -240,7 +245,8 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
         googleButtonType: googleButtonType || null,
         googleButtonUrl: googleButtonUrl.trim(),
         youtubePrivacyDefault,
-        // POST /api/settings cleans both (lib/brandVoice.ts).
+        // POST /api/settings cleans these (lib/businessFacts.ts, lib/brandVoice.ts).
+        businessFacts,
         brandVoice,
         brandVoiceExamples,
         notifyOnPostComplete,
@@ -311,6 +317,13 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
             sentence: footerTooLongText("Default hashtags", DEFAULT_HASHTAGS_MAX_LENGTH),
             field: defaultHashtagsRef.current,
           },
+          {
+            text: businessFacts,
+            max: BUSINESS_FACTS_MAX_LENGTH,
+            count: businessFactsLength,
+            sentence: BUSINESS_FACTS_TOO_LONG_MESSAGE,
+            field: businessFactsRef.current,
+          },
         ],
         (sentence) => toast.error(sentence),
       )
@@ -332,31 +345,43 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
       const response = await fetchOrNoAnswer("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, workspaceId }),
+        body: JSON.stringify({
+          ...body,
+          // The text this page loaded: the route saves only over that one.
+          ...("businessFacts" in body ? { baseBusinessFacts: baseline.businessFacts } : {}),
+          workspaceId,
+        }),
       });
 
       if (!response.ok) {
-        // A 409 says another tab switched workspace; show the route's sentence.
+        // A 409 says another tab switched workspace, or saved another text; show the route's sentence.
         const refused = (await response.json().catch(() => null)) as { error?: string } | null;
         toast.error(refused?.error ?? "Failed to save settings. Please try again.");
         return;
       }
 
-      // Show what the server stored: it cuts over-long text and removes hashtags.
+      // Show what the server stored: it cuts over-long text and removes hashtags
+      // and blank lines. A box typed in since the save was sent keeps that text,
+      // which then still counts as unsaved.
       const saved = (await response.json().catch(() => ({}))) as {
+        businessFacts?: string | null;
         brandVoice?: string | null;
         brandVoiceExamples?: string | null;
         /** R111-A: posts approval now holds, client approvals a footer change took back. */
         notice?: string;
       };
       const stored: SettingsValues = { ...body };
+      if ("businessFacts" in saved) {
+        const text = (stored.businessFacts = saved.businessFacts ?? "");
+        setBusinessFacts((shown) => (shown === businessFacts ? text : shown));
+      }
       if ("brandVoice" in saved) {
-        stored.brandVoice = saved.brandVoice ?? "";
-        setBrandVoice(stored.brandVoice);
+        const text = (stored.brandVoice = saved.brandVoice ?? "");
+        setBrandVoice((shown) => (shown === brandVoice ? text : shown));
       }
       if ("brandVoiceExamples" in saved) {
         stored.brandVoiceExamples = saved.brandVoiceExamples ?? "";
-        setBrandVoiceExamples(stored.brandVoiceExamples);
+        if (examplesRef.current === brandVoiceExamples) setBrandVoiceExamples(stored.brandVoiceExamples);
       }
       setBaseline((before) => ({ ...before, ...stored }));
 
@@ -476,6 +501,56 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
             {previewCaption()}
           </div>
         </div>
+
+        {/* About your business (2026-12-27): workspace-level, owner-only to
+            change. A member sees it read-only, like the brand voice below. */}
+        {isOwner ? (
+          <div className="flex flex-col gap-1.5 border-t border-border pt-6">
+            <h3
+              id="about-your-business"
+              className="scroll-mt-32 text-sm font-medium text-foreground lg:scroll-mt-20"
+            >
+              About your business
+            </h3>
+            <p id="businessFactsHelp" className="text-sm text-muted-foreground">
+              The AI draws on this when it writes captions and drafts review replies, and may repeat any
+              of it in a post. Write only what is true and fine for anyone to read.
+            </p>
+            <Label htmlFor="businessFacts" className="mt-2">
+              What you offer, where, and what customers often ask
+            </Label>
+            <Textarea
+              ref={businessFactsRef}
+              id="businessFacts"
+              placeholder={BUSINESS_FACTS_PLACEHOLDER}
+              value={businessFacts}
+              onChange={(e) => setBusinessFacts(e.target.value)}
+              rows={5}
+              aria-describedby="businessFactsHelp businessFactsCount"
+            />
+            <CharacterCount
+              id="businessFactsCount"
+              label="About your business"
+              text={businessFacts}
+              max={BUSINESS_FACTS_MAX_LENGTH}
+              action="save"
+              count={businessFactsLength}
+            />
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3 rounded-[var(--radius)] border border-border bg-muted/50 p-4">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">About your business</h3>
+              <p className="mt-0.5 whitespace-pre-wrap text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                {businessFacts || "Not set."}
+              </p>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Only the workspace owner can change this. The AI draws on it when it writes captions and
+              review replies.
+            </p>
+          </div>
+        )}
 
         {/* Brand voice (brief 15): workspace-level, owner-only to change. A
             member sees it read-only, like the footer above. */}

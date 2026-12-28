@@ -18,6 +18,7 @@ vi.mock("@/components/ui/toast", () => ({
 
 import { makeDocument, type FakeNode } from "@/components/shell/fakeDom.testkit";
 import { parseSettingsInput } from "@/app/api/settings/route";
+import { cleanBusinessFacts } from "@/lib/businessFacts";
 import type { UserSettings } from "@/lib/userSettings";
 
 import { SettingsForm } from "./settings-form";
@@ -32,6 +33,7 @@ const SETTINGS: UserSettings = {
   requireApproval: true,
   googleButtonType: "BOOK",
   googleButtonUrl: "https://example.com/book",
+  businessFacts: null,
   brandVoice: "Friendly.",
   brandVoiceExamples: null,
   trackWebsiteLinks: false,
@@ -121,6 +123,10 @@ beforeEach(() => {
     if (url === "/api/settings") {
       const body = JSON.parse(init!.body as string) as Record<string, unknown>;
       const stored: Record<string, unknown> = {};
+      if ("businessFacts" in body) {
+        const cleaned = cleanBusinessFacts(body.businessFacts);
+        if (cleaned.ok) stored.businessFacts = cleaned.value;
+      }
       if ("brandVoice" in body) stored.brandVoice = body.brandVoice;
       if ("brandVoiceExamples" in body) stored.brandVoiceExamples = body.brandVoiceExamples;
       return Response.json({ success: true, ...stored });
@@ -160,6 +166,56 @@ describe("Settings: Save sends only what was changed", () => {
     await tick("Email me the monthly report", false);
     await save();
     expect(settingsBodies()).toEqual([{ brandVoice: "Calm and short.", notifyMonthlyReport: false }]);
+  });
+
+  // 2026-12-27: the box shows the cleaned text the server stored, and that text is the new baseline.
+  it("About your business: sent alone, shown as stored, and not sent again", async () => {
+    await mount();
+    await type("businessFacts", "We fix leaks.\n\n\nOpen Saturdays. ");
+    await save();
+    // With the text this page loaded, so the route never saves over someone else's.
+    expect(settingsBodies()).toEqual([{ businessFacts: "We fix leaks.\n\n\nOpen Saturdays. ", baseBusinessFacts: "" }]);
+    expect(props(byId("businessFacts")).value).toBe("We fix leaks.\nOpen Saturdays.");
+    await save();
+    expect(settingsBodies()).toHaveLength(1);
+    expect(toastInfo).toHaveBeenCalledWith("Nothing to save.");
+  });
+
+  it("About your business: after a save, the text it stored is what the next save starts from", async () => {
+    await mount();
+    await type("businessFacts", "We fix leaks. ");
+    await save();
+    await type("businessFacts", "We fix leaks and drains.");
+    await save();
+    expect(settingsBodies()[1]).toEqual({ businessFacts: "We fix leaks and drains.", baseBusinessFacts: "We fix leaks." });
+  });
+
+  // Only the button is disabled while a save runs: what is typed meanwhile was
+  // replaced by the answer, and counted as saved.
+  it.each(["businessFacts", "brandVoice", "brandVoiceExamples"])("%s: text typed while a save runs stays, and is still to be saved", async (id) => {
+    await mount();
+    let answer!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (answer = resolve)));
+    await type(id, "First text.");
+    await save();
+    await type(id, "First text. And more.");
+    answer(Response.json({ success: true, [id]: "First text." }));
+    await settle();
+    expect(toastSuccess).toHaveBeenCalledWith("Settings saved successfully!");
+    expect(props(byId(id)).value).toBe("First text. And more.");
+    await save();
+    expect(settingsBodies()[1]).toMatchObject({ [id]: "First text. And more." });
+  });
+
+  it("About your business over 1,000 characters is not sent, and the sentence says so", async () => {
+    await mount();
+    const focus = vi.fn();
+    Object.assign(byId("businessFacts"), { focus });
+    await type("businessFacts", "x".repeat(1_001));
+    await save();
+    expect(settingsBodies()).toEqual([]);
+    expect(focus).toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith("About your business can be up to 1,000 characters.");
   });
 
   it("a field changed and changed back is not sent", async () => {

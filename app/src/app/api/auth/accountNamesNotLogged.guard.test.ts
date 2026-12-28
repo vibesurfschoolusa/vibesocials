@@ -352,8 +352,6 @@ const SAFE: Record<string, string> = {
   "server/jobs/connectionNotices.ts userId": OWN_USER_ID,
   "server/jobs/connectionNotices.ts name": ERROR_NAME,
   "server/jobs/inngest-functions.ts code": `${ERROR_CODE}, or a failed refresh's code string`,
-  "server/jobs/listingMetrics.ts name": ERROR_NAME,
-  "server/jobs/listingMetrics.ts code": ERROR_CODE,
   "server/jobs/monthlyReportEmail.ts userId": OWN_USER_ID,
   "server/jobs/problemDigest.ts DIGEST_MAX_EMAILS_PER_RUN": EMAIL_CAP,
   "server/jobs/problemDigest.ts userId": OWN_USER_ID,

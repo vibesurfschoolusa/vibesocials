@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DEFAULT_OPENAI_MODELS, REASONING_ROOM_TOKENS, chatCompletionSettings, reasoningParams, resolveLlmConfig } from "./llm";
+import {
+  DEFAULT_OPENAI_MODELS,
+  REASONING_ROOM_TOKENS,
+  chatCompletionSettings,
+  llmModelSetting,
+  reasoningParams,
+  resolveLlmConfig,
+} from "./llm";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -24,6 +31,23 @@ describe("resolveLlmConfig", () => {
     expect(cfg?.provider).toBe("openai");
     expect(cfg?.providerLabel).toBe("OpenAI");
     expect(cfg?.baseUrl).toBe("https://api.openai.com/v1");
+  });
+
+  // 27 Dec 2026: what people read is written by a stronger model than the one
+  // that describes photos and ranks them.
+  it("OpenAI has a writing model of its own, and OPENAI_WRITING_MODEL changes it", () => {
+    vi.stubEnv("XAI_API_KEY", "");
+    vi.stubEnv("OPENAI_API_KEY", "openai-key");
+    vi.stubEnv("OPENAI_WRITING_MODEL", "");
+    expect(resolveLlmConfig()?.writingModel).toBe("gpt-6.1-terra");
+    vi.stubEnv("OPENAI_WRITING_MODEL", " gpt-6-luna ");
+    expect(resolveLlmConfig()?.writingModel).toBe("gpt-6-luna");
+  });
+
+  it("xAI has none: its text and vision models write", () => {
+    vi.stubEnv("XAI_API_KEY", "xai-key");
+    vi.stubEnv("OPENAI_WRITING_MODEL", "gpt-6.1-terra");
+    expect(resolveLlmConfig()?.writingModel).toBeNull();
   });
 
   it("returns null when no key is set", () => {
@@ -63,7 +87,7 @@ describe("reasoningParams", () => {
 // classic model keeps what it always got.
 describe("chatCompletionSettings", () => {
   it("an OpenAI reasoning model: max_completion_tokens with room to reason, low effort, no temperature or max_tokens", () => {
-    for (const model of ["gpt-6.1-terra", "gpt-5.4-mini", "gpt-5", "o4-mini", "o3"]) {
+    for (const model of ["gpt-5.4-mini", "gpt-5", "o4-mini", "o3"]) {
       expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 }), model).toEqual({
         max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
         reasoning_effort: "low",
@@ -74,8 +98,9 @@ describe("chatCompletionSettings", () => {
   // Measured live on 2026-12-14: at "low", gpt-6-luna took 17-18 s for a
   // photo caption, against the 20 s provider timeout. Its model page lists
   // effort "none", which OpenAI's reasoning guide gives to latency-critical tasks.
-  it("gpt-6-luna: no reasoning (effort none), max_completion_tokens, no temperature or max_tokens", () => {
-    for (const model of ["gpt-6-luna", "gpt-6-luna-2026-11-01"]) {
+  // gpt-6.1-terra's page lists "none" too (read 2026-12-27).
+  it("gpt-6-luna and gpt-6.1-terra: no reasoning (effort none), max_completion_tokens, no temperature or max_tokens", () => {
+    for (const model of ["gpt-6-luna", "gpt-6-luna-2026-11-01", "gpt-6.1-terra", "gpt-6.1-terra-2026-12-01", "ft:gpt-6.1-terra:acme::1"]) {
       expect(chatCompletionSettings("openai", model, { temperature: 0.8, maxTokens: 150 }), model).toEqual({
         max_completion_tokens: 150 + REASONING_ROOM_TOKENS,
         reasoning_effort: "none",
@@ -139,8 +164,8 @@ describe("the OpenAI default models", () => {
 
   // gpt-4o and gpt-4o-mini shut down on 2027-01-14; OpenAI names gpt-6-luna
   // as the replacement for both, and it takes text and images.
-  it("are gpt-6-luna for text and for a photo or video frames", () => {
-    expect(DEFAULT_OPENAI_MODELS).toEqual({ text: "gpt-6-luna", vision: "gpt-6-luna" });
+  it("are gpt-6-luna for text and for a photo or video frames, and gpt-6.1-terra for what people read", () => {
+    expect(DEFAULT_OPENAI_MODELS).toEqual({ writing: "gpt-6.1-terra", text: "gpt-6-luna", vision: "gpt-6-luna" });
   });
 
   it("go on the reasoning path with no reasoning: max_completion_tokens with room, effort none, no temperature", () => {
@@ -150,5 +175,15 @@ describe("the OpenAI default models", () => {
         reasoning_effort: "none",
       });
     }
+  });
+});
+
+describe("llmModelSetting", () => {
+  it("names the setting behind each model", () => {
+    expect(llmModelSetting("openai", "writing")).toBe("OPENAI_WRITING_MODEL");
+    expect(llmModelSetting("openai", "text")).toBe("OPENAI_TEXT_MODEL");
+    expect(llmModelSetting("openai", "vision")).toBe("OPENAI_VISION_MODEL");
+    expect(llmModelSetting("xai", "text")).toBe("XAI_TEXT_MODEL");
+    expect(llmModelSetting("xai", "vision")).toBe("XAI_VISION_MODEL");
   });
 });

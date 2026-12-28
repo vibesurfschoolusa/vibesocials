@@ -380,7 +380,7 @@ export interface ReviewCheckResult {
  * refresh path). R23 client-journey L1: judged by refreshGoogleTokenEarly (5
  * minutes early, real clock), not a run's collect-time `now`: a step runs for up
  * to its time budget and the send step after the check, so a token fine at
- * collect time can die mid-run. The check and listingMetrics.ts refresh the
+ * collect time can die mid-run. The check and listingNumbers.ts refresh the
  * row the same way, keeping it for the one retry after an expired-token 401.
  */
 async function accessTokenOf(connection: SocialConnection): Promise<string> {

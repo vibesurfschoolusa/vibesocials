@@ -12,13 +12,10 @@ import {
 
 /**
  * G4 (R2-security L2): Disconnect deletes the post numbers read from that
- * platform, and the listing's numbers for Google Business Profile
- * (api/connections/[platform] DELETE). The dialogs say so.
+ * platform (api/connections/[platform] DELETE). The dialogs say so.
  */
 
 const GONE = "The post numbers read from this platform are deleted and cannot be brought back.";
-const GBP_GONE =
-  "The Google listing numbers read from it are deleted and cannot be brought back.";
 
 describe("Disconnect dialog", () => {
   it.each(["youtube", "instagram", "facebook_page", "linkedin", "pinterest"])(
@@ -30,11 +27,9 @@ describe("Disconnect dialog", () => {
     },
   );
 
-  it("Google Business Profile: names the listing numbers too", () => {
-    expect(disconnectDescription("google_business_profile", 0)).toContain(GBP_GONE);
-  });
-
-  it.each(["x", "tiktok"])("%s: says nothing about numbers (none are read)", (platform) => {
+  // 2026-12-28: the listing's numbers are read from Google when they are shown,
+  // so connecting again brings them all back.
+  it.each(["x", "tiktok", "google_business_profile"])("%s: says nothing about numbers (none are stored)", (platform) => {
     expect(disconnectDescription(platform, 0)).not.toContain("numbers");
   });
 
@@ -100,7 +95,7 @@ describe("Disconnect dialog: Google Business Profile names choosing the location
 
   it("0: as before", () => {
     expect(disconnectDescription("google_business_profile", 0)).toBe(
-      `No scheduled post, or post waiting for approval, chose ${GBP}, so none will fail on it. Your past posts stay in Activity, and you can reconnect at any time. ${GBP_GONE}`,
+      `No scheduled post, or post waiting for approval, chose ${GBP}, so none will fail on it. Your past posts stay in Activity, and you can reconnect at any time.`,
     );
   });
 
@@ -176,8 +171,8 @@ describe("Switch account dialog", () => {
     expect(text).toContain(GONE);
   });
 
-  it("Google Business Profile: names the listing numbers too", () => {
-    expect(switchDescription("google_business_profile")).toContain(GBP_GONE);
+  it("Google Business Profile: says nothing about numbers (none are stored)", () => {
+    expect(switchDescription("google_business_profile")).not.toContain("numbers");
   });
 
   // R6-pages L3: what happens to scheduled posts. R62 pages-b L1: and to posts

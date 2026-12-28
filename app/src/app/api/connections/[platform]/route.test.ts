@@ -203,9 +203,10 @@ describe("DELETE /api/connections/[platform]", () => {
     },
   );
 
-  // The listing's daily numbers (LocationMetricDaily) are only ever read
-  // through the workspace's one Google Business Profile connection.
-  it("disconnecting Google Business Profile also deletes the workspace's listing numbers", async () => {
+  // The copies of the listing's daily numbers stored until 2026-12-28
+  // (LocationMetricDaily) were only ever read through the workspace's one
+  // Google Business Profile connection.
+  it("disconnecting Google Business Profile also deletes the workspace's stored listing numbers", async () => {
     const response = await disconnect("google_business_profile");
 
     expect(response.status).toBe(200);

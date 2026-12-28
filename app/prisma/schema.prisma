@@ -222,6 +222,11 @@ model Workspace {
   // Owner-only. Null = Public; one of public, unlisted, private
   // (src/lib/youtubePrivacy.ts), anything else also reads as Public.
   youtubePrivacyDefault String?
+  // About your business (2026-12-27): what it offers, where, and what customers
+  // ask, in the owner's words. Given to the AI as facts with the name and the
+  // website (src/lib/businessFacts.ts). Owner-only, every plan, at most 1,000
+  // characters.
+  businessFacts      String?
   // Brand voice (2026-11-10): how the business sounds, appended to the AI
   // caption and review-reply prompts (src/lib/brandVoice.ts). Owner-only.
   // brandVoice is one line, at most 600 characters; brandVoiceExamples is up
@@ -938,7 +943,11 @@ model PostMetric {
 }
 
 // Google listing numbers (2026-11-10): one row per listing per day, as Google's
-// Business Profile Performance API reports them (server/jobs/listingMetrics.ts).
+// Business Profile Performance API reports them. No longer written or read since
+// 2026-12-28: Google allows storing them for 30 days at most, so the app reads
+// them from Google when it shows them (server/listingNumbers.ts). The old rows
+// go with their connection or workspace (server/connections/disconnectDeletes.ts)
+// until the owner agrees to delete them all and a later release drops the table.
 // Keyed by location as well as workspace: when an owner picks a different
 // listing, the old one's history stays apart from the new one's.
 // searchViews = desktop + mobile Search impressions; mapsViews = desktop +

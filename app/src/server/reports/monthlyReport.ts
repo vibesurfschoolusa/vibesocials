@@ -5,6 +5,7 @@ import { countPostsOnce, type PairableJob } from "@/lib/countOnce";
 import { prisma } from "@/lib/db";
 import {
   REPORT_POST_MAX,
+  daysInMonth,
   monthBounds,
   reportCaption,
   reportNumbersOf,
@@ -20,10 +21,12 @@ import { platformPostUrl } from "@/lib/platformPostUrl";
 import { METRIC_PLATFORMS } from "@/lib/postsDto";
 import { storyPlatformsOf } from "@/lib/storyPlacement";
 import { withOperatorOwnership } from "@/lib/workspaceStatus";
+import { listingMetricsRange, readListingNumbers } from "@/server/listingNumbers";
 
 /**
  * Monthly report (18a): one workspace's month, built on request from what the
- * app already stores. Reads only; calls no platform.
+ * app already stores, and the Google listing's numbers, which are read from
+ * Google each time (server/listingNumbers.ts). Reads only.
  *
  * "Published at" is PostJobResult.updatedAt of a `success` result: the moment
  * the result finished, as publish-health reads it. Every later write to a
@@ -42,10 +45,6 @@ import { withOperatorOwnership } from "@/lib/workspaceStatus";
 
 function platformIndex(platform: Platform): number {
   return PLATFORM_ORDER.indexOf(platform);
-}
-
-function nonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 }
 
 /**
@@ -276,48 +275,31 @@ export async function buildMonthlyReport(
       ...(post.feedAndStory ? { feedAndStory: true } : {}),
     })),
     totals: { resultsByPlatform: succeeded, numbers: summarizePostNumbers(posts) },
-    listing: await readListing(workspaceId, month, now),
+    ...(await readListing(workspaceId, month, now)),
     failed,
   };
 }
 
 /**
- * The current listing's month, as GET /api/insights/listing-metrics finds the
- * listing: the Google connection's chosen locationName. Rows of a listing
- * chosen before never mix in. At most two months of rows (about 62).
+ * The current listing's month and the one before it (about 62 days), read from
+ * Google. Numbers that aren't there never fail the report: it says why.
  */
-async function readListing(workspaceId: string, month: string, now: Date) {
-  const connection = await prisma.socialConnection.findUnique({
-    where: { workspaceId_platform: { workspaceId, platform: "google_business_profile" } },
-    select: { metadata: true },
+async function readListing(
+  workspaceId: string,
+  month: string,
+  now: Date,
+): Promise<Pick<MonthlyReport, "listing" | "listingProblem">> {
+  const lastOfMonth = `${month}-${daysInMonth(month)}`;
+  const yesterday = listingMetricsRange(now, 1).end;
+  const numbers = await readListingNumbers(workspaceId, {
+    start: `${shiftMonth(month, -1)}-01`,
+    end: lastOfMonth < yesterday ? lastOfMonth : yesterday,
   });
-  const metadata =
-    connection?.metadata && typeof connection.metadata === "object" && !Array.isArray(connection.metadata)
-      ? (connection.metadata as Record<string, unknown>)
-      : {};
-  const locationName = nonEmptyString(metadata.locationName);
-  if (!locationName) return null;
-
-  const rows = await prisma.locationMetricDaily.findMany({
-    where: {
-      workspaceId,
-      locationName,
-      day: { gte: monthBounds(shiftMonth(month, -1)).start, lt: monthBounds(month).end },
-    },
-    select: {
-      workspaceId: true,
-      locationName: true,
-      day: true,
-      searchViews: true,
-      mapsViews: true,
-      calls: true,
-      directionRequests: true,
-      websiteClicks: true,
-    },
-  });
-  return summarizeListingMonth(
-    rows.filter((row) => row.workspaceId === workspaceId && row.locationName === locationName),
-    month,
-    now,
-  );
+  if (numbers.state !== "read") {
+    return { listing: null, listingProblem: numbers.state === "problem" ? numbers.problem : null };
+  }
+  const summary = summarizeListingMonth(numbers.days, month, now);
+  return summary
+    ? { listing: { title: numbers.title, ...summary }, listingProblem: null }
+    : { listing: null, listingProblem: "no-numbers" };
 }

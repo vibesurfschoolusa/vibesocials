@@ -1,19 +1,33 @@
 /**
- * The Google listing card's sums (2026-11-10). Pure: the route reads the rows
- * of LocationMetricDaily for one workspace and location and hands them here.
+ * The Google listing card's sums (2026-11-10). Pure: server/listingNumbers.ts
+ * reads the days from Google and they are summed here, for the card and, in
+ * lib/monthlyReport.ts, for the reports.
  */
 
 import { formatNumber } from "./formatNumber";
 
 export interface ListingMetricRow {
-  /** The day the numbers are for: a Date at UTC midnight (Prisma's @db.Date), or YYYY-MM-DD. */
-  day: Date | string;
+  /** The day the numbers are for, YYYY-MM-DD. */
+  day: string;
   searchViews: number;
   mapsViews: number;
   calls: number;
   directionRequests: number;
   websiteClicks: number;
 }
+
+/**
+ * Why a chosen listing's numbers aren't there: "connection" when someone has to
+ * go to Settings (sign in to Google again, or choose the location again),
+ * "try-later" when Google didn't answer or was asked too often, "no-numbers"
+ * when Google answered and has none for the days asked for.
+ */
+export type ListingProblem = "connection" | "try-later" | "no-numbers";
+
+/** Said wherever a chosen listing's numbers didn't load: the card, the report, its email. */
+export const LISTING_NOT_LOADED = "Couldn't load this listing's numbers from Google.";
+/** Never "reload": over the limit of reads, a reload can't help for some minutes. */
+export const LISTING_TRY_LATER = "Try again in a few minutes.";
 
 export interface ListingMetricTotals {
   /** Search plus Maps impressions. */
@@ -26,20 +40,16 @@ export interface ListingMetricTotals {
 export interface ListingMetricsSummary {
   /**
    * The end of the current window (YYYY-MM-DD): the newest day with any number
-   * above zero, or the newest stored day when every day is zero; null with no rows.
+   * above zero, or the newest day when every day is zero; null with no rows.
    */
   endDay: string | null;
   /** The `windowDays` days ending on endDay; null with no rows. */
   current: ListingMetricTotals | null;
-  /** The `windowDays` days before those; null unless a row is stored on that window's first day. */
+  /** The `windowDays` days before those; null unless there is a row on that window's first day. */
   previous: ListingMetricTotals | null;
 }
 
 const DAY_MS = 86_400_000;
-
-function dayKey(day: Date | string): string {
-  return typeof day === "string" ? day.slice(0, 10) : day.toISOString().slice(0, 10);
-}
 
 /** YYYY-MM-DD `days` days after `key` (before, when negative). */
 export function shiftDay(key: string, days: number): string {
@@ -67,16 +77,15 @@ function newest(keys: string[]): string | null {
 }
 
 /**
- * R88-N: the one rule for which stored days Google has counted, used by the
+ * R88-N: the one rule for which days Google has counted, used by the
  * dashboard card and the monthly report (its page, /v and the email): every
  * day up to the newest day with any number above zero. Google's numbers arrive
- * days late and may come first as days with no value, which the job stores as
- * zeros (server/jobs/listingMetrics.ts), so later days are not counted yet.
- * When every stored day is zero, all of them count (the newest stored day).
- * Null with no rows.
+ * days late and may come first as days with no value, which are read as zeros
+ * (server/listingNumbers.ts), so later days are not counted yet. When every day
+ * is zero, all of them count (the newest day). Null with no rows.
  */
 export function lastCountedListingDay(rows: readonly ListingMetricRow[]): string | null {
-  return newest(rows.filter(hasNumber).map((row) => dayKey(row.day))) ?? newest(rows.map((row) => dayKey(row.day)));
+  return newest(rows.filter(hasNumber).map((row) => row.day)) ?? newest(rows.map((row) => row.day));
 }
 
 /**
@@ -84,7 +93,7 @@ export function lastCountedListingDay(rows: readonly ListingMetricRow[]): string
  * (lastCountedListingDay), not today. A day with no row counts as zero.
  *
  * The previous totals are given only when the history covers the whole previous
- * window, shown by a row on its first day (the job stores every day of each
+ * window, shown by a row on its first day (there is a row for every day of the
  * span Google answered); a row older than that window says nothing about the
  * days inside it, so it neither counts nor turns the comparison on.
  */
@@ -99,7 +108,7 @@ export function summarizeListingMetrics(rows: ListingMetricRow[], windowDays: nu
   const previous = zero();
   let covered = false;
   for (const row of rows) {
-    const key = dayKey(row.day);
+    const key = row.day;
     if (key > endDay || key < previousStart) continue;
     if (key >= currentStart) {
       add(current, row);

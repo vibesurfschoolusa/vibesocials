@@ -140,8 +140,11 @@ export default function PrivacyPage() {
           describe; your captions, when you ask it to improve one; whenever it writes or improves a
           caption (on Create, in Add many and in weekly auto-fill), recent captions from this
           workspace&apos;s posts, and in Add many the batch&apos;s other captions and in weekly auto-fill
-          the captions it already wrote in the same fill, so the AI does not repeat them; your brand
-          voice notes; and, when you ask for a reply
+          the captions it already wrote in the same fill, so the AI does not repeat them; with every
+          caption, improvement and reply suggestion, your business&apos;s name and website address,
+          what an owner wrote in About your business in Settings, and your brand voice notes; a few of
+          your own captions with a photo it describes, and a few of your other replies with a review
+          that has no text, so it writes in your language; and, when you ask for a reply
           suggestion, the review&apos;s text, star rating and the reviewer&apos;s display name. When an owner
           turns on weekly auto-fill, each week we send up to 30 recent photos and up to 3 stills from
           each recent video to our AI provider, to choose which to post, to judge whether a file may
@@ -308,13 +311,11 @@ export default function PrivacyPage() {
             30 days are deleted.
           </li>
           <li>
-            Google listing numbers are read once a day, the first time for the last 90 days, and kept
-            while Google Business Profile stays connected.
+            Google listing numbers are read from Google each time a page, a report or an email shows
+            them, and we do not store them. An earlier version of the app did; those copies are
+            deleted when Google Business Profile is disconnected, if not before.
           </li>
-          <li>
-            Disconnecting a platform in Settings deletes the post numbers read from it; disconnecting
-            Google Business Profile also deletes the listing&apos;s numbers.
-          </li>
+          <li>Disconnecting a platform in Settings deletes the post numbers read from it.</li>
           <li>
             A connected LinkedIn page&apos;s name is read again from LinkedIn regularly while the
             connection works. A name not refreshed for eight weeks is deleted; disconnecting LinkedIn
@@ -331,8 +332,8 @@ export default function PrivacyPage() {
             link sent to it can undo the change; it is deleted within a day after the 72 hours.
           </li>
           <li>
-            Deleting a workspace deletes everything in it: its posts, media, connections, post and
-            listing numbers, and what clients sent through its links.
+            Deleting a workspace deletes everything in it: its posts, media, connections, post
+            numbers, and what clients sent through its links.
           </li>
           <li>
             A count of posts per person and per X account, and of workspaces each person created, used

@@ -1,13 +1,18 @@
-import { AI_PROVIDER_TIMEOUT_MS } from "@/lib/aiGuards";
 import { writtenLanguageRule } from "@/lib/aiLanguage";
-import { NO_INVENTED_FACTS_RULE } from "@/lib/aiTextRules";
+import {
+  CAPTION_LENGTH_RULE,
+  NO_INVENTED_FACTS_RULE,
+  SOUNDS_LIKE_A_PERSON_RULE,
+  WEBSITE_LEFT_OUT_RULE,
+} from "@/lib/aiTextRules";
 import { workspaceBrandVoicePrompt } from "@/lib/brandVoice";
+import { businessPrompt, type BusinessFactsSource } from "@/lib/businessFacts";
 import { RECENT_CAPTIONS_LIMIT, captionVarietyBlock, cleanRecentCaptions } from "@/lib/captionVariety";
 import { prisma } from "@/lib/db";
 import { withoutHashtagSigns } from "@/lib/hashtags";
-import { chatCompletionSettings, resolveLlmConfig } from "@/lib/llm";
+import type { LlmConfig, LlmModelKind } from "@/lib/llm";
 import { truncateUtf16AtWord } from "@/lib/truncate";
-import { aiProviderRefusedUs } from "@/server/notifications/operatorNotice";
+import { askWritingModel } from "@/server/ai/writingModel";
 
 /**
  * P2: captions to differ from. Cancelled posts count too: the aim is that
@@ -39,8 +44,10 @@ export type CaptionMedia =
   | { kind: "video"; frames: string[] };
 
 export interface WriteCaptionInput {
-  llm: NonNullable<ReturnType<typeof resolveLlmConfig>>;
-  workspace: Parameters<typeof workspaceBrandVoicePrompt>[0] & { companyWebsite: string | null };
+  llm: LlmConfig;
+  /** The route or job that asks, for the operator's notice when the model is refused. */
+  route: string;
+  workspace: Parameters<typeof workspaceBrandVoicePrompt>[0] & BusinessFactsSource;
   media: CaptionMedia;
   /** Already cleaned (cleanRecentCaptions). */
   recentCaptions: string[];
@@ -52,24 +59,35 @@ export interface WriteCaptionInput {
   tone?: string;
   maxLength?: number;
   language?: string;
+  /** For each model asked (askWritingModel). */
   timeoutMs?: number;
 }
 
 export type WriteCaptionResult =
-  | { ok: true; caption: string; model: string; modelKind: "vision" | "text" }
+  | { ok: true; caption: string; model: string; modelKind: LlmModelKind }
   | {
       ok: false;
       reason: "provider_refused" | "failed" | "empty";
       status?: number;
       errorData?: unknown;
       model: string;
-      modelKind: "vision" | "text";
+      modelKind: LlmModelKind;
     };
 
+type ImagePart = { type: "image_url"; image_url: { url: string; detail?: "high" } };
 type ChatMessage = {
   role: string;
-  content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
+  content: string | Array<{ type: "text"; text: string } | ImagePart>;
 };
+
+/**
+ * 27 Dec 2026: OpenAI reads a 12-megapixel photo as about 2,900 tokens at
+ * "high" and about 14,000 at the newest models' default, which is dearer and
+ * slower and tells a caption nothing more.
+ */
+function imagePart(llm: LlmConfig, url: string): ImagePart {
+  return { type: "image_url", image_url: llm.provider === "openai" ? { url, detail: "high" } : { url } };
+}
 
 /**
  * One caption from the AI provider, shared by the Create page's route and the
@@ -83,21 +101,9 @@ export async function writeCaption(input: WriteCaptionInput): Promise<WriteCapti
   const isImage = media.kind !== "video";
   const mediaKind =
     media.kind === "photos" ? `post with ${media.imageUrls.length} photos` : isImage ? "photo" : "video";
-  // A video with frames is shown to the vision model; one without is captioned
-  // by the text model from the prompt alone (the old behaviour).
+  // A video without frames is captioned from the prompt alone (the old behaviour).
   const videoFrames = media.kind === "video" ? media.frames : [];
-  const modelKind = isImage || videoFrames.length > 0 ? "vision" : "text";
-  const model = modelKind === "vision" ? llm.visionModel : llm.textModel;
-
-  const brandPieces: string[] = [];
-  // R124-A: the publish footer (lib/captionFooter.ts) adds the website, so a
-  // caption that names it shows it twice (on YouTube, in the title).
-  let footerRule = "";
-  if (workspace.companyWebsite?.trim()) {
-    brandPieces.push(`Brand website: ${workspace.companyWebsite.trim()}`);
-    footerRule =
-      '\n- Do NOT write the website address. The post adds it on its own line at the end. You may say things like "book online".';
-  }
+  const websiteRule = workspace.companyWebsite?.trim() ? `\n- ${WEBSITE_LEFT_OUT_RULE}` : "";
 
   const platformText = platform ? `Target platform: ${platform}.` : "";
   // The caller's own workspace only, never the request body (brief 15).
@@ -112,27 +118,26 @@ export async function writeCaption(input: WriteCaptionInput): Promise<WriteCapti
     ? `Preferred tone: ${tone}.`
     : voiceBlock
       ? "Tone: follow the brand voice in the instructions."
-      : "Tone: friendly, energetic, and on-brand for a local business.";
+      : "Tone: friendly and natural, like the owner talking to a regular customer.";
 
   const lengthText =
     typeof maxLength === "number" && maxLength > 0
       ? `The caption must be at most ${maxLength} characters.`
-      : "Keep the caption short (1-2 sentences, max ~150 characters).";
+      : `Length: ${CAPTION_LENGTH_RULE}.`;
 
-  const systemPrompt = `You are a social media expert creating short, engaging captions for photos and videos.
-Your captions must:
-- Be plain text only with NO hashtags
-- Be engaging and call-to-action oriented
-- Be suitable for platforms like Instagram, TikTok, YouTube, LinkedIn, X, and Facebook
-- Feel professional yet approachable
-- Optionally include emojis, but don't overdo it
-${brandPieces.length > 0 ? `\nBrand context:\n${brandPieces.join("\n")}` : ""}
+  const systemPrompt = `You write social media posts for a local business. Write the caption for one post.
 
-IMPORTANT:
-- Do NOT include hashtags.
-- Do NOT include any meta-commentary or instructions.${footerRule}
+A good caption should:
+- Start with something specific: what the picture shows, or a useful or interesting fact a local customer would stop for
+- ${SOUNDS_LIKE_A_PERSON_RULE}
+- Say one thing well and end when it is said. Ask people to do something only now and then, not in every caption
+- Have one or two emojis at most, or none
+
+Rules:
+- Plain text only, with NO hashtags.${websiteRule}
 - ${NO_INVENTED_FACTS_RULE}
-- Return ONLY the caption text.${voiceBlock}`;
+- Do not make up names, stories or results for the people in the picture.
+- Return ONLY the caption text.${businessPrompt(workspace)}${voiceBlock}`;
 
   const baseUserPrompt = `Create a social media caption for a ${mediaKind} for this business.
 ${platformText}
@@ -152,12 +157,7 @@ ${lengthText}`.trim() + varietyBlock;
             type: "text",
             text: baseUserPrompt,
           },
-          {
-            type: "image_url",
-            image_url: {
-              url: media.imageUrl,
-            },
-          },
+          imagePart(llm, media.imageUrl),
         ],
       },
     ];
@@ -173,7 +173,7 @@ ${lengthText}`.trim() + varietyBlock;
 
 The images are the post's ${media.imageUrls.length} photos, in order. Write one caption that fits them all together; do not describe them one by one.`,
           },
-          ...media.imageUrls.map((url) => ({ type: "image_url", image_url: { url } })),
+          ...media.imageUrls.map((url) => imagePart(llm, url)),
         ],
       },
     ];
@@ -189,7 +189,7 @@ The images are the post's ${media.imageUrls.length} photos, in order. Write one 
 
 The images are ${videoFrames.length} still frames from the video, in order. Write a caption that fits what the video shows, including any words that appear on screen.`,
           },
-          ...videoFrames.map((url) => ({ type: "image_url", image_url: { url } })),
+          ...videoFrames.map((url) => imagePart(llm, url)),
         ],
       },
     ];
@@ -205,50 +205,38 @@ The media is a short social media video. You do not have direct access to the vi
     ];
   }
 
-  // bare-fetch-ok: AI provider call, headers and body bounded by its own AbortSignal.timeout.
-  const llmResponse = await fetch(`${llm.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${llm.apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages,
-      ...chatCompletionSettings(llm.provider, model, { temperature: 0.8, maxTokens: 150 }),
-    }),
-    signal: AbortSignal.timeout(input.timeoutMs ?? AI_PROVIDER_TIMEOUT_MS),
+  const answer = await askWritingModel({
+    llm,
+    logLabel: "[Auto Caption]",
+    route: input.route,
+    messages,
+    hasImages: isImage || videoFrames.length > 0,
+    temperature: 0.8,
+    maxTokens: 150,
+    timeoutMs: input.timeoutMs,
   });
+  const { model, modelKind } = answer;
 
-  if (!llmResponse.ok) {
-    const errorData = await llmResponse.json().catch(() => ({}));
-    console.error(`[Auto Caption] ${llm.providerLabel} API error:`, errorData);
+  if (!answer.ok) {
     // R82-OP: our key, credits or quota: ours to fix; the caller tells the person and the operator.
-    const refused = aiProviderRefusedUs(llmResponse.status, errorData);
     return {
       ok: false,
-      reason: refused ? "provider_refused" : "failed",
-      status: llmResponse.status,
-      errorData,
+      reason: answer.refused ? "provider_refused" : "failed",
+      status: answer.status,
+      errorData: answer.errorData,
       model,
       modelKind,
     };
   }
 
-  const llmData = await llmResponse.json();
-  let caption = llmData.choices?.[0]?.message?.content?.trim() ?? "";
-
-  caption = withoutHashtagSigns(caption).trim();
+  let caption = withoutHashtagSigns(answer.text).trim();
 
   if (typeof maxLength === "number" && maxLength > 0 && caption.length > maxLength) {
     // R67: whole graphemes at a word end, never past the bound in units.
     caption = truncateUtf16AtWord(caption, maxLength).trim();
   }
 
-  if (!caption) {
-    console.error(`[Auto Caption] ${llm.providerLabel} returned an empty caption`);
-    return { ok: false, reason: "empty", model, modelKind };
-  }
+  if (!caption) return { ok: false, reason: "empty", model, modelKind };
 
   return { ok: true, caption, model, modelKind };
 }

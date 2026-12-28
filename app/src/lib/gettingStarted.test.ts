@@ -42,9 +42,9 @@ function job(partial: Partial<PostJobDTO> = {}): PostJobDTO {
   };
 }
 
-const owner: WorkspaceSetup = { role: "owner", footerSet: false, brandVoiceSet: false, hasClientLink: false };
+const owner: WorkspaceSetup = { role: "owner", footerSet: false, businessFactsSet: false, hasClientLink: false };
 const member: WorkspaceSetup = { ...owner, role: "member" };
-const ownerAllSet: WorkspaceSetup = { ...owner, footerSet: true, brandVoiceSet: true };
+const ownerAllSet: WorkspaceSetup = { ...owner, footerSet: true, businessFactsSet: true };
 const connected = [connection({ connected: true })];
 
 describe("deriveGettingStarted", () => {
@@ -67,10 +67,10 @@ describe("deriveGettingStarted", () => {
   it("shows all four steps open for a brand-new owner", () => {
     expect(deriveGettingStarted([connection()], [], owner)).toEqual({
       ready: true,
-      steps: ["connect", "footer", "voice", "post"],
+      steps: ["connect", "footer", "business", "post"],
       connectDone: false,
       footerDone: false,
-      voiceDone: false,
+      businessDone: false,
       postDone: false,
       complete: false,
       show: true,
@@ -84,7 +84,7 @@ describe("deriveGettingStarted", () => {
       [],
       owner,
     );
-    expect(state).toMatchObject({ connectDone: true, footerDone: false, voiceDone: false, postDone: false, show: true });
+    expect(state).toMatchObject({ connectDone: true, footerDone: false, businessDone: false, postDone: false, show: true });
   });
 
   it("a connections list of all-disconnected rows does NOT count as connected", () => {
@@ -93,24 +93,25 @@ describe("deriveGettingStarted", () => {
   });
 
   it("connected and a website: the footer step is done", () => {
-    const setup = workspaceSetupFrom({ companyWebsite: "https://example.com", defaultHashtags: null, brandVoice: null, brandVoiceExamples: null }, "owner", false);
+    const setup = workspaceSetupFrom({ companyWebsite: "https://example.com", defaultHashtags: null, businessFacts: null }, "owner", false);
     const state = deriveGettingStarted(connected, [], setup);
-    expect(state).toMatchObject({ connectDone: true, footerDone: true, voiceDone: false, show: true });
+    expect(state).toMatchObject({ connectDone: true, footerDone: true, businessDone: false, show: true });
   });
 
   it("hashtags alone are enough for the footer step", () => {
-    const setup = workspaceSetupFrom({ companyWebsite: null, defaultHashtags: "#surf", brandVoice: null, brandVoiceExamples: null }, "owner", false);
-    expect(deriveGettingStarted([], [], setup)).toMatchObject({ footerDone: true, voiceDone: false });
+    const setup = workspaceSetupFrom({ companyWebsite: null, defaultHashtags: "#surf", businessFacts: null }, "owner", false);
+    expect(deriveGettingStarted([], [], setup)).toMatchObject({ footerDone: true, businessDone: false });
   });
 
-  it("example captions alone are enough for the brand voice step", () => {
-    const setup = workspaceSetupFrom({ companyWebsite: null, defaultHashtags: null, brandVoice: null, brandVoiceExamples: "Waves at 7." }, "owner", false);
-    expect(deriveGettingStarted([], [], setup)).toMatchObject({ footerDone: false, voiceDone: true });
+  it("a saved About your business is the business step", () => {
+    const setup = workspaceSetupFrom({ companyWebsite: null, defaultHashtags: null, businessFacts: "We fix leaks in Boise." }, "owner", false);
+    expect(deriveGettingStarted([], [], setup)).toMatchObject({ footerDone: false, businessDone: true });
   });
 
-  it("brand voice notes alone are enough for the brand voice step", () => {
-    const setup = workspaceSetupFrom({ companyWebsite: null, defaultHashtags: null, brandVoice: "Friendly, short.", brandVoiceExamples: null }, "owner", false);
-    expect(deriveGettingStarted([], [], setup).voiceDone).toBe(true);
+  // 2026-12-27: how the business sounds is optional; what it offers is what the AI lacks.
+  it("a brand voice alone does not tick the business step", () => {
+    const withVoice = { companyWebsite: null, defaultHashtags: null, businessFacts: null, brandVoice: "Friendly, short.", brandVoiceExamples: "Waves at 7." };
+    expect(deriveGettingStarted([], [], workspaceSetupFrom(withVoice, "owner", false)).businessDone).toBe(false);
   });
 
   it("marks post done for any job, including a draft that never published", () => {
@@ -123,10 +124,10 @@ describe("deriveGettingStarted", () => {
   // Fix round 1: the block shows only while connect or the first post is open,
   // as before S2, so an established owner never sees it come back.
   // Fix round 2: an established owner gets the clients block whatever the settings say.
-  it("connected and posted with no website, hashtags or brand voice: no block, the clients block", () => {
+  it("connected and posted with no website, hashtags or business facts: no block, the clients block", () => {
     expect(deriveGettingStarted(connected, [job()], owner)).toMatchObject({
       footerDone: false,
-      voiceDone: false,
+      businessDone: false,
       complete: true,
       show: false,
       showClients: true,
@@ -138,12 +139,12 @@ describe("deriveGettingStarted", () => {
   });
 
   it("connected only: the block lists all four steps with the settings' real state", () => {
-    const state = deriveGettingStarted(connected, [], { ...owner, brandVoiceSet: true });
+    const state = deriveGettingStarted(connected, [], { ...owner, businessFactsSet: true });
     expect(state).toMatchObject({
-      steps: ["connect", "footer", "voice", "post"],
+      steps: ["connect", "footer", "business", "post"],
       connectDone: true,
       footerDone: false,
-      voiceDone: true,
+      businessDone: true,
       show: true,
     });
   });
@@ -155,10 +156,10 @@ describe("deriveGettingStarted", () => {
   it("hides once all four steps are done, and offers the clients block", () => {
     expect(deriveGettingStarted(connected, [job()], ownerAllSet)).toEqual({
       ready: true,
-      steps: ["connect", "footer", "voice", "post"],
+      steps: ["connect", "footer", "business", "post"],
       connectDone: true,
       footerDone: true,
-      voiceDone: true,
+      businessDone: true,
       postDone: true,
       complete: true,
       show: false,
@@ -194,11 +195,11 @@ describe("deriveGettingStarted", () => {
 });
 
 describe("workspaceSetupFrom", () => {
-  const empty = { companyWebsite: null, defaultHashtags: null, brandVoice: null, brandVoiceExamples: null };
+  const empty = { companyWebsite: null, defaultHashtags: null, businessFacts: null };
 
   it("reads nothing set from empty or blank fields", () => {
     expect(workspaceSetupFrom(empty, "owner", false)).toEqual(owner);
-    expect(workspaceSetupFrom({ ...empty, companyWebsite: "  ", brandVoice: "" }, "owner", false)).toEqual(owner);
+    expect(workspaceSetupFrom({ ...empty, companyWebsite: "  ", businessFacts: " " }, "owner", false)).toEqual(owner);
   });
 
   it("never says a member has a client link", () => {
@@ -264,7 +265,7 @@ describe("deriveDashboardCta", () => {
 
 // P1: the clients block learns whether the plan pauses client links; nothing is added otherwise.
 describe("workspaceSetupFrom and the plan", () => {
-  const empty = { companyWebsite: null, defaultHashtags: null, brandVoice: null, brandVoiceExamples: null };
+  const empty = { companyWebsite: null, defaultHashtags: null, businessFacts: null };
   const LATER = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
   const STARTER = { plan: "starter", planStatus: "active", currentPeriodEnd: LATER };
 
@@ -288,9 +289,9 @@ describe("workspaceSetupFrom and the plan", () => {
   });
 });
 
-// P1 fix round 1: the brand voice step only where the plan includes the brand voice.
-describe("Get started and the brand voice feature", () => {
-  const empty = { companyWebsite: null, defaultHashtags: null, brandVoice: null, brandVoiceExamples: null };
+// 2026-12-27: every plan's AI draws on the business facts, so every owner gets the step.
+describe("Get started and the plan", () => {
+  const empty = { companyWebsite: null, defaultHashtags: null, businessFacts: null };
   const LATER = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
   const STARTER = { plan: "starter", planStatus: "active", currentPeriodEnd: LATER };
   const stepsFor = (billing: Record<string, unknown>) =>
@@ -298,22 +299,13 @@ describe("Get started and the brand voice feature", () => {
 
   afterEach(() => vi.unstubAllEnvs());
 
-  it("a trial: four steps", () => {
+  it("four steps in a trial, on Starter, for an exempt workspace and with billing off", () => {
     vi.stubEnv("BILLING_ENABLED", "true");
-    expect(stepsFor({ trialEndsAt: LATER })).toEqual(["connect", "footer", "voice", "post"]);
-  });
-
-  it("Starter, active: three steps, without the brand voice", () => {
-    vi.stubEnv("BILLING_ENABLED", "true");
-    expect(stepsFor(STARTER)).toEqual(["connect", "footer", "post"]);
-  });
-
-  it("exempt and billing off: four steps, and the setup has no extra key", () => {
-    vi.stubEnv("BILLING_ENABLED", "true");
-    expect(stepsFor({ ...STARTER, billingExempt: true })).toEqual(["connect", "footer", "voice", "post"]);
+    for (const billing of [{ trialEndsAt: LATER }, STARTER, { ...STARTER, billingExempt: true }]) {
+      expect(stepsFor(billing)).toEqual(["connect", "footer", "business", "post"]);
+    }
     vi.stubEnv("BILLING_ENABLED", "");
-    expect(stepsFor(STARTER)).toEqual(["connect", "footer", "voice", "post"]);
-    expect(workspaceSetupFrom({ ...empty, ...STARTER }, "owner", false)).not.toHaveProperty("brandVoicePaused");
+    expect(stepsFor(STARTER)).toEqual(["connect", "footer", "business", "post"]);
   });
 });
 

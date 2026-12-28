@@ -19,6 +19,7 @@ const SETTINGS: UserSettings = {
   requireApproval: false,
   googleButtonType: null,
   googleButtonUrl: null,
+  businessFacts: null,
   brandVoice: null,
   brandVoiceExamples: null,
   trackWebsiteLinks: false,

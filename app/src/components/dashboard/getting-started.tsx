@@ -20,11 +20,12 @@ import { SETTINGS_CONNECTIONS_HREF } from "@/lib/platforms";
 import type { Platform } from "@prisma/client";
 
 const POST_DEFAULTS_HREF = "/settings#post-defaults";
+const ABOUT_BUSINESS_HREF = "/settings#about-your-business";
 
 /**
  * First-run "Get started" checklist, shown at the top of the dashboard until
  * the workspace has a connection and a post. An owner sees four steps
- * (connect, the footer, the brand voice, a first post) with their done marks;
+ * (connect, the footer, the business, a first post) with their done marks;
  * a member sees only the post, once something is connected. Purely derived
  * from the dashboard's fetches and the page's workspace read (no dismissed
  * flag): once connected and posted — or while a source is still
@@ -62,9 +63,7 @@ export function GettingStarted({
         <CardDescription>
           {state.steps.length === 1
             ? "This workspace has a platform connected, so you can create posts."
-            : state.steps.includes("voice")
-              ? "Get set up. Steps 2 and 3 are settings that change every post."
-              : "Get set up. Step 2 is a setting that changes every post."}
+            : "Get set up. Steps 2 and 3 are settings that change every post."}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -125,19 +124,19 @@ export function GettingStarted({
               }
             />
           ) : null}
-          {sees("voice") ? (
+          {sees("business") ? (
             <Step
-              index={number("voice")}
-              done={state.voiceDone}
-              title="Tell the AI how you sound"
-              description="Captions the AI writes follow your notes and examples."
+              index={number("business")}
+              done={state.businessDone}
+              title="Tell the AI about your business"
+              description="What you offer and where. Every caption the AI writes draws on it."
               action={
                 <Link
-                  href={POST_DEFAULTS_HREF}
+                  href={ABOUT_BUSINESS_HREF}
                   className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
                 >
                   <Sparkles aria-hidden className="h-3.5 w-3.5" />
-                  Add brand voice
+                  Describe it
                 </Link>
               }
             />

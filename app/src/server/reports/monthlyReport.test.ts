@@ -8,8 +8,7 @@ const m = vi.hoisted(() => ({
   postFindMany: vi.fn(),
   mediaGroupBy: vi.fn(),
   metricFindMany: vi.fn(),
-  connectionFindUnique: vi.fn(),
-  listingFindMany: vi.fn(),
+  readListingNumbers: vi.fn(),
   memberFindMany: vi.fn(),
 }));
 
@@ -21,9 +20,11 @@ vi.mock("@/lib/db", () => ({
     postJob: { count: m.postCount, findMany: m.postFindMany },
     postJobMedia: { groupBy: m.mediaGroupBy },
     postMetric: { findMany: m.metricFindMany },
-    socialConnection: { findUnique: m.connectionFindUnique },
-    locationMetricDaily: { findMany: m.listingFindMany },
   },
+}));
+vi.mock("@/server/listingNumbers", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/listingNumbers")>()),
+  readListingNumbers: m.readListingNumbers,
 }));
 
 import { REPORT_POST_MAX, publicMonthlyReport } from "@/lib/monthlyReport";
@@ -101,8 +102,7 @@ beforeEach(() => {
   m.postFindMany.mockResolvedValue([job()]);
   m.mediaGroupBy.mockResolvedValue([]);
   m.metricFindMany.mockResolvedValue([]);
-  m.connectionFindUnique.mockResolvedValue(null);
-  m.listingFindMany.mockResolvedValue([]);
+  m.readListingNumbers.mockResolvedValue({ state: "none" });
 });
 
 describe("buildMonthlyReport", () => {
@@ -133,6 +133,7 @@ describe("buildMonthlyReport", () => {
       ],
       totals: { resultsByPlatform: [{ platform: "Instagram", count: 1 }], numbers: [] },
       listing: null,
+      listingProblem: null,
       failed: [],
     });
 
@@ -395,55 +396,60 @@ describe("buildMonthlyReport", () => {
   });
 
   it("has no listing section without a chosen listing", async () => {
-    m.connectionFindUnique.mockResolvedValue({ metadata: {} });
     const report = await buildMonthlyReport(WS, "2026-10", NOW);
     expect(report.listing).toBeNull();
-    expect(m.listingFindMany).not.toHaveBeenCalled();
-    expect(m.connectionFindUnique.mock.calls[0][0].where).toEqual({
-      workspaceId_platform: { workspaceId: WS, platform: "google_business_profile" },
-    });
+    expect(report.listingProblem).toBeNull();
   });
 
-  it("reads only the current listing's rows of this month and the one before", async () => {
-    m.connectionFindUnique.mockResolvedValue({ metadata: { locationName: "locations/1" } });
-    const row = (day: string, n: number, extra: Record<string, unknown> = {}) => ({
-      workspaceId: WS,
-      locationName: "locations/1",
-      day: new Date(`${day}T00:00:00Z`),
+  it("reads the listing's numbers of this month and the one before from Google", async () => {
+    const day = (key: string, n: number) => ({
+      day: key,
       searchViews: n,
       mapsViews: n,
       calls: n,
       directionRequests: n,
       websiteClicks: n,
-      ...extra,
     });
-    m.listingFindMany.mockResolvedValue([
-      row("2026-10-01", 2),
-      row("2026-10-02", 3),
-      // An earlier listing's row and another workspace's row never count.
-      row("2026-10-03", 100, { locationName: "locations/old" }),
-      row("2026-10-04", 100, { workspaceId: "ws-2" }),
-    ]);
+    m.readListingNumbers.mockResolvedValue({ state: "read", title: "Surf Co", days: [day("2026-10-01", 2), day("2026-10-02", 3)] });
 
     const report = await buildMonthlyReport(WS, "2026-10", NOW);
-    expect(m.listingFindMany.mock.calls[0][0].where).toEqual({
-      workspaceId: WS,
-      locationName: "locations/1",
-      day: { gte: new Date("2026-09-01T00:00:00Z"), lt: new Date("2026-11-01T00:00:00Z") },
-    });
+
+    expect(m.readListingNumbers).toHaveBeenCalledExactlyOnceWith(WS, { start: "2026-09-01", end: "2026-10-31" });
     expect(report.listing).toEqual({
+      title: "Surf Co",
       daysCovered: 2,
       daysCounted: 31,
       partial: false,
       totals: { views: 10, calls: 5, directionRequests: 5, websiteClicks: 5 },
       previous: null,
     });
+    expect(report.listingProblem).toBeNull();
   });
 
-  it("leaves the listing out when no day of the month is stored", async () => {
-    m.connectionFindUnique.mockResolvedValue({ metadata: { locationName: "locations/1" } });
-    m.listingFindMany.mockResolvedValue([]);
-    expect((await buildMonthlyReport(WS, "2026-10", NOW)).listing).toBeNull();
+  it.each([
+    ["the month in progress, up to yesterday", "2026-11", "2026-11-10T12:00:00Z", { start: "2026-10-01", end: "2026-11-09" }],
+    ["a month on its first day, which has no numbers yet", "2026-11", "2026-11-01T00:30:00Z", { start: "2026-10-01", end: "2026-10-31" }],
+    ["the month just ended, on the 1st", "2026-10", "2026-11-01T15:00:00Z", { start: "2026-09-01", end: "2026-10-31" }],
+    ["a January, with the December before it", "2026-01", "2026-11-10T12:00:00Z", { start: "2025-12-01", end: "2026-01-31" }],
+    ["a February", "2026-02", "2026-11-10T12:00:00Z", { start: "2026-01-01", end: "2026-02-28" }],
+  ])("asks for the days of %s", async (_label, month, now, range) => {
+    await buildMonthlyReport(WS, month, new Date(now));
+    expect(m.readListingNumbers).toHaveBeenCalledExactlyOnceWith(WS, range);
+  });
+
+  it("says so when Google has no day of the month for the chosen listing", async () => {
+    m.readListingNumbers.mockResolvedValue({ state: "read", title: "Surf Co", days: [] });
+    const report = await buildMonthlyReport(WS, "2026-10", NOW);
+    expect(report.listing).toBeNull();
+    expect(report.listingProblem).toBe("no-numbers");
+  });
+
+  it.each(["connection", "try-later"] as const)("still builds the report when the numbers didn't load (%s), and says so", async (problem) => {
+    m.readListingNumbers.mockResolvedValue({ state: "problem", problem });
+    const report = await buildMonthlyReport(WS, "2026-10", NOW);
+    expect(report.postCount).toBe(1);
+    expect(report.listing).toBeNull();
+    expect(report.listingProblem).toBe(problem);
   });
 });
 

@@ -61,6 +61,12 @@ export interface UserSettings {
   googleButtonType: string | null;
   googleButtonUrl: string | null;
   /**
+   * About your business (2026-12-27) — what it offers, where, and what
+   * customers ask, given to the AI as facts (lib/businessFacts.ts).
+   * Workspace-level and owner-only to change. Sourced from the active Workspace.
+   */
+  businessFacts: string | null;
+  /**
    * Brand voice (brief 15) — how the business sounds, and up to five example
    * captions one per line, appended to the AI prompts (lib/brandVoice.ts).
    * Workspace-level and owner-only to change. Sourced from the active Workspace.

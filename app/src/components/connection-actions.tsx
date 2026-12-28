@@ -93,14 +93,12 @@ const TIKTOK_LOGOUT_URL = "https://www.tiktok.com/logout";
 
 /**
  * G4 (R2-security L2): disconnecting deletes the post numbers read from the
- * platform; for Google Business Profile (no post numbers are read) the listing's numbers
- * (api/connections/[platform] DELETE). X and TikTok have none to delete.
+ * platform (api/connections/[platform] DELETE). X and TikTok have none, and
+ * neither has Google Business Profile: the listing's numbers are read from
+ * Google when they are shown (server/listingNumbers.ts).
  */
 function numbersDeletedSentence(platform: string): string {
-  if (platform === "x" || platform === "tiktok") return "";
-  if (platform === "google_business_profile") {
-    return " The Google listing numbers read from it are deleted and cannot be brought back.";
-  }
+  if (platform === "x" || platform === "tiktok" || platform === "google_business_profile") return "";
   return " The post numbers read from this platform are deleted and cannot be brought back.";
 }
 

@@ -401,12 +401,16 @@ function accountsListFailed(failure: unknown): Error {
  * the time left and none is started with under 5 s left. A full resource name
  * needs no request, so it is returned whatever is left. Without a deadline each
  * request has the 30 s default, headers and body.
+ *
+ * `accountsAtOnce`: how many accounts' lists are asked for at once, for a caller
+ * with little time. Safe here: `get` holds one token and never renews it.
  */
 export async function resolveGbpLocationName(
   accessToken: string,
   locationNameOrStoreCode: string,
   deadline?: number,
   used?: TokenSnapshot & { expiresAt?: Date | null },
+  accountsAtOnce = 1,
 ): Promise<string> {
   const trimmed = locationNameOrStoreCode.trim();
 
@@ -440,6 +444,7 @@ export async function resolveGbpLocationName(
     rethrow: () => true,
     // R25 lead review: Google's own filter, so the lookup costs a call or two per account.
     locationsFilter: storeCodeFilter(trimmed),
+    concurrency: accountsAtOnce,
   });
   if (!listing.ok) {
     // The token itself was refused (a 401, a missing scope), the tokens changed

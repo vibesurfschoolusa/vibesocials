@@ -16,7 +16,13 @@ export type LlmConfig = {
   provider: LlmProvider;
   apiKey: string;
   baseUrl: string;
-  /** Chat-completions model id for short text tasks. */
+  /**
+   * The model that writes what people read: captions, Improve, Adapt and
+   * review replies (server/ai/writingModel.ts). It takes text and images. Null
+   * for xAI, whose text and vision models write.
+   */
+  writingModel: string | null;
+  /** Chat-completions model id for short text tasks, and the writing model's stand-in. */
   textModel: string;
   /** Vision-capable model when the request includes an image_url. */
   visionModel: string;
@@ -24,9 +30,14 @@ export type LlmConfig = {
 };
 
 /**
- * R118-AI: the OpenAI models used when OPENAI_TEXT_MODEL / OPENAI_VISION_MODEL
- * are unset. Moving to another model is a change here only, since
- * chatCompletionSettings picks the request settings each model takes.
+ * R118-AI: the OpenAI models used when OPENAI_WRITING_MODEL, OPENAI_TEXT_MODEL
+ * and OPENAI_VISION_MODEL are unset. Moving to another model is a change here
+ * only, since chatCompletionSettings picks the request settings each model takes.
+ *
+ * gpt-6.1-terra writes since 2026-12-27, on the owner's yes. In a blind test a
+ * small model of gpt-6-luna's class wrote 14 to 16 of 60 posts a business could
+ * publish unchanged, and a strong one 52 to 56. $1.00 in and $5.00 out per
+ * million tokens: about half a cent a photo caption.
  *
  * gpt-6-luna since 2026-12-14, on the owner's yes: OpenAI shuts gpt-4o and
  * gpt-4o-mini down on 2027-01-14 and names gpt-6-luna as the replacement for
@@ -34,7 +45,7 @@ export type LlmConfig = {
  * max_completion_tokens, and effort "none" (OPENAI_NO_REASONING_MODEL) keeps
  * captions fast. It costs less per call than gpt-4o.
  */
-export const DEFAULT_OPENAI_MODELS = { text: "gpt-6-luna", vision: "gpt-6-luna" } as const;
+export const DEFAULT_OPENAI_MODELS = { writing: "gpt-6.1-terra", text: "gpt-6-luna", vision: "gpt-6-luna" } as const;
 
 /**
  * Resolve which OpenAI-compatible backend to call. Returns null when no key
@@ -47,6 +58,7 @@ export function resolveLlmConfig(): LlmConfig | null {
       provider: "xai",
       apiKey: xai,
       baseUrl: "https://api.x.ai/v1",
+      writingModel: null,
       textModel: process.env.XAI_TEXT_MODEL?.trim() || "grok-4.5",
       visionModel: process.env.XAI_VISION_MODEL?.trim() || "grok-4.5",
       providerLabel: "SpaceXAI",
@@ -59,6 +71,7 @@ export function resolveLlmConfig(): LlmConfig | null {
       provider: "openai",
       apiKey: openai,
       baseUrl: "https://api.openai.com/v1",
+      writingModel: process.env.OPENAI_WRITING_MODEL?.trim() || DEFAULT_OPENAI_MODELS.writing,
       textModel: process.env.OPENAI_TEXT_MODEL?.trim() || DEFAULT_OPENAI_MODELS.text,
       visionModel: process.env.OPENAI_VISION_MODEL?.trim() || DEFAULT_OPENAI_MODELS.vision,
       providerLabel: "OpenAI",
@@ -68,12 +81,15 @@ export function resolveLlmConfig(): LlmConfig | null {
   return null;
 }
 
+/** Which of LlmConfig's models a request went to. */
+export type LlmModelKind = "writing" | "text" | "vision";
+
 /**
  * R115-C: the setting that chose a model, for the operator's notice when the
  * provider does not know it. Mirrors resolveLlmConfig's names.
  */
-export function llmModelSetting(provider: LlmProvider, kind: "text" | "vision"): string {
-  return `${provider === "xai" ? "XAI" : "OPENAI"}_${kind === "text" ? "TEXT" : "VISION"}_MODEL`;
+export function llmModelSetting(provider: LlmProvider, kind: LlmModelKind): string {
+  return `${provider === "xai" ? "XAI" : "OPENAI"}_${kind.toUpperCase()}_MODEL`;
 }
 
 /**
@@ -130,14 +146,14 @@ const OPENAI_REASONING_MODEL = /^(?:ft:)?(?:o\d+|gpt-[5-9])(?:[.:-]|$)/;
 export const REASONING_ROOM_TOKENS = 2_000;
 
 /**
- * gpt-6-luna (and its dated or fine-tuned ids) is sent effort "none". Measured
- * live on 2026-12-14: at "low" a photo caption took 17-18 s, against the 20 s
- * provider timeout, while a photo description took 3 s. Its model page lists
- * none, low, medium (default), high, xhigh and max, and OpenAI's reasoning
- * guide gives "none" to latency-critical tasks. Other reasoning models keep
- * "low": not every one takes "none".
+ * gpt-6-luna and gpt-6.1-terra (and their dated or fine-tuned ids) are sent
+ * effort "none". Measured live on 2026-12-14: at "low" a gpt-6-luna photo
+ * caption took 17-18 s, against the 20 s provider timeout, while a photo
+ * description took 3 s. Both model pages list none, low, medium, high, xhigh
+ * and max, and OpenAI's reasoning guide gives "none" to latency-critical
+ * tasks. Other reasoning models keep "low": not every one takes "none".
  */
-const OPENAI_NO_REASONING_MODEL = /^(?:ft:)?gpt-6-luna(?:[.:-]|$)/;
+const OPENAI_NO_REASONING_MODEL = /^(?:ft:)?gpt-6(?:-luna|\.1-terra)(?:[.:-]|$)/;
 
 /**
  * R118-AI: the length and sampling settings of one chat-completions request,
@@ -145,8 +161,8 @@ const OPENAI_NO_REASONING_MODEL = /^(?:ft:)?gpt-6-luna(?:[.:-]|$)/;
  * decides them per provider and model, so a route says what it wants (how
  * random, how long an answer) and never which parameter names a model takes.
  *  - an OpenAI reasoning model: max_completion_tokens (the answer plus
- *    REASONING_ROOM_TOKENS) and reasoning_effort "low" ("none" for
- *    gpt-6-luna, OPENAI_NO_REASONING_MODEL); no temperature;
+ *    REASONING_ROOM_TOKENS) and reasoning_effort "low" ("none" for the
+ *    default models, OPENAI_NO_REASONING_MODEL); no temperature;
  *  - a classic OpenAI model, and every xAI model: temperature and max_tokens,
  *    plus xAI's low effort where reasoningParams says so (unchanged).
  */

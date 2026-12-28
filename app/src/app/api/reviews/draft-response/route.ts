@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import {
   AI_LIMITS,
-  AI_PROVIDER_TIMEOUT_MS,
   aiInputTooLongResponse,
   aiTimeoutResponse,
   aiWorkspaceLimitResponse,
@@ -10,6 +9,7 @@ import {
   isAiTimeoutError,
 } from "@/lib/aiGuards";
 import { BRAND_VOICE_REVIEW_LINE, workspaceBrandVoicePrompt } from "@/lib/brandVoice";
+import { businessPrompt } from "@/lib/businessFacts";
 import { cleanOtherReplies, reviewReplyLanguageRule } from "@/lib/aiLanguage";
 import { NO_INVENTED_FACTS_RULE, findForeignAddresses } from "@/lib/aiTextRules";
 import { flattenToOneLine } from "@/lib/captionVariety";
@@ -17,7 +17,7 @@ import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { accessBlockResponse } from "@/lib/workspaceStatus";
 import { renderedWorkspaceRefusal } from "@/lib/workspaceChanged";
-import { LLM_NOT_CONFIGURED_MESSAGE, chatCompletionSettings, llmModelSetting, resolveLlmConfig } from "@/lib/llm";
+import { LLM_NOT_CONFIGURED_MESSAGE, llmModelSetting, resolveLlmConfig } from "@/lib/llm";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { tooManyTriesResponse } from "@/lib/tooManyTries";
 import { limitUncheckedResponse } from "@/lib/limitUnchecked";
@@ -26,11 +26,30 @@ import {
   AI_UNAVAILABLE_MESSAGES,
   aiModelRefused,
   aiProviderNotice,
-  aiProviderRefusedUs,
   notifyOperatorAfterResponse,
 } from "@/server/notifications/operatorNotice";
+import { askWritingModel } from "@/server/ai/writingModel";
 
 export const dynamic = "force-dynamic";
+/** Two models of AI_PROVIDER_TIMEOUT_MS each, one after the other at worst (server/ai/writingModel.ts). */
+export const maxDuration = 60;
+
+/**
+ * 27 Dec 2026: a public reply that thanks someone for their visit tells the
+ * world they were a patient, which US health privacy rules don't allow even
+ * when the review says so first; lawyers and accountants owe clients the same.
+ * The AI decides whether it applies: a switch in Settings would be missed by
+ * exactly the business that needs it.
+ */
+const PRIVATE_CLIENTS_RULE = `First decide what kind of business this is, from its name, its website, what it says about itself and the review.
+
+If it gives medical, dental, eye, hearing, mental health, therapy, fertility, addiction, care, pharmacy, legal, tax, accounting, insurance or financial services, or if you cannot tell what it does, keep it private that the reviewer was ever a patient or client, whatever the tone asked for above:
+- Never say or hint that they were, even when the review says so. Never write things like "your visit", "your appointment", "your treatment", "your case", "your experience with us", "thank you for choosing us", "glad we could help", "glad it went well" or "see you next time".
+- Never repeat or mention anything the review tells about them: a visit, a symptom, a treatment, a result, a case, a bill, a family member.
+- For a happy review, thank them for the feedback, say in general what the business aims for, and stop there.
+- For any other review, three stars included, thank them for the feedback or say you are sorry to read it, and ask them to contact the office to talk in private. Do not explain, admit or promise anything, do not say that anything could have been better, and do not offer to look into it.
+
+For any other business, make the reply about what this review says and end with an invitation to return or stay in touch.`;
 
 // What a person reads when the AI did not answer, whatever the cause: the
 // cause (configuration, the provider's own error) goes to the server log only.
@@ -157,16 +176,17 @@ export async function POST(request: Request) {
       website ? `The only address you may name is the business's own website: ${website}` : "Never name any web address or email address."
     }`;
 
+    // The listing's own name (a business may have several) over the workspace's.
+    const businessBlock = businessPrompt({ ...context.workspace, name: businessName?.trim() || context.workspace.name });
+
     // Build the prompt
-    const systemPrompt = `You are a professional business owner responding to a Google review. Your responses should be:
+    const systemPrompt = `You write a business's public reply to a Google review. The reply should be:
 - Professional yet warm and personable
 - Genuine and authentic (avoid corporate jargon)
 - ${tone}
 - Brief (2-3 sentences maximum)
-- Personalized to the specific review
-- End with an invitation to return or continue the relationship
 
-${businessName ? `The business name is: ${businessName}` : ""}
+${PRIVATE_CLIENTS_RULE}
 
 IMPORTANT: Write ONLY the response text. Do NOT include:
 - Greetings like "Dear [name]"
@@ -176,10 +196,10 @@ IMPORTANT: Write ONLY the response text. Do NOT include:
 
 Rules:
 - ${NO_INVENTED_FACTS_RULE}
-- Never promise refunds, compensation, free lessons or any action by staff. For a 1 or 2 star review, apologise and invite them to get in touch.
+- Never promise refunds, compensation, free services or any action by staff. For a 1 or 2 star review, apologise and invite them to get in touch.
 - ${addressRule}
 
-Just write the actual reply message that will be posted publicly.${voiceSection}`;
+Just write the actual reply message that will be posted publicly.${businessBlock}${voiceSection}`;
 
     // R124-A: a stranger's words, on one line (a line break could pose as a
     // new section) and fenced, as every other outside text in a prompt is.
@@ -190,43 +210,33 @@ Reviewer: "${quotedName}"
 Rating: ${ratingNumber}/5 stars
 ${quotedComment ? `Comment: "${quotedComment}"` : "No written comment"}
 
-Generate a professional, warm response to this review.
+Write the reply to this review.
 ${reviewReplyLanguageRule(Boolean(quotedComment), otherReplies, language)}`;
 
-    // bare-fetch-ok: AI provider call, headers and body bounded by its own AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS).
-    const llmResponse = await fetch(`${llm.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${llm.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: llm.textModel,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        ...chatCompletionSettings(llm.provider, llm.textModel, { temperature: 0.7, maxTokens: 200 }),
-      }),
-      signal: AbortSignal.timeout(AI_PROVIDER_TIMEOUT_MS),
+    const answer = await askWritingModel({
+      llm,
+      logLabel: "[Draft Response]",
+      route: "/api/reviews/draft-response",
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      hasImages: false,
+      temperature: 0.7,
+      maxTokens: 200,
     });
 
-    if (!llmResponse.ok) {
-      const errorData = await llmResponse.json().catch(() => ({}));
-      console.error(`[Draft Response] ${llm.providerLabel} API error:`, errorData);
+    if (!answer.ok) {
       // R82-OP: our key, credits or quota: ours to fix, so it says so and the operator hears (after the response).
-      if (aiProviderRefusedUs(llmResponse.status, errorData)) {
-        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/reviews/draft-response", llm.providerLabel, llmResponse.status, aiModelRefused(llmResponse.status, errorData) ? { setting: llmModelSetting(llm.provider, "text"), value: llm.textModel } : undefined));
+      if (answer.refused) {
+        await notifyOperatorAfterResponse("ai-provider", ...aiProviderNotice("/api/reviews/draft-response", llm.providerLabel, answer.status, aiModelRefused(answer.status, answer.errorData) ? { setting: llmModelSetting(llm.provider, answer.modelKind), value: answer.model } : undefined));
         return NextResponse.json({ error: AI_UNAVAILABLE_MESSAGES.reply }, { status: 503 });
       }
       return NextResponse.json({ error: DRAFT_FAILED_MESSAGE }, { status: 500 });
     }
-
-    const llmData = await llmResponse.json();
-    const draftResponse = llmData.choices?.[0]?.message?.content?.trim() || "";
+    const draftResponse = answer.text;
 
     if (!draftResponse) {
-      console.error(`[Draft Response] ${llm.providerLabel} returned an empty reply`);
       return NextResponse.json({ error: DRAFT_FAILED_MESSAGE }, { status: 500 });
     }
 

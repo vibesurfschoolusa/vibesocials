@@ -29,6 +29,7 @@ function report(overrides: Partial<MonthlyReport> = {}): MonthlyReport {
       ],
     },
     listing: null,
+    listingProblem: null,
     failed: [],
     ...overrides,
   };
@@ -82,6 +83,7 @@ describe("buildMonthlyReportEmail", () => {
     const { html } = build(
       report({
         listing: {
+          title: "Surf & Co, Main Street",
           daysCovered: 27,
           daysCounted: 31,
           partial: false,
@@ -91,11 +93,29 @@ describe("buildMonthlyReportEmail", () => {
       }),
     );
     expect(html).toContain("Google listing");
-    expect(html).toContain("Numbers for 27 of 31 days.");
+    expect(html).toContain("<p>From Google, for Surf &amp; Co, Main Street. Numbers for 27 of 31 days.</p>");
     expect(html).toContain("Views (Search and Maps): 120");
     expect(html).toContain("Calls: 5");
     expect(html).toContain("Direction requests: 7");
     expect(html).toContain("Website clicks: 9");
+  });
+
+  // The email goes once a month, so a slow Google must not hold it back or hide
+  // that numbers are missing.
+  it("says when the listing's numbers didn't load, and where to go", () => {
+    const later = build(report({ listingProblem: "try-later" })).html;
+    expect(later).toContain("<p><strong>Google listing</strong></p>");
+    expect(later).toContain("<p>Couldn't load this listing's numbers from Google. Open the report to see them.</p>");
+
+    const connection = build(report({ listingProblem: "connection" })).html;
+    expect(connection).toContain(
+      "<p>Couldn't load this listing's numbers from Google. Check Google Business Profile under Connections in Settings.</p>",
+    );
+    expect(build(report()).html).not.toContain("Google listing");
+
+    const none = build(report({ listingProblem: "no-numbers" })).html;
+    expect(none).toContain("<p><strong>Google listing</strong></p>");
+    expect(none).toContain("<p>Google has no numbers for this month.</p>");
   });
 
   it("links to the month's report from NEXTAUTH_URL, without a doubled slash", () => {
@@ -200,6 +220,7 @@ describe("buildMonthlyReportEmail — counted words and thousands separators", (
   });
 
   const listing = (daysCovered: number, daysCounted: number) => ({
+    title: null,
     daysCovered,
     daysCounted,
     partial: true,
@@ -217,11 +238,11 @@ describe("buildMonthlyReportEmail — counted words and thousands separators", (
     );
   });
 
-  // R88-N item 3: Google's trailing days it has not counted yet are stored as
+  // R88-N item 3: Google's trailing days it has not counted yet are read as
   // zeros; the email states the days really counted and compares nothing.
   it("counts only the days Google has counted and makes no comparison", () => {
     const day = (key: string, n: number) => ({
-      day: new Date(`${key}T00:00:00.000Z`),
+      day: key,
       searchViews: n,
       mapsViews: n,
       calls: n,
@@ -231,8 +252,8 @@ describe("buildMonthlyReportEmail — counted words and thousands separators", (
     const month = (prefix: string, count: number, n: (i: number) => number) =>
       Array.from({ length: count }, (_, i) => day(`${prefix}-${String(i + 1).padStart(2, "0")}`, n(i + 1)));
     const rows = [...month("2026-09", 30, () => 1), ...month("2026-10", 31, (d) => (d <= 27 ? 1 : 0))];
-    const listing = summarizeListingMonth(rows, "2026-10", new Date("2026-11-10T12:00:00Z"));
-    const { html } = build(report({ listing }));
+    const listing = summarizeListingMonth(rows, "2026-10", new Date("2026-11-10T12:00:00Z"))!;
+    const { html } = build(report({ listing: { title: null, ...listing } }));
     expect(html).toContain("Numbers for 27 of 31 days.");
     expect(html).not.toMatch(/month before|up d|down d/);
   });

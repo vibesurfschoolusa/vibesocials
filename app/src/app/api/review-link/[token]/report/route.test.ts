@@ -10,7 +10,7 @@ vi.mock("@/server/reviewLink", () => ({ findActiveReviewLink: findActiveReviewLi
 vi.mock("@/server/reports/monthlyReport", () => ({ buildMonthlyReport: buildMonthlyReportMock }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: checkRateLimitMock }));
 
-import { REPORT_MONTH_INVALID_MESSAGE } from "@/lib/monthlyReport";
+import { REPORT_MONTH_INVALID_MESSAGE, type MonthlyReport } from "@/lib/monthlyReport";
 import { REVIEW_LINK_INACTIVE_MESSAGE, REVIEW_LINK_IP_LIMIT_MESSAGE, REVIEW_LINK_IP_PER_HOUR } from "@/lib/reviewLink";
 
 import { GET } from "./route";
@@ -47,6 +47,7 @@ function report() {
       totals: { views: 1, calls: 1, directionRequests: 1, websiteClicks: 1 },
       previous: null,
     },
+    listingProblem: null as MonthlyReport["listingProblem"],
     failed: [{ platform: "X", count: 1 }],
   };
 }
@@ -101,6 +102,15 @@ describe("GET /api/review-link/[token]/report", () => {
     expect(await response.json()).toEqual(forClient);
     expect(findActiveReviewLinkMock).toHaveBeenCalledWith(TOKEN);
     expect(buildMonthlyReportMock).toHaveBeenCalledWith("ws-1", "2026-10", expect.any(Date));
+  });
+
+  // 2026-12-28: the numbers are read from Google as the page opens. A client
+  // learns that they are missing, never that the workspace's sign-in is refused.
+  it.each(["connection", "try-later"] as const)("the listing's numbers didn't load (%s): the client is told only that", async (problem) => {
+    buildMonthlyReportMock.mockResolvedValue({ ...report(), listing: null, listingProblem: problem });
+    const response = await call();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ listing: null, listingProblem: "try-later" });
   });
 
   it("takes the workspace only from the link, never from the address", async () => {
@@ -158,6 +168,7 @@ describe("GET /api/review-link/[token]/report", () => {
         ".listing.totals.directionRequests",
         ".listing.totals.websiteClicks",
         ".listing.previous",
+        ".listingProblem",
         // No ".failed": the client's report leaves the failures out (F5).
       ].sort(),
     );

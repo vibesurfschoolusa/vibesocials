@@ -39,6 +39,7 @@ export type OperatorNoticeKind =
   | "pool-refused"
   | "scanner-overdue"
   | "ai-provider"
+  | "ai-writing-model"
   | "x-access"
   | "platform-api"
   | "self-check"
@@ -365,11 +366,13 @@ function aiErrorText(body: unknown): string {
  * R118-AI: and the model refuses a request setting we send for it (OpenAI's
  * 400 unsupported_parameter / unsupported_value, such as max_tokens or a
  * temperature on a reasoning model): equally ours, and equally every request.
+ * And a 403 that says this key may not use the model.
  */
 export function aiModelRefused(status: number, body: unknown): boolean {
-  if (status !== 404 && status !== 400) return false;
+  if (status !== 404 && status !== 400 && status !== 403) return false;
   const text = aiErrorText(body);
   if (status === 400 && /unsupported[_ ](?:parameter|value)/i.test(text)) return true;
+  if (status === 403 && /access to (?:the )?model|to use the model/i.test(text)) return true;
   return /model_not_found|model not found|invalid model|unknown model|\bmodel\b.*?\b(?:does not exist|not found)/i.test(text);
 }
 
@@ -400,21 +403,24 @@ export const AI_UNAVAILABLE_MESSAGES = {
  * The operator's notice for such an answer, as notifyOperator's subject and
  * lines: the route, the provider and the status; for a model the provider does
  * not know (R115-C), the model sent and the setting that chose it (model names
- * are not secret).
+ * are not secret). `standIn` is the model that wrote the text instead.
  */
 export function aiProviderNotice(
   route: string,
   provider: string,
   status: number,
-  model?: { setting: string; value: string },
+  model?: { setting: string; value: string; standIn?: string },
 ): [string, string[]] {
   const advice = model
     ? [
         // R118-AI: one notice for both causes aiModelRefused finds.
         `The provider refused the model ${truncateGraphemesAtWord(model.value, 80)}: it does not know it, this key cannot use it, or it does not take a request setting that app/src/lib/llm.ts sends it.`,
         `Set ${model.setting} in Vercel to a model the provider offers (or remove it to use the default), then redeploy production. If the model is the right one, update app/src/lib/llm.ts for it.`,
-        "Customers read that AI is unavailable and write their own text meanwhile.",
+        model.standIn
+          ? `Customers still get their text: ${truncateGraphemesAtWord(model.standIn, 80)} writes meanwhile, less well.`
+          : "Customers read that AI is unavailable and write their own text meanwhile.",
       ]
     : ["Check the API key and the credits or quota at the provider. Customers read that AI is unavailable and write their own text meanwhile."];
-  return [`The AI provider refused Vibe Socials (${status})`, [`Route: ${route}`, `Provider: ${provider}, status ${status}`, ...advice]];
+  const refused = model?.standIn ? `the model ${truncateGraphemesAtWord(model.value, 80)}` : "Vibe Socials";
+  return [`The AI provider refused ${refused} (${status})`, [`Route: ${route}`, `Provider: ${provider}, status ${status}`, ...advice]];
 }

@@ -582,6 +582,13 @@ describe("ReviewsView: Draft with AI sends the language and other replies", () =
     expect(draft).toContain("otherReplies: otherReplyTexts(reviews, review.reviewId),");
     expect(source).toContain('import { browserLanguage, otherReplyTexts } from "@/lib/aiLanguage";');
   });
+
+  // 2026-12-27: the AI must know what kind of business replies: a dentist's
+  // reply may never say the reviewer was a patient (draft-response/route.ts).
+  it("sends the name Google shows for the listing the review is on", () => {
+    const draft = source.slice(at("const handleDraftAI"), at("const needsReplyReviews"));
+    expect(draft).toContain('businessName: locations.find((location) => location.name === pressedOn)?.title ?? "",');
+  });
 });
 
 // R124-A: the draft is never changed; a draft naming another website or email

@@ -845,6 +845,165 @@ describe("NOTIFY_ON_POST_COMPLETE_DEFAULT", () => {
   });
 });
 
+// 2026-12-27: "About your business", the facts the AI draws on (lib/businessFacts.ts).
+describe("businessFacts (About your business)", () => {
+  it("cleans the text, keeps its lines, and clears with null or blank text", () => {
+    expect(parseSettingsInput({ businessFacts: "  We fix leaks.\r\n\n  Open\tSaturdays. " })).toEqual({
+      ok: true,
+      data: { businessFacts: "We fix leaks.\nOpen Saturdays." },
+    });
+    for (const businessFacts of [null, " \n "]) {
+      expect(parseSettingsInput({ businessFacts })).toEqual({ ok: true, data: { businessFacts: null } });
+    }
+  });
+
+  it("refuses over 1,000 characters instead of cutting facts off", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+
+    const response = await POST(jsonRequest({ businessFacts: "x".repeat(1_001) }));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: "About your business can be up to 1,000 characters." });
+    expect(workspaceUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a non-string with 400 and writes nothing", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+
+    const response = await POST(jsonRequest({ businessFacts: { a: 1 } }));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: "Couldn't read About your business. Reload the page and save again.",
+    });
+    expect(workspaceUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it("is saved by an owner on the workspace row, and the answer carries what was stored", async () => {
+    getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+    workspaceUpdateMock.mockResolvedValue({});
+
+    const response = await POST(jsonRequest({ businessFacts: " We fix leaks.\n\nOpen Saturdays. " }));
+
+    expect(workspaceUpdateMock).toHaveBeenCalledWith({
+      where: { id: "ws-1" },
+      data: { businessFacts: "We fix leaks.\nOpen Saturdays." },
+    });
+    await expect(response.json()).resolves.toEqual({ success: true, businessFacts: "We fix leaks.\nOpen Saturdays." });
+  });
+
+  // Two owners, or two tabs: the second save would replace the first one's text
+  // without a word. The form sends the text it loaded (`baseBusinessFacts`).
+  describe("a stale page never overwrites newer text", () => {
+    // True after the owner's own save whose answer was lost, too: it blames nobody.
+    const CHANGED =
+      "Nothing was saved: About your business has changed since this page loaded it. Copy your text, reload this page to see the new one, then make your change again.";
+
+    beforeEach(() => {
+      getWorkspaceContextMock.mockResolvedValue(OWNER_CONTEXT);
+      workspaceUpdateManyMock.mockResolvedValue({ count: 1 });
+    });
+
+    it.each([
+      ["the text the page loaded is still there", "We fix leaks.", "We fix leaks."],
+      ["none was saved yet", null, ""],
+    ])("%s: written over exactly that text", async (_label, stored, base) => {
+      workspaceFindUniqueMock.mockResolvedValue({ postingSlots: null, businessFacts: stored });
+      const response = await POST(
+        jsonRequest({ businessFacts: "We fix drains.", baseBusinessFacts: base, defaultHashtags: "#pipes" }),
+      );
+      expect(response.status).toBe(200);
+      expect(workspaceUpdateManyMock).toHaveBeenCalledExactlyOnceWith({
+        where: { id: "ws-1", businessFacts: stored },
+        data: { businessFacts: "We fix drains.", defaultHashtags: "#pipes" },
+      });
+      expect(workspaceUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it("changed somewhere else since: 409, nothing written, not even the email choice sent with it", async () => {
+      workspaceFindUniqueMock.mockResolvedValue({ postingSlots: null, businessFacts: "Another owner's text." });
+      const response = await POST(
+        jsonRequest({ businessFacts: "We fix drains.", baseBusinessFacts: "", notifyOnPostComplete: false }),
+      );
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({ error: CHANGED });
+      expect(workspaceUpdateManyMock).not.toHaveBeenCalled();
+      expect(workspaceUpdateMock).not.toHaveBeenCalled();
+      expect(userUpdateMock).not.toHaveBeenCalled();
+    });
+
+    // The same save can switch approval on (which holds posts) and change the
+    // footer (which takes back client approvals).
+    it("and nothing else of that save runs: no scheduled post is looked at", async () => {
+      const { prisma } = await import("@/lib/db");
+      const scheduledPosts = vi.spyOn(prisma.postJob, "findMany");
+      const save = () =>
+        POST(
+          jsonRequest({
+            businessFacts: "We fix drains.",
+            baseBusinessFacts: "",
+            requireApproval: true,
+            defaultHashtags: "#pipes",
+          }),
+        );
+      try {
+        workspaceFindUniqueMock.mockResolvedValue({ postingSlots: null, businessFacts: "Another owner's text." });
+        expect((await save()).status).toBe(409);
+        expect(scheduledPosts).not.toHaveBeenCalled();
+
+        // The same save over the loaded text does look at them.
+        workspaceFindUniqueMock.mockResolvedValue({ postingSlots: null, businessFacts: null });
+        expect((await save()).status).toBe(200);
+        expect(scheduledPosts).toHaveBeenCalled();
+      } finally {
+        scheduledPosts.mockRestore();
+      }
+    });
+
+    it("changed between the read and the write: the guarded write misses, 409", async () => {
+      workspaceFindUniqueMock.mockResolvedValue({ postingSlots: null, businessFacts: null });
+      workspaceUpdateManyMock.mockResolvedValue({ count: 0 });
+      const response = await POST(jsonRequest({ businessFacts: "We fix drains.", baseBusinessFacts: "" }));
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({ error: CHANGED });
+    });
+
+    // A save whose answer was lost on the way: the page still holds the old base.
+    it("the same text again is no conflict: it replaces nothing", async () => {
+      workspaceFindUniqueMock.mockResolvedValue({ postingSlots: null, businessFacts: "We fix drains." });
+      const response = await POST(jsonRequest({ businessFacts: "We fix drains. ", baseBusinessFacts: "" }));
+      expect(response.status).toBe(200);
+    });
+
+    it("another field alone is saved whatever the text is now", async () => {
+      workspaceUpdateMock.mockResolvedValue({});
+      const response = await POST(jsonRequest({ defaultHashtags: "#pipes" }));
+      expect(response.status).toBe(200);
+      expect(workspaceFindUniqueMock).not.toHaveBeenCalled();
+    });
+
+    it("without the loaded text (an older open page): saved as before", async () => {
+      workspaceUpdateMock.mockResolvedValue({});
+      const response = await POST(jsonRequest({ businessFacts: "We fix drains." }));
+      expect(response.status).toBe(200);
+      expect(workspaceFindUniqueMock).not.toHaveBeenCalled();
+      expect(workspaceUpdateMock).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("refuses a member's save (403), writing nothing", async () => {
+    getWorkspaceContextMock.mockResolvedValue(MEMBER_CONTEXT);
+
+    const response = await POST(jsonRequest({ businessFacts: "We fix leaks.", notifyOnPostComplete: false }));
+
+    expect(touchesOwnerOnlyWorkspaceFields({ businessFacts: null })).toBe(true);
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: OWNER_ONLY_FOOTER_ERROR });
+    expect(workspaceUpdateMock).not.toHaveBeenCalled();
+    expect(userUpdateMock).not.toHaveBeenCalled();
+  });
+});
+
 // 15: the workspace's brand voice, saved by the owner (lib/brandVoice.ts).
 describe("brandVoice / brandVoiceExamples (brand voice)", () => {
   it("parses and cleans both fields", () => {
@@ -1192,6 +1351,7 @@ describe("POST /api/settings — a one-key body writes only that key", () => {
     ["the caption footer", { defaultHashtags: "#surf" }, { defaultHashtags: "#surf" }],
     ["the approval and tracking switches", { requireApproval: false }, { requireApproval: false }],
     ["the approval and tracking switches", { trackWebsiteLinks: true }, { trackWebsiteLinks: true }],
+    ["about your business", { businessFacts: "We fix leaks." }, { businessFacts: "We fix leaks." }],
     ["the brand voice", { brandVoice: "Calm." }, { brandVoice: "Calm." }],
     ["the brand voice", { brandVoiceExamples: "Dawn patrol." }, { brandVoiceExamples: "Dawn patrol." }],
     ["the YouTube visibility", { youtubePrivacyDefault: "unlisted" }, { youtubePrivacyDefault: "unlisted" }],

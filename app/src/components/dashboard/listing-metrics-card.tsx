@@ -6,7 +6,13 @@ import type { WorkspaceRole } from "@prisma/client";
 
 import type { ListingMetricsResponse } from "@/app/api/insights/listing-metrics/route";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { describeListingChange, type ListingMetricTotals } from "@/lib/listingMetrics";
+import {
+  LISTING_NOT_LOADED,
+  LISTING_TRY_LATER,
+  describeListingChange,
+  type ListingMetricTotals,
+  type ListingProblem,
+} from "@/lib/listingMetrics";
 import { SETTINGS_CONNECTIONS_HREF } from "@/lib/platforms";
 import { countWord } from "@/lib/plural";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
@@ -20,7 +26,7 @@ const NUMBERS: Array<{ key: keyof ListingMetricTotals; label: string }> = [
   { key: "websiteClicks", label: "Website clicks" },
 ];
 
-/** After this many days without a new number, the card says Google has sent nothing new. */
+/** After this many days without a new number, the card says Google has nothing newer. */
 const STALE_AFTER_DAYS = 10;
 
 const MONTHS = [
@@ -43,26 +49,55 @@ function daysSince(key: string, today: Date): number {
 }
 
 /**
- * Who reconnects Google, by the viewer's role: only an owner can. Lead review
- * (R35): with the role unknown (setup not read), a sentence true for both.
+ * Who looks at the Google connection, by the viewer's role: only an owner can.
+ * Lead review (R35): with the role unknown (setup not read), a sentence true for both.
  */
-const RECONNECT_LEAD: Record<WorkspaceRole | "unknown", string> = {
+const CHECK_LEAD: Record<WorkspaceRole | "unknown", string> = {
   owner: "Check",
-  member: "The workspace owner can reconnect",
-  unknown: "An owner can reconnect",
+  member: "The workspace owner can check",
+  unknown: "An owner can check",
 };
 
-/** The card itself, from the route's answer; nothing without a listing. */
+/** The card when a chosen listing's numbers aren't there: that, and what to do about it. */
+function ListingMissingCard({ problem, role }: { problem: ListingProblem; role: WorkspaceRole | "unknown" }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Google listing</CardTitle>
+        <CardDescription>
+          {problem === "no-numbers" ? "Google has no recent numbers for this listing." : `${LISTING_NOT_LOADED} `}
+          {problem === "connection" ? (
+            <>
+              {CHECK_LEAD[role]} Google Business Profile under{" "}
+              <Link href={SETTINGS_CONNECTIONS_HREF} className="underline">
+                Connections in Settings
+              </Link>
+              .
+            </>
+          ) : problem === "try-later" ? (
+            LISTING_TRY_LATER
+          ) : null}
+        </CardDescription>
+      </CardHeader>
+    </Card>
+  );
+}
+
+/** The card itself, from the route's answer; nothing without a chosen listing. */
 export function ListingMetricsCardView({
   listing,
+  problem = null,
   today,
   viewerRole = null,
 }: {
   listing: Listing | null;
+  /** Why a chosen listing's numbers aren't there. */
+  problem?: ListingProblem | null;
   today: Date;
   /** The viewer's role, or null when the dashboard could not read it. */
   viewerRole?: WorkspaceRole | null;
 }) {
+  if (problem) return <ListingMissingCard problem={problem} role={viewerRole ?? "unknown"} />;
   if (!listing) return null;
   const end = dayLabel(listing.endDay, today);
   return (
@@ -75,15 +110,7 @@ export function ListingMetricsCardView({
           From Google, for {listing.title}. Google&apos;s numbers arrive two to three days late.
         </CardDescription>
         {daysSince(listing.endDay, today) > STALE_AFTER_DAYS ? (
-          <p className="text-sm text-warning-ontint">
-            {/* R35 new-customer L3: the Connections section of Settings; only an owner can reconnect. */}
-            Google has sent no new numbers since {end}.{" "}
-            {RECONNECT_LEAD[viewerRole ?? "unknown"]} Google Business Profile under{" "}
-            <Link href={SETTINGS_CONNECTIONS_HREF} className="underline">
-              Connections in Settings
-            </Link>
-            .
-          </p>
+          <p className="text-sm text-warning-ontint">Google has sent no new numbers since {end}.</p>
         ) : null}
       </CardHeader>
       <CardContent>
@@ -108,8 +135,9 @@ export function ListingMetricsCardView({
 
 /**
  * Dashboard card with the Google listing's views, calls, direction requests and
- * website clicks. Renders nothing until the workspace has a chosen listing with
- * a stored day, and nothing on a failed fetch: like publish health, it is
+ * website clicks, which the route reads from Google. Renders nothing without a
+ * chosen listing; when Google didn't give its numbers, or has none, the card
+ * says so. Nothing on a failed fetch of our own: like publish health, it is
  * supplementary. R32: it reads for the workspace the page was drawn for, so a
  * refusal (another tab switched) also renders nothing.
  */
@@ -120,7 +148,7 @@ export function ListingMetricsCard({
   workspaceId: string | null;
   viewerRole?: WorkspaceRole | null;
 }) {
-  const [listing, setListing] = useState<Listing | null>(null);
+  const [answer, setAnswer] = useState<ListingMetricsResponse | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -129,7 +157,7 @@ export function ListingMetricsCard({
         const response = await fetch(withWorkspaceId("/api/insights/listing-metrics", workspaceId));
         if (!response.ok) return;
         const payload: ListingMetricsResponse = await response.json();
-        if (!cancelled) setListing(payload.listing);
+        if (!cancelled) setAnswer(payload);
       } catch {
         // Supplementary card: stay silent and render nothing.
       }
@@ -139,5 +167,12 @@ export function ListingMetricsCard({
     };
   }, [workspaceId]);
 
-  return <ListingMetricsCardView listing={listing} today={new Date()} viewerRole={viewerRole} />;
+  return (
+    <ListingMetricsCardView
+      listing={answer?.listing ?? null}
+      problem={answer?.problem ?? null}
+      today={new Date()}
+      viewerRole={viewerRole}
+    />
+  );
 }

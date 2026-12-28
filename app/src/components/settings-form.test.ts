@@ -24,6 +24,7 @@ const SETTINGS: UserSettings = {
   requireApproval: false,
   googleButtonType: null,
   googleButtonUrl: null,
+  businessFacts: null,
   brandVoice: null,
   brandVoiceExamples: null,
   trackWebsiteLinks: false,
@@ -106,6 +107,39 @@ describe("SettingsForm — Google posts", () => {
 
   it("is not shown to a member (owner only)", () => {
     expect(render(SETTINGS, "member")).not.toContain("Google posts");
+  });
+});
+
+// 2026-12-27: what the AI knows about the business, on every plan.
+describe("SettingsForm — About your business", () => {
+  const saved = { ...SETTINGS, businessFacts: "We fix leaks.\nOpen Saturdays." };
+
+  it("shows an owner the box above the brand voice, saying what the AI does with it", () => {
+    const html = render(SETTINGS);
+
+    expect(html).toContain('id="about-your-business"');
+    expect(html).toContain('id="businessFacts"');
+    expect(html.indexOf('id="businessFacts"')).toBeLessThan(html.indexOf('id="brandVoice"'));
+    expect(html).toContain("may repeat any of it in a post");
+    expect(html).toContain("Write only what is true and fine for anyone to read.");
+    expect(html).toContain("What you offer, where, and what customers often ask");
+  });
+
+  it("fills the box with what is saved and counts it as the save does, never cutting typing off", () => {
+    const html = render(saved);
+
+    expect(html).toMatch(/id="businessFacts"[^>]*>We fix leaks\.\nOpen Saturdays\.<\/textarea>/);
+    expect(html).toContain("29 of 1,000 characters");
+    expect(html).not.toMatch(/<textarea[^>]*maxLength="1000"/);
+  });
+
+  it("shows a member the saved text read-only, or that nothing is set", () => {
+    const html = render(saved, "member");
+
+    expect(html).toContain("About your business");
+    expect(html).toContain("We fix leaks.\nOpen Saturdays.");
+    expect(html).not.toContain('id="businessFacts"');
+    expect(render(SETTINGS, "member")).toMatch(/About your business<\/h3><p[^>]*>Not set\.<\/p>/);
   });
 });
 

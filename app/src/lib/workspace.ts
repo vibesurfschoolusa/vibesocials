@@ -30,6 +30,7 @@ export interface WorkspaceContext {
     | "googleButtonType"
     | "googleButtonUrl"
     | "youtubePrivacyDefault"
+    | "businessFacts"
     | "brandVoice"
     | "brandVoiceExamples"
     | "trackWebsiteLinks"
@@ -353,6 +354,8 @@ export async function getWorkspaceContext(
       googleButtonUrl: active.workspace.googleButtonUrl,
       // 2026-11-30: what Create and Add many start a YouTube post on.
       youtubePrivacyDefault: active.workspace.youtubePrivacyDefault,
+      // About your business: facts for the AI routes (lib/businessFacts.ts).
+      businessFacts: active.workspace.businessFacts,
       // Brand voice: the AI routes append it to their prompts, so it must come
       // from the caller's own workspace (lib/brandVoice.ts).
       brandVoice: active.workspace.brandVoice,

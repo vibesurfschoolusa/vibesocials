@@ -6,8 +6,8 @@ import DataDeletionPage from "./page";
 
 /**
  * G4 (R2-pages L8): the data-deletion page says what the privacy page says:
- * disconnecting deletes the numbers read from that platform, and deleting a
- * workspace removes the Google listing's numbers and what clients sent.
+ * disconnecting deletes the post numbers read from that platform, and deleting
+ * a workspace removes what clients sent.
  */
 
 function text(): string {
@@ -20,11 +20,13 @@ function text(): string {
 }
 
 describe("Data deletion: disconnecting one platform", () => {
-  it("says the numbers read from it are deleted, and the listing's numbers for Google Business Profile", () => {
-    const page = text();
-    expect(page).toContain(
-      "It also deletes the post numbers read from that platform; disconnecting Google Business Profile also deletes the listing's numbers. They cannot be brought back.",
-    );
+  it("says the post numbers read from it are deleted", () => {
+    expect(text()).toContain("It also deletes the post numbers read from that platform. They cannot be brought back.");
+  });
+
+  // 2026-12-28: the listing's numbers are not stored, and Google gives them again.
+  it("no longer says the Google listing's numbers are lost", () => {
+    expect(text()).not.toMatch(/listing('s)? numbers/);
   });
 
   it("still says past posts stay in Activity", () => {
@@ -68,10 +70,9 @@ describe("Data deletion: what a disconnect does at the platform", () => {
 });
 
 describe("Data deletion: deleting a workspace or account", () => {
-  it("lists the post numbers, the Google listing's numbers and what clients sent through links", () => {
+  it("lists the post numbers and what clients sent through links", () => {
     const page = text();
     expect(page).toContain("The post numbers read from the platforms for those posts.");
-    expect(page).toContain("The Google listing numbers read for their Google Business Profile location.");
     expect(page).toContain(
       "What clients sent through their links: the photos and videos, the names and notes added, and the change requests.",
     );

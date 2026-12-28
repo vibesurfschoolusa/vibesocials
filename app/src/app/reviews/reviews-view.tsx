@@ -592,7 +592,8 @@ export function ReviewsView({
           reviewerName: review.reviewer.displayName,
           starRating: review.starRating,
           comment: review.comment || "",
-          businessName: "", // Can be configured later
+          // What Google shows for this listing, so the AI knows what kind of business replies.
+          businessName: locations.find((location) => location.name === pressedOn)?.title ?? "",
           workspaceId,
           // R96-L: for a review with no text, the reply follows the business's
           // other replies on this page, or else the browser's language.

@@ -63,6 +63,7 @@ describe("googleFailureKind", () => {
   it.each([
     ["the reviews of the location", failure({ status: 404, code: "GBP_REVIEWS_FETCH_FAILED" })],
     ["the location's review link", failure({ status: 404, code: "GBP_REVIEW_LINK_FETCH_FAILED" })],
+    ["the location's numbers", failure({ status: 404, code: "GBP_LISTING_METRICS_FETCH_FAILED" })],
   ])("notFound: a 404 on %s", (_label, error) => {
     expect(googleFailureKind(error)).toBe("notFound");
   });

@@ -110,6 +110,7 @@ function report(workspaceId: string, postCount = 3): MonthlyReport {
     posts: [],
     totals: { resultsByPlatform: postCount ? [{ platform: "Instagram", count: postCount }] : [], numbers: [] },
     listing: null,
+    listingProblem: null,
     failed: [],
   };
 }

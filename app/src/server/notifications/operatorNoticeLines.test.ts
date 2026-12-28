@@ -33,7 +33,7 @@ vi.mock("@/lib/db", () => ({
 import { selfCheckLines } from "@/server/jobs/selfCheck";
 import { storageHighNotice, storageUnmeasuredNotice } from "@/server/usage/storageCeiling";
 
-import { OPERATOR_LINE_MAX, aiProviderNotice, platformCredentialsNotice } from "./operatorNotice";
+import { OPERATOR_LINE_MAX, aiModelRefused, aiProviderNotice, platformCredentialsNotice } from "./operatorNotice";
 
 const NOW = new Date("2026-12-07T07:35:00Z");
 const BIG = 99_999;
@@ -83,6 +83,29 @@ describe("every operator notice line fits OPERATOR_LINE_MAX", () => {
     expect(text).toContain("OPENAI_TEXT_MODEL");
     expect(text).toContain("app/src/lib/llm.ts");
     expect(text).not.toContain("does not know the model gpt-6-luna,");
+  });
+
+  // 27 Dec 2026: another model wrote the text, so nobody read that AI is unavailable.
+  it("ai-writing-model, when a stand-in writes: names the refused model and the one writing, and fits", () => {
+    const [subject, lines] = aiProviderNotice("/api/posts/auto-caption", "OpenAI", 403, {
+      setting: "OPENAI_WRITING_MODEL",
+      value: "gpt-6.1-terra",
+      standIn: "gpt-6-luna",
+    });
+    expectEachFits([subject, ...lines], "ai-writing-model");
+    expect(subject).toContain("gpt-6.1-terra");
+    const text = lines.join(" ");
+    expect(text).toContain("OPENAI_WRITING_MODEL");
+    expect(text).toContain("gpt-6-luna writes meanwhile");
+    expect(text).not.toContain("AI is unavailable");
+  });
+
+  it("aiModelRefused: a 403 about the model is the model's, any other 403 is not", () => {
+    const refused = (message: string, code?: string) => aiModelRefused(403, { error: { message, code } });
+    expect(refused("Project `proj_1` does not have access to model `gpt-6.1-terra`", "model_not_found")).toBe(true);
+    expect(refused("Project `proj_1` does not have access to model `gpt-6.1-terra`")).toBe(true);
+    expect(refused("Your organization must be verified to use the model `gpt-6.1-terra`.")).toBe(true);
+    expect(refused("Country, region, or territory not supported", "unsupported_country_region_territory")).toBe(false);
   });
 
   it("platform-credentials, for both platforms that send it", () => {

@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { ListingMetricsResponse } from "@/app/api/insights/listing-metrics/route";
+import type { ListingProblem } from "@/lib/listingMetrics";
 
 import { ListingMetricsCardView } from "./listing-metrics-card";
 
@@ -19,8 +20,11 @@ const LISTING: Listing = {
 };
 const TODAY = new Date("2026-11-10T15:00:00.000Z");
 
-const render = (listing: Listing | null, today: Date = TODAY, viewerRole: "owner" | "member" | null = "owner") =>
-  renderToStaticMarkup(createElement(ListingMetricsCardView, { listing, today, viewerRole }));
+const render = (listing: Listing | null, today: Date = TODAY) =>
+  renderToStaticMarkup(createElement(ListingMetricsCardView, { listing, today }));
+const renderProblem = (problem: ListingProblem, viewerRole: "owner" | "member" | null = "owner") =>
+  renderToStaticMarkup(createElement(ListingMetricsCardView, { listing: null, problem, today: TODAY, viewerRole }));
+const words = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'");
 
 describe("ListingMetricsCardView", () => {
   it("shows the four numbers, each with its change against the 28 days before, and where they come from", () => {
@@ -36,35 +40,15 @@ describe("ListingMetricsCardView", () => {
     expect(html).not.toContain("no new numbers");
   });
 
-  it("says Google sent nothing new when the window ends more than 10 days before today", () => {
+  // The numbers are read from Google as the card shows, so an old end means
+  // Google itself has nothing newer: reconnecting would change nothing.
+  it("says Google sent nothing new when the window ends more than 10 days before today, and advises nothing", () => {
     expect(render(LISTING, new Date("2026-11-16T12:00:00.000Z"))).not.toContain("no new numbers");
     const html = render(LISTING, new Date("2026-11-17T12:00:00.000Z"));
     expect(html).toContain("Google listing, 28 days to 6 November");
-    // R35 new-customer L3: the Connections section of Settings, by its real name.
-    expect(html.replace(/<[^>]+>/g, "")).toContain(
-      "Google has sent no new numbers since 6 November. Check Google Business Profile under Connections in Settings.",
-    );
-    expect(html).toContain('href="/settings#connections"');
-    expect(html).not.toContain('href="/connections"');
+    expect(words(html)).toContain("Google has sent no new numbers since 6 November.");
+    expect(html).not.toContain("Settings");
     expect(html).toContain("two to three days late");
-  });
-
-  it("tells a member the workspace owner can reconnect it", () => {
-    const html = render(LISTING, new Date("2026-11-17T12:00:00.000Z"), "member");
-    expect(html.replace(/<[^>]+>/g, "")).toContain(
-      "Google has sent no new numbers since 6 November. The workspace owner can reconnect Google Business Profile under Connections in Settings.",
-    );
-    expect(html).toContain('href="/settings#connections"');
-  });
-
-  // Lead review (R35): the dashboard's setup can fail to load, and then the
-  // role is unknown: a sentence true for an owner and a member alike.
-  it("with the role unknown, says an owner can reconnect it", () => {
-    const html = render(LISTING, new Date("2026-11-17T12:00:00.000Z"), null);
-    expect(html.replace(/<[^>]+>/g, "")).toContain(
-      "Google has sent no new numbers since 6 November. An owner can reconnect Google Business Profile under Connections in Settings.",
-    );
-    expect(html).toContain('href="/settings#connections"');
   });
 
   it("the dashboard passes the role it knows, or null when setup could not be read", () => {
@@ -83,8 +67,38 @@ describe("ListingMetricsCardView", () => {
     expect(html).not.toContain("no change");
   });
 
-  it("renders nothing without a listing or a stored day", () => {
+  it("renders nothing without a listing or a day at Google", () => {
     expect(render(null)).toBe("");
+  });
+});
+
+describe("ListingMetricsCardView when the numbers didn't load", () => {
+  it.each([
+    ["owner", "Check Google Business Profile under Connections in Settings."],
+    ["member", "The workspace owner can check Google Business Profile under Connections in Settings."],
+    // Lead review (R35): the dashboard's setup can fail to load, and then the
+    // role is unknown: a sentence true for an owner and a member alike.
+    [null, "An owner can check Google Business Profile under Connections in Settings."],
+  ] as const)("sends whoever can fix the connection to Settings (%s)", (role, advice) => {
+    const html = renderProblem("connection", role);
+    expect(words(html)).toBe(`Google listingCouldn't load this listing's numbers from Google. ${advice}`);
+    expect(html).toContain('href="/settings#connections"');
+    expect(html).not.toContain('href="/connections"');
+  });
+
+  it("says to try again when Google didn't answer, with no word about the connection", () => {
+    const html = renderProblem("try-later");
+    // Not "reload": over the limit of reads, a reload can't help for some minutes.
+    expect(words(html)).toBe(
+      "Google listingCouldn't load this listing's numbers from Google. Try again in a few minutes.",
+    );
+    expect(html).not.toContain("href");
+  });
+
+  it("says when Google has none for the listing, with nothing to do about it", () => {
+    const html = renderProblem("no-numbers");
+    expect(words(html)).toBe("Google listingGoogle has no recent numbers for this listing.");
+    expect(html).not.toContain("href");
   });
 });
 

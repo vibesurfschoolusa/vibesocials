@@ -40,10 +40,11 @@ const endOf = (name: string): Date => {
   return new Date(`${entry.ends}T00:00:00Z`);
 };
 
-/** Production's AI setup: OpenAI with both models left to the defaults. */
+/** Production's AI setup: OpenAI with every model left to the defaults. */
 function openAiDefaults() {
   vi.stubEnv("XAI_API_KEY", "");
   vi.stubEnv("OPENAI_API_KEY", "openai-key");
+  vi.stubEnv("OPENAI_WRITING_MODEL", "");
   vi.stubEnv("OPENAI_TEXT_MODEL", "");
   vi.stubEnv("OPENAI_VISION_MODEL", "");
 }
@@ -58,7 +59,9 @@ describe("PINNED_VERSIONS", () => {
     const pinned = PINNED_VERSIONS.flatMap((item) => item.pinned);
     expect(pinned).toEqual(
       expect.arrayContaining([
+        "gpt-6.1-terra",
         "gpt-6-luna",
+        "OPENAI_WRITING_MODEL",
         "OPENAI_TEXT_MODEL",
         "OPENAI_VISION_MODEL",
         "202610",
@@ -80,8 +83,8 @@ describe("PINNED_VERSIONS", () => {
     for (const model of entryOf(DEFAULT).pinned) expect(OPENAI_RETIRING_MODELS, model).not.toContain(model);
   });
 
-  it("the retiring models' entry names the two settings that can still choose one", () => {
-    expect(entryOf(RETIRED).pinned).toEqual([llmModelSetting("openai", "text"), llmModelSetting("openai", "vision")]);
+  it("the retiring models' entry names the three settings that can still choose one", () => {
+    expect(entryOf(RETIRED).pinned).toEqual([llmModelSetting("openai", "writing"), llmModelSetting("openai", "text"), llmModelSetting("openai", "vision")]);
     expect(entryOf(RETIRED).file).toBe(entryOf(DEFAULT).file);
   });
 
@@ -117,7 +120,7 @@ describe("pinnedVersionLines (the daily self-check's line)", () => {
   const openAiEnd = endOf(RETIRED);
   const at = (days: number) => new Date(openAiEnd.getTime() - days * DAY);
 
-  it("with the defaults (gpt-6-luna for both): no line, before or after gpt-4o's date", () => {
+  it("with the defaults: no line, before or after gpt-4o's date", () => {
     expect(pinnedVersionLines(at(59))).toEqual([]);
     expect(pinnedVersionLines(at(-3))).toEqual([]);
   });
@@ -170,9 +173,26 @@ describe("pinnedVersionLines (the daily self-check's line)", () => {
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain("gpt-4o-mini (OPENAI_TEXT_MODEL) and gpt-4o (OPENAI_VISION_MODEL)");
     });
+
+    it("all three settings name a retiring model: one line naming all three", () => {
+      vi.stubEnv("OPENAI_WRITING_MODEL", "gpt-4o");
+      vi.stubEnv("OPENAI_VISION_MODEL", "gpt-4o");
+      const lines = pinnedVersionLines(at(59));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("OpenAI's gpt-4o (OPENAI_WRITING_MODEL), gpt-4o-mini (OPENAI_TEXT_MODEL) and gpt-4o (OPENAI_VISION_MODEL)");
+    });
   });
 
-  it("both settings name a current model: no line, before or after the date", () => {
+  // 2026-12-27: the model that writes captions and replies has its own setting.
+  it("only the writing setting names a retiring model: the line names it alone", () => {
+    vi.stubEnv("OPENAI_WRITING_MODEL", "gpt-4o");
+    const [line] = pinnedVersionLines(at(59));
+    expect(line).toContain("OpenAI's gpt-4o (OPENAI_WRITING_MODEL): end date 2027-01-14");
+    expect(line).not.toContain("OPENAI_TEXT_MODEL");
+  });
+
+  it("every setting names a current model: no line, before or after the date", () => {
+    vi.stubEnv("OPENAI_WRITING_MODEL", "gpt-6-luna");
     vi.stubEnv("OPENAI_TEXT_MODEL", "gpt-6.1-terra");
     vi.stubEnv("OPENAI_VISION_MODEL", "gpt-6.1-terra");
     expect(pinnedVersionLines(at(59))).toEqual([]);
@@ -194,11 +214,13 @@ describe("pinnedVersionLines (the daily self-check's line)", () => {
   });
 
   it("each dated entry's line fits an operator notice line, with the longest OpenAI settings", () => {
-    for (const [text, vision] of [
-      ["", ""],
-      ["gpt-4o-mini-2024-07-18", "gpt-4o-2024-08-06"],
-      ["gpt-4o-mini-2024-07-18", ""],
+    for (const [writing, text, vision] of [
+      ["", "", ""],
+      ["", "gpt-4o-mini-2024-07-18", "gpt-4o-2024-08-06"],
+      ["", "gpt-4o-mini-2024-07-18", ""],
+      ["gpt-4o-mini-2024-07-18", "gpt-4o-mini-2024-07-18", "gpt-4o-mini-2024-07-18"],
     ]) {
+      vi.stubEnv("OPENAI_WRITING_MODEL", writing);
       vi.stubEnv("OPENAI_TEXT_MODEL", text);
       vi.stubEnv("OPENAI_VISION_MODEL", vision);
       for (const item of PINNED_VERSIONS.filter((entry) => entry.ends !== null)) {

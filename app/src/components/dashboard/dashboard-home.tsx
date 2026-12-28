@@ -224,8 +224,8 @@ function Dashboard({ availablePlatforms, metricPlatforms, workspaceId, setup, no
           {/* Renders only once this workspace has finished at least one
               publish, so a new user never meets an empty "0%" card. */}
           <PublishHealthCard workspaceId={workspaceId} />
-          {/* Renders only once the workspace's chosen Google listing has a
-              stored day of numbers (google-listing-metrics-sync). */}
+          {/* Renders only once the workspace has chosen a Google listing; its
+              numbers are read from Google as the page opens. */}
           <ListingMetricsCard workspaceId={workspaceId} viewerRole={setup?.role ?? null} />
         </div>
       </div>
