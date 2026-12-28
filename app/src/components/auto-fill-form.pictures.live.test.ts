@@ -254,6 +254,31 @@ describe("the color", () => {
   });
 });
 
+describe("what isn't on the pictures", () => {
+  const LOGO = "Your logo isn't on them yet. Add it under Team, and it goes on every new picture.";
+  const BOTH = "Your logo and business name aren't on them yet. Under Team, add the logo and make your business's name the workspace name.";
+  const teamLinks = () => all(container, (n) => n.nodeName === "A" && props(n).href === "#team").length;
+
+  it("says so under the examples, with where to add it", async () => {
+    await draw({ hasLogo: false });
+    expect(pageText()).not.toContain("on them yet");
+    await press("See examples");
+    await requests[0].answer({ ...drawn("#111111"), missing: "logo" });
+    expect(pageText()).toContain(LOGO);
+    expect(teamLinks()).toBe(1);
+
+    await press("See examples");
+    await requests[1].answer({ ...drawn("#111111"), missing: "logo_and_name" });
+    expect(pageText()).toContain(BOTH);
+    expect(teamLinks()).toBe(1);
+
+    // Added since: the next examples have it.
+    await press("See examples");
+    await requests[2].answer(drawn("#111111"));
+    expect(pageText()).not.toContain("on them yet");
+  });
+});
+
 const STALE = "These pictures are still in the earlier color.";
 const disabled = (name: string) => Boolean(props(button(name)!).disabled);
 const ticked = (platform: string) => Boolean(props(all(container, (n) => n.nodeName === "INPUT" && props(n).value === platform)[0]).checked);

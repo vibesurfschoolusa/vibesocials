@@ -28,10 +28,24 @@ export interface DashboardSummary {
    * couldn't be read. Optional: an older server's answer has no such field.
    */
   otherWorkspaces?: { workspaceName: string; needingAttention: number } | null;
+  /**
+   * 2026-12-28: customers to remind about a review, as many as "Remind once"
+   * on /reviews/ask shows. Optional: absent when it couldn't be counted, from
+   * an older server, and in the all-workspaces overview, which doesn't mark
+   * another workspace for them.
+   */
+  reviewReminders?: number;
 }
 
 /** The rows that ask the person to act, in the card's order (not the next-post or Add many line). */
-export const NEEDS_ATTENTION_KINDS = ["google_location", "reviews", "problems", "approvals", "client_changes"] as const;
+export const NEEDS_ATTENTION_KINDS = [
+  "google_location",
+  "reviews",
+  "review_reminders",
+  "problems",
+  "approvals",
+  "client_changes",
+] as const;
 
 export type NeedsYouRowKind =
   | (typeof NEEDS_ATTENTION_KINDS)[number]
@@ -219,6 +233,14 @@ export function needsAttentionRows(
   }
   const reviews = reviewsRow(reviewsNeedingReplyCount, role);
   if (reviews) rows.push(reviews);
+  const reminders = summary.reviewReminders ?? 0;
+  if (reminders > 0) {
+    rows.push({
+      kind: "review_reminders",
+      text: `${reminders} ${reminders === 1 ? "customer" : "customers"} to remind about a review`,
+      href: "/reviews/ask",
+    });
+  }
   if (summary.problemsLast7Days > 0) {
     const n = summary.problemsLast7Days;
     rows.push({
@@ -338,6 +360,15 @@ export function shouldMountNeedsYou(input: {
   gettingStartedShowing: boolean;
 }): boolean {
   return !input.connectionsLoading && !input.postsLoading && !input.gettingStartedShowing;
+}
+
+/** A connected Google listing with its location chosen: the one review links and counts are for. */
+export function hasGoogleLocation(
+  connections: readonly { platform: string; connected: boolean; needsLocation?: true }[] | null,
+): boolean {
+  return Boolean(
+    connections?.some(({ platform, connected, needsLocation }) => platform === "google_business_profile" && connected && !needsLocation),
+  );
 }
 
 /** A connected Google listing; false when the connections fetch failed. */

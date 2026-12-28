@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { CheckCircle2, MessageSquare } from "lucide-react";
 
 import { SignInAgainLink } from "@/components/gbp-sign-in-link";
 import { AnnouncedText, useAnnounceOnShow } from "@/components/ui/announcer";
+import { buttonVariants } from "@/components/ui/buttonVariants";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog, ConfirmFailureShown } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -699,25 +701,32 @@ export function ReviewsView({
   return (
     <div className={APP_PAGE_CLASS}>
       {/* Header */}
-      <div className="mb-8">
-        <h1
-          ref={headingRef}
-          tabIndex={-1}
-          className={HEADING_CLASS}
-        >
-          Google Reviews
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {reviewsSubtitle(
-            selectedLocation && !loading && !reviewsError && !listRefused ? needsReplyReviews.length : null,
-            reviews.length
+      <div className="mb-8 flex flex-col items-start gap-4 sm:flex-row sm:justify-between">
+        <div>
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className={HEADING_CLASS}
+          >
+            Google Reviews
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {reviewsSubtitle(
+              selectedLocation && !loading && !reviewsError && !listRefused ? needsReplyReviews.length : null,
+              reviews.length
+            )}
+          </p>
+          {selectedLocation && !loading && !reviewsError && !listRefused && reviewsCapNote(truncated) && (
+            <p className="mt-1 text-sm text-muted-foreground">{reviewsCapNote(truncated)}</p>
           )}
-        </p>
-        {selectedLocation && !loading && !reviewsError && !listRefused && reviewsCapNote(truncated) && (
-          <p className="mt-1 text-sm text-muted-foreground">{reviewsCapNote(truncated)}</p>
-        )}
-        {singleLocationName(locations) && (
-          <p className="mt-1 text-sm text-muted-foreground">{singleLocationName(locations)}</p>
+          {singleLocationName(locations) && (
+            <p className="mt-1 text-sm text-muted-foreground">{singleLocationName(locations)}</p>
+          )}
+        </div>
+        {gbpConnected && (
+          <Link href="/reviews/ask" className={buttonVariants({ variant: "outline" })}>
+            Ask for a review
+          </Link>
         )}
       </div>
 

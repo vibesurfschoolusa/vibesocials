@@ -134,6 +134,11 @@ async function fetchReviewsPage(
   return { reviews, nextPageToken };
 }
 
+interface FetchReviewsOptions {
+  newestFirst?: boolean;
+  timeoutMs?: number;
+}
+
 /**
  * Fetch reviews for a Google Business Profile location (first page only).
  *
@@ -146,9 +151,18 @@ async function fetchReviewsPage(
 export async function fetchReviews(
   accessToken: string,
   locationName: string,
-  options: { newestFirst?: boolean; timeoutMs?: number } = {}
+  options: FetchReviewsOptions = {}
 ): Promise<GoogleReview[]> {
-  console.log("[GBP Reviews] Fetching reviews", { locationName });
+  return (await fetchFirstReviewsPage(accessToken, locationName, options)).reviews;
+}
+
+/** fetchReviews' page, with whether Google has more after it. */
+export async function fetchFirstReviewsPage(
+  accessToken: string,
+  locationName: string,
+  options: FetchReviewsOptions = {}
+): Promise<{ reviews: GoogleReview[]; hasMore: boolean }> {
+  console.log("[GBP Reviews] Fetching reviews");
 
   // Resolve location name if it's a store code. The shared helper returns a
   // full "accounts/.../locations/..." resource name as-is and resolves a Store
@@ -161,13 +175,13 @@ export async function fetchReviews(
   const query = options.newestFirst
     ? `?pageSize=50&orderBy=${encodeURIComponent("updateTime desc")}`
     : "";
-  const { reviews } = await fetchReviewsPage(accessToken, resolvedLocationName, query, options.timeoutMs);
+  const { reviews, nextPageToken } = await fetchReviewsPage(accessToken, resolvedLocationName, query, options.timeoutMs);
 
   console.log("[GBP Reviews] Fetched reviews successfully", {
     count: reviews.length,
   });
 
-  return reviews;
+  return { reviews, hasMore: nextPageToken !== null };
 }
 
 /** The most reviews the Reviews page loads: ten of Google's largest pages. */

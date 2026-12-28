@@ -2,7 +2,6 @@ import { ImageResponse } from "next/og";
 import sharp from "sharp";
 
 import { isBrandColor } from "@/lib/autoFill";
-import { businessNameOf } from "@/lib/businessFacts";
 
 import { FONT_NAME, pictureCard } from "./card";
 import { pictureColors } from "./colors";
@@ -18,6 +17,7 @@ import { fetchLogo, logoMark, mainColor } from "./logo";
 export type PictureLook = "solid" | "light";
 
 export interface PictureStyle {
+  /** "" where it isn't known. */
   name: string;
   color: string;
   logo: Buffer | null;
@@ -27,23 +27,24 @@ export interface PictureStyle {
 const NEUTRAL_COLOR = "#243042";
 
 /** Reads the logo; a logo that can't be read leaves the name alone. Never throws. */
-export async function loadPictureStyle(workspace: {
-  name: string;
+export async function loadPictureStyle(business: {
+  /** From readBusinessName: a workspace can still have the name sign-up gave it. */
+  name: string | null;
   logoUrl: string | null;
   brandColor: string | null;
 }): Promise<PictureStyle> {
   let logo: Buffer | null = null;
   let logoColor: string | null = null;
   try {
-    const file = workspace.logoUrl ? await fetchLogo(workspace.logoUrl) : null;
+    const file = business.logoUrl ? await fetchLogo(business.logoUrl) : null;
     // Reading its color also proves that the file is a picture.
     logoColor = file ? await mainColor(file) : null;
     logo = file;
   } catch {
     console.warn("[Picture Posts] The logo couldn't be read; drawing without it");
   }
-  const chosen = isBrandColor(workspace.brandColor) ? workspace.brandColor : null;
-  return { name: businessNameOf(workspace.name) ?? "", color: chosen ?? logoColor ?? NEUTRAL_COLOR, logo };
+  const chosen = isBrandColor(business.brandColor) ? business.brandColor : null;
+  return { name: business.name ?? "", color: chosen ?? logoColor ?? NEUTRAL_COLOR, logo };
 }
 
 /** The words' size, or null when the picture can't show the text. */

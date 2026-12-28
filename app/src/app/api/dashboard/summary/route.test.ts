@@ -11,7 +11,7 @@ import { makeWorkspaceContext } from "../../__test-helpers__/workspaceContextMoc
 type Row = Record<string, unknown>;
 
 const { state, getWorkspaceContextMock, checkRateLimitMock, afterMock, notifyOperatorMock, recentlySentMock, overviewMock } = vi.hoisted(() => ({
-  state: { jobs: [] as Row[], connections: [] as Row[], calls: [] as string[], memberships: 1 },
+  state: { reminders: 0 as number | Error, jobs: [] as Row[], connections: [] as Row[], calls: [] as string[], memberships: 1 },
   overviewMock: vi.fn(),
   getWorkspaceContextMock: vi.fn(),
   checkRateLimitMock: vi.fn(),
@@ -112,6 +112,13 @@ vi.mock("@/lib/db", () => ({
           .map((job) => ({ id: job.id, storyOfPostJobId: job.storyOfPostJobId }));
       },
     },
+    reviewAsk: {
+      count: async ({ where }: { where: Row }) => {
+        expect(where.workspaceId).toBe("ws-1");
+        if (state.reminders instanceof Error) throw state.reminders;
+        return state.reminders;
+      },
+    },
     workspaceMember: {
       count: async ({ where }: { where: Row }) => {
         state.calls.push("workspaceMember.count");
@@ -193,6 +200,7 @@ async function summary() {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
+  state.reminders = 0;
   state.jobs = [];
   state.connections = [];
   state.calls = [];
@@ -262,6 +270,7 @@ describe("GET /api/dashboard/summary", () => {
       chooseGoogleLocation: null,
       addManyIncluded: true,
       otherWorkspaces: null,
+      reviewReminders: 0,
     });
   });
 
@@ -611,5 +620,22 @@ describe("GET /api/dashboard/summary - the person's other workspaces", () => {
     expect(status).toBe(200);
     expect(body.otherWorkspaces).toBeNull();
     expect(body.problemsLast7Days).toBe(0);
+  });
+});
+
+describe("GET /api/dashboard/summary: review reminders", () => {
+  it("sends how many customers to remind", async () => {
+    state.reminders = 3;
+    expect((await summary()).body.reviewReminders).toBe(3);
+  });
+
+  it("a failed count leaves the field out and never the other counts", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    state.reminders = new Error("down");
+    const { status, body } = await summary();
+    expect(status).toBe(200);
+    expect(body).not.toHaveProperty("reviewReminders");
+    expect(body.problemsLast7Days).toBe(0);
+    error.mockRestore();
   });
 });

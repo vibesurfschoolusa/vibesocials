@@ -13,6 +13,7 @@ import type { DashboardSummary } from "@/lib/needsYou";
 import { signedOutResponse } from "@/lib/signedOutResponse";
 import { renderedWorkspaceRefusal, sentWorkspaceId } from "@/lib/workspaceChanged";
 import { notifyOperator, operatorNoticeRecentlySent } from "@/server/notifications/operatorNotice";
+import { countRemindersDue } from "@/server/reviewAsks";
 import { getWorkspacesNeedingAttention } from "@/server/overview/workspaceOverview";
 import { logger } from "@/lib/logger";
 
@@ -111,6 +112,16 @@ async function otherWorkspaces(
   }
 }
 
+/** Customers to remind about a review; a failure leaves the row out, never the other counts. */
+async function reviewReminders(workspaceId: string, now: Date): Promise<number | undefined> {
+  try {
+    return await countRemindersDue(workspaceId, now);
+  } catch (error) {
+    logger.error("[dashboard/summary] Review reminders could not be counted; answering without them", { error });
+    return undefined;
+  }
+}
+
 /**
  * GET /api/dashboard/summary: the counts behind the dashboard's "Needs you"
  * card (N1). Any member may read; counts, the week's failed posts and one
@@ -142,7 +153,7 @@ export async function GET(request: Request) {
   const now = new Date();
   const isOwner = context.role === "owner";
 
-  const [problemsLast7Days, awaitingYourApproval, clientChangesRequested, next, google, others] = await Promise.all([
+  const [problemsLast7Days, awaitingYourApproval, clientChangesRequested, next, google, others, reminders] = await Promise.all([
     countPostsOnce(workspaceId, {
       // updatedAt, not createdAt: a post scheduled weeks ago that failed this
       // week is a problem of this week.
@@ -173,6 +184,7 @@ export async function GET(request: Request) {
         })
       : Promise.resolve(null),
     otherWorkspaces(context.user.id, context.workspace, now),
+    reviewReminders(workspaceId, now),
   ]);
   const chooseGoogleLocation =
     google && googleLocationMissing({ platform: "google_business_profile", metadata: google.metadata })
@@ -201,6 +213,7 @@ export async function GET(request: Request) {
     // R5-new-customer L6: Needs you offers Add many only where the plan includes it.
     addManyIncluded: planIncludes(context.workspace, "bulk"),
     otherWorkspaces: others,
+    reviewReminders: reminders,
   };
   return NextResponse.json(body);
 }

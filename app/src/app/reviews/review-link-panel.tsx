@@ -287,6 +287,13 @@ export function ReviewLinkPanelView({
                 <PrintCardLink workspaceId={workspaceId} />
               </div>
             </div>
+            <p className="text-sm text-muted-foreground">
+              On your phone?{" "}
+              <Link href="/reviews/ask" className="text-primary underline-offset-4 hover:underline">
+                Ask for a review
+              </Link>{" "}
+              writes the message with your customer&apos;s name and opens it in Messages or WhatsApp.
+            </p>
             <div className="flex flex-col gap-1.5">
               <span className="text-sm font-medium text-foreground">Message to send a customer</span>
               <p className="rounded-[var(--radius)] border border-border bg-muted/50 p-3 text-sm text-foreground break-words">

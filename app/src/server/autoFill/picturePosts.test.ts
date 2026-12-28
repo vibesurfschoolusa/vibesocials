@@ -13,6 +13,7 @@ type Post = { status: string; scheduledFor: Date; autoFillRunId: string | null; 
 const m = vi.hoisted(() => ({
   store: { workspace: {} as Record<string, unknown>, run: {} as Record<string, unknown>, posts: [] as unknown[] },
   connections: vi.fn(),
+  businessName: vi.fn(),
   isOwner: vi.fn(),
   write: vi.fn(),
   style: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock("@/lib/db", () => ({
 vi.mock("@/lib/logger", () => ({ logger: { info: vi.fn(), warn: m.warn, error: vi.fn() } }));
 vi.mock("@/lib/workspace", () => ({ isWorkspaceOwner: m.isOwner }));
 vi.mock("@/server/ai/picturePostWriter", () => ({ writePicturePosts: m.write }));
+vi.mock("@/server/businessName", () => ({ readBusinessName: m.businessName }));
 vi.mock("@/server/pictures/picturePost", () => ({ loadPictureStyle: m.style, drawPicture: m.draw }));
 vi.mock("@vercel/blob", () => ({ put: m.put }));
 vi.mock("@/server/jobs/posting", () => ({
@@ -103,6 +105,7 @@ beforeEach(() => {
       .map((platform) => ({ platform, needsReconnect: false, metadata: { locationName: "accounts/1/locations/2" } })),
   );
   m.isOwner.mockResolvedValue(true);
+  m.businessName.mockResolvedValue("Surf Co");
   m.write.mockImplementation(async ({ wanted }: { wanted: number }) => ({
     ok: true,
     texts: ["One", "Two", "Three"].slice(0, wanted).map(text),
@@ -176,6 +179,7 @@ describe("makePicturePosts with no photos at all", () => {
   it("writes, draws, stores and books two, in time order, and finishes the run", async () => {
     expect(await run()).toEqual({ booked: 2 });
     expect(m.write).toHaveBeenCalledWith({ workspaceId: "ws1", wanted: 2, route: expect.any(String) });
+    expect(m.businessName).toHaveBeenCalledWith({ id: "ws1", name: "Surf Co" });
     expect(m.style).toHaveBeenCalledWith({ name: "Surf Co", logoUrl: null, brandColor: "#112233" });
     const [key, , options] = m.put.mock.calls[0];
     expect(isSignedInUploadKey(key)).toBe(true);

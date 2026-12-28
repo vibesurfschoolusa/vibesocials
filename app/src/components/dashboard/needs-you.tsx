@@ -6,6 +6,7 @@ import Link from "next/link";
 import { withWorkspaceId } from "@/lib/workspaceChanged";
 import {
   AlertTriangle,
+  BellRing,
   CalendarClock,
   CalendarPlus,
   ChevronRight,
@@ -33,6 +34,7 @@ import {
 const ICONS: Record<NeedsYouRowKind, LucideIcon> = {
   google_location: MapPin,
   reviews: Star,
+  review_reminders: BellRing,
   problems: AlertTriangle,
   approvals: UserCheck,
   client_changes: MessageSquare,

@@ -12,6 +12,12 @@ const DRAWING_SENTENCE = "Drawing the examples in this color.";
 const LOST_MESSAGE = answerLostText("no new examples came", "Try again.");
 const EARLIER_COLOR_SENTENCE = "These pictures are still in the earlier color.";
 const FAILED_MESSAGE = "Couldn't make the examples. Try again.";
+/** Where Settings keeps the logo and the workspace's name. */
+const TEAM_LINK = (
+  <a href="#team" className="underline underline-offset-2">
+    Team
+  </a>
+);
 /** A color picker sends every color the pointer passes over; only the one it rests on is drawn. */
 export const COLOR_REST_MS = 500;
 
@@ -19,6 +25,8 @@ interface Examples {
   /** The color they are drawn in. */
   color: string;
   pictures: (PictureText & { image: string })[];
+  /** What the business hasn't given the app, so it isn't on them. Absent when its logo is. */
+  missing?: "logo" | "logo_and_name";
 }
 
 /** The route's pictures, or the sentence to show instead. Without `texts` the AI writes new ones. */
@@ -35,7 +43,7 @@ async function requestExamples(
     });
     const body = (await response.json().catch(() => null)) as (Partial<Examples> & { error?: unknown }) | null;
     if (response.ok && typeof body?.color === "string" && Array.isArray(body.pictures)) {
-      return { color: body.color, pictures: body.pictures };
+      return { color: body.color, pictures: body.pictures, missing: body.missing };
     }
     return { error: typeof body?.error === "string" ? body.error : FAILED_MESSAGE };
   } catch {
@@ -171,6 +179,18 @@ export function PicturePostsChoice({
               </li>
             ))}
           </ul>
+          {examples.missing ? (
+            <p>
+              {examples.missing === "logo" ? (
+                <>Your logo isn&apos;t on them yet. Add it under {TEAM_LINK}, and it goes on every new picture.</>
+              ) : (
+                <>
+                  Your logo and business name aren&apos;t on them yet. Under {TEAM_LINK}, add the logo and make your
+                  business&apos;s name the workspace name.
+                </>
+              )}
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2">
               <span>Color</span>

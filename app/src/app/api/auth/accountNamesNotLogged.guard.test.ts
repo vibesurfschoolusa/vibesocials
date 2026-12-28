@@ -346,8 +346,6 @@ const SAFE: Record<string, string> = {
   "server/billing/stripeWebhook.ts name": ERROR_NAME,
   "server/googleFailure.ts code": "Google's error code from a failed reply (fields.code), never an OAuth code",
   "server/googleFailure.ts name": ERROR_NAME,
-  "server/googleReviews.ts locationName":
-    "a business location's id, Google's path accounts/<n>/locations/<n>, never its title (lead decision, R68)",
   "server/googleReviews.ts reviewName":
     "a review's id, Google's path accounts/<n>/locations/<n>/reviews/<id>, never the reviewer's name",
   "server/jobs/connectionNotices.ts userId": OWN_USER_ID,

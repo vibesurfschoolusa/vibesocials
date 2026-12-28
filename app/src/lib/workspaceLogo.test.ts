@@ -60,7 +60,9 @@ describe("logoEndpoint", () => {
 describe("LOGO_HELP_LINE", () => {
   // R56 pages-a-4 L1: the picker offers only PNG and JPEG, and the logo also heads the client links' pages.
   it("says the files the picker offers, and every place the logo shows", () => {
-    expect(LOGO_HELP_LINE).toBe("A PNG or JPEG up to 1 MB. It appears on your monthly report and on your client links' pages.");
+    expect(LOGO_HELP_LINE).toBe(
+      "A PNG or JPEG up to 1 MB. It appears on your monthly report, your client links' pages and the pictures weekly auto-fill makes.",
+    );
   });
 
   it("the size rule the plan-note variant starts with names PNG and JPEG", () => {

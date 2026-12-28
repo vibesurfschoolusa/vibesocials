@@ -478,10 +478,27 @@ describe("needsAttentionRows", () => {
   it("is the card's rows that ask for action, never the next-post or Add many line", () => {
     expect(needsAttentionRows(QUIET, 0, "owner")).toEqual([]);
     const all = needsAttentionRows(
-      { ...QUIET, chooseGoogleLocation: "Acme", problemsLast7Days: 1, awaitingYourApproval: 1, clientChangesRequested: 1 },
+      { ...QUIET, chooseGoogleLocation: "Acme", problemsLast7Days: 1, awaitingYourApproval: 1, clientChangesRequested: 1, reviewReminders: 1 },
       2,
       "owner",
     );
     expect(all.map((row) => row.kind)).toEqual([...NEEDS_ATTENTION_KINDS]);
+  });
+});
+
+// 2026-12-28: people asked for a review 3 days ago or more, not reminded yet.
+describe("the review reminders row", () => {
+  it("comes after the reviews row, for a member too, and opens the page", () => {
+    expect(rows({ reviewReminders: 3, problemsLast7Days: 1 }, 2, "member").rows.slice(0, 3)).toEqual([
+      { kind: "reviews", text: "2 Google reviews need a reply", href: "/reviews" },
+      { kind: "review_reminders", text: "3 customers to remind about a review", href: "/reviews/ask" },
+      { kind: "problems", text: "1 post didn't fully go out this week", href: "/activity?show=problems" },
+    ]);
+    expect(rows({ reviewReminders: 1 }, 0).rows[0].text).toBe("1 customer to remind about a review");
+  });
+
+  it("isn't there for none, or when the number couldn't be read", () => {
+    expect(rows({ reviewReminders: 0 }, 0).title).toBe("You're all caught up");
+    expect(rows({}, 0).title).toBe("You're all caught up");
   });
 });

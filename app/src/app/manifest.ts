@@ -9,7 +9,8 @@ const BACKGROUND_COLOR = "#ffffff";
 /**
  * Served at /manifest.webmanifest. Makes the site installable on a phone, and
  * on Android registers it as a share target: a photo or video shared to the
- * app is caught by public/sw.js and opened on the Create page.
+ * app is caught by public/sw.js and opened on the Create page. Holding the
+ * installed icon offers "Ask for a review" (Android; iPhone has no shortcuts).
  */
 export default function manifest(): MetadataRoute.Manifest {
   return {
@@ -29,6 +30,7 @@ export default function manifest(): MetadataRoute.Manifest {
         purpose: "maskable",
       },
     ],
+    shortcuts: [{ name: "Ask for a review", url: "/reviews/ask" }],
     share_target: {
       action: "/share-target",
       method: "POST",

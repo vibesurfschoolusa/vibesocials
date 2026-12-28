@@ -9,6 +9,7 @@ import { MAX_MEDIA_BYTES } from "@/lib/mediaInput";
 import { clearPassedUndoWindows } from "@/server/auth/undoWindow";
 import { clearPassedPendingConnections } from "@/server/connections/pendingConnection";
 import { BLOB_DELETE_TIMEOUT_MS } from "@/server/jobs/mediaBlob";
+import { clearOldReviewAsks } from "@/server/reviewAsks";
 import { recordStorageMeasurement } from "@/server/usage/storageCeiling";
 import { pruneUsageEvents } from "@/server/usage/usageLog";
 
@@ -310,13 +311,22 @@ export const orphanBlobSweep = inngest.createFunction(
     // L1: so do the email-change rows no longer needed (passed undo windows,
     // expired links), which the privacy page says go within a day after the
     // 72 hours. R31 security-billing L1: and account choices whose 15 minutes
-    // passed (their sealed tokens).
+    // passed (their sealed tokens). 2026-12-28: and the first names on "Ask for
+    // a review" after 90 days. All before the listing, so a file store that
+    // fails holds none of them back.
     const summary = await step.run("sweep", async () => {
       const now = new Date();
       const usageEventsPruned = await pruneUsageEvents(now);
       const undoWindowsCleared = await clearPassedUndoWindows(prisma, now);
       const pendingConnectionsCleared = await clearPassedPendingConnections(now);
-      return { ...(await sweepOrphanBlobs()), usageEventsPruned, undoWindowsCleared, pendingConnectionsCleared };
+      const reviewAsksDeleted = await clearOldReviewAsks(now);
+      return {
+        ...(await sweepOrphanBlobs()),
+        usageEventsPruned,
+        undoWindowsCleared,
+        pendingConnectionsCleared,
+        reviewAsksDeleted,
+      };
     });
     logger.info("[Inngest] Unregistered uploads swept", summary);
     return summary;

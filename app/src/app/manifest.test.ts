@@ -33,6 +33,10 @@ describe("web app manifest", () => {
     }
   });
 
+  it("offers Ask for a review when the installed icon is held", () => {
+    expect(m.shortcuts).toEqual([{ name: "Ask for a review", url: "/reviews/ask" }]);
+  });
+
   it("accepts a shared image or video as a multipart POST to /share-target", () => {
     const target = (m as { share_target?: Record<string, unknown> }).share_target;
     expect(target).toEqual({

@@ -549,8 +549,10 @@ describe("getWorkspacesOverview: every Needs you kind needs attention", () => {
   type Kind = (typeof NEEDS_ATTENTION_KINDS)[number];
   // Waiting Google reviews are read live from Google, never stored, so no
   // database count can carry them yet (reported to the lead as NEEDS_CONTEXT).
-  const NOT_YET: Kind[] = ["reviews"];
-  const SCENARIOS: Record<Exclude<Kind, "reviews">, () => void> = {
+  // Review reminders stay on their own workspace's dashboard: a mark on another
+  // workspace is for work that goes wrong when it waits.
+  const NOT_YET = ["reviews", "review_reminders"] as const satisfies readonly Kind[];
+  const SCENARIOS: Record<Exclude<Kind, (typeof NOT_YET)[number]>, () => void> = {
     google_location: () =>
       db.connectionFindMany.mockResolvedValue([
         { workspaceId: "ws-calm", platform: "google_business_profile", needsReconnect: false, metadata: {} },
@@ -561,7 +563,7 @@ describe("getWorkspacesOverview: every Needs you kind needs attention", () => {
     client_changes: () => servePostJobGroups({ clientChanges: [count("ws-calm", 1)] }),
   };
 
-  it("has a case for every kind but the stated exception", () => {
+  it("has a case for every kind but the stated exceptions", () => {
     expect([...Object.keys(SCENARIOS), ...NOT_YET].sort()).toEqual([...NEEDS_ATTENTION_KINDS].sort());
   });
 

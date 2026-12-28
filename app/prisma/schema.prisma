@@ -318,6 +318,27 @@ model Workspace {
   postJobs           PostJob[]
   postMetrics        PostMetric[]
   autoFillRuns       AutoFillRun[]
+  reviewAsks         ReviewAsk[]
+}
+
+// A customer asked for a Google review (2026-12-28, /reviews/ask). First name
+// only: the message goes from the person's own phone, so the app needs no
+// number or address, and a name alone is enough to say who to remind. Rows go
+// 90 days after the ask (src/server/reviewAsks.ts, in the daily clean-up).
+// askedById is attribution only: a plain id, no relation, like createdById.
+model ReviewAsk {
+  id          String    @id @default(cuid())
+  workspaceId String
+  firstName   String
+  askedById   String
+  askedAt     DateTime  @default(now())
+  remindedAt  DateTime?
+  closedAt    DateTime? // "No need": no reminder wanted
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, askedAt])
+  @@index([askedAt])
 }
 
 // (workspace, user, role) membership row. The creator is `owner`; invite

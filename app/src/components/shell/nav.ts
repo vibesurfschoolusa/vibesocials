@@ -40,6 +40,7 @@ const TITLE_ONLY_ITEMS: Pick<NavItemDef, "label" | "href">[] = [
   { label: "Join a workspace", href: "/join" },
   // R21 GG1: where the signed-out line's new tab lands after signing in.
   { label: "Signed in again", href: "/signed-in-again" },
+  { label: "Ask for a review", href: "/reviews/ask" },
 ];
 
 /**

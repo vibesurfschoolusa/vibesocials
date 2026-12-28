@@ -51,7 +51,7 @@ export const LISTING_READS_WINDOW_MS = 10 * 60_000;
  */
 export const STORE_CODE_READS_PER_WINDOW = 20;
 /** As the Settings picker reads them (R82-T), so a login with many accounts still fits the time above. */
-const ACCOUNTS_AT_ONCE = 3;
+export const ACCOUNTS_AT_ONCE = 3;
 
 const PERFORMANCE_BASE = "https://businessprofileperformance.googleapis.com/v1";
 const DAY_MS = 86_400_000;
@@ -84,7 +84,7 @@ export type ListingNumbers =
   | { state: "read"; title: string | null; days: ListingMetricRow[] };
 
 /** Failures only someone in Settings can fix: sign in to Google again, or choose the location again. */
-const CONNECTION_KINDS: ReadonlySet<GoogleFailureKind> = new Set(["reconnect", "access", "notFound", "chooseAgain"]);
+export const CONNECTION_KINDS: ReadonlySet<GoogleFailureKind> = new Set(["reconnect", "access", "notFound", "chooseAgain"]);
 
 function metadataOf(row: { metadata: unknown }): Record<string, unknown> {
   return row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)

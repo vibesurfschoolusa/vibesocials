@@ -187,3 +187,11 @@ describe("Help: weekly auto-fill", () => {
     expect(html).toContain("They go to Instagram, Facebook, X, LinkedIn and Pinterest, and never to Google, which asks for real photos.");
   });
 });
+
+it("says how to ask a customer for a review", () => {
+  const page = renderToStaticMarkup(HelpPage());
+  expect(page).toContain('id="ask-for-a-review"');
+  expect(page).toContain("How do I ask a customer for a review?");
+  expect(page).toContain('href="/reviews/ask"');
+  expect(page).toContain("Vibe Socials keeps only the first name and the dates, for 90 days.");
+});

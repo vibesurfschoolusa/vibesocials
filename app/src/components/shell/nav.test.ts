@@ -33,6 +33,13 @@ describe("sectionTitle", () => {
     expect(NAV_ITEMS.some((item) => item.href === "/workspaces")).toBe(false);
   });
 
+  it("titles Ask for a review, with Reviews still lit", () => {
+    expect(sectionTitle("/reviews/ask")).toBe("Ask for a review");
+    expect(sectionTitle("/reviews")).toBe("Reviews");
+    expect(isActiveNav("/reviews/ask", "/reviews")).toBe(true);
+    expect(isPublicRoute("/reviews/ask")).toBe(false);
+  });
+
   it("still titles sidebar pages and falls back to the product name", () => {
     expect(sectionTitle("/queue")).toBe("Queue");
     expect(sectionTitle("/")).toBe("Dashboard");

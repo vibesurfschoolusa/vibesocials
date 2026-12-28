@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { ExternalLink } from "@/components/external-link";
 import { LegalPage, LegalSection } from "@/components/legal-page";
 import { advertisedPlatforms } from "@/lib/advertisedPlatforms";
@@ -130,6 +132,36 @@ export default function HelpPage() {
             </li>
             <li>
               TikTok is not included: TikTok asks you to choose each post&apos;s settings yourself.
+            </li>
+          </ul>
+        </LegalSection>
+      </div>
+
+      <div id="ask-for-a-review" className="scroll-mt-6">
+        <LegalSection title="How do I ask a customer for a review?">
+          <ul className="list-disc space-y-1 pl-5">
+            <li>
+              Open{" "}
+              <Link href="/reviews/ask" className="underline underline-offset-2">
+                Ask for a review
+              </Link>
+              , from the Dashboard or the Reviews page. It needs Google Business Profile connected, with your
+              location chosen.
+            </li>
+            <li>
+              Type the customer&apos;s first name, then press Text message or WhatsApp. Your own app opens with the
+              message and your Google review link ready. You choose the customer and press send.
+            </li>
+            <li>
+              Three days later the same page and the Dashboard offer one reminder to send the same way. Press No need if
+              they have already reviewed you.
+            </li>
+            <li>
+              {PRODUCT_NAME} keeps only the first name and the dates, for 90 days. It can&apos;t tell whether a customer
+              left a review.
+            </li>
+            <li>
+              Google&apos;s rules: ask everyone the same way, happy or not, and never offer anything for a review.
             </li>
           </ul>
         </LegalSection>

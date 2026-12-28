@@ -193,8 +193,8 @@ describe("loadPictureStyle", () => {
     expect(await loadPictureStyle(workspace)).toEqual(none);
   });
 
-  it("does not sign a picture with the name sign-up gave the workspace", async () => {
-    expect((await loadPictureStyle({ ...workspace, name: "Ana's workspace", logoUrl: null })).name).toBe("");
+  it("has no name where the business's isn't known", async () => {
+    expect((await loadPictureStyle({ ...workspace, name: null, logoUrl: null })).name).toBe("");
   });
 
   it("ignores a stored color that is not one", async () => {

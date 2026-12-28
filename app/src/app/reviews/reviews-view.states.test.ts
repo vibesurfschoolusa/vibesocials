@@ -43,3 +43,7 @@ describe("ReviewsView states", () => {
     expect(source).toContain("<ReviewsLoadFailedPage");
   });
 });
+
+it("the header links to Ask for a review once Google is connected", () => {
+  expect(source).toMatch(/\{gbpConnected && \(\s*<Link href="\/reviews\/ask"[^>]*>\s*Ask for a review\s*<\/Link>/);
+});

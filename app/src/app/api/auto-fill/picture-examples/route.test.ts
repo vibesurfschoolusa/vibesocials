@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
   requireOwnerContext: vi.fn(),
   checkRateLimit: vi.fn(),
   findWorkspace: vi.fn(),
+  businessName: vi.fn(),
   writePicturePosts: vi.fn(),
   loadPictureStyle: vi.fn(),
   drawPicture: vi.fn(),
@@ -15,6 +16,7 @@ const m = vi.hoisted(() => ({
 vi.mock("@/lib/db", () => ({ prisma: { workspace: { findUnique: m.findWorkspace } } }));
 vi.mock("@/lib/workspace", () => ({ requireOwnerContext: m.requireOwnerContext }));
 vi.mock("@/lib/rateLimit", () => ({ checkRateLimit: m.checkRateLimit }));
+vi.mock("@/server/businessName", () => ({ readBusinessName: m.businessName }));
 vi.mock("@/lib/llm", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/llm")>()),
   resolveLlmConfig: () => ({ provider: "openai", providerLabel: "OpenAI" }),
@@ -57,6 +59,7 @@ beforeEach(() => {
   m.requireOwnerContext.mockResolvedValue(CONTEXT);
   m.checkRateLimit.mockResolvedValue({ allowed: true });
   m.findWorkspace.mockResolvedValue(ROW);
+  m.businessName.mockResolvedValue("FixIt");
   m.writePicturePosts.mockResolvedValue({ ok: true, texts: [TEXT] });
   m.loadPictureStyle.mockResolvedValue(STYLE);
   m.drawPicture.mockResolvedValue(Buffer.from("jpeg"));
@@ -86,6 +89,26 @@ describe("POST /api/auto-fill/picture-examples", () => {
     // The website 18 seconds, two models of 45 and two of 30.
     expect(maxDuration).toBeGreaterThan(168);
     expect(logged).not.toContain("Secret");
+  });
+
+  it("signs them with the name customers know", async () => {
+    m.findWorkspace.mockResolvedValue({ ...ROW, name: "Ana's workspace" });
+    m.businessName.mockResolvedValue("FixIt Bikes");
+    await post();
+    expect(m.businessName).toHaveBeenCalledWith({ id: "ws-1", name: "Ana's workspace" });
+    expect(m.loadPictureStyle).toHaveBeenLastCalledWith({ ...ROW, name: "FixIt Bikes" });
+  });
+
+  it("says what the owner hasn't added, for new examples and for another drawing", async () => {
+    const missing = async (response: Promise<Response>) => (await answer(await response)).body.missing;
+    m.findWorkspace.mockResolvedValue({ ...ROW, logoUrl: null });
+    expect(await missing(post())).toBe("logo");
+    m.loadPictureStyle.mockResolvedValue({ ...STYLE, name: "" });
+    expect(await missing(post())).toBe("logo_and_name");
+    expect(await missing(redraw([TEXT]))).toBe("logo_and_name");
+    // A saved logo alone shows whose picture it is, and one that couldn't be read just now is still added.
+    m.findWorkspace.mockResolvedValue(ROW);
+    expect((await answer(await post())).body).not.toHaveProperty("missing");
   });
 
   it("only draws texts it is sent, in the color on the page", async () => {

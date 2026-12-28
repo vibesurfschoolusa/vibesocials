@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
-import { Link2, PenSquare } from "lucide-react";
+import { Link2, PenSquare, Star } from "lucide-react";
 import type { Platform } from "@prisma/client";
 
 import { useServerSaysSignedOut } from "@/components/shell/signed-out-alert";
@@ -20,7 +20,7 @@ import { YouTubeMetricsSummary } from "@/components/dashboard/youtube-metrics-su
 import { PublishHealthCard } from "@/components/dashboard/publish-health-card";
 import { ListingMetricsCard } from "@/components/dashboard/listing-metrics-card";
 import { NeedsYou } from "@/components/dashboard/needs-you";
-import { hasGoogleListing, shouldMountNeedsYou } from "@/lib/needsYou";
+import { hasGoogleListing, hasGoogleLocation, shouldMountNeedsYou } from "@/lib/needsYou";
 import { firstName } from "@/lib/accountInitials";
 import { APP_PAGE_CLASS } from "@/lib/pageLayout";
 import { useConnections } from "@/hooks/useConnections";
@@ -174,21 +174,29 @@ function Dashboard({ availablePlatforms, metricPlatforms, workspaceId, setup, no
         )}
 
         {/* One primary action, and only the one that works right now — see
-            deriveDashboardCta. */}
+            deriveDashboardCta. Ask for a review stays second to it. */}
         {headerLoading ? (
           <Skeleton className="h-10 w-40 shrink-0" aria-hidden />
         ) : (
-          <Link
-            href={cta.href}
-            className={buttonVariants({ variant: "primary", className: "gap-2" })}
-          >
-            {cta.kind === "compose" ? (
-              <PenSquare aria-hidden className="h-4 w-4" />
-            ) : (
-              <Link2 aria-hidden className="h-4 w-4" />
-            )}
-            {cta.label}
-          </Link>
+          <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
+            <Link
+              href={cta.href}
+              className={buttonVariants({ variant: "primary", className: "gap-2" })}
+            >
+              {cta.kind === "compose" ? (
+                <PenSquare aria-hidden className="h-4 w-4" />
+              ) : (
+                <Link2 aria-hidden className="h-4 w-4" />
+              )}
+              {cta.label}
+            </Link>
+            {hasGoogleLocation(connectionsState.connections) ? (
+              <Link href="/reviews/ask" className={buttonVariants({ variant: "outline", className: "gap-2" })}>
+                <Star aria-hidden className="h-4 w-4" />
+                Ask for a review
+              </Link>
+            ) : null}
+          </div>
         )}
       </div>
 

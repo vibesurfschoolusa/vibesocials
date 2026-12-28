@@ -9,6 +9,7 @@ import { logger } from "@/lib/logger";
 import { isWorkspaceOwner } from "@/lib/workspace";
 import { writePicturePosts } from "@/server/ai/picturePostWriter";
 import { createPostJobOnly } from "@/server/jobs/posting";
+import { readBusinessName } from "@/server/businessName";
 import { drawPicture, loadPictureStyle } from "@/server/pictures/picturePost";
 import { serviceStorageRefusal } from "@/server/usage/storageCeiling";
 import { checkDailyPostLimit, checkStorageLimit } from "@/server/usage/workspaceUsage";
@@ -104,7 +105,7 @@ type Setup = {
   userId: string;
   ticked: Platform[];
   usable: Set<Platform>;
-  look: { name: string; logoUrl: string | null; brandColor: string | null };
+  look: { name: string | null; logoUrl: string | null; brandColor: string | null };
 };
 
 /** What the owner has set now, or why no picture may be made. */
@@ -127,7 +128,8 @@ async function readSetup(workspaceId: string): Promise<Setup | { stop: NoPicture
   const ticked = row.autoFillPlatforms.filter((platform) => PICTURE_POST_PLATFORMS.includes(platform));
   const usable = await usableAutoFillPlatforms(workspaceId, ticked);
   if (usable.size === 0) return { stop: "no_platform" };
-  const { name, logoUrl, brandColor } = row;
+  const { logoUrl, brandColor } = row;
+  const name = await readBusinessName({ id: workspaceId, name: row.name });
   return { userId: row.autoFillUserId, ticked, usable, look: { name, logoUrl, brandColor } };
 }
 

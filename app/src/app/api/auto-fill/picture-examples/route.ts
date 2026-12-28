@@ -20,6 +20,7 @@ import {
   aiProviderNotice,
   notifyOperatorAfterResponse,
 } from "@/server/notifications/operatorNotice";
+import { readBusinessName } from "@/server/businessName";
 import { canDrawPicture, drawPicture, loadPictureStyle } from "@/server/pictures/picturePost";
 
 /**
@@ -87,14 +88,20 @@ export async function POST(request: Request) {
       select: { name: true, logoUrl: true, brandColor: true },
     });
     const saved = row ?? { name: context.workspace.name, logoUrl: null, brandColor: null };
-    const style = await loadPictureStyle(color === undefined ? saved : { ...saved, brandColor: color });
+    const style = await loadPictureStyle({
+      name: await readBusinessName({ id: workspaceId, name: saved.name }),
+      logoUrl: saved.logoUrl,
+      brandColor: color === undefined ? saved.brandColor : color,
+    });
+    // With a logo saved there is nothing to add: it alone shows whose picture it is.
+    const missing = saved.logoUrl ? null : style.name ? "logo" : "logo_and_name";
     const pictures = await Promise.all(
       texts.map(async (text) => ({
         image: `data:image/jpeg;base64,${(await drawPicture(text, style)).toString("base64")}`,
         ...text,
       })),
     );
-    return NextResponse.json({ color: style.color, pictures });
+    return NextResponse.json({ color: style.color, pictures, ...(missing ? { missing } : {}) });
   } catch (error: unknown) {
     // Never the error itself: its message can hold the texts.
     console.error("[Picture Examples] Failed", { drawing: texts !== null, name: error instanceof Error ? error.name : "unknown" });

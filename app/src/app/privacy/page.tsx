@@ -95,6 +95,12 @@ export default function PrivacyPage() {
             review link, whether they approve each post and what they ask to have changed.
           </li>
           <li>
+            <strong className="text-foreground">Customers you ask for a review:</strong> the first names you
+            type on Ask for a review, when each was asked and reminded, and who asked. We don&apos;t keep
+            their phone numbers or the messages. Each name is kept for 90 days after the ask and
+            deleted within a day after that, or at once when you press Remove.
+          </li>
+          <li>
             <strong className="text-foreground">Technical information:</strong> basic request data
             such as IP address and browser type in short-lived server logs, used for security and to
             prevent abuse. IP addresses are also kept in our database as counters that limit repeated
@@ -339,7 +345,7 @@ export default function PrivacyPage() {
           </li>
           <li>
             Deleting a workspace deletes everything in it: its posts, media, connections, post
-            numbers, and what clients sent through its links.
+            numbers, the names on Ask for a review, and what clients sent through its links.
           </li>
           <li>
             A count of posts per person and per X account, and of workspaces each person created, used

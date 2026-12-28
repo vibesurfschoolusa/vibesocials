@@ -41,6 +41,8 @@ describe("ReviewLinkPanelView", () => {
     expect(html).toContain(qrSvg(LINK));
     expect(html).toContain('href="/reviews/print-card?workspaceId=ws-A"');
     expect(html).toContain("Print card");
+    expect(html.indexOf('href="/reviews/ask"')).toBeGreaterThan(0);
+    expect(html.indexOf('href="/reviews/ask"')).toBeLessThan(html.indexOf("Message to send a customer"));
     expect(html).toContain(reviewRequestMessage(LINK));
     expect(html.match(/>Copy link</g)).toHaveLength(1);
     expect(html.match(/>Copy message</g)).toHaveLength(1);

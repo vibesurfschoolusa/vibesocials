@@ -519,3 +519,12 @@ describe("Privacy: the Google permissions, each with its use", () => {
     );
   });
 });
+
+describe("Privacy: Ask for a review", () => {
+  it("says what is kept of a customer asked, for how long, and what never is", () => {
+    expect(text()).toContain(
+      "Customers you ask for a review: the first names you type on Ask for a review, when each was asked and reminded, and who asked. We don't keep their phone numbers or the messages. Each name is kept for 90 days after the ask and deleted within a day after that, or at once when you press Remove.",
+    );
+    expect(text()).toContain("Deleting a workspace deletes everything in it: its posts, media, connections, post numbers, the names on Ask for a review, and what clients sent through its links.");
+  });
+});
