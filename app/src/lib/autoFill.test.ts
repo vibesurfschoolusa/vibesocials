@@ -6,6 +6,7 @@ import {
   freeAutoFillTimes,
   isUsableTimeZone,
   parseAutoFillSettings,
+  parsePictureSettings,
   weekToFill,
   zonedWallTimeToUtc,
 } from "./autoFill";
@@ -176,6 +177,41 @@ describe("parseAutoFillSettings", () => {
     expect(parseAutoFillSettings({ ...base, enabled: "yes" })).toEqual({ ok: false, error });
     expect(parseAutoFillSettings({ ...base, includeChildren: 1 })).toEqual({ ok: false, error });
     expect(parseAutoFillSettings(null)).toEqual({ ok: false, error });
+  });
+  it("takes a color, leaves out one the page did not send, and never the picture posts switch", () => {
+    const value = { enabled: true, platforms: ["instagram", "youtube"], includeChildren: false, timeZone: CHI };
+    for (const brandColor of ["#0a5c8a", null]) {
+      expect(parseAutoFillSettings({ ...base, picturePosts: true, brandColor })).toEqual({ ok: true, value: { ...value, brandColor } });
+    }
+    const before = parseAutoFillSettings(base);
+    expect(before.ok && Object.keys(before.value)).toEqual(Object.keys(value));
+  });
+  it("refuses a color that is none", () => {
+    for (const brandColor of ["red", "#FFF", "#0A5C8A", "#0a5c8a;", 5]) {
+      expect(parseAutoFillSettings({ ...base, brandColor })).toEqual({
+        ok: false,
+        error: "That color couldn't be read. Choose it again.",
+      });
+    }
+  });
+  it("reads the picture posts switch on its own", () => {
+    expect(parsePictureSettings({ picturePosts: true, brandColor: "#0a5c8a" })).toEqual({
+      ok: true,
+      value: { picturePosts: true, brandColor: "#0a5c8a" },
+    });
+    expect(parsePictureSettings({ picturePosts: true, brandColor: null })).toEqual({ ok: true, value: { picturePosts: true, brandColor: null } });
+    const off = parsePictureSettings({ picturePosts: false, platforms: ["x"] });
+    expect(off.ok && Object.keys(off.value)).toEqual(["picturePosts"]);
+    const color = parsePictureSettings({ brandColor: null, enabled: true });
+    expect(color).toEqual({ ok: true, value: { brandColor: null } });
+    expect(color.ok && Object.keys(color.value)).toEqual(["brandColor"]);
+    for (const picturePosts of ["yes", 1, null, undefined]) {
+      expect(parsePictureSettings({ picturePosts })).toEqual({ ok: false, error: "Send picturePosts as true or false." });
+    }
+    expect(parsePictureSettings({ picturePosts: true, brandColor: "red" })).toEqual({
+      ok: false,
+      error: "That color couldn't be read. Choose it again.",
+    });
   });
   it("keeps defaults inside the offered list", () => {
     for (const p of AUTO_FILL_DEFAULT_PLATFORMS) expect(AUTO_FILL_OFFERED_PLATFORMS).toContain(p);

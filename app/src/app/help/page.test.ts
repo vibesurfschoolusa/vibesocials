@@ -177,4 +177,13 @@ describe("Help: weekly auto-fill", () => {
     expect(html).toContain("may show a child");
     expect(html).toContain("TikTok is not included");
   });
+
+  it("explains the pictures the app makes when photos run out: off at first, how many, from what, and where they go", () => {
+    const html = page();
+    expect(html).toContain("When photos run out");
+    expect(html).toContain("This is off until an owner sees examples and turns it on in Settings");
+    expect(html).toContain("At most two go out in any seven days, only in posting times your photos left empty.");
+    expect(html).toContain("comes from your website and About your business");
+    expect(html).toContain("They go to Instagram, Facebook, X, LinkedIn and Pinterest, and never to Google, which asks for real photos.");
+  });
 });

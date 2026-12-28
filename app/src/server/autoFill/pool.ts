@@ -63,6 +63,9 @@ const unusedRecent = (workspaceId: string, now: Date) => ({
   deletedAt: null,
   lastUsedAt: null,
   autoFillSkippedAt: null,
+  // A picture the app made is not a photo of the business, and cancelling its
+  // post must not have it posted again.
+  pictureWords: null,
   createdAt: { gte: new Date(now.getTime() - AUTO_FILL_POOL_DAYS * DAY_MS) },
 });
 

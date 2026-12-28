@@ -139,7 +139,7 @@ describe("Privacy: what goes to the AI provider", () => {
   // business's own words for their language (lib/aiLanguage.ts).
   it("names what it is told about the business, and what shows it the language", () => {
     expect(text()).toContain(
-      "so the AI does not repeat them; with every caption, improvement and reply suggestion, your business's name and website address, what an owner wrote in About your business in Settings, and your brand voice notes; when an owner presses Read my website, the text of up to six public pages of that website, which we don't keep; a few of your own captions with a photo it describes, and a few of your other replies with a review that has no text, so it writes in your language; and, when you ask for a reply suggestion, the review's text, star rating and the reviewer's display name.",
+      "so the AI does not repeat them; with every caption, improvement and reply suggestion, your business's name and website address, what an owner wrote in About your business in Settings, and your brand voice notes; when an owner presses Read my website, your business's name and website address and the text of up to six public pages of that website, which we don't keep; a few of your own captions with a photo it describes, and a few of your other replies with a review that has no text, so it writes in your language; and, when you ask for a reply suggestion, the review's text, star rating and the reviewer's display name.",
     );
   });
 
@@ -158,6 +158,13 @@ describe("Privacy: what goes to the AI provider", () => {
   it("says what weekly auto-fill sends each week, and why", () => {
     expect(text()).toContain(
       "When an owner turns on weekly auto-fill, each week we send up to 30 recent photos and up to 3 stills from each recent video to our AI provider, to choose which to post, to judge whether a file may show someone under 18 (so it can be left out), and to write their captions.",
+    );
+  });
+
+  // Picture posts (2026-12-28): no file goes out for them, the business's own text does.
+  it("says what the pictures auto-fill makes send, who draws them and what is kept", () => {
+    expect(text()).toContain(
+      "When an owner asks for examples of the pictures weekly auto-fill can make, and each week while they are turned on, we send our AI provider the business's name, the text of up to six public pages of its website, which we don't keep, what About your business says, a few recent captions and the words of the pictures made before, to write new ones and check them. The app draws the picture itself. We keep the words on each picture until the workspace is deleted, so that nothing is posted twice.",
     );
   });
 });

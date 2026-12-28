@@ -103,7 +103,12 @@ describe("cancelling an auto-filled post", () => {
     const res = await POST(req, ctx);
     expect(res.status).toBe(200);
     expect(markCalls()).toEqual([
-      [{ where: { id: "media-1", workspaceId: "ws-1", autoFillSkippedAt: null }, data: { autoFillSkippedAt: expect.any(Date) } }],
+      [
+        {
+          where: { id: "media-1", workspaceId: "ws-1", autoFillSkippedAt: null, pictureWords: null },
+          data: { autoFillSkippedAt: expect.any(Date) },
+        },
+      ],
     ]);
   });
 
@@ -164,7 +169,9 @@ describe("cancelling an auto-filled post: the file's last use", () => {
     findFirstMock.mockResolvedValue(job({ autoFillRunId: "run-1" }));
     const res = await POST(req, ctx);
     expect(res.status).toBe(200);
-    expect(unusedCalls()).toEqual([[{ where: { id: "media-1", workspaceId: "ws-1" }, data: { lastUsedAt: null } }]]);
+    expect(unusedCalls()).toEqual([
+      [{ where: { id: "media-1", workspaceId: "ws-1", pictureWords: null }, data: { lastUsedAt: null } }],
+    ]);
     const stamp = mediaUpdateManyMock.mock.calls.findIndex(([args]) => args.data.lastUsedAt instanceof Date);
     const cleared = mediaUpdateManyMock.mock.calls.findIndex(([args]) => args.data.lastUsedAt === null);
     expect(stamp).toBeGreaterThanOrEqual(0);

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { parseAutoFillSettings } from "@/lib/autoFill";
+import { parseAutoFillSettings, parsePictureSettings } from "@/lib/autoFill";
 import { prisma } from "@/lib/db";
 import { invalidJsonBodyResponse, readJsonObject } from "@/lib/http";
 import { planFeatureResponse } from "@/lib/planFeatureResponse";
@@ -16,7 +16,9 @@ import { autoFillSettingsAnswer } from "@/server/autoFill/settingsAnswer";
 /**
  * Weekly auto-fill settings. GET (any member) answers what the Settings card
  * draws; PUT (owner) saves it. Turning it on records who did, because the run
- * books posts as that person and stops once they are no longer an owner.
+ * books posts as that person and stops once they are no longer an owner. A PUT
+ * without `enabled` is the switch "When photos run out" or its color alone: it
+ * can't start, stop or hand over auto-fill, whatever an old page believes.
  */
 
 export const AUTO_FILL_NO_TIMES_MESSAGE = "Add at least one posting time first (Settings, Posting times).";
@@ -51,6 +53,24 @@ export async function PUT(request: Request) {
   });
   if (!rateLimit.allowed) return tooManyTriesResponse(rateLimit);
 
+  const workspaceId = context.workspace.id;
+  if (body.enabled === undefined && (body.picturePosts !== undefined || body.brandColor !== undefined)) {
+    const pictures = parsePictureSettings(body);
+    if (!pictures.ok) return NextResponse.json({ error: pictures.error }, { status: 400 });
+    const { picturePosts, brandColor } = pictures.value;
+    // As below: turning off never needs the feature.
+    const notIncluded = picturePosts ? planFeatureResponse(context.workspace, "autoFill") : null;
+    if (notIncluded) return notIncluded;
+    await prisma.workspace.update({
+      where: { id: workspaceId },
+      data: {
+        ...(picturePosts === undefined ? {} : { autoFillPicturePosts: picturePosts }),
+        ...(brandColor === undefined ? {} : { brandColor }),
+      },
+    });
+    return NextResponse.json(await autoFillSettingsAnswer(context.workspace));
+  }
+
   const parsed = parseAutoFillSettings(body);
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
   const settings = parsed.value;
@@ -61,7 +81,6 @@ export async function PUT(request: Request) {
     if (notIncluded) return notIncluded;
   }
 
-  const workspaceId = context.workspace.id;
   const current = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     select: { autoFillEnabledAt: true, autoFillUserId: true, postingSlots: true },
@@ -90,6 +109,8 @@ export async function PUT(request: Request) {
       autoFillTimeZone: settings.timeZone,
       autoFillPlatforms: settings.platforms,
       autoFillIncludeChildren: settings.includeChildren,
+      // Left out by the page: the stored value stays.
+      ...(settings.brandColor === undefined ? {} : { brandColor: settings.brandColor }),
     },
   });
 

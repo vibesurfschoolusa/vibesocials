@@ -119,6 +119,16 @@ export default function HelpPage() {
               consent form.
             </li>
             <li>
+              When photos run out, {PRODUCT_NAME} can make pictures itself: a short tip, an answer customers often
+              ask for, or a service, with your logo and color. This is off until an owner sees examples and turns it
+              on in Settings, under Weekly auto-fill.
+            </li>
+            <li>
+              At most two go out in any seven days, only in posting times your photos left empty. What a picture says
+              about your business comes from your website and About your business. They go to Instagram, Facebook, X,
+              LinkedIn and Pinterest, and never to Google, which asks for real photos.
+            </li>
+            <li>
               TikTok is not included: TikTok asks you to choose each post&apos;s settings yourself.
             </li>
           </ul>

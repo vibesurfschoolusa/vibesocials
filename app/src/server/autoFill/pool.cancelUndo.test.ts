@@ -126,6 +126,7 @@ beforeEach(() => {
       // Booking the post stamped it.
       lastUsedAt: BOOKED_AT,
       autoFillSkippedAt: null,
+      pictureWords: null,
     },
   ];
   store.posts = [post("job-1")];
@@ -142,6 +143,19 @@ describe("cancel an auto-filled post, then Undo in Media", () => {
 
     expect((await undo("media-1")).status).toBe(200);
     expect(await poolIds()).toEqual(["media-1"]);
+  });
+
+  it("a picture the app made never enters the pool, and isn't marked as left out", async () => {
+    store.media[0].pictureWords = "Do I need my own board?";
+
+    expect((await cancelPost("job-1")).status).toBe(200);
+
+    expect(store.posts[0].status).toBe("cancelled");
+    expect(store.media[0].autoFillSkippedAt).toBeNull();
+    expect(store.media[0].lastUsedAt).toBeInstanceOf(Date);
+    expect(await poolIds()).toEqual([]);
+    store.media[0].lastUsedAt = null;
+    expect(await poolIds()).toEqual([]);
   });
 
   it("keeps it out when a post a person made still uses the file", async () => {

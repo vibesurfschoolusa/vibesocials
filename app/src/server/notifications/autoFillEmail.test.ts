@@ -39,7 +39,7 @@ const base = {
   runKind: "week" as const,
   workspaceName: "Vibe Surf School",
   workspaceId: "ws1",
-  posts: [] as { at: Date; caption: string }[],
+  posts: [] as { at: Date; caption: string; pictureWords?: string }[],
   emptyTimes: 0,
   filesConsidered: 3,
   leftOutForChildren: 0,
@@ -51,6 +51,8 @@ const base = {
   noUsablePlatform: false,
   noFreeTimes: false,
   noneReadable: false,
+  picturePosts: false,
+  pictureUsable: true,
   uploadLink: null as string | null,
   timeZone: "America/New_York",
 };
@@ -273,6 +275,127 @@ describe("buildAutoFillEmail", () => {
     expect(text.match(/\d+ photos/g)).toEqual(["4 photos"]);
   });
 
+  describe("pictures the app made", () => {
+    const [photo, ...rest] = threePosts;
+    const made = rest.map((post, index) => ({ ...post, pictureWords: index ? 'Rent a "foamie"' : "Do I need my own board?" }));
+
+    it("shows a picture's words, not its caption, and says how many it made", () => {
+      const { text } = buildAutoFillEmail({ ...base, picturePosts: true, posts: [photo, ...made] });
+      expect(text).toContain(
+        "Vibe Socials scheduled these from the photos and videos your team sent, and made 2 of the pictures itself.",
+      );
+      expect(text).toContain('10:00 AM EST  Picture made by the app: "Do I need my own board?"');
+      expect(text).toContain('Picture made by the app: "Rent a "foamie""');
+      expect(text).not.toContain("Lessons open all week");
+      expect(buildAutoFillEmail({ ...base, posts: [photo, made[0]] }).text).toContain("made 1 of the pictures itself.");
+    });
+
+    it("only made ones: says no photos came in", () => {
+      const { subject, text } = buildAutoFillEmail({ ...base, picturePosts: true, posts: made, filesConsidered: 0, emptyTimes: 5 });
+      expect(subject).toBe("Next week is booked: 2 posts for Vibe Surf School");
+      expect(text).toContain("No new photos or videos came in, so Vibe Socials made these pictures itself.");
+      expect(text).toContain("No new files came in, so 5 posting times are empty.");
+      expect(text).not.toContain("Only 0");
+      expect(text).not.toContain("your team sent");
+    });
+
+    it("one post: says so in the singular", () => {
+      const one = { ...base, picturePosts: true, posts: made.slice(0, 1), filesConsidered: 0 };
+      const { text } = buildAutoFillEmail(one);
+      expect(text).toContain("No new photos or videos came in, so Vibe Socials made this picture itself.");
+      expect(text).toContain("It posts by itself. To change or remove it, open the Queue.");
+      expect(buildAutoFillEmail({ ...one, filesConsidered: 2, leftOutForChildren: 2 }).text).toContain(
+        "None of the new photos and videos could be used, so Vibe Socials made this picture itself.",
+      );
+      expect(buildAutoFillEmail({ ...base, posts: [photo] }).text).toContain(
+        "Vibe Socials scheduled this from the photos and videos your team sent.",
+      );
+    });
+
+    // Review 2026-12-25: "none came in" only when that is true.
+    it("only made ones although files came in: never says none came in, and gives the reasons", () => {
+      const passedOver = buildAutoFillEmail({
+        ...base,
+        picturePosts: true,
+        posts: made,
+        filesConsidered: 0,
+        leftOut: { videosWithoutStills: 0, needApproval: 2, noPlatform: 0 },
+      }).text;
+      const children = buildAutoFillEmail({ ...base, picturePosts: true, posts: made, filesConsidered: 2, leftOutForChildren: 2 }).text;
+      for (const text of [passedOver, children]) {
+        expect(text).toContain("None of the new photos and videos could be used, so Vibe Socials made these pictures itself.");
+        expect(text).not.toContain("came in");
+      }
+      expect(passedOver).toContain("2 files were left out because a team member added them");
+      expect(children).toContain("2 files were left out because they may show a child.");
+    });
+
+    it("files that could not be used and empty times: no 'Only 0'", () => {
+      const leftOut = { videosWithoutStills: 0, needApproval: 2, noPlatform: 0 };
+      const { text } = buildAutoFillEmail({ ...base, posts: made, filesConsidered: 0, emptyTimes: 1, leftOut });
+      expect(text).toContain("No new files could be used, so 1 posting time is empty.");
+      expect(text.match(/2 files were left out/g)).toHaveLength(1);
+    });
+  });
+
+  describe("why there is no picture", () => {
+    const OFFER =
+      "On weeks like this the app can make picture posts for you: a tip, a common question or a service, with your logo. See examples in Settings, Weekly auto-fill.";
+    const NO_PLATFORM = "No picture posts: they need Instagram, Facebook, X, LinkedIn or Pinterest, connected and ticked.";
+    const nothing = { ...base, kind: "nothing_came_in" as const, filesConsidered: 0, emptyTimes: 2 };
+
+    it("switch off and no post at all: says the app can make them, where one could go", () => {
+      expect(buildAutoFillEmail(nothing).text).toContain(OFFER);
+      expect(buildAutoFillEmail({ ...nothing, kind: "nothing_booked", filesConsidered: 2 }).text).toContain(OFFER);
+      expect(buildAutoFillEmail({ ...nothing, pictureUsable: false }).text).not.toContain(OFFER);
+      expect(buildAutoFillEmail({ ...nothing, kind: "nothing_booked", noFreeTimes: true, emptyTimes: 0 }).text).not.toContain(OFFER);
+      expect(buildAutoFillEmail({ ...nothing, kind: "could_not_fill" }).text).not.toContain(OFFER);
+      expect(buildAutoFillEmail({ ...base, posts: threePosts, emptyTimes: 2 }).text).not.toContain(OFFER);
+    });
+
+    it("doesn't offer it to an owner who turned it off during the run", () => {
+      expect(buildAutoFillEmail({ ...nothing, noPicture: "switched_off" }).text).not.toContain("picture posts");
+    });
+
+    it.each([
+      ["no_source", "No picture posts: the app doesn't know enough about your business yet. Write a few lines in About your business, in Settings."],
+      ["nothing_to_say", "No picture posts: there was nothing new to say from your website and About your business. Adding a few facts in Settings helps."],
+      ["language", "No picture posts: the app can't draw your language's letters yet."],
+      ["no_time", "No picture posts this time: none of the free posting times could take one. At most two go out in any seven days."],
+      ["storage_full", "No picture posts: there was no storage space left for a new picture."],
+      ["daily_limit", "No picture posts: each posting time that could take one is on a day that has already reached a daily post limit."],
+      ["failed", "No picture posts this time: something went wrong while making them. The next weekly fill tries again."],
+    ] as const)("switch on, %s: one line, with photos booked or without", (noPicture, line) => {
+      expect(buildAutoFillEmail({ ...nothing, picturePosts: true, noPicture }).text).toContain(line);
+      expect(buildAutoFillEmail({ ...base, posts: threePosts, emptyTimes: 2, picturePosts: true, noPicture }).text).toContain(line);
+    });
+
+    it("a day's limit is the reason for photos and pictures alike: no advice that meets the same limit", () => {
+      const refused = { ...nothing, kind: "nothing_booked" as const, filesConsidered: 2, picturePosts: true };
+      expect(buildAutoFillEmail({ ...refused, noPicture: "daily_limit" }).text).not.toContain("press Fill the next 7 days now");
+      expect(buildAutoFillEmail({ ...refused, noPicture: "nothing_to_say" }).text).toContain("press Fill the next 7 days now");
+    });
+
+    it("photos filled every time: nothing about pictures", () => {
+      const full = { ...base, posts: threePosts, emptyTimes: 0, picturePosts: true, noPicture: "no_time" as const };
+      expect(buildAutoFillEmail(full).text).not.toContain("picture posts");
+    });
+
+    it("switch on with no platform for them: says which ones, only where a time stayed empty", () => {
+      const on = { ...nothing, picturePosts: true, pictureUsable: false };
+      expect(buildAutoFillEmail(on).text).toContain(NO_PLATFORM);
+      expect(buildAutoFillEmail({ ...on, noPicture: "no_platform" }).text.split(NO_PLATFORM)).toHaveLength(2);
+      expect(buildAutoFillEmail({ ...on, kind: "booked", posts: threePosts, emptyTimes: 0 }).text).not.toContain(NO_PLATFORM);
+      expect(buildAutoFillEmail({ ...on, kind: "could_not_fill" }).text).not.toContain(NO_PLATFORM);
+    });
+
+    it("a picture made: no line, whatever stopped the second", () => {
+      const posts = [{ ...threePosts[0], pictureWords: "Board rental" }];
+      const { text } = buildAutoFillEmail({ ...base, posts, emptyTimes: 2, picturePosts: true, noPicture: "nothing_to_say" });
+      expect(text).not.toContain("No picture posts");
+    });
+  });
+
   it("escapes captions in the HTML", () => {
     const e = buildAutoFillEmail({
       ...base,
@@ -452,6 +575,7 @@ describe("sendAutoFillEmails", () => {
         deletedAt: null,
         lastUsedAt: null,
         autoFillSkippedAt: null,
+        pictureWords: null,
         createdAt: { gte: expect.any(Date) },
       },
     });
@@ -503,6 +627,49 @@ describe("sendAutoFillEmails", () => {
   it("a week with no empty time reads no left-out counts", async () => {
     await sendAutoFillEmails("run1");
     expect(m.mediaFindMany).not.toHaveBeenCalled();
+  });
+
+  describe("picture posts", () => {
+    const nothing = { ...run, filesConsidered: 0, postsBooked: 0, emptyTimes: 2 };
+    const workspace = { name: "Surf", autoFillTimeZone: "UTC", autoFillPlatforms: ["instagram"], autoFillPicturePosts: true };
+    const text = () => m.sendEmailOutcome.mock.calls[0][0].text as string;
+    beforeEach(() => {
+      m.workspaceFindUnique.mockResolvedValue(workspace);
+      m.connectionFindMany.mockResolvedValue([{ platform: "instagram", needsReconnect: false, metadata: null }]);
+    });
+
+    it("reads a picture's words from its file; with only pictures, also what was passed over", async () => {
+      m.runFindUnique.mockResolvedValue({ ...nothing, postsBooked: 1, emptyTimes: 0 });
+      m.postFindMany.mockResolvedValue([
+        { scheduledFor: threePosts[0].at, baseCaption: "c", _count: { media: 0 }, mediaItem: { pictureWords: "Board rental" } },
+      ]);
+      m.mediaCount.mockImplementation(async ({ where }: { where: { mimeType?: unknown } }) => (where.mimeType === "image/gif" ? 3 : 0));
+      await sendAutoFillEmails("run1");
+      expect(text()).toContain('Picture made by the app: "Board rental"');
+      expect(text()).toContain("No new photos or videos came in, so Vibe Socials made this picture itself.");
+      expect(text()).toContain("your 3 unused GIFs were left out");
+      expect(m.mediaFindMany).toHaveBeenCalled();
+    });
+
+    it("passes the reason on, and reads the switch", async () => {
+      m.runFindUnique.mockResolvedValue(nothing);
+      m.postFindMany.mockResolvedValue([]);
+      await sendAutoFillEmails("run1", { noPicture: "nothing_to_say" });
+      expect(text()).toContain("No picture posts: there was nothing new to say");
+      expect(text()).not.toContain("On weeks like this");
+    });
+
+    it("offers them with the switch off, unless only Google works", async () => {
+      m.runFindUnique.mockResolvedValue(nothing);
+      m.postFindMany.mockResolvedValue([]);
+      m.workspaceFindUnique.mockResolvedValue({ ...workspace, autoFillPicturePosts: false });
+      await sendAutoFillEmails("run1");
+      expect(text()).toContain("On weeks like this the app can make picture posts for you");
+      m.sendEmailOutcome.mockClear();
+      m.connectionFindMany.mockResolvedValue([{ platform: "google_business_profile", needsReconnect: false, metadata: { locationName: "a/1" } }]);
+      await sendAutoFillEmails("run1");
+      expect(text()).not.toContain("On weeks like this");
+    });
   });
 
   it("a link key that will not open counts as no link", async () => {

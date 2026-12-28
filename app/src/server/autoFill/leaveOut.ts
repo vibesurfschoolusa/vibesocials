@@ -5,7 +5,8 @@ import { POSTED_JOB_FILTER } from "@/server/jobs/mediaRetention";
 /**
  * Someone said "not this one" to files weekly auto-fill booked: they cancelled
  * the post, or took a photo out of it. The files stay out of later weeks, and
- * Media shows them with Undo.
+ * Media shows them with Undo. A picture the app made is passed over: auto-fill
+ * never takes one from Media, so there is nothing to leave out or undo.
  *
  * Call it only after that change is stored: it never throws, because a failed
  * mark must not turn a done change into an error. Each file on its own, so a
@@ -23,7 +24,7 @@ export async function leaveOutOfAutoFill(
         // so a post made meanwhile is either counted below or stamps after us.
         await tx.$executeRaw`SELECT id FROM "MediaItem" WHERE id = ${mediaItemId} AND "workspaceId" = ${workspaceId} FOR UPDATE`;
         await tx.mediaItem.updateMany({
-          where: { id: mediaItemId, workspaceId, autoFillSkippedAt: null },
+          where: { id: mediaItemId, workspaceId, autoFillSkippedAt: null, pictureWords: null },
           data: { autoFillSkippedAt: new Date() },
         });
         // R20: auto-fill books only files never used, so with no other post on
@@ -38,7 +39,10 @@ export async function leaveOutOfAutoFill(
           where: { mediaItemId, postJob: { workspaceId, ...POSTED_JOB_FILTER } },
         });
         if (otherPosts === 0 && otherPhotoUses === 0) {
-          await tx.mediaItem.updateMany({ where: { id: mediaItemId, workspaceId }, data: { lastUsedAt: null } });
+          await tx.mediaItem.updateMany({
+            where: { id: mediaItemId, workspaceId, pictureWords: null },
+            data: { lastUsedAt: null },
+          });
         }
       });
     } catch (error) {

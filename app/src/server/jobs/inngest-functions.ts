@@ -65,6 +65,7 @@ import { collectProblemDigests, sendProblemDigests } from "@/server/jobs/problem
 import { runMonthlyReportEmails } from "@/server/jobs/monthlyReportEmail";
 import { runSelfCheck } from "@/server/jobs/selfCheck";
 import { NO_FILE_READABLE } from "@/server/autoFill/pick";
+import { makePicturePosts, type NoPictureReason } from "@/server/autoFill/picturePosts";
 import {
   AUTO_FILL_RUN_EVENT,
   bookForRun,
@@ -3286,9 +3287,11 @@ export async function failAutoFillRun({ event, error, step }: AutoFillRunFailure
  * it when there is nothing to pick for (R17: then only the email is left);
  * `pick` is one AI ranking, which also groups photos into posts; each chosen post's caption is its own step, so a slow one is
  * retried alone and each is written avoiding the ones before it; `book` makes
- * ordinary scheduled posts; `email` sends on its own, so a send that fails is
+ * ordinary scheduled posts; `picture-posts`, only with that switch on, books up
+ * to two pictures the app makes at times the photos left empty (without new
+ * files the run goes to it straight from `prepare`); `email` sends on its own, so a send that fails is
  * retried without booking again. One run per workspace at a time, so two runs
- * never book the same file or time. About one step per post plus four.
+ * never book the same file or time. About one step per post plus four, or five.
  * SEC: step outputs are ids, times, captions and counts, never frames or file
  * addresses.
  */
@@ -3310,7 +3313,9 @@ export const autoFillRun = inngest.createFunction(
     const { runId } = prepared;
 
     let booked = 0;
-    if (prepared.outcome === "ready") {
+    let noPicture: NoPictureReason | undefined;
+    let counts = { filesConsidered: 0, leftOutForChildren: 0 };
+    if (prepared.outcome === "ready" && prepared.candidates.length > 0) {
       const picked = await step.run("pick", () => pickForRun(runId));
       const captions: { mediaItemId: string; morePhotoIds?: string[]; caption: string | null }[] = [];
       for (const post of picked.chosen) {
@@ -3326,22 +3331,27 @@ export const autoFillRun = inngest.createFunction(
       if (captions.length > 0 && captions.every((entry) => entry.caption === null)) {
         throw new NonRetriableError("Auto-fill could not write any caption.");
       }
-      const result = await step.run("book", () =>
-        bookForRun(runId, captions, prepared.times, {
-          // R13: the files the pick was shown; a video without frames never was.
-          filesConsidered: picked.considered,
-          leftOutForChildren: picked.leftOutForChildren,
-        }),
-      );
+      // R13: the files the pick was shown; a video without frames never was.
+      counts = { filesConsidered: picked.considered, leftOutForChildren: picked.leftOutForChildren };
+      const result = await step.run("book", () => bookForRun(runId, captions, prepared.times, counts));
       // M3: turned off during the run; the owner asked for no more, so no email.
       if (result.turnedOff) return { autoFillRunId: runId, booked: result.booked, skipped: "off" };
       booked = result.booked;
     }
+    // Absent in a run prepared before the release that brought it: that run goes on as it began.
+    if (prepared.outcome === "ready" && prepared.picturePosts) {
+      const pictures = await step.run("picture-posts", () => makePicturePosts(runId, counts, prepared.times));
+      booked = pictures.booked;
+      noPicture = pictures.reason;
+      // M3 again; posts booked before it was turned off are still announced.
+      if (noPicture === "off" && booked === 0) return { autoFillRunId: runId, booked, skipped: "off" };
+    }
 
     const noFreeTimes = prepared.outcome === "finished" && prepared.noFreeTimes;
-    const emailed = await step.run("email", () =>
-      noFreeTimes ? sendAutoFillEmails(runId, { noFreeTimes: true }) : sendAutoFillEmails(runId),
-    );
+    const emailed = await step.run("email", () => {
+      if (noFreeTimes) return sendAutoFillEmails(runId, { noFreeTimes: true });
+      return noPicture ? sendAutoFillEmails(runId, { noPicture }) : sendAutoFillEmails(runId);
+    });
     const summary = { autoFillRunId: runId, booked, sent: emailed.sent, sendFailed: emailed.failed };
     logger.info("[Inngest] Weekly auto-fill run done", summary);
     return summary;

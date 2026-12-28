@@ -24,6 +24,12 @@ export const AUTO_FILL_DEFAULT_PLATFORMS: readonly Platform[] = [
   "youtube",
 ];
 
+/**
+ * Where a picture the app made may go. Never Google: its rules for business
+ * photos ask for real pictures without added text.
+ */
+export const PICTURE_POST_PLATFORMS: readonly Platform[] = ["instagram", "facebook_page", "x", "linkedin", "pinterest"];
+
 export const AUTO_FILL_POOL_DAYS = 60;
 export const AUTO_FILL_MAX_CANDIDATES = 30;
 export const FILL_NOW_LEAD_MS = 12 * 3_600_000;
@@ -218,6 +224,37 @@ export interface AutoFillSettingsInput {
   platforms: Platform[];
   includeChildren: boolean;
   timeZone: string;
+  /** The color of the pictures the app makes; null for the logo's own. Left out: the stored one stays. */
+  brandColor?: string | null;
+}
+
+/** The switch "When photos run out" and its color, each saved alone or both, so that nothing else of auto-fill changes. */
+export interface PictureSettings {
+  picturePosts?: boolean;
+  /** As above. */
+  brandColor?: string | null;
+}
+
+/** A color as Workspace.brandColor holds it and a color input gives it: "#rrggbb" in lower case. */
+export function isBrandColor(value: unknown): value is string {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
+}
+
+const COLOR_ERROR = "That color couldn't be read. Choose it again.";
+const isColorChoice = (value: unknown): value is string | null | undefined =>
+  value === undefined || value === null || isBrandColor(value);
+
+export function parsePictureSettings(
+  input: Record<string, unknown>,
+): { ok: true; value: PictureSettings } | { ok: false; error: string } {
+  const { picturePosts, brandColor } = input;
+  const colorAlone = picturePosts === undefined && brandColor !== undefined;
+  if (typeof picturePosts !== "boolean" && !colorAlone) return { ok: false, error: "Send picturePosts as true or false." };
+  if (!isColorChoice(brandColor)) return { ok: false, error: COLOR_ERROR };
+  return {
+    ok: true,
+    value: { ...(typeof picturePosts === "boolean" ? { picturePosts } : {}), ...(brandColor === undefined ? {} : { brandColor }) },
+  };
 }
 
 export function parseAutoFillSettings(
@@ -251,6 +288,9 @@ export function parseAutoFillSettings(
   if (input.enabled && platforms.length === 0) {
     return { ok: false, error: "Choose at least one platform for auto-fill." };
   }
+  // A page opened before 28 Dec 2026 sends none.
+  const { brandColor } = input;
+  if (!isColorChoice(brandColor)) return { ok: false, error: COLOR_ERROR };
   return {
     ok: true,
     value: {
@@ -258,6 +298,7 @@ export function parseAutoFillSettings(
       platforms,
       includeChildren: input.includeChildren,
       timeZone: input.timeZone,
+      ...(brandColor === undefined ? {} : { brandColor }),
     },
   };
 }

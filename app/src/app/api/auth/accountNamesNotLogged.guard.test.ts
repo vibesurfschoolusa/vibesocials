@@ -314,6 +314,7 @@ const SAFE: Record<string, string> = {
   "app/api/auth/account/route.ts userId": OWN_USER_ID,
   "app/api/auth/change-email/confirm/route.ts userId": OWN_USER_ID,
   "app/api/auth/x/start/route.ts callbackUrl": "our own OAuth callback address (X_CALLBACK_URL), the same for everyone",
+  "app/api/auto-fill/picture-examples/route.ts name": ERROR_NAME,
   "app/api/invites/[token]/accept/route.ts userId": OWN_USER_ID,
   "app/api/media/[id]/route.ts userId": OWN_USER_ID,
   "app/api/posts/auto-caption/route.ts userId": OWN_USER_ID,

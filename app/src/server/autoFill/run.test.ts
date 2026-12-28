@@ -368,6 +368,35 @@ describe("prepareAutoFillRun", () => {
     expect(m.pick).not.toHaveBeenCalled();
   });
 
+  describe("with picture posts on", () => {
+    const EMPTY_READY = { outcome: "ready", runId: "run1", times: [TUE_9, THU_9], candidates: [], picturePosts: true };
+    beforeEach(() => m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillPicturePosts: true })));
+
+    it("with no new files, goes on to the pictures and does not finish the run", async () => {
+      m.loadPool.mockResolvedValue([]);
+      expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual(EMPTY_READY);
+      // A done run is never tried again, so the step after this one finishes it.
+      expect(m.runUpdate).not.toHaveBeenCalled();
+      expect(m.workspaceFindUnique.mock.calls[0][0].select).toMatchObject({ autoFillPicturePosts: true });
+    });
+
+    it("with files too, says so beside them", async () => {
+      expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toMatchObject({ candidates: [{ id: "a" }, { id: "b" }], picturePosts: true });
+    });
+
+    it.each([
+      ["only Google works", "google_business_profile", false],
+      ["the only one that takes them needs reconnecting", "instagram", true],
+    ])("%s: finishes the run as without them", async (_name, platform, needsReconnect) => {
+      m.workspaceFindUnique.mockResolvedValue(workspaceRow({ autoFillPicturePosts: true, autoFillPlatforms: [platform] }));
+      m.connFindMany.mockResolvedValue([{ platform, needsReconnect, metadata: { locationName: "accounts/1/locations/2" } }]);
+      m.loadPool.mockResolvedValue([]);
+      expect(await prepareAutoFillRun(WEEK_EVENT, THU)).toEqual({ outcome: "finished", runId: "run1", noFreeTimes: false });
+      m.loadPool.mockResolvedValue([poolFile("a")]);
+      expect(await prepareAutoFillRun(WEEK_EVENT, THU)).not.toHaveProperty("picturePosts");
+    });
+  });
+
   it("counts a failed week's new attempt", async () => {
     existingWeekRun = { id: "run1", status: "failed", updatedAt: WED };
     await prepareAutoFillRun(WEEK_EVENT, THU);

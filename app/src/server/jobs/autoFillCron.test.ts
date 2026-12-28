@@ -75,6 +75,7 @@ vi.mock("@/server/notifications/autoFillEmail", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/notifications/autoFillEmail")>();
   return { ...actual, sendAutoFillEmails: vi.fn(actual.sendAutoFillEmails) };
 });
+vi.mock("@/server/autoFill/picturePosts", () => ({ makePicturePosts: vi.fn() }));
 vi.mock("@/server/jobs/posting", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/jobs/posting")>();
   return { ...actual, createPostJobForExistingMedia: vi.fn() };
@@ -91,6 +92,7 @@ import {
   type PreparedAutoFillRun,
 } from "@/server/autoFill/run";
 import { pickBestFiles } from "@/server/autoFill/pick";
+import { makePicturePosts } from "@/server/autoFill/picturePosts";
 import { sendAutoFillEmails } from "@/server/notifications/autoFillEmail";
 import { sendEmailOutcome } from "@/server/notifications/email";
 import { createPostJobForExistingMedia } from "@/server/jobs/posting";
@@ -648,6 +650,75 @@ describe("autoFillRun (auto-fill-run)", () => {
     expect(sendEmailOutcome).toHaveBeenCalledTimes(1);
     expect(vi.mocked(sendEmailOutcome).mock.calls[0][0].subject).toBe("No new photos or videos for Surf Co");
     expect(step.outputs.email).toEqual({ sent: 1, failed: 0 });
+  });
+
+  describe("picture posts", () => {
+    const NONE = { filesConsidered: 0, leftOutForChildren: 0 };
+    const EMPTY: PreparedAutoFillRun = { ...READY, candidates: [], picturePosts: true };
+
+    it("with no new files, goes from prepare to the pictures and the email", async () => {
+      vi.mocked(prepareAutoFillRun).mockResolvedValue(EMPTY);
+      vi.mocked(makePicturePosts).mockResolvedValue({ booked: 2 });
+
+      const { step, result } = await runWeek();
+
+      expect(step.order).toEqual(["prepare", "picture-posts", "email"]);
+      expect(makePicturePosts).toHaveBeenCalledWith("run1", NONE, TIMES);
+      expect(sendAutoFillEmails).toHaveBeenCalledWith("run1");
+      expect(result).toMatchObject({ booked: 2 });
+    });
+
+    it("after the photos: between the booking and the email, with the run's counts", async () => {
+      vi.mocked(prepareAutoFillRun).mockResolvedValue({ ...READY, picturePosts: true });
+      vi.mocked(pickForRun).mockResolvedValue({ chosen: [{ id: "a", mayShowChild: false }], leftOutForChildren: 1, considered: 2 });
+      vi.mocked(captionForRun).mockResolvedValue("Caption for a");
+      vi.mocked(makePicturePosts).mockResolvedValue({ booked: 3 });
+
+      const { step, result } = await runWeek();
+
+      expect(step.order).toEqual(["prepare", "pick", "caption-a", "book", "picture-posts", "email"]);
+      expect(makePicturePosts).toHaveBeenCalledWith("run1", { filesConsidered: 2, leftOutForChildren: 1 }, TIMES);
+      expect(result).toMatchObject({ booked: 3 });
+    });
+
+    it("a run prepared before the release has no picturePosts and goes on as before", async () => {
+      vi.mocked(prepareAutoFillRun).mockResolvedValue(READY);
+      vi.mocked(pickForRun).mockResolvedValue({ chosen: [], leftOutForChildren: 0, considered: 2 });
+
+      const { step } = await runWeek();
+
+      expect(step.order).toEqual(["prepare", "pick", "book", "email"]);
+      expect(makePicturePosts).not.toHaveBeenCalled();
+      expect(sendAutoFillEmails).toHaveBeenCalledWith("run1");
+    });
+
+    it("tells the email why there is no picture", async () => {
+      vi.mocked(prepareAutoFillRun).mockResolvedValue(EMPTY);
+      vi.mocked(makePicturePosts).mockResolvedValue({ booked: 0, reason: "no_source" });
+
+      await runWeek();
+
+      expect(sendAutoFillEmails).toHaveBeenCalledWith("run1", { noPicture: "no_source" });
+    });
+
+    it("auto-fill turned off meanwhile: no email, unless the run holds posts to announce", async () => {
+      vi.mocked(prepareAutoFillRun).mockResolvedValue(EMPTY);
+      vi.mocked(makePicturePosts).mockResolvedValue({ booked: 0, reason: "off" });
+      const { step, result } = await runWeek();
+      expect(step.order).toEqual(["prepare", "picture-posts"]);
+      expect(result).toEqual({ autoFillRunId: "run1", booked: 0, skipped: "off" });
+
+      vi.mocked(makePicturePosts).mockResolvedValue({ booked: 1, reason: "off" });
+      expect((await runWeek()).step.order).toEqual(["prepare", "picture-posts", "email"]);
+    });
+
+    it("a step that fails sends no email: the failure handler takes over", async () => {
+      vi.mocked(prepareAutoFillRun).mockResolvedValue(EMPTY);
+      vi.mocked(makePicturePosts).mockRejectedValue(new Error("The AI could not write the picture posts."));
+
+      await expect(runWeek()).rejects.toThrow("could not write");
+      expect(sendAutoFillEmails).not.toHaveBeenCalled();
+    });
   });
 
   describe("when a run fails", () => {

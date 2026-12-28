@@ -3,10 +3,17 @@
 import { useState, useSyncExternalStore } from "react";
 import type { Platform, WorkspaceRole } from "@prisma/client";
 
+import { PicturePostsChoice } from "@/components/auto-fill-form-pictures";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { answerLostText } from "@/lib/answerLost";
-import { AUTO_FILL_OFFERED_PLATFORMS, AUTO_FILL_POOL_DAYS, type AutoFillSettingsInput } from "@/lib/autoFill";
+import {
+  AUTO_FILL_OFFERED_PLATFORMS,
+  AUTO_FILL_POOL_DAYS,
+  PICTURE_POST_PLATFORMS,
+  type AutoFillSettingsInput,
+  type PictureSettings,
+} from "@/lib/autoFill";
 import { formatDisplayDate } from "@/lib/displayDate";
 import { PLAN_FEATURE_MESSAGES } from "@/lib/planFeatures";
 import { platformLabel } from "@/lib/platforms";
@@ -74,11 +81,15 @@ export function platformHint(
     : " (not connected)";
 }
 
-interface FormState {
-  enabled: boolean;
-  platforms: Platform[];
-  includeChildren: boolean;
+/** Why picture posts would not go out as the card stands, or null. */
+function picturesCannotWork(enabled: boolean, platforms: readonly Platform[]): string | null {
+  if (!enabled) return "Starts once weekly auto-fill is on.";
+  if (PICTURE_POST_PLATFORMS.some((platform) => platforms.includes(platform))) return null;
+  return "Tick Instagram, Facebook, X, LinkedIn or Pinterest above: picture posts go only there.";
 }
+
+/** The color is there only when it was chosen here: another tab may have saved one. */
+type FormState = Omit<AutoFillSettingsInput, "timeZone">;
 
 /**
  * What a save sends. Turning auto-fill on records the zone of the browser it
@@ -92,9 +103,7 @@ export function autoFillSaveBody(
 ): AutoFillSettingsInput {
   const turningOn = next.enabled && !saved.enabled;
   return {
-    enabled: next.enabled,
-    platforms: next.platforms,
-    includeChildren: next.includeChildren,
+    ...next,
     timeZone: turningOn ? browser : (saved.timeZone ?? browser),
   };
 }
@@ -105,7 +114,7 @@ async function readJson<T>(response: Response): Promise<T> {
 
 export async function saveAutoFill(
   workspaceId: string,
-  body: AutoFillSettingsInput,
+  body: AutoFillSettingsInput | PictureSettings,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; answer: AutoFillSettingsAnswer } | { ok: false; error: string }> {
   try {
@@ -168,34 +177,67 @@ export function AutoFillForm({
   const [answer, setAnswer] = useState(initial);
   // Settings' other saves end in router.refresh(), which hands the card a fresh
   // answer: posting times saved just above it, for one. Take it, or the card
-  // keeps saying "Add posting times first." The owner's unsaved ticks live in
-  // their own state below and stay as they are.
+  // keeps saying "Add posting times first."
   const [drawnFrom, setDrawnFrom] = useState(initial);
   if (initial !== drawnFrom) {
     setDrawnFrom(initial);
     setAnswer(initial);
   }
-  const [platforms, setPlatforms] = useState<Platform[]>(initial.platforms);
-  const [includeChildren, setIncludeChildren] = useState(initial.includeChildren);
+  // Only what the owner changed and has not saved: those stay through any new
+  // answer, and everything else follows it.
+  const [ticks, setTicks] = useState<Partial<Record<Platform, boolean>>>({});
+  const [childrenChoice, setChildrenChoice] = useState<boolean | null>(null);
+  const platforms = AUTO_FILL_OFFERED_PLATFORMS.filter((platform) => ticks[platform] ?? answer.platforms.includes(platform));
+  const includeChildren = childrenChoice ?? answer.includeChildren;
+  /** The color chosen here; null when none was, so the stored one shows. */
+  const [chosenColor, setChosenColor] = useState<{ color: string | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [filling, setFilling] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const zone = useSyncExternalStore(noSubscription, browserZone, () => null);
 
-  const save = async (enabled: boolean) => {
-    const browser = browserZone();
+  const colorUnsaved = chosenColor !== null && chosenColor.color !== answer.brandColor;
+  const cardUnsaved = autoFillUnsaved(answer, { platforms, includeChildren });
+
+  /** Sends one change and takes the answer; false when it was refused or lost. */
+  const send = async (body: AutoFillSettingsInput | PictureSettings, done: string): Promise<boolean> => {
     setSaving(true);
     setNote(null);
-    const result = await saveAutoFill(workspaceId, autoFillSaveBody(answer, { enabled, platforms, includeChildren }, browser));
+    const result = await saveAutoFill(workspaceId, body);
     setSaving(false);
-    if (!result.ok) {
-      setNote({ ok: false, text: result.error });
+    setNote({ ok: result.ok, text: result.ok ? done : result.error });
+    if (result.ok) setAnswer(result.answer);
+    return result.ok;
+  };
+
+  const save = async (enabled: boolean) => {
+    // The whole card would restart a stopped auto-fill, and undo what another tab saved.
+    if (colorUnsaved && !cardUnsaved && enabled === answer.enabled) {
+      if (await send({ brandColor: chosenColor.color }, "Saved.")) setChosenColor(null);
       return;
     }
-    setAnswer(result.answer);
-    setPlatforms(result.answer.platforms);
-    setIncludeChildren(result.answer.includeChildren);
-    setNote({ ok: true, text: "Saved." });
+    const next: FormState = {
+      enabled,
+      platforms,
+      includeChildren,
+      ...(colorUnsaved ? { brandColor: chosenColor.color } : {}),
+    };
+    if (!(await send(autoFillSaveBody(answer, next, browserZone()), "Saved."))) return;
+    setTicks({});
+    setChildrenChoice(null);
+    setChosenColor(null);
+  };
+
+  const pictureColor = chosenColor ? chosenColor.color : answer.brandColor;
+  /** The switch alone, with the color on the screen when it goes on: what was seen is what is turned on. */
+  const turnPicturePosts = async (on: boolean) => {
+    const sent = on
+      ? await send(
+          { picturePosts: true, brandColor: pictureColor },
+          `Picture posts are on.${cardUnsaved ? " Save your other changes too." : ""}`,
+        )
+      : await send({ picturePosts: false }, "Picture posts are off.");
+    if (sent && on) setChosenColor(null);
   };
 
   const fillNow = async () => {
@@ -206,9 +248,14 @@ export function AutoFillForm({
   };
 
   const togglePlatform = (platform: Platform) =>
-    setPlatforms((current) => (current.includes(platform) ? current.filter((p) => p !== platform) : [...current, platform]));
+    setTicks((current) => {
+      const saved = answer.platforms.includes(platform);
+      const ticked = !(current[platform] ?? saved);
+      return { ...current, [platform]: ticked === saved ? undefined : ticked };
+    });
+  const chooseChildren = (include: boolean) => setChildrenChoice(include === answer.includeChildren ? null : include);
 
-  const unsaved = isOwner && autoFillUnsaved(answer, { platforms, includeChildren });
+  const unsaved = isOwner && (colorUnsaved || cardUnsaved);
   // Same guard as the posting times: unsaved edits ask before a leave or a full load.
   useLeaveWarning(unsaved ? "all" : "none", SETTINGS_LEAVE_MESSAGE);
 
@@ -300,7 +347,7 @@ export function AutoFillForm({
                 value="leave"
                 checked={!includeChildren}
                 disabled={!isOwner || saving}
-                onChange={() => setIncludeChildren(false)}
+                onChange={() => chooseChildren(false)}
               />
               <span>Leave out photos and videos that may show a child</span>
             </label>
@@ -311,11 +358,26 @@ export function AutoFillForm({
                 value="include"
                 checked={includeChildren}
                 disabled={!isOwner || saving}
-                onChange={() => setIncludeChildren(true)}
+                onChange={() => chooseChildren(true)}
               />
               <span>Include them: we have the parents&apos; consent to post them</span>
             </label>
           </div>
+        </Row>
+
+        <Row label="When photos run out">
+          <PicturePostsChoice
+            workspaceId={workspaceId}
+            isOwner={isOwner}
+            on={answer.picturePosts}
+            color={pictureColor}
+            hasLogo={answer.hasLogo}
+            canSeeExamples={!answer.pausedByPlan}
+            cannotWorkYet={isOwner && !answer.pausedByPlan ? picturesCannotWork(answer.enabled, platforms) : null}
+            saving={saving}
+            onColor={(color) => setChosenColor({ color })}
+            onTurn={(on) => void turnPicturePosts(on)}
+          />
         </Row>
 
         <Row label="Uses">

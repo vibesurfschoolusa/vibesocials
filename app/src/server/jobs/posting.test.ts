@@ -119,6 +119,7 @@ function makeMediaItem(overrides: Partial<MediaItem> = {}): MediaItem {
     lastUsedAt: null,
     altText: null,
     autoFillSkippedAt: null,
+    pictureWords: null,
     ...overrides,
   };
 }
@@ -280,6 +281,19 @@ describe("createPostJobOnly (Task 7 — per-post platform targeting)", () => {
     findManyConnectionsMock.mockResolvedValue([makeConnection({ id: "conn-yt", platform: "youtube", needsReconnect: true })]);
     await createPostJobOnly({ userId: "user-1", workspaceId: "workspace-1", media, baseCaption: "hello" });
     expect(reserveInMock).not.toHaveBeenCalled();
+  });
+
+  it("weekly auto-fill's picture: stores its words on the file and the run on the post, and neither on any other", async () => {
+    const at = new Date("2030-01-01T10:00:00Z");
+    const picture = { ...media, mimeType: "image/jpeg", altText: "Board rental. All sizes", pictureWords: "Board rental" };
+    const params = { userId: "user-1", workspaceId: "workspace-1", baseCaption: "hello", intent: "scheduled" as const, scheduledFor: at };
+    await createPostJobOnly({ ...params, media: picture, targetPlatforms: ["instagram"], autoFillRunId: "run-1" });
+    expect(mediaItemCreateMock.mock.calls[0][0].data).toMatchObject({ altText: "Board rental. All sizes", pictureWords: "Board rental" });
+    expect(postJobCreateMock.mock.calls[0][0].data).toMatchObject({ autoFillRunId: "run-1", scheduledFor: at, status: "scheduled" });
+
+    await createPostJobOnly({ ...params, media });
+    expect(mediaItemCreateMock.mock.calls[1][0].data).not.toHaveProperty("pictureWords");
+    expect(postJobCreateMock.mock.calls[1][0].data).not.toHaveProperty("autoFillRunId");
   });
 
   it("a refused reservation throws FreeRunRefusedError, so the create transaction rolls back", async () => {

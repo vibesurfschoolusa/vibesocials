@@ -398,6 +398,7 @@ export const AI_UNAVAILABLE_MESSAGES = {
   description: "AI descriptions aren't available right now. This is on our side. Write the description yourself for now.",
   reply: "AI replies aren't available right now. This is on our side. Write the reply yourself for now.",
   website: "The AI can't read websites right now. This is on our side. Type a few lines yourself for now.",
+  pictures: "The AI can't write picture posts right now. This is on our side. Try again later.",
 } as const;
 
 /**

@@ -51,8 +51,9 @@ import {
 /**
  * A new file of a post, as the create helper stores it. 07d: `altText` is the
  * photo's cleaned description (lib/altText.ts); absent writes no description.
+ * `pictureWords`: the words on a picture the app made; absent for every other file.
  */
-export type PostFileInfo = SavedFileInfo & { altText?: string };
+export type PostFileInfo = SavedFileInfo & { altText?: string; pictureWords?: string };
 
 /**
  * Fields shared by every create-post helper controlling WHEN/HOW the job runs
@@ -216,6 +217,8 @@ export interface CreatePostJobOnlyParams extends PostJobSchedulingParams {
   /** Feed or Story (2026-11-10); snapshotted like the Google options. Absent: feed. */
   instagramMetadata?: InstagramPostMetadata;
   facebookMetadata?: FacebookPostMetadata;
+  /** Weekly auto-fill: the run that books this post, stamped on the feed job. */
+  autoFillRunId?: string;
 }
 
 /**
@@ -700,6 +703,7 @@ export async function createPostJobOnly(
           : undefined,
         // 07d: only when there is one, so a post without descriptions writes today's row.
         ...(file.altText ? { altText: file.altText } : {}),
+        ...(file.pictureWords ? { pictureWords: file.pictureWords } : {}),
       },
     });
   // A post without a file has no photos after the first either.
@@ -736,6 +740,7 @@ export async function createPostJobOnly(
               facebookMetadata: params.facebookMetadata,
               targetPlatforms,
               cover: params.cover,
+              autoFillRunId: params.autoFillRunId,
             }),
             ...immediateJobStatus(intent, fanOut.rows),
             workspaceId,

@@ -44,6 +44,9 @@ function row(overrides: Record<string, unknown> = {}) {
     autoFillTimeZone: null,
     autoFillPlatforms: [],
     autoFillIncludeChildren: false,
+    autoFillPicturePosts: false,
+    brandColor: null,
+    logoUrl: null,
     postingSlots: SLOTS,
     ...overrides,
   };
@@ -83,6 +86,9 @@ describe("GET /api/auto-fill", () => {
       enabled: false,
       platforms: [...AUTO_FILL_DEFAULT_PLATFORMS],
       includeChildren: false,
+      picturePosts: false,
+      brandColor: null,
+      hasLogo: false,
       timeZone: null,
       postingTimes: 1,
       usablePlatforms: [],
@@ -99,6 +105,9 @@ describe("GET /api/auto-fill", () => {
         autoFillTimeZone: "Europe/Paris",
         autoFillPlatforms: ["x"],
         autoFillIncludeChildren: true,
+        autoFillPicturePosts: true,
+        brandColor: "#0a5c8a",
+        logoUrl: "https://store.public.blob.vercel-storage.com/logos/a.png",
         postingSlots: [...SLOTS, { day: 3, time: "09:00" }],
       }),
     );
@@ -111,6 +120,9 @@ describe("GET /api/auto-fill", () => {
       enabled: true,
       platforms: ["x"],
       includeChildren: true,
+      picturePosts: true,
+      brandColor: "#0a5c8a",
+      hasLogo: true,
       timeZone: "Europe/Paris",
       postingTimes: 2,
       usablePlatforms: ["instagram", "x"],
@@ -230,6 +242,22 @@ describe("PUT /api/auto-fill", () => {
     expect(data.autoFillPlatforms).toEqual(["instagram", "youtube"]);
   });
 
+  it("stores a color sent with the card, and leaves the picture posts switch alone", async () => {
+    await PUT(put({ ...BODY, picturePosts: true, brandColor: "#0a5c8a" }));
+    const { data } = m.workspaceUpdate.mock.calls[0][0];
+    expect(data).toMatchObject({ autoFillPlatforms: ["instagram", "youtube"], brandColor: "#0a5c8a" });
+    expect(data).not.toHaveProperty("autoFillPicturePosts");
+  });
+
+  it("keeps the stored switch and color for a page that sends neither", async () => {
+    m.workspaceFindUnique.mockResolvedValue(row({ autoFillPicturePosts: true, brandColor: "#0a5c8a" }));
+    const response = await PUT(put());
+    const { data } = m.workspaceUpdate.mock.calls[0][0];
+    expect(data).not.toHaveProperty("autoFillPicturePosts");
+    expect(data).not.toHaveProperty("brandColor");
+    expect(await response.json()).toMatchObject({ picturePosts: true, brandColor: "#0a5c8a" });
+  });
+
   it("refuses turning on with no posting times", async () => {
     m.workspaceFindUnique.mockResolvedValue(row({ postingSlots: null }));
     const response = await PUT(put());
@@ -312,6 +340,90 @@ describe("PUT /api/auto-fill", () => {
     m.checkRateLimit.mockResolvedValue({ allowed: false, retryAfterSeconds: 30 });
     m.workspaceUpdate.mockClear();
     expect((await PUT(put())).status).toBe(429);
+    expect(m.workspaceUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe("PUT /api/auto-fill, the picture posts alone", () => {
+  const flip = (picturePosts: unknown, more: object = {}) => PUT(put({ workspaceId: "ws-1", picturePosts, ...more }));
+  const written = () => m.workspaceUpdate.mock.calls.map(([call]) => call);
+  const STARTER = {
+    ...CONTEXT,
+    workspace: { ...CONTEXT.workspace, billingExempt: false, plan: "starter", planStatus: "active", trialEndsAt: null, currentPeriodEnd: new Date(Date.now() + 86_400_000) },
+  };
+
+  it("writes the switch, and a color when one is sent, and nothing else", async () => {
+    expect((await flip(true, { brandColor: "#0a5c8a" })).status).toBe(200);
+    expect((await flip(true, { brandColor: null })).status).toBe(200);
+    expect((await flip(false)).status).toBe(200);
+    expect(written()).toEqual([
+      { where: { id: "ws-1" }, data: { autoFillPicturePosts: true, brandColor: "#0a5c8a" } },
+      { where: { id: "ws-1" }, data: { autoFillPicturePosts: true, brandColor: null } },
+      { where: { id: "ws-1" }, data: { autoFillPicturePosts: false } },
+    ]);
+  });
+
+  it("writes a color sent alone and nothing else: with auto-fill stopped, no posting times and no plan for it", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    m.requireOwnerContext.mockResolvedValue(STARTER);
+    m.workspaceFindUnique.mockResolvedValue(row({ autoFillEnabledAt: new Date(), autoFillUserId: "user-9", postingSlots: null }));
+    m.isWorkspaceOwner.mockResolvedValue(false);
+    for (const brandColor of ["#0a5c8a", null]) {
+      const saved = await PUT(put({ workspaceId: "ws-1", brandColor }));
+      expect(await saved.json()).toMatchObject({ stoppedBecauseOwnerLeft: true });
+    }
+    expect(written().map(({ data }) => data)).toEqual([{ brandColor: "#0a5c8a" }, { brandColor: null }]);
+  });
+
+  it("leaves weekly auto-fill off when another tab switched it off, and answers so", async () => {
+    m.workspaceFindUnique.mockResolvedValue(row({ autoFillUserId: "user-1" }));
+    for (const on of [false, true]) expect(await (await flip(on)).json()).toMatchObject({ enabled: false });
+    for (const { data } of written()) expect(Object.keys(data)).toEqual(["autoFillPicturePosts"]);
+  });
+
+  it("does not restart it for an owner who left, or make the caller its owner", async () => {
+    m.workspaceFindUnique.mockResolvedValue(row({ autoFillEnabledAt: new Date(), autoFillUserId: "user-9" }));
+    m.isWorkspaceOwner.mockResolvedValue(false);
+    for (const on of [false, true]) expect(await (await flip(on)).json()).toMatchObject({ stoppedBecauseOwnerLeft: true });
+    for (const { data } of written()) expect(data).not.toHaveProperty("autoFillUserId");
+  });
+
+  it("needs no posting times", async () => {
+    m.workspaceFindUnique.mockResolvedValue(row({ autoFillEnabledAt: new Date(), autoFillUserId: "user-1", postingSlots: null }));
+    for (const on of [false, true]) expect((await flip(on)).status).toBe(200);
+  });
+
+  it("on a plan without auto-fill can be turned off, not on", async () => {
+    vi.stubEnv("BILLING_ENABLED", "true");
+    m.requireOwnerContext.mockResolvedValue(STARTER);
+    m.workspaceFindUnique.mockResolvedValue(row({ autoFillEnabledAt: new Date(), autoFillUserId: "user-1", autoFillPicturePosts: true }));
+    const refused = await flip(true);
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).code).toBe(PLAN_FEATURE_CODE);
+    expect(m.workspaceUpdate).not.toHaveBeenCalled();
+    expect((await flip(false)).status).toBe(200);
+  });
+
+  it("refuses wrong types, and a body with neither switch", async () => {
+    const error = async (response: Response) => ({ status: response.status, error: (await response.json()).error });
+    expect(await error(await flip("yes"))).toEqual({ status: 400, error: "Send picturePosts as true or false." });
+    expect(await error(await flip(true, { brandColor: "red" }))).toEqual({ status: 400, error: "That color couldn't be read. Choose it again." });
+    expect(await error(await PUT(put({ workspaceId: "ws-1", brandColor: "red" })))).toEqual({ status: 400, error: "That color couldn't be read. Choose it again." });
+    expect(await error(await PUT(put({ workspaceId: "ws-1" })))).toEqual({
+      status: 400,
+      error: "Send enabled and includeChildren as true or false.",
+    });
+    expect(m.workspaceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("is refused for another workspace, a paused one, a member and too many tries, as the card's save is", async () => {
+    expect((await flip(true, { workspaceId: "ws-2" })).status).toBe(409);
+    m.checkRateLimit.mockResolvedValueOnce({ allowed: false, retryAfterSeconds: 30 });
+    expect((await flip(true)).status).toBe(429);
+    m.requireOwnerContext.mockResolvedValueOnce({ ...CONTEXT, workspace: { ...CONTEXT.workspace, pausedAt: new Date(), pausedReason: "Unpaid" } });
+    expect((await flip(true)).status).toBe(403);
+    m.requireOwnerContext.mockResolvedValueOnce(NextResponse.json({ error: ROLE_CHANGED_MESSAGE }, { status: 403 }));
+    expect((await flip(true)).status).toBe(403);
     expect(m.workspaceUpdate).not.toHaveBeenCalled();
   });
 });

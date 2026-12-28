@@ -1,7 +1,14 @@
 import { NonRetriableError } from "inngest";
 
 import { checkWorkspaceAiQuota } from "@/lib/aiGuards";
-import { fillNowPeriod, freeAutoFillTimes, isUsableTimeZone, weekToFill, zonedWallTimeToUtc } from "@/lib/autoFill";
+import {
+  PICTURE_POST_PLATFORMS,
+  fillNowPeriod,
+  freeAutoFillTimes,
+  isUsableTimeZone,
+  weekToFill,
+  zonedWallTimeToUtc,
+} from "@/lib/autoFill";
 import { billingFieldsSelect, type BillingFields } from "@/lib/billing";
 import { cleanBrandVoiceExamples } from "@/lib/brandVoice";
 import { cleanAvoidCaptions } from "@/lib/captionVariety";
@@ -100,7 +107,13 @@ export type PreparedAutoFillRun =
       outcome: "ready";
       runId: string;
       times: string[];
+      /** Empty only with `picturePosts`: then there is nothing to pick, caption or book. */
       candidates: { id: string; kind: "photo" | "video" }[];
+      /**
+       * The app may make pictures for the times the photos leave empty. Absent
+       * otherwise, and in a run prepared before picture posts existed.
+       */
+      picturePosts?: true;
     };
 
 export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date): Promise<PreparedAutoFillRun> {
@@ -112,6 +125,7 @@ export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date):
       autoFillUserId: true,
       autoFillTimeZone: true,
       autoFillPlatforms: true,
+      autoFillPicturePosts: true,
       postingSlots: true,
       pausedAt: true,
       pausedReason: true,
@@ -157,8 +171,9 @@ export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date):
     now,
     usable.size === 0 ? undefined : (file) => platformsForFile(row.autoFillPlatforms, usable, file).length > 0,
   );
+  const picturePosts = row.autoFillPicturePosts && PICTURE_POST_PLATFORMS.some((platform) => usable.has(platform));
   // R9: no step after this one writes the counts, and the email reads them.
-  if (pool.length === 0) {
+  if (pool.length === 0 && !picturePosts) {
     await finishRun(runId, { filesConsidered: 0, leftOutForChildren: 0, times: times.length });
     return { outcome: "finished", runId, noFreeTimes: false };
   }
@@ -173,6 +188,7 @@ export async function prepareAutoFillRun(data: AutoFillRunEventData, now: Date):
     runId,
     times: times.map((time) => time.toISOString()),
     candidates: pool.map((file) => ({ id: file.id, kind: file.kind })),
+    ...(picturePosts ? { picturePosts } : {}),
   };
 }
 
@@ -262,7 +278,7 @@ async function freeTimes(
 }
 
 /** The times the workspace's waiting posts hold in the period. */
-async function takenTimes(workspaceId: string, period: Period): Promise<Date[]> {
+export async function takenTimes(workspaceId: string, period: Period): Promise<Date[]> {
   const taken = await prisma.postJob.findMany({
     where: {
       workspaceId,
@@ -280,11 +296,18 @@ async function takenTimes(workspaceId: string, period: Period): Promise<Date[]> 
   return taken.flatMap((row) => (row.scheduledFor ? [row.scheduledFor] : []));
 }
 
+/** The times no post in `taken` holds. */
+export function stillFree(times: readonly string[], taken: readonly Date[]): string[] {
+  return times.filter(
+    (time) => !taken.some((held) => Math.abs(held.getTime() - Date.parse(time)) <= SLOT_TAKEN_WITHIN_MS),
+  );
+}
+
 /** Gone only with its workspace, so no retry brings it back. */
-async function loadRun(runId: string) {
+export async function loadRun(runId: string) {
   const run = await prisma.autoFillRun.findUnique({
     where: { id: runId },
-    select: { id: true, workspaceId: true, periodStart: true, periodEnd: true, createdAt: true },
+    select: { id: true, workspaceId: true, periodStart: true, periodEnd: true, createdAt: true, postsBooked: true },
   });
   if (!run) throw new NonRetriableError("The auto-fill run no longer exists.");
   return run;
@@ -559,9 +582,7 @@ export async function bookForRun(
       select: { status: true, mediaItemId: true, media: { select: { mediaItemId: true } } },
     }),
   ]);
-  const free = times.filter(
-    (time) => !taken.some((held) => Math.abs(held.getTime() - Date.parse(time)) <= SLOT_TAKEN_WITHIN_MS),
-  );
+  const free = stillFree(times, taken);
   const bookedFiles = new Set(bookedBefore.flatMap((job) => [job.mediaItemId, ...job.media.map((row) => row.mediaItemId)]));
 
   // A post without a caption is left out, and the posts after it move up to the earlier times.

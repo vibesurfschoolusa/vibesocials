@@ -12,6 +12,11 @@ export interface AutoFillSettingsAnswer {
   enabled: boolean;
   platforms: Platform[];
   includeChildren: boolean;
+  /** "When photos run out": pictures the app makes. */
+  picturePosts: boolean;
+  /** The pictures' color; null for the logo's own. */
+  brandColor: string | null;
+  hasLogo: boolean;
   timeZone: string | null;
   postingTimes: number;
   usablePlatforms: Platform[];
@@ -37,6 +42,9 @@ export async function autoFillSettingsAnswer(workspace: BillingFields & { id: st
         autoFillTimeZone: true,
         autoFillPlatforms: true,
         autoFillIncludeChildren: true,
+        autoFillPicturePosts: true,
+        brandColor: true,
+        logoUrl: true,
         postingSlots: true,
       },
     }),
@@ -65,6 +73,9 @@ export async function autoFillSettingsAnswer(workspace: BillingFields & { id: st
     enabled,
     platforms: saved.length > 0 ? saved : [...AUTO_FILL_DEFAULT_PLATFORMS],
     includeChildren: row?.autoFillIncludeChildren ?? false,
+    picturePosts: row?.autoFillPicturePosts ?? false,
+    brandColor: row?.brandColor ?? null,
+    hasLogo: Boolean(row?.logoUrl),
     timeZone: row?.autoFillTimeZone ?? null,
     postingTimes: readPostingSlots(row?.postingSlots).length,
     usablePlatforms: AUTO_FILL_OFFERED_PLATFORMS.filter((platform) => usable.has(platform)),

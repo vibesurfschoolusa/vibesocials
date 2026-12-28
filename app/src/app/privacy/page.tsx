@@ -143,13 +143,19 @@ export default function PrivacyPage() {
           the captions it already wrote in the same fill, so the AI does not repeat them; with every
           caption, improvement and reply suggestion, your business&apos;s name and website address,
           what an owner wrote in About your business in Settings, and your brand voice notes; when an
-          owner presses Read my website, the text of up to six public pages of that website, which we
-          don&apos;t keep; a few of your own captions with a photo it describes, and a few of your
+          owner presses Read my website, your business&apos;s name and website address and the text of up
+          to six public pages of that website, which we don&apos;t keep; a few of your own captions with a photo it describes, and a few of your
           other replies with a review that has no text, so it writes in your language; and, when you
           ask for a reply suggestion, the review&apos;s text, star rating and the reviewer&apos;s display name. When an owner
           turns on weekly auto-fill, each week we send up to 30 recent photos and up to 3 stills from
           each recent video to our AI provider, to choose which to post, to judge whether a file may
-          show someone under 18 (so it can be left out), and to write their captions. On the
+          show someone under 18 (so it can be left out), and to write their captions. When an owner
+          asks for examples of the pictures weekly auto-fill can make, and each week while they are
+          turned on, we send our AI provider the business&apos;s name, the text of up to six public
+          pages of its website, which we don&apos;t keep, what About your business says, a few recent
+          captions and the words of the pictures made before, to write new ones and check them. The app
+          draws the picture itself. We keep the words on each picture until the workspace is
+          deleted, so that nothing is posted twice. On the
           Create page, untick &quot;Generate a caption when media is added&quot; and nothing is sent
           until you ask. Turn off Write captions with AI in Add many and no photo or video is sent:
           rows start with an empty caption box and photos are not described automatically.

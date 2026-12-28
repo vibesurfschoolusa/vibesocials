@@ -40,6 +40,8 @@ describe("loadAutoFillPool", () => {
       deletedAt: null,
       lastUsedAt: null,
       autoFillSkippedAt: null,
+      // Never a picture the app made: cancelling its post must not bring it back.
+      pictureWords: null,
       createdAt: { gte: new Date(now.getTime() - 60 * DAY) },
       OR: [
         { mimeType: { startsWith: "image/", not: "image/gif" } },
@@ -176,6 +178,7 @@ describe("leaveOutUnapprovedFiles", () => {
     deletedAt: null,
     lastUsedAt: null,
     autoFillSkippedAt: null,
+    pictureWords: null,
     createdAt: { gte: new Date(now.getTime() - 60 * DAY) },
   };
 

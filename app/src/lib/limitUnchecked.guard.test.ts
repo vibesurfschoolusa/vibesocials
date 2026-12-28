@@ -31,6 +31,12 @@ const EXCEPTIONS: Record<string, { why: string; mustContain: string[] }> = {
     why: "a background run answers nobody; it refuses the AI call",
     mustContain: ["quota.unavailable"],
   },
+  // Hands the marked result on: Settings' examples route answers it, and the weekly
+  // step (server/autoFill/picturePosts.ts) throws, so it is retried. Both are tested.
+  "server/ai/picturePostWriter.ts": {
+    why: "hands the mark to its two callers",
+    mustContain: ['reason: "ai_budget", quota'],
+  },
   // R46 pages-a L1: a plain form post, so it goes back to /c with its own code; the page
   // says the couldn't-check reason (clientLinkLimit LIMIT_UNCHECKED_REASON, tested against the sentence).
   "app/api/connect-link/[token]/start/route.ts": {

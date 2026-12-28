@@ -109,6 +109,7 @@ const GATED: RouteCase[] = [
   { file: "media/[id]/frames/route.ts", name: "PUT /api/media/[id]/frames (save a video's frames)", load: () => import("./media/[id]/frames/route"), method: "PUT", params: { id: "media-1" }, body: { workspaceId: "ws-1", captureFailed: true } },
   { file: "auto-fill/route.ts", name: "PUT /api/auto-fill (weekly auto-fill settings)", load: () => import("./auto-fill/route"), method: "PUT", body: { workspaceId: "ws-1", enabled: false, platforms: [], includeChildren: false, timeZone: "UTC" } },
   { file: "auto-fill/fill-now/route.ts", name: "POST /api/auto-fill/fill-now", load: () => import("./auto-fill/fill-now/route"), method: "POST", body: { workspaceId: "ws-1" } },
+  { file: "auto-fill/picture-examples/route.ts", name: "POST /api/auto-fill/picture-examples", load: () => import("./auto-fill/picture-examples/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { file: "media/[id]/route.ts", name: "PATCH /api/media/[id] (not for auto-fill)", load: () => import("./media/[id]/route"), method: "PATCH", params: { id: "media-1" }, body: { workspaceId: "ws-1", leaveOutOfAutoFill: true } },
   { file: "posts/auto-caption/route.ts", name: "POST /api/posts/auto-caption", load: () => import("./posts/auto-caption/route"), method: "POST", body: { workspaceId: "ws-1" } },
   { file: "posts/enhance-caption/route.ts", name: "POST /api/posts/enhance-caption", load: () => import("./posts/enhance-caption/route"), method: "POST", body: { workspaceId: "ws-1" } },

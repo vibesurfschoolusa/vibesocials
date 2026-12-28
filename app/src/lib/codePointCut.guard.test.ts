@@ -328,6 +328,9 @@ const LISTED: Record<string, string> = {
   "server/connectLink/cookie.ts: part.slice(0, index)": "a cookie pair cut at its '='",
   "server/jobs/inngest-functions.ts: startedAt.slice(0, 10)": "an ISO date string (toISOString in the step above)",
   "server/notifications/approvalRequested.ts: html.slice(0, at)": "our own email HTML split at a tag to insert a block, both halves kept",
+  "server/pictures/font.ts: [...text]": "adds up every character's width; it never cuts",
+  "server/pictures/font.ts: [...plainLine(text)]": "asks whether the font has every character; it never cuts",
+  "server/pictures/picturePost.ts: [...plainLine(name)]": "leaves out characters the font lacks, wherever they are; no cut to a count",
   'server/website/readPage.ts: (response.headers["content-type"] ?? "").slice(0, CONTENT_TYPE_MAX_LENGTH)':
     "a Content-Type header, read for its type and charset only: Latin-1, so no surrogate pair",
   // R88-P item 7: moved with fitInstagramTags, so the preview and the client fit alike.
