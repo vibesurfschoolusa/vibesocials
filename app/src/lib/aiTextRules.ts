@@ -19,6 +19,14 @@ export const WEBSITE_LEFT_OUT_RULE = "Do NOT add the website address. The post p
 export const SOUNDS_LIKE_A_PERSON_RULE =
   'Sound like a person who works there, not like an advertisement. No slogans, and no filler such as "Ready to", "Look no further", "Unlock" or "Elevate"';
 
+/**
+ * 28 Dec 2026: in the caption prompt when About your business is filled in.
+ * Without it, five live captions in a row used none of it and could have been
+ * any business's.
+ */
+export const USE_A_BUSINESS_FACT_RULE =
+  "Connect the picture to one fact about this business when one fits: what it offers, where, who it is for, or what customers ask. Choose a different one from the recent captions, and leave them out when none fits";
+
 /** The length captions are written to. X (280) still has room for the website line after it. */
 export const CAPTION_LENGTH_RULE = "1 to 3 short sentences, at most about 200 characters";
 

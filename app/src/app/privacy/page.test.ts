@@ -71,12 +71,13 @@ describe("Privacy: the Google listing's numbers", () => {
   });
 
   // 2026-12-28: read when they are shown and stored nowhere (server/listingNumbers.ts).
-  // The copies the old daily job kept wait for their own deletion.
-  it("says they are read when shown and not stored, and what becomes of the old copies", () => {
+  it("says they are read when shown and not stored", () => {
     const page = text();
     expect(page).toContain(
-      "Google listing numbers are read from Google each time a page, a report or an email shows them, and we do not store them. An earlier version of the app did; those copies are deleted when Google Business Profile is disconnected, if not before.",
+      "Google listing numbers are read from Google each time a page, a report or an email shows them, and we do not store them.",
     );
+    // The stored copies went with 20261228150000_clear_location_metric_daily.
+    expect(page).not.toContain("earlier version of the app");
     expect(page).not.toContain("Google listing numbers are read once a day");
     expect(page).not.toContain("post and listing numbers, and what clients sent");
   });
@@ -138,7 +139,7 @@ describe("Privacy: what goes to the AI provider", () => {
   // business's own words for their language (lib/aiLanguage.ts).
   it("names what it is told about the business, and what shows it the language", () => {
     expect(text()).toContain(
-      "so the AI does not repeat them; with every caption, improvement and reply suggestion, your business's name and website address, what an owner wrote in About your business in Settings, and your brand voice notes; a few of your own captions with a photo it describes, and a few of your other replies with a review that has no text, so it writes in your language; and, when you ask for a reply suggestion, the review's text, star rating and the reviewer's display name.",
+      "so the AI does not repeat them; with every caption, improvement and reply suggestion, your business's name and website address, what an owner wrote in About your business in Settings, and your brand voice notes; when an owner presses Read my website, the text of up to six public pages of that website, which we don't keep; a few of your own captions with a photo it describes, and a few of your other replies with a review that has no text, so it writes in your language; and, when you ask for a reply suggestion, the review's text, star rating and the reviewer's display name.",
     );
   });
 

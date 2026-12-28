@@ -1362,3 +1362,26 @@ describe("SettingsPage — Website line", () => {
     }
   });
 });
+
+// The dashboard's "Read my website" link: only an owner with a website and an empty box starts a reading.
+describe("SettingsPage: ?read=website", () => {
+  const opened = async (role: "owner" | "member", workspace: Record<string, unknown>, query: Record<string, string> = { read: "website" }) => {
+    const base = context(role);
+    getWorkspaceContextMock.mockResolvedValue({ ...base, workspace: { ...base.workspace, ...workspace } });
+    renderToStaticMarkup((await SettingsPage({ searchParams: Promise.resolve(query) })) as ReactElement);
+    return sectionProps.SettingsForm.readWebsiteOnOpen;
+  };
+
+  it("starts one for an owner with a saved website and an empty box", async () => {
+    expect(await opened("owner", { companyWebsite: "www.example.com" })).toBe(true);
+    expect(await opened("owner", { companyWebsite: "www.example.com", businessFacts: "  " })).toBe(true);
+  });
+
+  it("and for nobody else", async () => {
+    expect(await opened("member", { companyWebsite: "www.example.com" })).toBe(false);
+    expect(await opened("owner", { companyWebsite: null })).toBe(false);
+    expect(await opened("owner", { companyWebsite: "www.example.com", businessFacts: "We fix leaks." })).toBe(false);
+    expect(await opened("owner", { companyWebsite: "www.example.com" }, {})).toBe(false);
+    expect(await opened("owner", { companyWebsite: "www.example.com" }, { read: "other" })).toBe(false);
+  });
+});

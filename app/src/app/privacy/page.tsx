@@ -142,10 +142,11 @@ export default function PrivacyPage() {
           workspace&apos;s posts, and in Add many the batch&apos;s other captions and in weekly auto-fill
           the captions it already wrote in the same fill, so the AI does not repeat them; with every
           caption, improvement and reply suggestion, your business&apos;s name and website address,
-          what an owner wrote in About your business in Settings, and your brand voice notes; a few of
-          your own captions with a photo it describes, and a few of your other replies with a review
-          that has no text, so it writes in your language; and, when you ask for a reply
-          suggestion, the review&apos;s text, star rating and the reviewer&apos;s display name. When an owner
+          what an owner wrote in About your business in Settings, and your brand voice notes; when an
+          owner presses Read my website, the text of up to six public pages of that website, which we
+          don&apos;t keep; a few of your own captions with a photo it describes, and a few of your
+          other replies with a review that has no text, so it writes in your language; and, when you
+          ask for a reply suggestion, the review&apos;s text, star rating and the reviewer&apos;s display name. When an owner
           turns on weekly auto-fill, each week we send up to 30 recent photos and up to 3 stills from
           each recent video to our AI provider, to choose which to post, to judge whether a file may
           show someone under 18 (so it can be left out), and to write their captions. On the
@@ -312,8 +313,7 @@ export default function PrivacyPage() {
           </li>
           <li>
             Google listing numbers are read from Google each time a page, a report or an email shows
-            them, and we do not store them. An earlier version of the app did; those copies are
-            deleted when Google Business Profile is disconnected, if not before.
+            them, and we do not store them.
           </li>
           <li>Disconnecting a platform in Settings deletes the post numbers read from it.</li>
           <li>

@@ -42,7 +42,7 @@ function job(partial: Partial<PostJobDTO> = {}): PostJobDTO {
   };
 }
 
-const owner: WorkspaceSetup = { role: "owner", footerSet: false, businessFactsSet: false, hasClientLink: false };
+const owner: WorkspaceSetup = { role: "owner", footerSet: false, websiteSet: false, businessFactsSet: false, hasClientLink: false };
 const member: WorkspaceSetup = { ...owner, role: "member" };
 const ownerAllSet: WorkspaceSetup = { ...owner, footerSet: true, businessFactsSet: true };
 const connected = [connection({ connected: true })];
@@ -200,6 +200,11 @@ describe("workspaceSetupFrom", () => {
   it("reads nothing set from empty or blank fields", () => {
     expect(workspaceSetupFrom(empty, "owner", false)).toEqual(owner);
     expect(workspaceSetupFrom({ ...empty, companyWebsite: "  ", businessFacts: " " }, "owner", false)).toEqual(owner);
+  });
+
+  it("a website is set only by a company website, not by hashtags", () => {
+    expect(workspaceSetupFrom({ ...empty, companyWebsite: "www.example.com" }, "owner", false)).toMatchObject({ footerSet: true, websiteSet: true });
+    expect(workspaceSetupFrom({ ...empty, defaultHashtags: "#surf" }, "owner", false)).toMatchObject({ footerSet: true, websiteSet: false });
   });
 
   it("never says a member has a client link", () => {

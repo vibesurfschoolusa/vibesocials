@@ -41,6 +41,7 @@ import { computeLinkedInCommentary } from "@/server/platforms/linkedinClient";
 import { computeTikTokCaption } from "@/server/platforms/tiktokClient";
 import { computeTweetText } from "@/server/platforms/xClient";
 import { fitYouTubeTitle } from "@/server/platforms/youtubeClient";
+import { pageText } from "@/server/website/pageText";
 
 /**
  * R68 (the cure, pages-a-3 L1, publishing-flow L1): text helpers that cost the
@@ -208,6 +209,7 @@ const HELPERS: Array<[string, Helper]> = [
   ["trackedWebsiteLink", (text) => trackedWebsiteLink(text, "instagram")],
   ["redactLinkTokens", redactLinkTokens],
   ["reportCaption", reportCaption],
+  ["pageText", pageText],
 ];
 
 const COMPOSED: Array<[string, (platform: Platform) => Helper]> = [
@@ -322,6 +324,17 @@ describe("every helper that walks user text runs in linear time", () => {
 
   it.each(HELPERS)("%s: no costly quadratic growth, and within its budget on every input", (name, helper) => {
     expect(failures(helper, BUDGET_MS, sizedInputs(), `${name}, `)).toEqual([]);
+  }, 60_000);
+
+  // A stranger's page ("Read my website"): what a scanner of tags may restart on, up to 3 MB of it.
+  it.each([
+    "<", "<a ", "</a", "<a href=x>", "<a href='", "<!--", "<script>", "<script ", "</script ", "<title>", "<svg>", "<meta content=\"",
+    "&", "&#", "&amp", "<p>\n", "<a =", "<a / ",
+  ])("pageText, a page of %j: linear, also at 3 MB", (unit) => {
+    const input: Sized = { name: unit, at: (size) => unit.repeat(Math.floor(size / unit.length)) };
+    expect(failures(pageText, BUDGET_MS, [input], "pageText, ")).toEqual([]);
+    // Quadratic would take hours here; linear takes well under a second.
+    expect(timeOf(pageText, input.at(3 * 1024 * 1024))).toBeLessThan(10_000);
   }, 60_000);
 
   it.each(platforms)("%s: the composed helpers, on its own run", (platform) => {

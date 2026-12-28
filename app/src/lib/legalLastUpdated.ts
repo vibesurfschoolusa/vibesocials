@@ -70,7 +70,8 @@ export function billingOnLastUpdated(
  * recent-captions clause names weekly auto-fill and the captions it already wrote in the same fill.
  * 2026-12-28: section 2 says what the AI is told about the business (its name, website and About
  * your business) and which of its own captions and replies show it the language; section 6 says
- * the Google listing's numbers are read when shown and not stored.
+ * the Google listing's numbers are read when shown and not stored (the copies kept until then are
+ * deleted). Section 2 also says what Read my website sends to the AI provider.
  */
 export const PRIVACY_LAST_UPDATED = "December 28, 2026";
 

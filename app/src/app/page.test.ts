@@ -43,7 +43,7 @@ afterEach(() => {
   m.findUnique.mockReset();
 });
 
-type Setup = { role: string; footerSet: boolean; businessFactsSet: boolean; hasClientLink: boolean } | null;
+type Setup = { role: string; footerSet: boolean; websiteSet: boolean; businessFactsSet: boolean; hasClientLink: boolean } | null;
 const setupOf = async () => ((await HomePage()) as { props: { setup: Setup } }).props.setup;
 
 // S2: the Get started steps read the footer and business facts of the active
@@ -52,7 +52,7 @@ describe("HomePage — the workspace setup the dashboard gets", () => {
   it("an owner: which settings are set, and whether a client link is on", async () => {
     m.context = { role: "owner", workspace: WORKSPACE };
     m.findUnique.mockResolvedValue({ _count: { uploadLinks: 0, reviewLinks: 1, connectLinks: 0 } });
-    expect(await setupOf()).toEqual({ role: "owner", footerSet: true, businessFactsSet: false, hasClientLink: true });
+    expect(await setupOf()).toEqual({ role: "owner", footerSet: true, websiteSet: true, businessFactsSet: false, hasClientLink: true });
     expect(m.findUnique).toHaveBeenCalledWith({
       where: { id: "ws1" },
       select: {
@@ -106,7 +106,7 @@ describe("HomePage — the workspace setup the dashboard gets", () => {
 
   it("a member: no link query", async () => {
     m.context = { role: "member", workspace: WORKSPACE };
-    expect(await setupOf()).toEqual({ role: "member", footerSet: true, businessFactsSet: false, hasClientLink: false });
+    expect(await setupOf()).toEqual({ role: "member", footerSet: true, websiteSet: true, businessFactsSet: false, hasClientLink: false });
     expect(m.findUnique).not.toHaveBeenCalled();
   });
 

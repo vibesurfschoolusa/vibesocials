@@ -15,7 +15,7 @@ import { GettingStarted, WorkingForClients } from "./getting-started";
 // R90-F: every platform but Pinterest is offered; the ones still reviewing are
 // read from STILL_REVIEWING, so the sentences below hold on approval day too.
 const OFFERED: readonly Platform[] = [...STILL_REVIEWING, "youtube", "instagram", "x", "facebook_page", "google_business_profile"];
-const OWNER: WorkspaceSetup = { role: "owner", footerSet: false, businessFactsSet: false, hasClientLink: false };
+const OWNER: WorkspaceSetup = { role: "owner", footerSet: false, websiteSet: false, businessFactsSet: false, hasClientLink: false };
 const CONNECTED: ConnectionStatus[] = [{ platform: "youtube", connected: true, needsReconnect: false }];
 const POSTED = [{ id: "j" }] as unknown as PostJobDTO[];
 
@@ -110,6 +110,27 @@ describe("GettingStarted", () => {
     expect(html).toContain('Set what every post ends with<span class="sr-only"> (done)</span>');
     expect(html).not.toContain('href="/settings#post-defaults"');
     expect(html).toContain('href="/settings#about-your-business"');
+  });
+
+  it("with a website saved, the business step offers to read it", () => {
+    const html = render([], [], { ...OWNER, footerSet: true, websiteSet: true });
+    expect(html).toMatch(/<a [^>]*href="\/settings\?read=website#about-your-business"[^>]*>(?:<svg.*?<\/svg>)?Read my website<\/a>/);
+    expect(html).toContain("The AI reads your website and drafts what it should know. You check it before it is saved.");
+    expect(html).not.toContain("Describe it");
+    expect(html).not.toContain("What you offer and where.");
+  });
+
+  it("without a website, or once the step is done, it does not", () => {
+    for (const setup of [
+      { ...OWNER, footerSet: true },
+      { ...OWNER, footerSet: true, websiteSet: true, businessFactsSet: true },
+      { ...OWNER, role: "member" as const, websiteSet: true },
+    ]) {
+      const html = render(CONNECTED, [], setup);
+      expect(html).toContain("Create your first post");
+      expect(html).not.toContain("Read my website");
+    }
+    expect(render([], [], OWNER)).toContain("Describe it");
   });
 
   it("a member with a connection sees only the post step", () => {

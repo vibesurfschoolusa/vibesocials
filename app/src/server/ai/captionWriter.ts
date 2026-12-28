@@ -3,6 +3,7 @@ import {
   CAPTION_LENGTH_RULE,
   NO_INVENTED_FACTS_RULE,
   SOUNDS_LIKE_A_PERSON_RULE,
+  USE_A_BUSINESS_FACT_RULE,
   WEBSITE_LEFT_OUT_RULE,
 } from "@/lib/aiTextRules";
 import { workspaceBrandVoicePrompt } from "@/lib/brandVoice";
@@ -104,6 +105,7 @@ export async function writeCaption(input: WriteCaptionInput): Promise<WriteCapti
   // A video without frames is captioned from the prompt alone (the old behaviour).
   const videoFrames = media.kind === "video" ? media.frames : [];
   const websiteRule = workspace.companyWebsite?.trim() ? `\n- ${WEBSITE_LEFT_OUT_RULE}` : "";
+  const factRule = workspace.businessFacts?.trim() ? `\n- ${USE_A_BUSINESS_FACT_RULE}` : "";
 
   const platformText = platform ? `Target platform: ${platform}.` : "";
   // The caller's own workspace only, never the request body (brief 15).
@@ -128,7 +130,7 @@ export async function writeCaption(input: WriteCaptionInput): Promise<WriteCapti
   const systemPrompt = `You write social media posts for a local business. Write the caption for one post.
 
 A good caption should:
-- Start with something specific: what the picture shows, or a useful or interesting fact a local customer would stop for
+- Start with something specific: what the picture shows, or a useful or interesting fact a local customer would stop for${factRule}
 - ${SOUNDS_LIKE_A_PERSON_RULE}
 - Say one thing well and end when it is said. Ask people to do something only now and then, not in every caption
 - Have one or two emojis at most, or none

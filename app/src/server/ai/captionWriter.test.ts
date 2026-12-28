@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { WEBSITE_LEFT_OUT_RULE } from "@/lib/aiTextRules";
+import { USE_A_BUSINESS_FACT_RULE, WEBSITE_LEFT_OUT_RULE } from "@/lib/aiTextRules";
 
 import { writeCaption, type WriteCaptionInput } from "./captionWriter";
 
@@ -132,6 +132,28 @@ describe("writeCaption", () => {
 
   // 2026-12-27: an example call to action in this prompt ("book online") ended
   // 13 of the 14 captions written after it was added.
+  // 28 Dec 2026: with the box filled in, five live captions in a row used none of it.
+  it("asks for a fact from About your business when one fits, a different one each time", async () => {
+    const f = reply("Hello");
+    await writeCaption(
+      input({ workspace: { ...workspace, businessFacts: "Boilers fixed the same day" } as WriteCaptionInput["workspace"] }),
+    );
+    const system = sentBody(f).messages[0].content as string;
+    expect(system).toContain(USE_A_BUSINESS_FACT_RULE);
+    expect(USE_A_BUSINESS_FACT_RULE).toContain("different one from the recent captions");
+    expect(USE_A_BUSINESS_FACT_RULE).toContain("leave them out when none fits");
+  });
+
+  it.each([null, "", "  \n "])("asks for no fact when About your business is empty (%j)", async (businessFacts) => {
+    const f = reply("Hello");
+    await writeCaption(
+      input({
+        workspace: { ...workspace, companyWebsite: "https://shop.test", businessFacts } as WriteCaptionInput["workspace"],
+      }),
+    );
+    expect(sentBody(f).messages[0].content).not.toContain(USE_A_BUSINESS_FACT_RULE);
+  });
+
   it("quotes no call to action the AI could copy, and doesn't ask for one every time", async () => {
     const f = reply("Hello");
     await writeCaption(input());

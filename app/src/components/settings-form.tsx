@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { WorkspaceRole } from "@prisma/client";
 
+import { BusinessFactsField } from "@/components/business-facts-field";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -53,8 +54,6 @@ export const SETTINGS_MAYBE_SAVED_MESSAGE = answerLostText(
 
 // Mirrors tiktok-post-settings.tsx's checkbox styling for a consistent look
 // across the app's few native checkbox controls.
-const BUSINESS_FACTS_PLACEHOLDER =
-  "Family plumbing company in Boise. Leaks, water heaters and drains. Open Monday to Saturday. People often ask if we come the same day.";
 const BRAND_VOICE_PLACEHOLDER =
   "Friendly and short. We call our regulars 'neighbors'. No exclamation marks in a row. Always mention our neighborhood.";
 
@@ -181,9 +180,11 @@ interface SettingsFormProps {
   role: WorkspaceRole;
   /** P1: a line under the brand voice and the new-review toggle where the plan leaves them out. */
   planNotes?: { brandVoice?: string; reviewAlerts?: string; monthlyReport?: string };
+  /** Opened from Get started's "Read my website": About your business starts one reading on its own. */
+  readWebsiteOnOpen?: boolean;
 }
 
-export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: SettingsFormProps) {
+export function SettingsForm({ workspaceId, settings, role, planNotes = {}, readWebsiteOnOpen = false }: SettingsFormProps) {
   const router = useRouter();
   const toast = useToast();
   const isOwner = role === "owner";
@@ -505,38 +506,16 @@ export function SettingsForm({ workspaceId, settings, role, planNotes = {} }: Se
         {/* About your business (2026-12-27): workspace-level, owner-only to
             change. A member sees it read-only, like the brand voice below. */}
         {isOwner ? (
-          <div className="flex flex-col gap-1.5 border-t border-border pt-6">
-            <h3
-              id="about-your-business"
-              className="scroll-mt-32 text-sm font-medium text-foreground lg:scroll-mt-20"
-            >
-              About your business
-            </h3>
-            <p id="businessFactsHelp" className="text-sm text-muted-foreground">
-              The AI draws on this when it writes captions and drafts review replies, and may repeat any
-              of it in a post. Write only what is true and fine for anyone to read.
-            </p>
-            <Label htmlFor="businessFacts" className="mt-2">
-              What you offer, where, and what customers often ask
-            </Label>
-            <Textarea
-              ref={businessFactsRef}
-              id="businessFacts"
-              placeholder={BUSINESS_FACTS_PLACEHOLDER}
-              value={businessFacts}
-              onChange={(e) => setBusinessFacts(e.target.value)}
-              rows={5}
-              aria-describedby="businessFactsHelp businessFactsCount"
-            />
-            <CharacterCount
-              id="businessFactsCount"
-              label="About your business"
-              text={businessFacts}
-              max={BUSINESS_FACTS_MAX_LENGTH}
-              action="save"
-              count={businessFactsLength}
-            />
-          </div>
+          <BusinessFactsField
+            workspaceId={workspaceId}
+            value={businessFacts}
+            onChange={setBusinessFacts}
+            fieldRef={businessFactsRef}
+            website={companyWebsite}
+            websiteRef={companyWebsiteRef}
+            savedText={String(baseline.businessFacts ?? "")}
+            readOnOpen={readWebsiteOnOpen}
+          />
         ) : (
           <div className="flex flex-col gap-3 rounded-[var(--radius)] border border-border bg-muted/50 p-4">
             <div>

@@ -108,6 +108,7 @@ export default async function SettingsPage({
     billing: firstQueryValue(query.billing),
     locationCleared: firstQueryValue(query[LOCATION_CLEARED_PARAM]),
     sameEnd: firstQueryValue(query[SAME_END_PARAM]),
+    read: firstQueryValue(query.read),
   };
 
   // SEC-1: project only browser-safe fields so passwordHash/email never reach
@@ -129,6 +130,14 @@ export default async function SettingsPage({
     brandVoiceExamples: context.workspace.brandVoiceExamples,
     trackWebsiteLinks: context.workspace.trackWebsiteLinks,
   };
+
+  // Get started's "Read my website": only for an owner whose website is saved and
+  // whose box is empty, so an old link never drafts over what someone wrote.
+  const readWebsiteOnOpen =
+    params.read === "website" &&
+    context.role === "owner" &&
+    Boolean(settings.companyWebsite?.trim()) &&
+    !settings.businessFacts?.trim();
 
   // Fetch the WORKSPACE's connections (shared by every member — design §2),
   // not just this user's. SEC-1: select only browser-safe columns and map to
@@ -396,6 +405,7 @@ export default async function SettingsPage({
               settings={settings}
               role={context.role}
               planNotes={settingsPlanNotes(context.workspace)}
+              readWebsiteOnOpen={readWebsiteOnOpen}
             />
           </section>
 

@@ -34,7 +34,8 @@ export function afterWorkspaceChange(
  * Address parameters that belong to the workspace active at the time: what
  * just happened there (OAuth returns: success, error, location_cleared,
  * same_end, signed_in_as; /go's notice), its connection dialogs (choose,
- * linkedin_setup), its items (Create's mediaItemId, Add many's media), and
+ * linkedin_setup), its items (Create's mediaItemId, Add many's media), the
+ * reading it asked for (Settings' read), and
  * the workspace a page was opened for (Print card's workspaceId),
  * which the next workspace could only fail to load. afterWorkspaceChange.test.ts
  * fails a parameter a page reads that is neither here, in ONE_TIME_VALUES, nor
@@ -59,6 +60,8 @@ export const ONE_TIME_PARAMS: readonly string[] = [
   // WA: /reviews?location=, the Needs you link; a Google location of the last
   // workspace (an agency's login lists every client's), never the next one's.
   "location",
+  // 28 Dec 2026: /settings?read=website starts "Read my website"; the next workspace asked for nothing.
+  "read",
 ];
 
 /**

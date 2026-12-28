@@ -5,7 +5,6 @@ const {
   requireOwnerContextMock,
   connectionDeleteManyMock,
   metricDeleteManyMock,
-  listingMetricDeleteManyMock,
   pendingDeleteManyMock,
   transactionMock,
   getWorkspaceContextMock,
@@ -16,7 +15,6 @@ const {
   requireOwnerContextMock: vi.fn(),
   connectionDeleteManyMock: vi.fn(),
   metricDeleteManyMock: vi.fn(),
-  listingMetricDeleteManyMock: vi.fn(),
   pendingDeleteManyMock: vi.fn(),
   transactionMock: vi.fn(),
 }));
@@ -25,7 +23,6 @@ vi.mock("@/lib/db", () => ({
   prisma: {
     socialConnection: { deleteMany: connectionDeleteManyMock, findFirst: connectionFindFirstMock },
     postMetric: { deleteMany: metricDeleteManyMock },
-    locationMetricDaily: { deleteMany: listingMetricDeleteManyMock },
     pendingConnection: { deleteMany: pendingDeleteManyMock },
     $transaction: transactionMock,
   },
@@ -80,7 +77,6 @@ function disconnect(platform: string, body: unknown = { workspaceId: "ws-1" }) {
 function nothingDeleted() {
   expect(connectionDeleteManyMock).not.toHaveBeenCalled();
   expect(metricDeleteManyMock).not.toHaveBeenCalled();
-  expect(listingMetricDeleteManyMock).not.toHaveBeenCalled();
   expect(pendingDeleteManyMock).not.toHaveBeenCalled();
   expect(transactionMock).not.toHaveBeenCalled();
 }
@@ -92,7 +88,6 @@ beforeEach(() => {
   // The route builds the deletes, then runs them (alone, or in a transaction).
   connectionDeleteManyMock.mockReturnValue(Promise.resolve({ count: 1 }));
   metricDeleteManyMock.mockReturnValue(Promise.resolve({ count: 4 }));
-  listingMetricDeleteManyMock.mockReturnValue(Promise.resolve({ count: 30 }));
   pendingDeleteManyMock.mockReturnValue(Promise.resolve({ count: 0 }));
   // The transaction gets a client whose methods are the same mocks.
   transactionMock.mockImplementation(async (arg: (tx: unknown) => Promise<unknown>) => {
@@ -128,7 +123,6 @@ const TX = {
     findUnique: vi.fn(),
   },
   postMetric: { deleteMany: metricDeleteManyMock },
-  locationMetricDaily: { deleteMany: listingMetricDeleteManyMock },
   pendingConnection: { deleteMany: pendingDeleteManyMock },
 };
 const OLD_TOKEN = "old-refresh-token-value";
@@ -197,16 +191,14 @@ describe("DELETE /api/connections/[platform]", () => {
       expect(response.status).toBe(200);
       expect(connectionDeleteManyMock).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform } });
       expect(metricDeleteManyMock).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform } });
-      expect(listingMetricDeleteManyMock).not.toHaveBeenCalled();
       expect(transactionMock).toHaveBeenCalledTimes(1);
       expect(pendingDeleteManyMock).toHaveBeenCalledTimes(1);
     },
   );
 
-  // The copies of the listing's daily numbers stored until 2026-12-28
-  // (LocationMetricDaily) were only ever read through the workspace's one
-  // Google Business Profile connection.
-  it("disconnecting Google Business Profile also deletes the workspace's stored listing numbers", async () => {
+  // LocationMetricDaily was emptied on 2026-12-28 and goes in the release after, so
+  // the code no longer names it (the database mock here has no such table).
+  it("disconnecting Google Business Profile deletes what any platform's does, and does not touch the old listing table", async () => {
     const response = await disconnect("google_business_profile");
 
     expect(response.status).toBe(200);
@@ -216,7 +208,6 @@ describe("DELETE /api/connections/[platform]", () => {
     expect(metricDeleteManyMock).toHaveBeenCalledWith({
       where: { workspaceId: "ws-1", platform: "google_business_profile" },
     });
-    expect(listingMetricDeleteManyMock).toHaveBeenCalledWith({ where: { workspaceId: "ws-1" } });
     expect(transactionMock).toHaveBeenCalledTimes(1);
     expect(pendingDeleteManyMock).toHaveBeenCalledTimes(1);
   });
@@ -308,7 +299,6 @@ describe("DELETE /api/connections/[platform]: only the connection the page shows
     expect(connectionDeleteManyMock).toHaveBeenCalledTimes(1);
     expect(metricDeleteManyMock).not.toHaveBeenCalled();
     expect(pendingDeleteManyMock).not.toHaveBeenCalled();
-    expect(listingMetricDeleteManyMock).not.toHaveBeenCalled();
   });
 
   // R100-V: the account connected since is not this disconnect's, so its token is never revoked.

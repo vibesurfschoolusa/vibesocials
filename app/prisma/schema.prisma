@@ -945,9 +945,8 @@ model PostMetric {
 // Google listing numbers (2026-11-10): one row per listing per day, as Google's
 // Business Profile Performance API reports them. No longer written or read since
 // 2026-12-28: Google allows storing them for 30 days at most, so the app reads
-// them from Google when it shows them (server/listingNumbers.ts). The old rows
-// go with their connection or workspace (server/connections/disconnectDeletes.ts)
-// until the owner agrees to delete them all and a later release drops the table.
+// them from Google when it shows them (server/listingNumbers.ts).
+// Empty since 20261228150000_clear_location_metric_daily; the next release drops it.
 // Keyed by location as well as workspace: when an owner picks a different
 // listing, the old one's history stays apart from the new one's.
 // searchViews = desktop + mobile Search impressions; mapsViews = desktop +

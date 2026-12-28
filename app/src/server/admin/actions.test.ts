@@ -12,7 +12,6 @@ const db = vi.hoisted(() => ({
   connectionFindUnique: vi.fn(),
   metricDeleteMany: vi.fn(),
   pendingDeleteMany: vi.fn(),
-  listingDeleteMany: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => {
@@ -28,7 +27,6 @@ vi.mock("@/lib/db", () => {
     },
     postMetric: { deleteMany: db.metricDeleteMany },
     pendingConnection: { deleteMany: db.pendingDeleteMany },
-    locationMetricDaily: { deleteMany: db.listingDeleteMany },
   };
   return {
     prisma: {
@@ -341,7 +339,6 @@ describe("disconnectWorkspacePlatform", () => {
     db.connectionDeleteMany.mockResolvedValue({ count: 1 });
     db.metricDeleteMany.mockResolvedValue({ count: 4 });
     db.pendingDeleteMany.mockResolvedValue({ count: 0 });
-    db.listingDeleteMany.mockResolvedValue({ count: 30 });
     db.connectionFindFirst.mockResolvedValue(null);
     rv.steps = [];
     rv.connectionsBeingRemoved.mockReset().mockImplementation(async () => {
@@ -413,7 +410,6 @@ describe("disconnectWorkspacePlatform", () => {
     });
     expect(db.metricDeleteMany).not.toHaveBeenCalled();
     expect(db.pendingDeleteMany).not.toHaveBeenCalled();
-    expect(db.listingDeleteMany).not.toHaveBeenCalled();
     expect(db.actionCreate).not.toHaveBeenCalled();
   });
 
@@ -427,7 +423,6 @@ describe("disconnectWorkspacePlatform", () => {
     });
     expect(db.metricDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "instagram" } });
     expect(db.pendingDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "instagram" } });
-    expect(db.listingDeleteMany).not.toHaveBeenCalled();
     expect(db.actionCreate).toHaveBeenCalledWith({
       data: {
         operatorUserId: "op-1",
@@ -441,9 +436,12 @@ describe("disconnectWorkspacePlatform", () => {
     });
   });
 
-  it("deletes the Google listing's numbers with Google Business Profile", async () => {
-    await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "google_business_profile", connectionId: "conn-1" });
-    expect(db.listingDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1" } });
+  // LocationMetricDaily was emptied on 2026-12-28: the database mock here has no such table.
+  it("Google Business Profile: deletes what any platform's does, and does not touch the old listing table", async () => {
+    const result = await disconnectWorkspacePlatform({ operator: OPS, workspaceId: "ws-1", platform: "google_business_profile", connectionId: "conn-1" });
+    expect(result).toMatchObject({ status: "changed" });
+    expect(db.metricDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "google_business_profile" } });
+    expect(db.pendingDeleteMany).toHaveBeenCalledWith({ where: { workspaceId: "ws-1", platform: "google_business_profile" } });
   });
 
   // R85-S fix round 2: a pinned delete that removed nothing changes nothing else.
@@ -454,7 +452,6 @@ describe("disconnectWorkspacePlatform", () => {
     expect(result).toEqual({ status: "unchanged" });
     expect(db.metricDeleteMany).not.toHaveBeenCalled();
     expect(db.pendingDeleteMany).not.toHaveBeenCalled();
-    expect(db.listingDeleteMany).not.toHaveBeenCalled();
     expect(db.actionCreate).not.toHaveBeenCalled();
   });
 

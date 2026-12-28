@@ -23,6 +23,8 @@ export interface WorkspaceSetup {
   role: WorkspaceRole;
   /** A company website or default hashtags, added to the end of every post. */
   footerSet: boolean;
+  /** A company website alone, which "Read my website" can open; hashtags don't count. */
+  websiteSet: boolean;
   /** "About your business" in Settings, which every AI caption draws on (lib/businessFacts.ts). */
   businessFactsSet: boolean;
   /** An active upload, review or connect link (not revoked; a connect link also not expired). Always false for a member. */
@@ -69,6 +71,7 @@ export function workspaceSetupFrom(
   return {
     role,
     footerSet: isSet(workspace.companyWebsite) || isSet(workspace.defaultHashtags),
+    websiteSet: isSet(workspace.companyWebsite),
     businessFactsSet: isSet(workspace.businessFacts),
     hasClientLink: role === "owner" && hasClientLink,
     ...(planIncludes(workspace, "clientLinks") ? {} : { clientLinksPaused: true as const }),

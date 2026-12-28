@@ -20,8 +20,8 @@ const WEBSITE_MAX_LENGTH = 300;
 const LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/;
 // C0 and C1 control characters. Line breaks are handled before this runs.
 const CONTROL_CHARS = /[\u0000-\u001F\u007F-\u009F]/g;
-/** The name sign-up gives a person's first workspace (api/auth/register): a person, not a business. */
-const SIGN_UP_NAME = /['’]s workspace$/i;
+/** The names sign-up gives a person's first workspace (lib/workspace.ts): a person or nobody, not a business. */
+const SIGN_UP_NAME = /['’]s workspace$|^my workspace$/i;
 
 export type BusinessFactsCleanResult = { ok: true; value: string | null } | { ok: false; error: string };
 
@@ -32,12 +32,18 @@ export interface BusinessFactsSource {
   businessFacts: string | null;
 }
 
-/** The lines a person typed, without blank ones, tabs or control characters. */
-function factLines(text: string): string[] {
+/** Text as lines, without blank ones, tabs or control characters. */
+export function factLines(text: string): string[] {
   return text
     .split(LINE_BREAK)
     .map((line) => line.replace(/\t/g, " ").replace(CONTROL_CHARS, "").trim())
     .filter((line) => line.length > 0);
+}
+
+/** The workspace's name as the business's, on one line; null for none and for one that sign-up gave. */
+export function businessNameOf(workspaceName: string | null): string | null {
+  const name = flattenToOneLine(workspaceName ?? "", NAME_MAX_LENGTH);
+  return name && !SIGN_UP_NAME.test(name) ? name : null;
 }
 
 /** The box's length as the save counts it, for the count under it. */
@@ -64,11 +70,11 @@ export const BUSINESS_FACTS_TOO_LONG_MESSAGE = `About your business can be up to
  * other way than POST /api/settings can't pose as a new section of the prompt.
  */
 export function businessPrompt(workspace: BusinessFactsSource): string {
-  const name = flattenToOneLine(workspace.name ?? "", NAME_MAX_LENGTH);
+  const name = businessNameOf(workspace.name);
   const website = flattenToOneLine(workspace.companyWebsite ?? "", WEBSITE_MAX_LENGTH);
   const facts = factLines(truncateGraphemesWithinCodePoints(workspace.businessFacts ?? "", BUSINESS_FACTS_MAX_LENGTH));
   const lines = [
-    ...(name && !SIGN_UP_NAME.test(name) ? [`- Name: "${name}"`] : []),
+    ...(name ? [`- Name: "${name}"`] : []),
     ...(website ? [`- Website: "${website}"`] : []),
     ...facts.map((fact) => `- "${fact}"`),
   ];

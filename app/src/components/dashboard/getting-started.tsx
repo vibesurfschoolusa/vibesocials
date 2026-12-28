@@ -21,6 +21,8 @@ import type { Platform } from "@prisma/client";
 
 const POST_DEFAULTS_HREF = "/settings#post-defaults";
 const ABOUT_BUSINESS_HREF = "/settings#about-your-business";
+/** Settings starts the reading itself (components/business-facts-field.tsx). */
+const READ_WEBSITE_HREF = "/settings?read=website#about-your-business";
 
 /**
  * First-run "Get started" checklist, shown at the top of the dashboard until
@@ -129,14 +131,18 @@ export function GettingStarted({
               index={number("business")}
               done={state.businessDone}
               title="Tell the AI about your business"
-              description="What you offer and where. Every caption the AI writes draws on it."
+              description={
+                setup?.websiteSet
+                  ? "The AI reads your website and drafts what it should know. You check it before it is saved."
+                  : "What you offer and where. Every caption the AI writes draws on it."
+              }
               action={
                 <Link
-                  href={ABOUT_BUSINESS_HREF}
+                  href={setup?.websiteSet ? READ_WEBSITE_HREF : ABOUT_BUSINESS_HREF}
                   className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
                 >
                   <Sparkles aria-hidden className="h-3.5 w-3.5" />
-                  Describe it
+                  {setup?.websiteSet ? "Read my website" : "Describe it"}
                 </Link>
               }
             />
